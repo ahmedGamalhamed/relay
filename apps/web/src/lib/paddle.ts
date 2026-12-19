@@ -59,8 +59,14 @@ export async function handlePaddleWebhook(db: Db, request: Request) {
   if (existing) return new Response("ok");
 
   const workspaceId = event.data?.custom_data?.workspace_id;
-  if (workspaceId && (event.event_type === "subscription.created" || event.event_type === "subscription.updated")) {
-    const status = event.data?.status || "inactive";
+  const subscriptionEvents = [
+    "subscription.created",
+    "subscription.updated",
+    "subscription.canceled",
+    "subscription.past_due",
+  ];
+  if (workspaceId && subscriptionEvents.includes(event.event_type)) {
+    const status = event.event_type === "subscription.canceled" ? "canceled" : event.data?.status || "inactive";
     await db
       .update(workspaces)
       .set({
@@ -82,4 +88,12 @@ export function paddlePublicConfig() {
     clientToken: env.PUBLIC_PADDLE_CLIENT_TOKEN || null,
     priceId: env.PADDLE_PRICE_ID || null,
   };
+}
+
+export function hostedBillingEnabled() {
+  return env.RELAY_HOSTED === "true" || paddlePublicConfig().enabled;
+}
+
+export function workspaceHasHostedPlan(workspace: { plan: string; subscriptionStatus: string }) {
+  return workspace.plan === "hosted" && (workspace.subscriptionStatus === "active" || workspace.subscriptionStatus === "trialing");
 }

@@ -48,7 +48,7 @@ import {
 import { randomToken, sha256 } from "./crypto";
 import { json, readJson, redirect } from "./http";
 import { id, now, slugify } from "./ids";
-import { handlePaddleWebhook, paddlePublicConfig } from "./paddle";
+import { handlePaddleWebhook, hostedBillingEnabled, paddlePublicConfig, workspaceHasHostedPlan } from "./paddle";
 
 type WorkRow = typeof workItems.$inferSelect;
 
@@ -377,6 +377,10 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         user: memberUsers.find((item) => item.id === row.userId) || null,
       })),
       paddle: paddlePublicConfig(),
+      billing: {
+        hosted: hostedBillingEnabled(),
+        paid: workspace ? workspaceHasHostedPlan(workspace) : false,
+      },
     });
   }
 
@@ -857,6 +861,10 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
   if (route === "invites" && method === "POST") {
     if (user.role !== "owner") return json({ error: "Only owners can invite teammates" }, 403);
+    const workspace = await db.select().from(workspaces).where(eq(workspaces.id, user.workspaceId)).get();
+    if (hostedBillingEnabled() && workspace && !workspaceHasHostedPlan(workspace)) {
+      return json({ error: "Subscribe to the hosted plan before inviting teammates" }, 402);
+    }
     const body = await readJson<{ email: string }>(request);
     const email = (body.email || "").trim().toLowerCase();
     if (!email.includes("@")) return json({ error: "Invite email is required" }, 400);

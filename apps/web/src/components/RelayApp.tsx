@@ -23,6 +23,7 @@ type Me = {
   members: Array<{ id: string; role: string; user: { id: string; name: string; email: string } | null }>;
   workspaces: Array<{ id: string; name: string; role: string }>;
   paddle: { enabled: boolean; clientToken: string | null; priceId: string | null };
+  billing: { hosted: boolean; paid: boolean };
 };
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -549,6 +550,19 @@ function Settings({ me, onChange }: { me: Me; onChange: () => Promise<void> }) {
     api<any[]>("tokens").then(setTokens).catch(() => undefined);
     api<Array<{ id: string; email: string; url: string }>>("invites").then(setPendingInvites).catch(() => undefined);
   }, []);
+  useEffect(() => {
+    if (!me.paddle.enabled || !me.paddle.clientToken) return;
+    const initialize = () => (window as any).Paddle?.Initialize({ token: me.paddle.clientToken });
+    if ((window as any).Paddle) {
+      initialize();
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "https://cdn.paddle.com/paddle/v2/paddle.js";
+    script.async = true;
+    script.onload = initialize;
+    document.body.appendChild(script);
+  }, [me.paddle.clientToken, me.paddle.enabled]);
   return (
     <div className="stack">
       <div className="page-head"><div><h1>Settings</h1><p className="muted">{me.user.email} · {me.workspace.plan} · {me.workspace.subscriptionStatus}</p></div></div>
@@ -623,15 +637,21 @@ function Settings({ me, onChange }: { me: Me; onChange: () => Promise<void> }) {
       </section>
       <section className="panel stack">
         <h2 style={{ margin: 0 }}>Hosted billing</h2>
+        {me.billing?.hosted && !me.billing.paid && (
+          <p className="muted">This hosted workspace needs an active subscription before teammates can be invited.</p>
+        )}
         {me.paddle.enabled ? (
           <button className="btn" onClick={() => {
             const paddle = (window as any).Paddle;
             if (!paddle) {
-              alert("Paddle.js is not loaded. Add the Paddle script on the hosted deployment.");
+              alert("Paddle.js is still loading. Try again in a moment.");
               return;
             }
-            paddle.Checkout.open({ items: [{ priceId: me.paddle.priceId, quantity: 1 }], customData: { workspace_id: me.workspace.id } });
-          }}>Subscribe with Paddle</button>
+            paddle.Checkout.open({
+              items: [{ priceId: me.paddle.priceId, quantity: 1 }],
+              customData: { workspace_id: me.workspace.id },
+            });
+          }}>{me.billing?.paid ? "Manage subscription" : "Subscribe with Paddle"}</button>
         ) : (
           <p className="muted">Paddle is not configured. Self-hosting stays free.</p>
         )}

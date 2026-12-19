@@ -34,6 +34,7 @@ GITHUB_CLIENT_ID=...
 GITHUB_CLIENT_SECRET=...
 RELAY_DEV_LOGIN=false
 PUBLIC_APP_URL=https://relay.<your-subdomain>.workers.dev
+RELAY_HOSTED=true
 PADDLE_API_KEY=
 PADDLE_WEBHOOK_SECRET=
 PADDLE_PRICE_ID=
@@ -45,6 +46,8 @@ GitHub OAuth callback:
 `https://relay.<your-subdomain>.workers.dev/api/auth/github/callback`
 
 Keep `RELAY_DEV_LOGIN=false` on the hosted Worker. Local continue is only for development.
+
+Set `RELAY_HOSTED=true` on Relay cloud. Self-hosted Workers leave it `false`, and Paddle stays optional. Point the Paddle webhook at `https://<your-host>/api/billing/webhook`.
 
 ## 4. Deploy
 

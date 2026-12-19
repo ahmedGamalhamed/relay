@@ -19,6 +19,7 @@ export default defineConfig({
       PADDLE_WEBHOOK_SECRET: bindings.secret(),
       PADDLE_PRICE_ID: bindings.secret(),
       PUBLIC_PADDLE_CLIENT_TOKEN: bindings.text(""),
+      RELAY_HOSTED: bindings.text(process.env.RELAY_HOSTED || "false"),
     },
   },
 });

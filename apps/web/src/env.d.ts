@@ -11,6 +11,7 @@ type RelayEnv = {
   PADDLE_PRICE_ID?: string;
   PUBLIC_PADDLE_CLIENT_TOKEN?: string;
   PUBLIC_APP_URL?: string;
+  RELAY_HOSTED?: string;
 };
 
 declare module "cloudflare:workers" {
