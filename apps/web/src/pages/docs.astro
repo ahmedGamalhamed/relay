@@ -9,8 +9,10 @@ import Base from "../layouts/Base.astro";
     </nav>
     <section class="hero">
       <h1>Connect a coding agent</h1>
-      <p>Create a token in Settings, then point Claude Code, Codex, or another MCP client at `/mcp`.</p>
+      <p>Create a token in Settings, then point Claude, Codex, Grok, or another MCP client at `/mcp`. Resume from the latest handoff and leave a new one before stopping.</p>
       <pre class="card mono">claude mcp add --transport http relay http://localhost:4321/mcp --header "Authorization: Bearer rly_..."</pre>
+      <pre class="card mono">codex mcp add relay --url http://localhost:4321/mcp --header "Authorization: Bearer rly_..."</pre>
+      <pre class="card mono">RELAY_TOKEN=rly_... RELAY_MCP_URL=http://localhost:4321/mcp npm run mcp-stdio</pre>
     </section>
   </div>
 </Base>

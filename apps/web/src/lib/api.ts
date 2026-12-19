@@ -35,26 +35,22 @@ import {
   type SessionUser,
 } from "./auth";
 import { getWorkspaceBrief } from "./brief";
+import {
+  assertClaimAllowed,
+  getLastSession,
+  getLatestHandoff,
+  resumePacket,
+  serializeHandoff,
+} from "./handoff";
 import { randomToken, sha256 } from "./crypto";
 import { json, readJson, redirect } from "./http";
-import { id, now, parseJsonArray, slugify } from "./ids";
+import { id, now, slugify } from "./ids";
 import { handlePaddleWebhook, paddlePublicConfig } from "./paddle";
 
 type WorkRow = typeof workItems.$inferSelect;
 
 function serializeWork(item: WorkRow) {
   return item;
-}
-
-function serializeHandoff(row: typeof handoffs.$inferSelect) {
-  return {
-    ...row,
-    done: parseJsonArray(row.done),
-    remaining: parseJsonArray(row.remaining),
-    filesTouched: parseJsonArray(row.filesTouched),
-    decisions: parseJsonArray(row.decisions),
-    blockers: parseJsonArray(row.blockers),
-  };
 }
 
 async function withLatestHandoffs(
@@ -71,9 +67,19 @@ async function withLatestHandoffs(
   for (const row of rows) {
     if (!latest.has(row.workItemId)) latest.set(row.workItemId, serializeHandoff(row));
   }
+  const sessionRows = await db
+    .select()
+    .from(sessions)
+    .where(inArray(sessions.workItemId, items.map((item) => item.id)))
+    .orderBy(desc(sessions.startedAt));
+  const lastSessions = new Map<string, (typeof sessionRows)[number]>();
+  for (const row of sessionRows) {
+    if (row.workItemId && !lastSessions.has(row.workItemId)) lastSessions.set(row.workItemId, row);
+  }
   return items.map((item) => ({
     ...serializeWork(item),
     latestHandoff: latest.get(item.id) || null,
+    lastSession: lastSessions.get(item.id) || null,
   }));
 }
 
@@ -623,11 +629,28 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         .where(eq(sessions.workItemId, item.id))
         .orderBy(desc(sessions.startedAt));
       const brief = await getWorkspaceBrief(db, user.workspaceId, item.projectId);
+      const latestHandoff = itemHandoffs[0] ? serializeHandoff(itemHandoffs[0]) : null;
       return json({
         item,
         comments: itemComments,
         handoffs: itemHandoffs.map(serializeHandoff),
         sessions: itemSessions,
+        latestHandoff,
+        lastSession: itemSessions[0] || null,
+        resume: resumePacket(latestHandoff),
+        brief,
+      });
+    }
+
+    if (rest === "resume" && method === "GET") {
+      const latestHandoff = await getLatestHandoff(db, item.id);
+      const lastSession = await getLastSession(db, item.id);
+      const brief = await getWorkspaceBrief(db, user.workspaceId, item.projectId);
+      return json({
+        item,
+        latestHandoff,
+        lastSession,
+        resume: resumePacket(latestHandoff),
         brief,
       });
     }
@@ -667,6 +690,12 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
     if (rest === "claim" && method === "POST") {
       const body = await readJson<{ machine?: string; actorName?: string }>(request).catch(() => ({}));
+      try {
+        await assertClaimAllowed(db, item.id);
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : "Cannot claim" }, 409);
+      }
+      const latestHandoff = await getLatestHandoff(db, item.id);
       const session = {
         id: id("ses"),
         workspaceId: user.workspaceId,
@@ -682,7 +711,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       };
       await db.insert(sessions).values(session);
       await db.update(workItems).set({ status: "active", updatedAt: now() }).where(eq(workItems.id, item.id));
-      return json(session, 201);
+      return json({ ...session, latestHandoff, resume: resumePacket(latestHandoff) }, 201);
     }
 
     if (rest === "handoff" && method === "POST") {

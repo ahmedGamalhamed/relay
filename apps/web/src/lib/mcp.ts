@@ -1,11 +1,18 @@
 import { env } from "cloudflare:workers";
-import { and, desc, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { MCP_TOOLS, type WorkStatus, type WorkType } from "@relay/shared";
 import { getDb } from "../db";
 import { comments, handoffs, projects, sessions, workItems } from "../db/schema";
 import { getTokenWorkspace } from "./auth";
 import { getWorkspaceBrief } from "./brief";
-import { id, now, parseJsonArray } from "./ids";
+import {
+  assertClaimAllowed,
+  assertHandoffExists,
+  getLastSession,
+  getLatestHandoff,
+  resumePacket,
+} from "./handoff";
+import { id, now } from "./ids";
 
 type JsonRpc = {
   jsonrpc?: string;
@@ -96,8 +103,22 @@ const TOOL_DEFS = [
     },
   },
   {
+    name: "resume_work",
+    description: "Resume a work item from the latest handoff and start a session.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        agent: { type: "string" },
+        machine: { type: "string" },
+        accountHint: { type: "string" },
+      },
+      required: ["id"],
+    },
+  },
+  {
     name: "claim_work",
-    description: "Claim a work item and start a session.",
+    description: "Claim a work item and start a session. Returns the latest handoff when one exists.",
     inputSchema: {
       type: "object",
       properties: {
@@ -276,23 +297,10 @@ async function callTool(
       .get();
     if (!item) throw new Error("Work item not found");
     const itemComments = await db.select().from(comments).where(eq(comments.workItemId, item.id));
-    const itemHandoffs = await db
-      .select()
-      .from(handoffs)
-      .where(eq(handoffs.workItemId, item.id))
-      .orderBy(desc(handoffs.createdAt));
-    const latest = itemHandoffs[0]
-      ? {
-          ...itemHandoffs[0],
-          done: parseJsonArray(itemHandoffs[0].done),
-          remaining: parseJsonArray(itemHandoffs[0].remaining),
-          filesTouched: parseJsonArray(itemHandoffs[0].filesTouched),
-          decisions: parseJsonArray(itemHandoffs[0].decisions),
-          blockers: parseJsonArray(itemHandoffs[0].blockers),
-        }
-      : null;
+    const latest = await getLatestHandoff(db, item.id);
+    const lastSession = await getLastSession(db, item.id);
     const brief = await getWorkspaceBrief(db, workspaceId, item.projectId);
-    return { item, comments: itemComments, latestHandoff: latest, brief };
+    return { item, comments: itemComments, latestHandoff: latest, lastSession, resume: resumePacket(latest), brief };
   }
   if (name === "create_issue") return createWork(db, workspaceId, userId, "issue", args);
   if (name === "create_task") return createWork(db, workspaceId, userId, "task", args);
@@ -306,8 +314,13 @@ async function callTool(
         .get()
     : null;
 
-  if (name === "claim_work") {
+  if (name === "claim_work" || name === "resume_work") {
     if (!item) throw new Error("Work item not found");
+    await assertClaimAllowed(db, item.id);
+    const latestHandoff = await getLatestHandoff(db, item.id);
+    if (name === "resume_work" && !latestHandoff) {
+      throw new Error("No handoff to resume. Claim the work and leave a handoff when you stop.");
+    }
     const session = {
       id: id("ses"),
       workspaceId,
@@ -324,7 +337,13 @@ async function callTool(
     await db.insert(sessions).values(session);
     await db.update(workItems).set({ status: "active", updatedAt: now() }).where(eq(workItems.id, item.id));
     const brief = await getWorkspaceBrief(db, workspaceId, item.projectId);
-    return { session, item: { ...item, status: "active" }, brief };
+    return {
+      session,
+      item: { ...item, status: "active" },
+      latestHandoff,
+      resume: resumePacket(latestHandoff),
+      brief,
+    };
   }
   if (name === "update_progress" || name === "comment_work") {
     if (!item) throw new Error("Work item not found");
@@ -384,6 +403,7 @@ async function callTool(
   }
   if (name === "mark_built") {
     if (!item) throw new Error("Work item not found");
+    await assertHandoffExists(db, item.id);
     await db.update(workItems).set({ status: "built", updatedAt: now() }).where(eq(workItems.id, item.id));
     return { ok: true, status: "built" };
   }

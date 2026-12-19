@@ -59,6 +59,7 @@ export const MCP_TOOLS = [
   "create_task",
   "capture_idea",
   "claim_work",
+  "resume_work",
   "update_progress",
   "comment_work",
   "leave_handoff",

@@ -39,7 +39,7 @@ set RELAY_MCP_URL=http://localhost:4321/mcp
 npm run mcp-stdio
 ```
 
-Agents should load `get_workspace_brief` first, claim one item, follow project rules, and leave a handoff before stopping. See [`skills/relay/SKILL.md`](skills/relay/SKILL.md).
+Agents should load `get_workspace_brief` first, resume from the latest handoff or claim one item, follow project rules, and leave a handoff before stopping. A second session cannot start until that handoff exists. See [`skills/relay/SKILL.md`](skills/relay/SKILL.md).
 
 ## Hosted workspace
 

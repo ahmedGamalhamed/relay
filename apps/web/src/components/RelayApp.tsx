@@ -13,7 +13,8 @@ type WorkItem = {
   severity: string | null;
   assigneeId: string | null;
   updatedAt: number;
-  latestHandoff?: { summary: string; nextAction: string; agent?: string | null; machine?: string | null } | null;
+  latestHandoff?: { summary: string; nextAction: string; resumeInstructions?: string; agent?: string | null; machine?: string | null } | null;
+  lastSession?: { actorName: string; machine: string | null; status: string } | null;
 };
 type Me = {
   user: { id: string; name: string; email: string; workspaceId: string; workspaceName: string; role: string };
@@ -383,12 +384,31 @@ function WorkDetail({ id, me, tick, onChange }: { id: string; me: Me; tick: numb
             {WORK_STATUSES.map((status) => <option key={status}>{status}</option>)}
           </select>
           <button className="btn" onClick={async () => {
-            await api(`work/${id}/claim`, { method: "POST", body: JSON.stringify({ machine: navigator.userAgent }) });
-            await onChange();
-            setData(await api(`work/${id}`));
-          }}>Claim</button>
+            try {
+              await api(`work/${id}/claim`, { method: "POST", body: JSON.stringify({ machine: navigator.userAgent }) });
+              await onChange();
+              setData(await api(`work/${id}`));
+            } catch (error) {
+              alert(error instanceof Error ? error.message : "Could not claim this work");
+            }
+          }}>{data.latestHandoff ? "Resume" : "Claim"}</button>
         </div>
       </div>
+      {data.lastSession && (
+        <p className="muted">
+          Last session: {data.lastSession.actorName}
+          {data.lastSession.machine ? ` · ${data.lastSession.machine}` : ""}
+          {data.latestHandoff?.agent ? ` · last handoff by ${data.latestHandoff.agent}` : ""}
+        </p>
+      )}
+      {data.resume && (
+        <section className="panel stack" style={{ marginBottom: 16 }}>
+          <h2 style={{ margin: 0 }}>Resume from latest handoff</h2>
+          <strong>{data.resume.summary}</strong>
+          <div>Next: {data.resume.nextAction || "No next action recorded."}</div>
+          <div className="muted">{data.resume.resumeInstructions || "No resume instructions yet."}</div>
+        </section>
+      )}
       <div className="split">
         <section className="stack">
           <div className="panel">
@@ -635,6 +655,12 @@ function KanbanBoard({
                 >
                   <strong>{item.title}</strong>
                   <span className="muted">{item.type} · {item.priority || item.severity || "medium"} · {members.find((member) => member.user?.id === item.assigneeId)?.user?.name || "unassigned"}</span>
+                  {(item.lastSession || item.latestHandoff) && (
+                    <span className="muted">
+                      {item.lastSession?.actorName || item.latestHandoff?.agent || "unknown"}
+                      {(item.lastSession?.machine || item.latestHandoff?.machine) ? ` · ${item.lastSession?.machine || item.latestHandoff?.machine}` : ""}
+                    </span>
+                  )}
                   {item.latestHandoff && <span className="handoff-snippet">{item.latestHandoff.summary}</span>}
                 </a>
               ))}
