@@ -6,6 +6,7 @@ export const users = sqliteTable("users", {
   email: text("email").notNull(),
   name: text("name").notNull(),
   avatarUrl: text("avatar_url"),
+  githubAccessToken: text("github_access_token"),
   createdAt: integer("created_at").notNull(),
 });
 

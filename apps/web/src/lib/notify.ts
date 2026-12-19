@@ -1,5 +1,8 @@
+import { env } from "cloudflare:workers";
+import { eq } from "drizzle-orm";
 import type { Db } from "../db";
-import { notifications } from "../db/schema";
+import { notifications, users } from "../db/schema";
+import { sendEmail } from "./email";
 import { id, now } from "./ids";
 
 export async function notifyUser(
@@ -22,5 +25,13 @@ export async function notifyUser(
     href: input.href,
     readAt: null,
     createdAt: now(),
+  });
+  const user = await db.select().from(users).where(eq(users.id, input.userId)).get();
+  if (!user?.email) return;
+  const origin = env.PUBLIC_APP_URL || "";
+  await sendEmail({
+    to: user.email,
+    subject: input.title,
+    text: `${input.body}\n\n${origin}${input.href}`,
   });
 }

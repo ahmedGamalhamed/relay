@@ -17,7 +17,8 @@
     "db:migrate:remote": "npm run db:migrate:remote -w @relay/web",
     "deploy": "npm run deploy -w @relay/web",
     "deploy:dry": "npm run deploy:dry -w @relay/web",
-    "mcp-stdio": "npm run start -w @relay/mcp-stdio"
+    "mcp-stdio": "npm run start -w @relay/mcp-stdio",
+    "test": "node --experimental-strip-types --test tests/github-url.test.mts tests/paddle-signature.test.mts"
   },
   "allowScripts": {
     "workerd@1.20261216.1": true,

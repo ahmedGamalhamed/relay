@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT NOT NULL,
   name TEXT NOT NULL,
   avatar_url TEXT,
+  github_access_token TEXT,
   created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS workspaces (
@@ -163,5 +164,10 @@ export async function ensureSchema(db: D1Database) {
     .filter(Boolean);
   for (const statement of statements) {
     await db.prepare(statement).run();
+  }
+  try {
+    await db.prepare("ALTER TABLE users ADD COLUMN github_access_token TEXT").run();
+  } catch {
+    // Column already exists on databases created before GitHub sync.
   }
 }

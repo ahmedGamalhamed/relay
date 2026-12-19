@@ -3,39 +3,9 @@ import { eq } from "drizzle-orm";
 import type { Db } from "../db";
 import { paddleEvents, workspaces } from "../db/schema";
 import { now } from "./ids";
+import { verifyPaddleSignature } from "./paddle-signature";
 
-function timingSafeEqual(a: string, b: string) {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
-export async function verifyPaddleSignature(rawBody: string, header: string | null, secret: string) {
-  if (!header) return false;
-  const parts = Object.fromEntries(
-    header.split(";").map((part) => {
-      const [key, ...rest] = part.split("=");
-      return [key.trim(), rest.join("=").trim()];
-    }),
-  );
-  const ts = parts.ts;
-  const h1 = parts.h1;
-  if (!ts || !h1) return false;
-  const age = Math.abs(Date.now() / 1000 - Number(ts));
-  if (!Number.isFinite(age) || age > 60 * 5) return false;
-
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const signed = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${ts}:${rawBody}`));
-  const digest = [...new Uint8Array(signed)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return timingSafeEqual(digest, h1);
-}
+export { verifyPaddleSignature };
 
 export async function handlePaddleWebhook(db: Db, request: Request) {
   const secret = env.PADDLE_WEBHOOK_SECRET;
@@ -96,4 +66,28 @@ export function hostedBillingEnabled() {
 
 export function workspaceHasHostedPlan(workspace: { plan: string; subscriptionStatus: string }) {
   return workspace.plan === "hosted" && (workspace.subscriptionStatus === "active" || workspace.subscriptionStatus === "trialing");
+}
+
+export function paddleApiBase() {
+  return env.PADDLE_ENV === "production" ? "https://api.paddle.com" : "https://sandbox-api.paddle.com";
+}
+
+export async function createCustomerPortalSession(customerId: string, subscriptionId?: string | null) {
+  if (!env.PADDLE_API_KEY) throw new Error("Paddle API key is not configured");
+  const res = await fetch(`${paddleApiBase()}/customers/${customerId}/portal-sessions`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${env.PADDLE_API_KEY}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(subscriptionId ? { subscription_ids: [subscriptionId] } : {}),
+  });
+  const payload = (await res.json()) as {
+    data?: { urls?: { general?: { overview?: string } } };
+    error?: { detail?: string };
+  };
+  if (!res.ok || !payload.data?.urls?.general?.overview) {
+    throw new Error(payload.error?.detail || "Could not create a Paddle portal session");
+  }
+  return payload.data.urls.general.overview;
 }

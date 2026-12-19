@@ -50,7 +50,15 @@ import {
 import { randomToken, sha256 } from "./crypto";
 import { json, readJson, redirect } from "./http";
 import { id, now, slugify } from "./ids";
-import { handlePaddleWebhook, hostedBillingEnabled, paddlePublicConfig, workspaceHasHostedPlan } from "./paddle";
+import { sendEmail } from "./email";
+import { getGithubOverview } from "./github";
+import {
+  createCustomerPortalSession,
+  handlePaddleWebhook,
+  hostedBillingEnabled,
+  paddlePublicConfig,
+  workspaceHasHostedPlan,
+} from "./paddle";
 
 type WorkRow = typeof workItems.$inferSelect;
 
@@ -192,6 +200,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         email,
         name,
         avatarUrl: null,
+        githubAccessToken: null,
         createdAt: now(),
       };
       await db.insert(users).values(user);
@@ -213,7 +222,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const github = new URL("https://github.com/login/oauth/authorize");
     github.searchParams.set("client_id", env.GITHUB_CLIENT_ID!);
     github.searchParams.set("redirect_uri", redirectUri);
-    github.searchParams.set("scope", "read:user user:email");
+    github.searchParams.set("scope", "read:user user:email repo");
     github.searchParams.set("state", state);
     const secure = cookieSecure(request);
     const headers = new Headers();
@@ -280,6 +289,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         email: email.toLowerCase(),
         name: ghUser.name || ghUser.login,
         avatarUrl: ghUser.avatar_url || null,
+        githubAccessToken: tokenJson.access_token,
         createdAt: now(),
       };
       await db.insert(users).values(user);
@@ -290,6 +300,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
           githubId: String(ghUser.id),
           name: ghUser.name || ghUser.login,
           avatarUrl: ghUser.avatar_url || null,
+          githubAccessToken: tokenJson.access_token,
         })
         .where(eq(users.id, user.id));
     }
@@ -383,7 +394,24 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         hosted: hostedBillingEnabled(),
         paid: workspace ? workspaceHasHostedPlan(workspace) : false,
       },
+      unreadNotifications: (
+        await db
+          .select()
+          .from(notifications)
+          .where(and(eq(notifications.workspaceId, user.workspaceId), eq(notifications.userId, user.id)))
+      ).filter((row) => !row.readAt).length,
     });
+  }
+
+  if (route === "billing/portal" && method === "POST") {
+    const workspace = await db.select().from(workspaces).where(eq(workspaces.id, user.workspaceId)).get();
+    if (!workspace?.paddleCustomerId) return json({ error: "No Paddle customer is linked to this workspace" }, 400);
+    try {
+      const url = await createCustomerPortalSession(workspace.paddleCustomerId, workspace.paddleSubscriptionId);
+      return json({ url });
+    } catch (error) {
+      return json({ error: error instanceof Error ? error.message : "Could not open billing portal" }, 400);
+    }
   }
 
   if (route === "workspaces/switch" && method === "POST") {
@@ -495,6 +523,17 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
     if (rest === "brief" && method === "GET") {
       return json(await getWorkspaceBrief(db, user.workspaceId, project.id));
+    }
+
+    if (rest === "github" && method === "GET") {
+      const account = await db.select().from(users).where(eq(users.id, user.id)).get();
+      try {
+        const overview = await getGithubOverview(project.repoUrl, account?.githubAccessToken);
+        if (!overview) return json({ error: "Add a GitHub repo URL to sync branches, pull requests, and issues" }, 400);
+        return json(overview);
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : "GitHub sync failed" }, 400);
+      }
     }
   }
 
@@ -919,7 +958,13 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     };
     await db.insert(invites).values(invite);
     const origin = env.PUBLIC_APP_URL || url.origin;
-    return json({ ...invite, url: `${origin}/invite/${invite.token}` }, 201);
+    const inviteUrl = `${origin}/invite/${invite.token}`;
+    const emailed = await sendEmail({
+      to: email,
+      subject: `Join ${workspace?.name || "a Relay workspace"}`,
+      text: `${user.name} invited you to ${workspace?.name || "a Relay workspace"}.\n\nAccept the invite: ${inviteUrl}`,
+    });
+    return json({ ...invite, url: inviteUrl, emailed: emailed.sent }, 201);
   }
 
   if (route.startsWith("members/") && method === "PATCH") {

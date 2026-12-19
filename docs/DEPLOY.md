@@ -39,6 +39,10 @@ PADDLE_API_KEY=
 PADDLE_WEBHOOK_SECRET=
 PADDLE_PRICE_ID=
 PUBLIC_PADDLE_CLIENT_TOKEN=
+PADDLE_ENV=production
+GITHUB_TOKEN=
+RESEND_API_KEY=
+EMAIL_FROM=
 ```
 
 GitHub OAuth callback:
@@ -47,7 +51,9 @@ GitHub OAuth callback:
 
 Keep `RELAY_DEV_LOGIN=false` on the hosted Worker. Local continue is only for development.
 
-Set `RELAY_HOSTED=true` on Relay cloud. Self-hosted Workers leave it `false`, and Paddle stays optional. Point the Paddle webhook at `https://<your-host>/api/billing/webhook`.
+Set `RELAY_HOSTED=true` on Relay cloud. Self-hosted Workers leave it `false`, and Paddle stays optional. Point the Paddle webhook at `https://<your-host>/api/billing/webhook`. Paid workspaces open the Paddle customer portal from Settings when `PADDLE_API_KEY` is set.
+
+GitHub OAuth requests `repo` so Relay can sync branches, pull requests, and issues. `GITHUB_TOKEN` is an optional fallback for public or shared repos. Invite and notification email uses Resend when `RESEND_API_KEY` and `EMAIL_FROM` are set; otherwise Relay still creates the invite link.
 
 ## 4. Deploy
 

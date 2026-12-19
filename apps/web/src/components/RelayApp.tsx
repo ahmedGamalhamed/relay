@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { PRIORITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
+import { splitList } from "../lib/github-url";
 
 type Project = { id: string; name: string; slug: string; description: string | null; repoUrl: string | null };
 type WorkItem = {
@@ -13,7 +14,20 @@ type WorkItem = {
   severity: string | null;
   assigneeId: string | null;
   updatedAt: number;
-  latestHandoff?: { summary: string; nextAction: string; resumeInstructions?: string; agent?: string | null; machine?: string | null } | null;
+  latestHandoff?: {
+    summary: string;
+    nextAction: string;
+    resumeInstructions?: string;
+    done?: string[];
+    remaining?: string[];
+    filesTouched?: string[];
+    decisions?: string[];
+    blockers?: string[];
+    gitBranch?: string | null;
+    gitCommit?: string | null;
+    agent?: string | null;
+    machine?: string | null;
+  } | null;
   lastSession?: { actorName: string; machine: string | null; status: string } | null;
 };
 type Me = {
@@ -24,6 +38,7 @@ type Me = {
   workspaces: Array<{ id: string; name: string; role: string }>;
   paddle: { enabled: boolean; clientToken: string | null; priceId: string | null };
   billing: { hosted: boolean; paid: boolean };
+  unreadNotifications?: number;
 };
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -112,7 +127,9 @@ export default function RelayApp() {
         <a className={`nav-link ${view === "needs-you" ? "active" : ""}`} href="/app/needs-you">Needs you</a>
         <a className={`nav-link ${view === "in-flight" ? "active" : ""}`} href="/app/in-flight">In flight</a>
         <a className={`nav-link ${view === "context" ? "active" : ""}`} href="/app/context">Workspace context</a>
-        <a className={`nav-link ${view === "notifications" ? "active" : ""}`} href="/app/notifications">Notifications</a>
+        <a className={`nav-link ${view === "notifications" ? "active" : ""}`} href="/app/notifications">
+          Notifications{me.unreadNotifications ? ` · ${me.unreadNotifications}` : ""}
+        </a>
         <a className={`nav-link ${view === "settings" ? "active" : ""}`} href="/app/settings">Settings</a>
         <button className="nav-link" onClick={() => setSearchOpen(true)}>Search · Ctrl K</button>
         <button className="nav-link" onClick={() => setCaptureOpen(true)}>Capture · C</button>
@@ -190,10 +207,10 @@ function Home({ me, tick, onChange }: { me: Me; tick: number; onChange: () => Pr
           <h2 style={{ margin: 0 }}>In flight</h2>
           {(home?.inFlight || []).length === 0 && <p className="muted">No active sessions.</p>}
           {(home?.inFlight || []).map((session: any) => (
-            <div key={session.id}>
+            <a key={session.id} href={session.workItemId ? `/app/work/${session.workItemId}` : "/app/in-flight"}>
               <strong>{session.actorName}</strong>
               <div className="muted">{session.machine || "unknown machine"} · {session.actorType}</div>
-            </div>
+            </a>
           ))}
         </section>
       </div>
@@ -275,29 +292,37 @@ function ProjectView({ slug, me, tick, onChange }: { slug: string; me: Me; tick:
       <div className="page-head">
         <div>
           <h1>{data.project.name}</h1>
-          <p className="muted">{data.project.description || "No description yet."}</p>
           <form
-            className="row"
+            className="stack"
             onSubmit={async (event) => {
               event.preventDefault();
-              const repoUrl = String(new FormData(event.currentTarget).get("repoUrl") || "");
-              await api(`projects/${slug}`, { method: "PATCH", body: JSON.stringify({ repoUrl }) });
+              const form = new FormData(event.currentTarget);
+              await api(`projects/${slug}`, {
+                method: "PATCH",
+                body: JSON.stringify({
+                  description: String(form.get("description") || ""),
+                  repoUrl: String(form.get("repoUrl") || ""),
+                }),
+              });
               await onChange();
               setData(await api(`projects/${slug}`));
             }}
           >
-            <input name="repoUrl" defaultValue={data.project.repoUrl || ""} placeholder="https://github.com/org/repo" />
-            <button className="btn-ghost" type="submit">Save repo</button>
-            {data.project.repoUrl && <a href={data.project.repoUrl} target="_blank" rel="noreferrer">Open repo</a>}
+            <textarea name="description" defaultValue={data.project.description || ""} placeholder="Project description" />
+            <div className="row">
+              <input name="repoUrl" defaultValue={data.project.repoUrl || ""} placeholder="https://github.com/org/repo" />
+              <button className="btn-ghost" type="submit">Save project</button>
+              {data.project.repoUrl && <a href={data.project.repoUrl} target="_blank" rel="noreferrer">Open repo</a>}
+            </div>
           </form>
         </div>
       </div>
       <div className="tabs">
-        {["board", "list", "issues", "context"].map((item) => (
+        {["board", "list", "issues", "github", "context"].map((item) => (
           <button key={item} className={`btn-ghost tab ${tab === item ? "active" : ""}`} onClick={() => setTab(item)}>{item}</button>
         ))}
       </div>
-      {tab !== "context" && (
+      {["board", "list", "issues"].includes(tab) && (
         <>
           <form
             className="row"
@@ -359,15 +384,72 @@ function ProjectView({ slug, me, tick, onChange }: { slug: string; me: Me; tick:
           )}
         </>
       )}
+      {tab === "github" && <GithubSync slug={slug} repoUrl={data.project.repoUrl} />}
       {tab === "context" && <ContextEditor title="Project context and rules" projectId={data.project.id} tick={tick} />}
     </>
+  );
+}
+
+function GithubSync({ slug, repoUrl }: { slug: string; repoUrl: string | null }) {
+  const [data, setData] = useState<any>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setError(null);
+    api(`projects/${slug}/github`).then(setData).catch((err) => setError(err instanceof Error ? err.message : "GitHub sync failed"));
+  }, [slug, repoUrl]);
+  if (!repoUrl) return <p className="muted">Save a GitHub repo URL to sync branches, pull requests, and issues.</p>;
+  if (error) return <p className="muted">{error}</p>;
+  if (!data) return <p className="muted">Loading GitHub…</p>;
+  return (
+    <div className="split">
+      <section className="stack">
+        <div className="panel">
+          <h2 style={{ margin: 0 }}>{data.repo.fullName}</h2>
+          <p className="muted">{data.repo.description || "No GitHub description."}</p>
+          <p className="muted">Default branch: {data.repo.defaultBranch}</p>
+        </div>
+        <div className="panel stack">
+          <h3 style={{ margin: 0 }}>Open pull requests</h3>
+          {data.pulls.length === 0 && <p className="muted">No open pull requests.</p>}
+          {data.pulls.map((pull: any) => (
+            <a key={pull.number} href={pull.url} target="_blank" rel="noreferrer">#{pull.number} {pull.title}</a>
+          ))}
+        </div>
+      </section>
+      <aside className="stack">
+        <div className="panel stack">
+          <h3 style={{ margin: 0 }}>Branches</h3>
+          {data.branches.map((branch: any) => (
+            <a key={branch.name} href={branch.url} target="_blank" rel="noreferrer">{branch.name}</a>
+          ))}
+        </div>
+        <div className="panel stack">
+          <h3 style={{ margin: 0 }}>Open issues</h3>
+          {data.issues.length === 0 && <p className="muted">No open GitHub issues.</p>}
+          {data.issues.map((issue: any) => (
+            <a key={issue.number} href={issue.url} target="_blank" rel="noreferrer">#{issue.number} {issue.title}</a>
+          ))}
+        </div>
+      </aside>
+    </div>
   );
 }
 
 function WorkDetail({ id, me, tick, onChange }: { id: string; me: Me; tick: number; onChange: () => Promise<void> }) {
   const [data, setData] = useState<any>(null);
   const [comment, setComment] = useState("");
-  const [handoff, setHandoff] = useState({ summary: "", nextAction: "", resumeInstructions: "" });
+  const [handoff, setHandoff] = useState({
+    summary: "",
+    nextAction: "",
+    resumeInstructions: "",
+    done: "",
+    remaining: "",
+    filesTouched: "",
+    decisions: "",
+    blockers: "",
+    gitBranch: "",
+    gitCommit: "",
+  });
   useEffect(() => {
     api(`work/${id}`).then(setData).catch(() => undefined);
   }, [id, tick]);
@@ -446,6 +528,10 @@ function WorkDetail({ id, me, tick, onChange }: { id: string; me: Me; tick: numb
           <strong>{data.resume.summary}</strong>
           <div>Next: {data.resume.nextAction || "No next action recorded."}</div>
           <div className="muted">{data.resume.resumeInstructions || "No resume instructions yet."}</div>
+          {data.resume.gitBranch && <div className="muted">Branch {data.resume.gitBranch}{data.resume.gitCommit ? ` · ${data.resume.gitCommit}` : ""}</div>}
+          {data.resume.remaining?.length > 0 && <div className="muted">Remaining: {data.resume.remaining.join(", ")}</div>}
+          {data.resume.blockers?.length > 0 && <div className="muted">Blockers: {data.resume.blockers.join(", ")}</div>}
+          {data.resume.filesTouched?.length > 0 && <div className="muted">Files: {data.resume.filesTouched.join(", ")}</div>}
         </section>
       )}
       <div className="split">
@@ -489,10 +575,43 @@ function WorkDetail({ id, me, tick, onChange }: { id: string; me: Me; tick: numb
             <input value={handoff.summary} onChange={(e) => setHandoff({ ...handoff, summary: e.target.value })} placeholder="Summary" />
             <input value={handoff.nextAction} onChange={(e) => setHandoff({ ...handoff, nextAction: e.target.value })} placeholder="Next action" />
             <textarea value={handoff.resumeInstructions} onChange={(e) => setHandoff({ ...handoff, resumeInstructions: e.target.value })} placeholder="Resume instructions" />
+            <textarea value={handoff.done} onChange={(e) => setHandoff({ ...handoff, done: e.target.value })} placeholder="Done, one item per line" />
+            <textarea value={handoff.remaining} onChange={(e) => setHandoff({ ...handoff, remaining: e.target.value })} placeholder="Remaining, one item per line" />
+            <textarea value={handoff.filesTouched} onChange={(e) => setHandoff({ ...handoff, filesTouched: e.target.value })} placeholder="Files touched, one per line" />
+            <textarea value={handoff.decisions} onChange={(e) => setHandoff({ ...handoff, decisions: e.target.value })} placeholder="Decisions, one per line" />
+            <textarea value={handoff.blockers} onChange={(e) => setHandoff({ ...handoff, blockers: e.target.value })} placeholder="Blockers, one per line" />
+            <input value={handoff.gitBranch} onChange={(e) => setHandoff({ ...handoff, gitBranch: e.target.value })} placeholder="Git branch" />
+            <input value={handoff.gitCommit} onChange={(e) => setHandoff({ ...handoff, gitCommit: e.target.value })} placeholder="Git commit" />
             <button className="btn" onClick={async () => {
-              await api(`work/${id}/handoff`, { method: "POST", body: JSON.stringify(handoff) });
+              await api(`work/${id}/handoff`, {
+                method: "POST",
+                body: JSON.stringify({
+                  summary: handoff.summary,
+                  nextAction: handoff.nextAction,
+                  resumeInstructions: handoff.resumeInstructions,
+                  done: splitList(handoff.done),
+                  remaining: splitList(handoff.remaining),
+                  filesTouched: splitList(handoff.filesTouched),
+                  decisions: splitList(handoff.decisions),
+                  blockers: splitList(handoff.blockers),
+                  gitBranch: handoff.gitBranch,
+                  gitCommit: handoff.gitCommit,
+                }),
+              });
               await onChange();
               setData(await api(`work/${id}`));
+              setHandoff({
+                summary: "",
+                nextAction: "",
+                resumeInstructions: "",
+                done: "",
+                remaining: "",
+                filesTouched: "",
+                decisions: "",
+                blockers: "",
+                gitBranch: "",
+                gitCommit: "",
+              });
             }}>Save handoff</button>
           </div>
         </section>
@@ -510,6 +629,12 @@ function WorkDetail({ id, me, tick, onChange }: { id: string; me: Me; tick: numb
                 <strong>{entry.summary}</strong>
                 <div className="muted">{entry.nextAction}</div>
                 <div>{entry.resumeInstructions}</div>
+                {entry.gitBranch && <div className="muted">Branch {entry.gitBranch}{entry.gitCommit ? ` · ${entry.gitCommit}` : ""}</div>}
+                {entry.done?.length > 0 && <div className="muted">Done: {entry.done.join(", ")}</div>}
+                {entry.remaining?.length > 0 && <div className="muted">Remaining: {entry.remaining.join(", ")}</div>}
+                {entry.filesTouched?.length > 0 && <div className="muted">Files: {entry.filesTouched.join(", ")}</div>}
+                {entry.decisions?.length > 0 && <div className="muted">Decisions: {entry.decisions.join(", ")}</div>}
+                {entry.blockers?.length > 0 && <div className="muted">Blockers: {entry.blockers.join(", ")}</div>}
               </div>
             ))}
           </div>
@@ -592,6 +717,7 @@ function Settings({ me, onChange }: { me: Me; onChange: () => Promise<void> }) {
   const [created, setCreated] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [inviteUrl, setInviteUrl] = useState<string | null>(null);
+  const [inviteEmailed, setInviteEmailed] = useState(false);
   const [pendingInvites, setPendingInvites] = useState<Array<{ id: string; email: string; url: string }>>([]);
   useEffect(() => {
     api<any[]>("tokens").then(setTokens).catch(() => undefined);
@@ -655,6 +781,7 @@ function Settings({ me, onChange }: { me: Me; onChange: () => Promise<void> }) {
           event.preventDefault();
           const invite = await api<any>("invites", { method: "POST", body: JSON.stringify({ email }) });
           setInviteUrl(invite.url);
+          setInviteEmailed(Boolean(invite.emailed));
           setEmail("");
           setPendingInvites(await api("invites"));
           await onChange();
@@ -665,6 +792,7 @@ function Settings({ me, onChange }: { me: Me; onChange: () => Promise<void> }) {
         {inviteUrl && (
           <div className="row">
             <div className="mono">{inviteUrl}</div>
+            <span className="muted">{inviteEmailed ? "Invite email sent." : "Email is not configured, so copy this link."}</span>
             <button className="btn-ghost" type="button" onClick={() => navigator.clipboard.writeText(inviteUrl)}>Copy link</button>
           </div>
         )}
@@ -688,7 +816,16 @@ function Settings({ me, onChange }: { me: Me; onChange: () => Promise<void> }) {
           <p className="muted">This hosted workspace needs an active subscription before teammates can be invited.</p>
         )}
         {me.paddle.enabled ? (
-          <button className="btn" onClick={() => {
+          <button className="btn" onClick={async () => {
+            if (me.billing?.paid) {
+              try {
+                const portal = await api<{ url: string }>("billing/portal", { method: "POST" });
+                location.href = portal.url;
+              } catch (error) {
+                alert(error instanceof Error ? error.message : "Could not open the billing portal");
+              }
+              return;
+            }
             const paddle = (window as any).Paddle;
             if (!paddle) {
               alert("Paddle.js is still loading. Try again in a moment.");
