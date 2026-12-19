@@ -1,0 +1,46 @@
+# Relay
+
+Project workspace for humans and coding agents.
+
+Relay keeps context, rules, issues, tasks, and session handoffs in one place so a solo founder or small team can switch machines, tools, and agent accounts without losing the plot.
+
+## Stack
+
+- Astro + React
+- Cloudflare Workers + D1
+- Remote MCP at `/mcp`
+- Node stdio bridge for MCP clients that need it
+- Paddle for the hosted subscription
+
+## Local development
+
+```bash
+npm install
+npm run dev
+```
+
+Open [http://localhost:4321](http://localhost:4321) and continue locally. GitHub OAuth is used when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are set.
+
+Copy `.env.example` values into `apps/web/.dev.vars` for local secrets. Secrets must also be declared in `apps/web/cloudflare.config.ts`.
+
+## Agents
+
+1. Sign in and create an API token in Settings.
+2. Connect a remote MCP client to `http://localhost:4321/mcp` with `Authorization: Bearer <token>`.
+3. Or run the stdio bridge:
+
+```bash
+set RELAY_TOKEN=rly_...
+set RELAY_MCP_URL=http://localhost:4321/mcp
+npm run mcp-stdio
+```
+
+Agents should load `get_workspace_brief` first, claim one item, follow project rules, and leave a handoff before stopping. See [`skills/relay/SKILL.md`](skills/relay/SKILL.md).
+
+## Self-host and billing
+
+Self-hosting on your Cloudflare account is free. Hosted billing uses Paddle Billing webhooks at `/api/billing/webhook`. Verify signatures against the raw body and ignore duplicate `event_id`s.
+
+## License
+
+AGPL-3.0-only

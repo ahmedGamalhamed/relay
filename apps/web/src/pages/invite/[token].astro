@@ -1,0 +1,21 @@
+---
+import Base from "../../layouts/Base.astro";
+const { token } = Astro.params;
+---
+<Base title="Join workspace — Relay">
+  <div class="login-wrap">
+    <div class="card login-card stack">
+      <h1>Join workspace</h1>
+      <p class="muted">Accept this invite to join the Relay workspace.</p>
+      <button class="btn" id="accept">Accept invite</button>
+    </div>
+  </div>
+  <script define:vars={{ token }}>
+    document.getElementById("accept")?.addEventListener("click", async () => {
+      const res = await fetch(`/api/invites/${token}/accept`, { method: "POST" });
+      if (res.status === 401) location.href = "/login";
+      else if (res.ok) location.href = "/app";
+      else alert("Invite could not be accepted");
+    });
+  </script>
+</Base>

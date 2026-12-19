@@ -1,0 +1,25 @@
+{
+  "name": "relay",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Project workspace for humans and coding agents",
+  "license": "AGPL-3.0-only",
+  "workspaces": [
+    "apps/web",
+    "packages/shared",
+    "packages/mcp-stdio"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @relay/web",
+    "build": "npm run build -w @relay/web",
+    "preview": "npm run preview -w @relay/web",
+    "db:migrate:local": "npm run db:migrate:local -w @relay/web",
+    "mcp-stdio": "npm run start -w @relay/mcp-stdio"
+  },
+  "allowScripts": {
+    "workerd@1.20261216.1": true,
+    "esbuild@0.18.20": true,
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true
+  }
+}

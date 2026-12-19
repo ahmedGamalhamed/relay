@@ -1,0 +1,551 @@
+import { useEffect, useMemo, useState } from "react";
+import { WORK_STATUSES, WORK_TYPES } from "@relay/shared";
+
+type Project = { id: string; name: string; slug: string; description: string | null; repoUrl: string | null };
+type WorkItem = {
+  id: string;
+  projectId: string;
+  type: string;
+  title: string;
+  body: string;
+  status: string;
+  priority: string | null;
+  severity: string | null;
+  assigneeId: string | null;
+  updatedAt: number;
+};
+type Me = {
+  user: { id: string; name: string; email: string; workspaceId: string; workspaceName: string; role: string };
+  workspace: { id: string; name: string; plan: string; subscriptionStatus: string };
+  projects: Project[];
+  members: Array<{ id: string; role: string; user: { id: string; name: string; email: string } | null }>;
+  paddle: { enabled: boolean; clientToken: string | null; priceId: string | null };
+};
+
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`/api/${path}`, {
+    credentials: "include",
+    headers: { "content-type": "application/json", ...(init?.headers || {}) },
+    ...init,
+  });
+  if (res.status === 401) {
+    location.href = "/login";
+    throw new Error("Unauthorized");
+  }
+  if (!res.ok) throw new Error(await res.text());
+  return res.json() as Promise<T>;
+}
+
+function pathParts() {
+  return location.pathname.replace(/^\/app\/?/, "").split("/").filter(Boolean);
+}
+
+export default function RelayApp() {
+  const [me, setMe] = useState<Me | null>(null);
+  const [tick, setTick] = useState(0);
+  const parts = pathParts();
+  const view = parts[0] || "home";
+
+  async function refresh() {
+    setMe(await api<Me>("me"));
+    setTick((value) => value + 1);
+  }
+
+  useEffect(() => {
+    refresh().catch(() => undefined);
+  }, []);
+
+  if (!me) return <div className="main muted">Loading workspace…</div>;
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <a className="brand" href="/app" style={{ marginBottom: 18 }}>
+          <span className="brand-mark">R</span> Relay
+        </a>
+        <div className="muted" style={{ padding: "0 10px 12px", fontSize: 13 }}>{me.workspace.name}</div>
+        <a className={`nav-link ${view === "home" ? "active" : ""}`} href="/app">Home</a>
+        <a className={`nav-link ${view === "inbox" ? "active" : ""}`} href="/app/inbox">Inbox</a>
+        <a className={`nav-link ${view === "needs-you" ? "active" : ""}`} href="/app/needs-you">Needs you</a>
+        <a className={`nav-link ${view === "in-flight" ? "active" : ""}`} href="/app/in-flight">In flight</a>
+        <a className={`nav-link ${view === "context" ? "active" : ""}`} href="/app/context">Workspace context</a>
+        <a className={`nav-link ${view === "settings" ? "active" : ""}`} href="/app/settings">Settings</a>
+        <div className="muted" style={{ padding: "18px 10px 8px", fontSize: 12 }}>PROJECTS</div>
+        {me.projects.map((project) => (
+          <a
+            key={project.id}
+            className={`project-link ${parts[0] === "projects" && parts[1] === project.slug ? "active" : ""}`}
+            href={`/app/projects/${project.slug}`}
+          >
+            {project.name}
+          </a>
+        ))}
+      </aside>
+      <main className="main">
+        {view === "home" && <Home me={me} tick={tick} onChange={refresh} />}
+        {view === "inbox" && <WorkIndex title="Inbox" query="status=inbox" tick={tick} />}
+        {view === "needs-you" && <NeedsYou tick={tick} />}
+        {view === "in-flight" && <InFlight tick={tick} />}
+        {view === "context" && <ContextEditor title="Workspace context and rules" tick={tick} />}
+        {view === "settings" && <Settings me={me} onChange={refresh} />}
+        {view === "projects" && parts[1] && <ProjectView slug={parts[1]} me={me} tick={tick} onChange={refresh} />}
+        {view === "work" && parts[1] && <WorkDetail id={parts[1]} me={me} tick={tick} onChange={refresh} />}
+      </main>
+    </div>
+  );
+}
+
+function Home({ me, tick, onChange }: { me: Me; tick: number; onChange: () => Promise<void> }) {
+  const [home, setHome] = useState<any>(null);
+  const [name, setName] = useState("");
+  useEffect(() => {
+    api("home").then(setHome).catch(() => undefined);
+  }, [tick]);
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <h1>What needs attention</h1>
+          <p className="muted">Projects, blocked work, and sessions across machines.</p>
+        </div>
+        <form
+          className="row"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (!name.trim()) return;
+            await api("projects", { method: "POST", body: JSON.stringify({ name }) });
+            setName("");
+            await onChange();
+          }}
+        >
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="New project" />
+          <button className="btn" type="submit">Create</button>
+        </form>
+      </div>
+      <div className="split">
+        <section className="stack">
+          <WorkList title="Needs you" items={home?.needsYou || []} projects={me.projects} />
+          <WorkList title="Active" items={home?.active || []} projects={me.projects} />
+          <WorkList title="Next" items={home?.next || []} projects={me.projects} />
+          <WorkList title="Inbox" items={home?.inbox || []} projects={me.projects} />
+        </section>
+        <section className="panel stack">
+          <h2 style={{ margin: 0 }}>In flight</h2>
+          {(home?.inFlight || []).length === 0 && <p className="muted">No active sessions.</p>}
+          {(home?.inFlight || []).map((session: any) => (
+            <div key={session.id}>
+              <strong>{session.actorName}</strong>
+              <div className="muted">{session.machine || "unknown machine"} · {session.actorType}</div>
+            </div>
+          ))}
+        </section>
+      </div>
+    </>
+  );
+}
+
+function WorkIndex({ title, query, tick }: { title: string; query: string; tick: number }) {
+  const [items, setItems] = useState<WorkItem[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  useEffect(() => {
+    api<WorkItem[]>(`work?${query}`).then(setItems).catch(() => undefined);
+    api<Project[]>("projects").then(setProjects).catch(() => undefined);
+  }, [query, tick]);
+  return (
+    <>
+      <div className="page-head"><div><h1>{title}</h1></div></div>
+      <WorkList items={items} projects={projects} />
+    </>
+  );
+}
+
+function NeedsYou({ tick }: { tick: number }) {
+  const [home, setHome] = useState<any>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  useEffect(() => {
+    api("home").then(setHome).catch(() => undefined);
+    api<Project[]>("projects").then(setProjects).catch(() => undefined);
+  }, [tick]);
+  return (
+    <>
+      <div className="page-head"><div><h1>Needs you</h1><p className="muted">Blocked work and features that are built but not released.</p></div></div>
+      <WorkList items={home?.needsYou || []} projects={projects} />
+    </>
+  );
+}
+
+function InFlight({ tick }: { tick: number }) {
+  const [home, setHome] = useState<any>(null);
+  useEffect(() => {
+    api("home").then(setHome).catch(() => undefined);
+  }, [tick]);
+  return (
+    <>
+      <div className="page-head"><div><h1>In flight</h1></div></div>
+      <div className="stack">
+        {(home?.inFlight || []).map((session: any) => (
+          <a className="panel" key={session.id} href={session.workItemId ? `/app/work/${session.workItemId}` : "/app"}>
+            <strong>{session.actorName}</strong>
+            <div className="muted">{session.machine || "unknown machine"} · {session.accountHint || "no account hint"}</div>
+          </a>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function ProjectView({ slug, me, tick, onChange }: { slug: string; me: Me; tick: number; onChange: () => Promise<void> }) {
+  const [data, setData] = useState<any>(null);
+  const [tab, setTab] = useState("board");
+  const [title, setTitle] = useState("");
+  const [type, setType] = useState("task");
+  useEffect(() => {
+    api(`projects/${slug}`).then(setData).catch(() => undefined);
+  }, [slug, tick]);
+  if (!data) return <p className="muted">Loading project…</p>;
+  const items: WorkItem[] = data.items || [];
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <h1>{data.project.name}</h1>
+          <p className="muted">{data.project.description || "No description yet."}</p>
+        </div>
+      </div>
+      <div className="tabs">
+        {["board", "list", "issues", "context"].map((item) => (
+          <button key={item} className={`btn-ghost tab ${tab === item ? "active" : ""}`} onClick={() => setTab(item)}>{item}</button>
+        ))}
+      </div>
+      {tab !== "context" && (
+        <>
+          <form
+            className="row"
+            style={{ marginBottom: 16 }}
+            onSubmit={async (event) => {
+              event.preventDefault();
+              await api("work", {
+                method: "POST",
+                body: JSON.stringify({ projectId: data.project.id, type, title, status: "inbox" }),
+              });
+              setTitle("");
+              await onChange();
+              setData(await api(`projects/${slug}`));
+            }}
+          >
+            <select value={type} onChange={(e) => setType(e.target.value)} style={{ width: 140 }}>
+              {WORK_TYPES.map((item) => <option key={item}>{item}</option>)}
+            </select>
+            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Add issue, task, idea, or feature" />
+            <button className="btn" type="submit">Add</button>
+          </form>
+          {tab === "board" && (
+            <KanbanBoard
+              items={items}
+              onMove={async (id, status) => {
+                setData({
+                  ...data,
+                  items: items.map((item) => (item.id === id ? { ...item, status } : item)),
+                });
+                await api(`work/${id}`, { method: "PATCH", body: JSON.stringify({ status }) });
+                await onChange();
+                setData(await api(`projects/${slug}`));
+              }}
+            />
+          )}
+          {tab !== "board" && (
+            <WorkList
+              items={tab === "issues" ? items.filter((item) => item.type === "issue") : items}
+              projects={me.projects}
+            />
+          )}
+        </>
+      )}
+      {tab === "context" && <ContextEditor title="Project context and rules" projectId={data.project.id} tick={tick} />}
+    </>
+  );
+}
+
+function WorkDetail({ id, me, tick, onChange }: { id: string; me: Me; tick: number; onChange: () => Promise<void> }) {
+  const [data, setData] = useState<any>(null);
+  const [comment, setComment] = useState("");
+  const [handoff, setHandoff] = useState({ summary: "", nextAction: "", resumeInstructions: "" });
+  useEffect(() => {
+    api(`work/${id}`).then(setData).catch(() => undefined);
+  }, [id, tick]);
+  const project = useMemo(() => me.projects.find((item) => item.id === data?.item.projectId), [me.projects, data]);
+  if (!data) return <p className="muted">Loading work…</p>;
+  const item: WorkItem = data.item;
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <div className="muted">{project?.name} · {item.type}</div>
+          <h1>{item.title}</h1>
+        </div>
+        <div className="row">
+          <select
+            value={item.status}
+            onChange={async (e) => {
+              await api(`work/${id}`, { method: "PATCH", body: JSON.stringify({ status: e.target.value }) });
+              await onChange();
+              setData(await api(`work/${id}`));
+            }}
+          >
+            {WORK_STATUSES.map((status) => <option key={status}>{status}</option>)}
+          </select>
+          <button className="btn" onClick={async () => {
+            await api(`work/${id}/claim`, { method: "POST", body: JSON.stringify({ machine: navigator.userAgent }) });
+            await onChange();
+            setData(await api(`work/${id}`));
+          }}>Claim</button>
+        </div>
+      </div>
+      <div className="split">
+        <section className="stack">
+          <div className="panel">
+            <textarea
+              defaultValue={item.body}
+              onBlur={async (e) => {
+                await api(`work/${id}`, { method: "PATCH", body: JSON.stringify({ body: e.target.value }) });
+              }}
+            />
+          </div>
+          <div className="panel stack">
+            <h2 style={{ margin: 0 }}>Comments</h2>
+            {data.comments.map((entry: any) => (
+              <div key={entry.id}><strong>{entry.authorName}</strong><div>{entry.body}</div></div>
+            ))}
+            <form className="row" onSubmit={async (event) => {
+              event.preventDefault();
+              await api(`work/${id}/comments`, { method: "POST", body: JSON.stringify({ body: comment }) });
+              setComment("");
+              setData(await api(`work/${id}`));
+            }}>
+              <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Add a comment" />
+              <button className="btn" type="submit">Send</button>
+            </form>
+          </div>
+          <div className="panel stack">
+            <h2 style={{ margin: 0 }}>Leave a handoff</h2>
+            <input value={handoff.summary} onChange={(e) => setHandoff({ ...handoff, summary: e.target.value })} placeholder="Summary" />
+            <input value={handoff.nextAction} onChange={(e) => setHandoff({ ...handoff, nextAction: e.target.value })} placeholder="Next action" />
+            <textarea value={handoff.resumeInstructions} onChange={(e) => setHandoff({ ...handoff, resumeInstructions: e.target.value })} placeholder="Resume instructions" />
+            <button className="btn" onClick={async () => {
+              await api(`work/${id}/handoff`, { method: "POST", body: JSON.stringify(handoff) });
+              await onChange();
+              setData(await api(`work/${id}`));
+            }}>Save handoff</button>
+          </div>
+        </section>
+        <aside className="stack">
+          <div className="panel">
+            <h3>Latest brief</h3>
+            {data.brief.rules.map((rule: any) => (
+              <p key={rule.id}><strong>{rule.title}</strong><br /><span className="muted">{rule.body}</span></p>
+            ))}
+          </div>
+          <div className="panel timeline">
+            <h3>Handoffs</h3>
+            {data.handoffs.map((entry: any) => (
+              <div className="handoff" key={entry.id}>
+                <strong>{entry.summary}</strong>
+                <div className="muted">{entry.nextAction}</div>
+                <div>{entry.resumeInstructions}</div>
+              </div>
+            ))}
+          </div>
+        </aside>
+      </div>
+    </>
+  );
+}
+
+function ContextEditor({ title, projectId, tick }: { title: string; projectId?: string; tick: number }) {
+  const [pages, setPages] = useState<any[]>([]);
+  const [ruleRows, setRuleRows] = useState<any[]>([]);
+  const query = projectId ? `?projectId=${projectId}` : "";
+  async function load() {
+    setPages(await api(`context${query}`));
+    setRuleRows(await api(`rules${query}`));
+  }
+  useEffect(() => { load().catch(() => undefined); }, [projectId, tick]);
+  return (
+    <div className="stack">
+      <div className="page-head"><div><h1>{title}</h1></div></div>
+      <div className="split">
+        <section className="stack">
+          <h2>Context</h2>
+          {pages.map((page) => (
+            <div className="panel stack" key={page.id}>
+              <input defaultValue={page.title} onBlur={(e) => api(`context/${page.id}`, { method: "PATCH", body: JSON.stringify({ title: e.target.value, body: page.body }) })} />
+              <textarea defaultValue={page.body} onBlur={(e) => api(`context/${page.id}`, { method: "PATCH", body: JSON.stringify({ title: page.title, body: e.target.value }) })} />
+            </div>
+          ))}
+          <button className="btn-ghost" onClick={async () => {
+            await api("context", { method: "POST", body: JSON.stringify({ title: "New context", body: "", projectId: projectId || null }) });
+            await load();
+          }}>Add context page</button>
+        </section>
+        <section className="stack">
+          <h2>Rules</h2>
+          {ruleRows.map((rule) => (
+            <div className="panel stack" key={rule.id}>
+              <input defaultValue={rule.title} onBlur={(e) => api(`rules/${rule.id}`, { method: "PATCH", body: JSON.stringify({ title: e.target.value, body: rule.body, enforcement: rule.enforcement }) })} />
+              <textarea defaultValue={rule.body} onBlur={(e) => api(`rules/${rule.id}`, { method: "PATCH", body: JSON.stringify({ title: rule.title, body: e.target.value, enforcement: rule.enforcement }) })} />
+            </div>
+          ))}
+          <button className="btn-ghost" onClick={async () => {
+            await api("rules", { method: "POST", body: JSON.stringify({ title: "New rule", body: "", projectId: projectId || null }) });
+            await load();
+          }}>Add rule</button>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function Settings({ me, onChange }: { me: Me; onChange: () => Promise<void> }) {
+  const [tokens, setTokens] = useState<any[]>([]);
+  const [created, setCreated] = useState<string | null>(null);
+  const [email, setEmail] = useState("");
+  const [inviteUrl, setInviteUrl] = useState<string | null>(null);
+  useEffect(() => { api<any[]>("tokens").then(setTokens).catch(() => undefined); }, []);
+  return (
+    <div className="stack">
+      <div className="page-head"><div><h1>Settings</h1><p className="muted">{me.user.email} · {me.workspace.plan} · {me.workspace.subscriptionStatus}</p></div></div>
+      <section className="panel stack">
+        <h2 style={{ margin: 0 }}>Agent tokens</h2>
+        <p className="muted">Use a token as a Bearer credential for `/mcp`.</p>
+        <button className="btn" onClick={async () => {
+          const token = await api<any>("tokens", { method: "POST", body: JSON.stringify({ name: "Coding agent" }) });
+          setCreated(token.token);
+          setTokens(await api("tokens"));
+        }}>Create token</button>
+        {created && <div className="mono">{created}</div>}
+        {tokens.map((token) => <div key={token.id} className="muted">{token.name} · {token.prefix}…</div>)}
+      </section>
+      <section className="panel stack">
+        <h2 style={{ margin: 0 }}>Team</h2>
+        {me.members.map((member) => <div key={member.id}>{member.user?.name} · {member.role}</div>)}
+        <form className="row" onSubmit={async (event) => {
+          event.preventDefault();
+          const invite = await api<any>("invites", { method: "POST", body: JSON.stringify({ email }) });
+          setInviteUrl(invite.url);
+          await onChange();
+        }}>
+          <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Invite email" />
+          <button className="btn" type="submit">Invite</button>
+        </form>
+        {inviteUrl && <div className="mono">{inviteUrl}</div>}
+      </section>
+      <section className="panel stack">
+        <h2 style={{ margin: 0 }}>Hosted billing</h2>
+        {me.paddle.enabled ? (
+          <button className="btn" onClick={() => {
+            const paddle = (window as any).Paddle;
+            if (!paddle) {
+              alert("Paddle.js is not loaded. Add the Paddle script on the hosted deployment.");
+              return;
+            }
+            paddle.Checkout.open({ items: [{ priceId: me.paddle.priceId, quantity: 1 }], customData: { workspace_id: me.workspace.id } });
+          }}>Subscribe with Paddle</button>
+        ) : (
+          <p className="muted">Paddle is not configured. Self-hosting stays free.</p>
+        )}
+      </section>
+      <button className="btn-ghost" onClick={async () => {
+        await api("auth/logout", { method: "POST" });
+        location.href = "/";
+      }}>Sign out</button>
+    </div>
+  );
+}
+
+const BOARD_COLUMNS = WORK_STATUSES;
+
+function KanbanBoard({
+  items,
+  onMove,
+}: {
+  items: WorkItem[];
+  onMove: (id: string, status: string) => Promise<void>;
+}) {
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [overColumn, setOverColumn] = useState<string | null>(null);
+
+  return (
+    <div className="kanban">
+      {BOARD_COLUMNS.map((status) => {
+        const columnItems = items.filter((item) => item.status === status);
+        return (
+          <section
+            key={status}
+            className={`kanban-col ${overColumn === status ? "over" : ""}`}
+            onDragOver={(event) => {
+              event.preventDefault();
+              setOverColumn(status);
+            }}
+            onDragLeave={() => setOverColumn((current) => (current === status ? null : current))}
+            onDrop={async (event) => {
+              event.preventDefault();
+              const id = event.dataTransfer.getData("text/plain") || draggingId;
+              setOverColumn(null);
+              setDraggingId(null);
+              if (!id) return;
+              const item = items.find((entry) => entry.id === id);
+              if (!item || item.status === status) return;
+              await onMove(id, status);
+            }}
+          >
+            <header className="kanban-head">
+              <span className={`pill ${status}`}>{status}</span>
+              <span className="muted">{columnItems.length}</span>
+            </header>
+            <div className="kanban-cards">
+              {columnItems.map((item) => (
+                <a
+                  key={item.id}
+                  className={`kanban-card ${draggingId === item.id ? "dragging" : ""}`}
+                  href={`/app/work/${item.id}`}
+                  draggable
+                  onDragStart={(event) => {
+                    event.dataTransfer.setData("text/plain", item.id);
+                    event.dataTransfer.effectAllowed = "move";
+                    setDraggingId(item.id);
+                  }}
+                  onDragEnd={() => {
+                    setDraggingId(null);
+                    setOverColumn(null);
+                  }}
+                >
+                  <strong>{item.title}</strong>
+                  <span className="muted">{item.type} · {item.priority || item.severity || "medium"}</span>
+                </a>
+              ))}
+            </div>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function WorkList({ title, items, projects }: { title?: string; items: WorkItem[]; projects: Project[] }) {
+  return (
+    <section className="stack">
+      {title && <h2 style={{ margin: 0 }}>{title}</h2>}
+      <div className="work-list">
+        {items.length === 0 && <p className="muted">Nothing here.</p>}
+        {items.map((item) => (
+          <a className="work-row" key={item.id} href={`/app/work/${item.id}`}>
+            <span className={`pill ${item.status}`}>{item.status}</span>
+            <span>{item.title}<div className="muted">{projects.find((project) => project.id === item.projectId)?.name} · {item.type}</div></span>
+            <span className="muted">{item.priority || item.severity || ""}</span>
+          </a>
+        ))}
+      </div>
+    </section>
+  );
+}

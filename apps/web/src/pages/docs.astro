@@ -1,0 +1,16 @@
+---
+import Base from "../layouts/Base.astro";
+---
+<Base title="Docs — Relay">
+  <div class="site-shell">
+    <nav class="site-nav">
+      <a class="brand" href="/"><span class="brand-mark">R</span> Relay</a>
+      <a class="btn" href="/login">Open workspace</a>
+    </nav>
+    <section class="hero">
+      <h1>Connect a coding agent</h1>
+      <p>Create a token in Settings, then point Claude Code, Codex, or another MCP client at `/mcp`.</p>
+      <pre class="card mono">claude mcp add --transport http relay http://localhost:4321/mcp --header "Authorization: Bearer rly_..."</pre>
+    </section>
+  </div>
+</Base>

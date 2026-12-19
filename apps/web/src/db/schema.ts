@@ -1,0 +1,141 @@
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const users = sqliteTable("users", {
+  id: text("id").primaryKey(),
+  githubId: text("github_id"),
+  email: text("email").notNull(),
+  name: text("name").notNull(),
+  avatarUrl: text("avatar_url"),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const workspaces = sqliteTable("workspaces", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  slug: text("slug").notNull(),
+  plan: text("plan").notNull().default("free"),
+  subscriptionStatus: text("subscription_status").notNull().default("inactive"),
+  paddleCustomerId: text("paddle_customer_id"),
+  paddleSubscriptionId: text("paddle_subscription_id"),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const members = sqliteTable("members", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  userId: text("user_id").notNull(),
+  role: text("role").notNull().default("member"),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const invites = sqliteTable("invites", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  email: text("email").notNull(),
+  token: text("token").notNull(),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const projects = sqliteTable("projects", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  name: text("name").notNull(),
+  slug: text("slug").notNull(),
+  description: text("description"),
+  repoUrl: text("repo_url"),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const contextPages = sqliteTable("context_pages", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  projectId: text("project_id"),
+  title: text("title").notNull(),
+  body: text("body").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const rules = sqliteTable("rules", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  projectId: text("project_id"),
+  title: text("title").notNull(),
+  body: text("body").notNull(),
+  enforcement: text("enforcement"),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const workItems = sqliteTable("work_items", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  projectId: text("project_id").notNull(),
+  parentId: text("parent_id"),
+  type: text("type").notNull(),
+  title: text("title").notNull(),
+  body: text("body").notNull().default(""),
+  status: text("status").notNull().default("inbox"),
+  priority: text("priority"),
+  severity: text("severity"),
+  assigneeId: text("assignee_id"),
+  createdBy: text("created_by"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const comments = sqliteTable("comments", {
+  id: text("id").primaryKey(),
+  workItemId: text("work_item_id").notNull(),
+  authorType: text("author_type").notNull(),
+  authorName: text("author_name").notNull(),
+  body: text("body").notNull(),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const sessions = sqliteTable("sessions", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  projectId: text("project_id"),
+  workItemId: text("work_item_id"),
+  actorType: text("actor_type").notNull(),
+  actorName: text("actor_name").notNull(),
+  machine: text("machine"),
+  accountHint: text("account_hint"),
+  status: text("status").notNull().default("active"),
+  startedAt: integer("started_at").notNull(),
+  endedAt: integer("ended_at"),
+});
+
+export const handoffs = sqliteTable("handoffs", {
+  id: text("id").primaryKey(),
+  workItemId: text("work_item_id").notNull(),
+  sessionId: text("session_id"),
+  summary: text("summary").notNull(),
+  done: text("done").notNull().default("[]"),
+  remaining: text("remaining").notNull().default("[]"),
+  filesTouched: text("files_touched").notNull().default("[]"),
+  decisions: text("decisions").notNull().default("[]"),
+  blockers: text("blockers").notNull().default("[]"),
+  nextAction: text("next_action").notNull().default(""),
+  resumeInstructions: text("resume_instructions").notNull().default(""),
+  gitBranch: text("git_branch"),
+  gitCommit: text("git_commit"),
+  machine: text("machine"),
+  agent: text("agent"),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const apiTokens = sqliteTable("api_tokens", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  userId: text("user_id").notNull(),
+  name: text("name").notNull(),
+  tokenHash: text("token_hash").notNull(),
+  prefix: text("prefix").notNull(),
+  createdAt: integer("created_at").notNull(),
+  lastUsedAt: integer("last_used_at"),
+});
+
+export const paddleEvents = sqliteTable("paddle_events", {
+  eventId: text("event_id").primaryKey(),
+  processedAt: integer("processed_at").notNull(),
+});

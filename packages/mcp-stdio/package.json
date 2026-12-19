@@ -1,0 +1,12 @@
+{
+  "name": "@relay/mcp-stdio",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "bin": {
+    "relay-mcp": "./src/index.js"
+  },
+  "scripts": {
+    "start": "node ./src/index.js"
+  }
+}
