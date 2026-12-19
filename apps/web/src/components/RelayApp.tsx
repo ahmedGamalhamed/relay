@@ -112,6 +112,7 @@ export default function RelayApp() {
         <a className={`nav-link ${view === "needs-you" ? "active" : ""}`} href="/app/needs-you">Needs you</a>
         <a className={`nav-link ${view === "in-flight" ? "active" : ""}`} href="/app/in-flight">In flight</a>
         <a className={`nav-link ${view === "context" ? "active" : ""}`} href="/app/context">Workspace context</a>
+        <a className={`nav-link ${view === "notifications" ? "active" : ""}`} href="/app/notifications">Notifications</a>
         <a className={`nav-link ${view === "settings" ? "active" : ""}`} href="/app/settings">Settings</a>
         <button className="nav-link" onClick={() => setSearchOpen(true)}>Search · Ctrl K</button>
         <button className="nav-link" onClick={() => setCaptureOpen(true)}>Capture · C</button>
@@ -132,6 +133,7 @@ export default function RelayApp() {
         {view === "needs-you" && <NeedsYou tick={tick} />}
         {view === "in-flight" && <InFlight tick={tick} />}
         {view === "context" && <ContextEditor title="Workspace context and rules" tick={tick} />}
+        {view === "notifications" && <Notifications tick={tick} />}
         {view === "settings" && <Settings me={me} onChange={refresh} />}
         {view === "projects" && parts[1] && <ProjectView slug={parts[1]} me={me} tick={tick} onChange={refresh} />}
         {view === "work" && parts[1] && <WorkDetail id={parts[1]} me={me} tick={tick} onChange={refresh} />}
@@ -274,6 +276,20 @@ function ProjectView({ slug, me, tick, onChange }: { slug: string; me: Me; tick:
         <div>
           <h1>{data.project.name}</h1>
           <p className="muted">{data.project.description || "No description yet."}</p>
+          <form
+            className="row"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              const repoUrl = String(new FormData(event.currentTarget).get("repoUrl") || "");
+              await api(`projects/${slug}`, { method: "PATCH", body: JSON.stringify({ repoUrl }) });
+              await onChange();
+              setData(await api(`projects/${slug}`));
+            }}
+          >
+            <input name="repoUrl" defaultValue={data.project.repoUrl || ""} placeholder="https://github.com/org/repo" />
+            <button className="btn-ghost" type="submit">Save repo</button>
+            {data.project.repoUrl && <a href={data.project.repoUrl} target="_blank" rel="noreferrer">Open repo</a>}
+          </form>
         </div>
       </div>
       <div className="tabs">
@@ -364,6 +380,13 @@ function WorkDetail({ id, me, tick, onChange }: { id: string; me: Me; tick: numb
         <div>
           <div className="muted">{project?.name} · {item.type}</div>
           <h1>{item.title}</h1>
+          {project?.repoUrl && (
+            <p className="muted">
+              <a href={data.latestHandoff?.gitBranch ? `${project.repoUrl.replace(/\/$/, "")}/tree/${data.latestHandoff.gitBranch}` : project.repoUrl} target="_blank" rel="noreferrer">
+                {data.latestHandoff?.gitBranch ? `Branch ${data.latestHandoff.gitBranch}` : "Open repo"}
+              </a>
+            </p>
+          )}
         </div>
         <div className="row">
           <select
@@ -536,6 +559,30 @@ function ContextEditor({ title, projectId, tick }: { title: string; projectId?: 
           }}>Add rule</button>
         </section>
       </div>
+    </div>
+  );
+}
+
+function Notifications({ tick }: { tick: number }) {
+  const [rows, setRows] = useState<any[]>([]);
+  useEffect(() => {
+    api<any[]>("notifications").then(setRows).catch(() => undefined);
+  }, [tick]);
+  return (
+    <div className="stack">
+      <div className="page-head"><div><h1>Notifications</h1><p className="muted">Assignments, blocked work, and handoffs.</p></div></div>
+      {rows.length === 0 && <p className="muted">Nothing new.</p>}
+      {rows.map((row) => (
+        <a
+          key={row.id}
+          className="work-row"
+          href={row.href}
+          onClick={() => { api(`notifications/${row.id}`, { method: "POST" }).catch(() => undefined); }}
+        >
+          <span className={`pill ${row.readAt ? "" : "active"}`}>{row.readAt ? "read" : "new"}</span>
+          <span>{row.title}<div className="muted">{row.body}</div></span>
+        </a>
+      ))}
     </div>
   );
 }

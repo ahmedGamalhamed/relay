@@ -53,6 +53,8 @@ npm run deploy
 
 ## Self-host and billing
 
+Self-host steps are in [`docs/SELF_HOST.md`](docs/SELF_HOST.md).
+
 Self-hosting on your Cloudflare account is free. Hosted billing uses Paddle Billing webhooks at `/api/billing/webhook`. Verify signatures against the raw body and ignore duplicate `event_id`s.
 
 ## License

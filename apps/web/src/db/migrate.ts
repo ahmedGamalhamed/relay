@@ -126,6 +126,16 @@ CREATE TABLE IF NOT EXISTS paddle_events (
   event_id TEXT PRIMARY KEY,
   processed_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS notifications (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  href TEXT NOT NULL,
+  read_at INTEGER,
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS activity (
   id TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL,
@@ -144,6 +154,7 @@ CREATE INDEX IF NOT EXISTS idx_rules_workspace ON rules(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_handoffs_work ON handoffs(work_item_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id, status);
 CREATE INDEX IF NOT EXISTS idx_activity_work ON activity(work_item_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at);
 `;
 
 export async function ensureSchema(db: D1Database) {

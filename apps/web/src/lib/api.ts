@@ -18,6 +18,7 @@ import {
   handoffs,
   invites,
   members,
+  notifications,
   projects,
   rules,
   sessions,
@@ -37,6 +38,7 @@ import {
   type SessionUser,
 } from "./auth";
 import { recordActivity } from "./activity";
+import { notifyUser } from "./notify";
 import { getWorkspaceBrief } from "./brief";
 import {
   assertClaimAllowed,
@@ -399,6 +401,23 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     );
   }
 
+  if (route === "notifications" && method === "GET") {
+    const rows = await db
+      .select()
+      .from(notifications)
+      .where(and(eq(notifications.workspaceId, user.workspaceId), eq(notifications.userId, user.id)))
+      .orderBy(desc(notifications.createdAt));
+    return json(rows.slice(0, 50));
+  }
+
+  if (route.startsWith("notifications/") && method === "POST") {
+    const notificationId = route.split("/")[1];
+    const row = await db.select().from(notifications).where(eq(notifications.id, notificationId)).get();
+    if (!row || row.userId !== user.id) return json({ error: "Notification not found" }, 404);
+    await db.update(notifications).set({ readAt: now() }).where(eq(notifications.id, row.id));
+    return json({ ok: true });
+  }
+
   if (route === "home" && method === "GET") {
     const items = await db.select().from(workItems).where(eq(workItems.workspaceId, user.workspaceId));
     const activeSessions = await db
@@ -734,6 +753,22 @@ export async function handleApi(request: Request, path: string): Promise<Respons
           kind: "assign",
           body: assignee ? `Assigned to ${assignee.name}` : "Unassigned",
         });
+        await notifyUser(db, {
+          workspaceId: user.workspaceId,
+          userId: body.assigneeId,
+          title: "Assigned to you",
+          body: item.title,
+          href: `/app/work/${item.id}`,
+        });
+      }
+      if (body.status === "blocked" && item.status !== "blocked") {
+        await notifyUser(db, {
+          workspaceId: user.workspaceId,
+          userId: item.assigneeId || user.id,
+          title: "Work blocked",
+          body: item.title,
+          href: `/app/work/${item.id}`,
+        });
       }
       return json({ ok: true });
     }
@@ -843,6 +878,13 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         actorName: user.name,
         kind: "handoff",
         body: body.summary,
+      });
+      await notifyUser(db, {
+        workspaceId: user.workspaceId,
+        userId: item.assigneeId,
+        title: "Handoff ready",
+        body: body.summary,
+        href: `/app/work/${item.id}`,
       });
       return json(serializeHandoff(handoff), 201);
     }
