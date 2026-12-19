@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { WORK_STATUSES, WORK_TYPES } from "@relay/shared";
+import { PRIORITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 
 type Project = { id: string; name: string; slug: string; description: string | null; repoUrl: string | null };
 type WorkItem = {
@@ -13,6 +13,7 @@ type WorkItem = {
   severity: string | null;
   assigneeId: string | null;
   updatedAt: number;
+  latestHandoff?: { summary: string; nextAction: string; agent?: string | null; machine?: string | null } | null;
 };
 type Me = {
   user: { id: string; name: string; email: string; workspaceId: string; workspaceName: string; role: string };
@@ -43,6 +44,8 @@ function pathParts() {
 export default function RelayApp() {
   const [me, setMe] = useState<Me | null>(null);
   const [tick, setTick] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [captureOpen, setCaptureOpen] = useState(false);
   const parts = pathParts();
   const view = parts[0] || "home";
 
@@ -53,6 +56,29 @@ export default function RelayApp() {
 
   useEffect(() => {
     refresh().catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      const typing = target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setSearchOpen(true);
+        setCaptureOpen(false);
+      }
+      if (!typing && event.key.toLowerCase() === "c") {
+        event.preventDefault();
+        setCaptureOpen(true);
+        setSearchOpen(false);
+      }
+      if (event.key === "Escape") {
+        setSearchOpen(false);
+        setCaptureOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   if (!me) return <div className="main muted">Loading workspace…</div>;
@@ -70,6 +96,8 @@ export default function RelayApp() {
         <a className={`nav-link ${view === "in-flight" ? "active" : ""}`} href="/app/in-flight">In flight</a>
         <a className={`nav-link ${view === "context" ? "active" : ""}`} href="/app/context">Workspace context</a>
         <a className={`nav-link ${view === "settings" ? "active" : ""}`} href="/app/settings">Settings</a>
+        <button className="nav-link" onClick={() => setSearchOpen(true)}>Search · Ctrl K</button>
+        <button className="nav-link" onClick={() => setCaptureOpen(true)}>Capture · C</button>
         <div className="muted" style={{ padding: "18px 10px 8px", fontSize: 12 }}>PROJECTS</div>
         {me.projects.map((project) => (
           <a
@@ -91,6 +119,15 @@ export default function RelayApp() {
         {view === "projects" && parts[1] && <ProjectView slug={parts[1]} me={me} tick={tick} onChange={refresh} />}
         {view === "work" && parts[1] && <WorkDetail id={parts[1]} me={me} tick={tick} onChange={refresh} />}
       </main>
+      {searchOpen && <SearchOverlay projects={me.projects} onClose={() => setSearchOpen(false)} />}
+      {captureOpen && (
+        <CaptureOverlay
+          projects={me.projects}
+          defaultProjectId={me.projects.find((project) => parts[0] === "projects" && project.slug === parts[1])?.id}
+          onClose={() => setCaptureOpen(false)}
+          onSaved={refresh}
+        />
+      )}
     </div>
   );
 }
@@ -200,11 +237,20 @@ function ProjectView({ slug, me, tick, onChange }: { slug: string; me: Me; tick:
   const [tab, setTab] = useState("board");
   const [title, setTitle] = useState("");
   const [type, setType] = useState("task");
+  const [filterType, setFilterType] = useState("");
+  const [filterPriority, setFilterPriority] = useState("");
+  const [filterAssignee, setFilterAssignee] = useState("");
   useEffect(() => {
     api(`projects/${slug}`).then(setData).catch(() => undefined);
   }, [slug, tick]);
   if (!data) return <p className="muted">Loading project…</p>;
-  const items: WorkItem[] = data.items || [];
+  const items: WorkItem[] = (data.items || []).filter((item: WorkItem) => {
+    if (filterType && item.type !== filterType) return false;
+    if (filterPriority && item.priority !== filterPriority && item.severity !== filterPriority) return false;
+    if (filterAssignee === "unassigned" && item.assigneeId) return false;
+    if (filterAssignee && filterAssignee !== "unassigned" && item.assigneeId !== filterAssignee) return false;
+    return true;
+  });
   return (
     <>
       <div className="page-head">
@@ -240,9 +286,27 @@ function ProjectView({ slug, me, tick, onChange }: { slug: string; me: Me; tick:
             <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Add issue, task, idea, or feature" />
             <button className="btn" type="submit">Add</button>
           </form>
+          <div className="row" style={{ marginBottom: 16 }}>
+            <select value={filterType} onChange={(e) => setFilterType(e.target.value)} style={{ width: 140 }}>
+              <option value="">All types</option>
+              {WORK_TYPES.map((item) => <option key={item}>{item}</option>)}
+            </select>
+            <select value={filterPriority} onChange={(e) => setFilterPriority(e.target.value)} style={{ width: 140 }}>
+              <option value="">All priority</option>
+              {PRIORITIES.map((item) => <option key={item}>{item}</option>)}
+            </select>
+            <select value={filterAssignee} onChange={(e) => setFilterAssignee(e.target.value)} style={{ width: 180 }}>
+              <option value="">All assignees</option>
+              <option value="unassigned">Unassigned</option>
+              {me.members.map((member) => (
+                <option key={member.id} value={member.user?.id || ""}>{member.user?.name || "Member"}</option>
+              ))}
+            </select>
+          </div>
           {tab === "board" && (
             <KanbanBoard
               items={items}
+              members={me.members}
               onMove={async (id, status) => {
                 setData({
                   ...data,
@@ -285,6 +349,29 @@ function WorkDetail({ id, me, tick, onChange }: { id: string; me: Me; tick: numb
           <h1>{item.title}</h1>
         </div>
         <div className="row">
+          <select
+            value={item.assigneeId || ""}
+            onChange={async (e) => {
+              await api(`work/${id}`, { method: "PATCH", body: JSON.stringify({ assigneeId: e.target.value || null }) });
+              await onChange();
+              setData(await api(`work/${id}`));
+            }}
+          >
+            <option value="">Unassigned</option>
+            {me.members.map((member) => (
+              <option key={member.id} value={member.user?.id || ""}>{member.user?.name || "Member"}</option>
+            ))}
+          </select>
+          <select
+            value={item.priority || "medium"}
+            onChange={async (e) => {
+              await api(`work/${id}`, { method: "PATCH", body: JSON.stringify({ priority: e.target.value }) });
+              await onChange();
+              setData(await api(`work/${id}`));
+            }}
+          >
+            {PRIORITIES.map((priority) => <option key={priority}>{priority}</option>)}
+          </select>
           <select
             value={item.status}
             onChange={async (e) => {
@@ -467,9 +554,11 @@ const BOARD_COLUMNS = WORK_STATUSES;
 
 function KanbanBoard({
   items,
+  members,
   onMove,
 }: {
   items: WorkItem[];
+  members: Me["members"];
   onMove: (id: string, status: string) => Promise<void>;
 }) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -521,13 +610,74 @@ function KanbanBoard({
                   }}
                 >
                   <strong>{item.title}</strong>
-                  <span className="muted">{item.type} · {item.priority || item.severity || "medium"}</span>
+                  <span className="muted">{item.type} · {item.priority || item.severity || "medium"} · {members.find((member) => member.user?.id === item.assigneeId)?.user?.name || "unassigned"}</span>
+                  {item.latestHandoff && <span className="handoff-snippet">{item.latestHandoff.summary}</span>}
                 </a>
               ))}
             </div>
           </section>
         );
       })}
+    </div>
+  );
+}
+
+function SearchOverlay({ projects, onClose }: { projects: Project[]; onClose: () => void }) {
+  const [query, setQuery] = useState("");
+  const [items, setItems] = useState<WorkItem[]>([]);
+  useEffect(() => {
+    api<WorkItem[]>(`search?q=${encodeURIComponent(query)}`).then(setItems).catch(() => undefined);
+  }, [query]);
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="overlay-card stack" onClick={(event) => event.stopPropagation()}>
+        <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search issues, tasks, ideas" />
+        <WorkList items={items} projects={projects} />
+      </div>
+    </div>
+  );
+}
+
+function CaptureOverlay({
+  projects,
+  defaultProjectId,
+  onClose,
+  onSaved,
+}: {
+  projects: Project[];
+  defaultProjectId?: string;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const [projectId, setProjectId] = useState(defaultProjectId || projects[0]?.id || "");
+  const [type, setType] = useState("idea");
+  const [title, setTitle] = useState("");
+  return (
+    <div className="overlay" onClick={onClose}>
+      <form
+        className="overlay-card stack"
+        onClick={(event) => event.stopPropagation()}
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (!projectId || !title.trim()) return;
+          await api("work", {
+            method: "POST",
+            body: JSON.stringify({ projectId, type, title, status: "inbox" }),
+          });
+          await onSaved();
+          onClose();
+        }}
+      >
+        <h2 style={{ margin: 0 }}>Capture work</h2>
+        <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+          {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+        </select>
+        <select value={type} onChange={(e) => setType(e.target.value)}>
+          {WORK_TYPES.map((item) => <option key={item}>{item}</option>)}
+        </select>
+        <input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="What needs to happen?" />
+        <button className="btn" type="submit">Save to inbox</button>
+      </form>
     </div>
   );
 }
@@ -541,7 +691,7 @@ function WorkList({ title, items, projects }: { title?: string; items: WorkItem[
         {items.map((item) => (
           <a className="work-row" key={item.id} href={`/app/work/${item.id}`}>
             <span className={`pill ${item.status}`}>{item.status}</span>
-            <span>{item.title}<div className="muted">{projects.find((project) => project.id === item.projectId)?.name} · {item.type}</div></span>
+            <span>{item.title}<div className="muted">{projects.find((project) => project.id === item.projectId)?.name} · {item.type}{item.latestHandoff ? ` · ${item.latestHandoff.summary}` : ""}</div></span>
             <span className="muted">{item.priority || item.severity || ""}</span>
           </a>
         ))}

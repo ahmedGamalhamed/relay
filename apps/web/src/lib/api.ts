@@ -54,6 +54,31 @@ function serializeHandoff(row: typeof handoffs.$inferSelect) {
   };
 }
 
+async function withLatestHandoffs(
+  db: Awaited<ReturnType<typeof getDb>>,
+  items: WorkRow[],
+) {
+  if (!items.length) return [];
+  const rows = await db
+    .select()
+    .from(handoffs)
+    .where(inArray(handoffs.workItemId, items.map((item) => item.id)))
+    .orderBy(desc(handoffs.createdAt));
+  const latest = new Map<string, ReturnType<typeof serializeHandoff>>();
+  for (const row of rows) {
+    if (!latest.has(row.workItemId)) latest.set(row.workItemId, serializeHandoff(row));
+  }
+  return items.map((item) => ({
+    ...serializeWork(item),
+    latestHandoff: latest.get(item.id) || null,
+  }));
+}
+
+function matchesQuery(item: WorkRow, query: string) {
+  const haystack = `${item.title} ${item.body} ${item.type} ${item.status}`.toLowerCase();
+  return haystack.includes(query);
+}
+
 async function requireUser(db: Awaited<ReturnType<typeof getDb>>, request: Request) {
   const user = await getSessionUser(db, request);
   if (!user) return { error: json({ error: "Unauthorized" }, 401) };
@@ -372,7 +397,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!rest && method === "GET") {
       const items = await db.select().from(workItems).where(eq(workItems.projectId, project.id));
       const brief = await getWorkspaceBrief(db, user.workspaceId, project.id);
-      return json({ project, items, brief });
+      return json({ project, items: await withLatestHandoffs(db, items), brief });
     }
 
     if (!rest && method === "PATCH") {
@@ -484,12 +509,26 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const status = url.searchParams.get("status");
     const type = url.searchParams.get("type");
     const projectId = url.searchParams.get("projectId");
+    const priority = url.searchParams.get("priority");
+    const assigneeId = url.searchParams.get("assigneeId");
+    const query = (url.searchParams.get("q") || "").trim().toLowerCase();
     let rows = await db.select().from(workItems).where(eq(workItems.workspaceId, user.workspaceId));
     if (status) rows = rows.filter((item) => item.status === status);
     if (type) rows = rows.filter((item) => item.type === type);
     if (projectId) rows = rows.filter((item) => item.projectId === projectId);
+    if (priority) rows = rows.filter((item) => item.priority === priority || item.severity === priority);
+    if (assigneeId) rows = rows.filter((item) => item.assigneeId === assigneeId);
+    if (query) rows = rows.filter((item) => matchesQuery(item, query));
     rows.sort((a, b) => b.updatedAt - a.updatedAt);
-    return json(rows.map(serializeWork));
+    return json(await withLatestHandoffs(db, rows));
+  }
+
+  if (route === "search" && method === "GET") {
+    const query = (url.searchParams.get("q") || "").trim().toLowerCase();
+    const rows = await db.select().from(workItems).where(eq(workItems.workspaceId, user.workspaceId));
+    const matches = query ? rows.filter((item) => matchesQuery(item, query)) : rows.slice(0, 20);
+    matches.sort((a, b) => b.updatedAt - a.updatedAt);
+    return json(await withLatestHandoffs(db, matches.slice(0, 30)));
   }
 
   if (route === "work" && method === "POST") {
