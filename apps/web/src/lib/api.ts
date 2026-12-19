@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import {
+  MEMBER_ROLES,
   PRIORITIES,
   SEVERITIES,
   WORK_STATUSES,
@@ -10,6 +11,7 @@ import {
 } from "@relay/shared";
 import { getDb } from "../db";
 import {
+  activity,
   apiTokens,
   comments,
   contextPages,
@@ -34,6 +36,7 @@ import {
   safeNextPath,
   type SessionUser,
 } from "./auth";
+import { recordActivity } from "./activity";
 import { getWorkspaceBrief } from "./brief";
 import {
   assertClaimAllowed,
@@ -356,9 +359,18 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const memberUsers = memberRows.length
       ? await db.select().from(users).where(inArray(users.id, memberRows.map((row) => row.userId)))
       : [];
+    const memberships = await db.select().from(members).where(eq(members.userId, user.id));
+    const workspaceRows = memberships.length
+      ? await db.select().from(workspaces).where(inArray(workspaces.id, memberships.map((row) => row.workspaceId)))
+      : [];
     return json({
       user,
       workspace,
+      workspaces: workspaceRows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        role: memberships.find((item) => item.workspaceId === row.id)?.role || "member",
+      })),
       projects: projectRows,
       members: memberRows.map((row) => ({
         ...row,
@@ -366,6 +378,21 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       })),
       paddle: paddlePublicConfig(),
     });
+  }
+
+  if (route === "workspaces/switch" && method === "POST") {
+    const body = await readJson<{ workspaceId: string }>(request);
+    const membership = await db
+      .select()
+      .from(members)
+      .where(and(eq(members.userId, user.id), eq(members.workspaceId, body.workspaceId)))
+      .get();
+    if (!membership) return json({ error: "Workspace not found" }, 404);
+    return json(
+      { ok: true },
+      200,
+      { "set-cookie": await createSessionCookie(user.id, membership.workspaceId, request) },
+    );
   }
 
   if (route === "home" && method === "GET") {
@@ -599,6 +626,13 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       updatedAt: created,
     };
     await db.insert(workItems).values(item);
+    await recordActivity(db, {
+      workspaceId: user.workspaceId,
+      workItemId: item.id,
+      actorName: user.name,
+      kind: "create",
+      body: `Created ${item.type}`,
+    });
     return json(item, 201);
   }
 
@@ -638,6 +672,11 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         latestHandoff,
         lastSession: itemSessions[0] || null,
         resume: resumePacket(latestHandoff),
+        activity: await db
+          .select()
+          .from(activity)
+          .where(eq(activity.workItemId, item.id))
+          .orderBy(desc(activity.createdAt)),
         brief,
       });
     }
@@ -671,6 +710,27 @@ export async function handleApi(request: Request, path: string): Promise<Respons
           updatedAt: now(),
         })
         .where(eq(workItems.id, item.id));
+      if (body.status && body.status !== item.status) {
+        await recordActivity(db, {
+          workspaceId: user.workspaceId,
+          workItemId: item.id,
+          actorName: user.name,
+          kind: "status",
+          body: `Moved to ${body.status}`,
+        });
+      }
+      if (body.assigneeId !== undefined && body.assigneeId !== item.assigneeId) {
+        const assignee = body.assigneeId
+          ? await db.select().from(users).where(eq(users.id, body.assigneeId)).get()
+          : null;
+        await recordActivity(db, {
+          workspaceId: user.workspaceId,
+          workItemId: item.id,
+          actorName: user.name,
+          kind: "assign",
+          body: assignee ? `Assigned to ${assignee.name}` : "Unassigned",
+        });
+      }
       return json({ ok: true });
     }
 
@@ -685,6 +745,13 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         createdAt: now(),
       };
       await db.insert(comments).values(comment);
+      await recordActivity(db, {
+        workspaceId: user.workspaceId,
+        workItemId: item.id,
+        actorName: user.name,
+        kind: "comment",
+        body: body.body,
+      });
       return json(comment, 201);
     }
 
@@ -711,6 +778,13 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       };
       await db.insert(sessions).values(session);
       await db.update(workItems).set({ status: "active", updatedAt: now() }).where(eq(workItems.id, item.id));
+      await recordActivity(db, {
+        workspaceId: user.workspaceId,
+        workItemId: item.id,
+        actorName: user.name,
+        kind: "claim",
+        body: `Claimed on ${session.machine || "this machine"}`,
+      });
       return json({ ...session, latestHandoff, resume: resumePacket(latestHandoff) }, 201);
     }
 
@@ -759,6 +833,13 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         .update(sessions)
         .set({ status: "ended", endedAt: now() })
         .where(and(eq(sessions.workItemId, item.id), eq(sessions.status, "active")));
+      await recordActivity(db, {
+        workspaceId: user.workspaceId,
+        workItemId: item.id,
+        actorName: user.name,
+        kind: "handoff",
+        body: body.summary,
+      });
       return json(serializeHandoff(handoff), 201);
     }
   }
@@ -775,6 +856,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "invites" && method === "POST") {
+    if (user.role !== "owner") return json({ error: "Only owners can invite teammates" }, 403);
     const body = await readJson<{ email: string }>(request);
     const email = (body.email || "").trim().toLowerCase();
     if (!email.includes("@")) return json({ error: "Invite email is required" }, 400);
@@ -790,7 +872,29 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     return json({ ...invite, url: `${origin}/invite/${invite.token}` }, 201);
   }
 
+  if (route.startsWith("members/") && method === "PATCH") {
+    if (user.role !== "owner") return json({ error: "Only owners can change roles" }, 403);
+    const memberId = route.split("/")[1];
+    const body = await readJson<{ role: string }>(request);
+    if (!MEMBER_ROLES.includes(body.role as never)) return json({ error: "Invalid role" }, 400);
+    const member = await db.select().from(members).where(eq(members.id, memberId)).get();
+    if (!member || member.workspaceId !== user.workspaceId) return json({ error: "Member not found" }, 404);
+    await db.update(members).set({ role: body.role }).where(eq(members.id, member.id));
+    return json({ ok: true });
+  }
+
+  if (route.startsWith("members/") && method === "DELETE") {
+    if (user.role !== "owner") return json({ error: "Only owners can remove members" }, 403);
+    const memberId = route.split("/")[1];
+    const member = await db.select().from(members).where(eq(members.id, memberId)).get();
+    if (!member || member.workspaceId !== user.workspaceId) return json({ error: "Member not found" }, 404);
+    if (member.userId === user.id) return json({ error: "Owners cannot remove themselves" }, 400);
+    await db.delete(members).where(eq(members.id, member.id));
+    return json({ ok: true });
+  }
+
   if (route.startsWith("invites/") && method === "DELETE") {
+    if (user.role !== "owner") return json({ error: "Only owners can revoke invites" }, 403);
     const inviteId = route.split("/")[1];
     const invite = await db.select().from(invites).where(eq(invites.id, inviteId)).get();
     if (!invite || invite.workspaceId !== user.workspaceId) return json({ error: "Invite not found" }, 404);

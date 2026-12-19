@@ -139,3 +139,13 @@ export const paddleEvents = sqliteTable("paddle_events", {
   eventId: text("event_id").primaryKey(),
   processedAt: integer("processed_at").notNull(),
 });
+
+export const activity = sqliteTable("activity", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  workItemId: text("work_item_id").notNull(),
+  actorName: text("actor_name").notNull(),
+  kind: text("kind").notNull(),
+  body: text("body").notNull(),
+  createdAt: integer("created_at").notNull(),
+});

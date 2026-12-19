@@ -4,6 +4,7 @@ import { MCP_TOOLS, type WorkStatus, type WorkType } from "@relay/shared";
 import { getDb } from "../db";
 import { comments, handoffs, projects, sessions, workItems } from "../db/schema";
 import { getTokenWorkspace } from "./auth";
+import { recordActivity } from "./activity";
 import { getWorkspaceBrief } from "./brief";
 import {
   assertClaimAllowed,
@@ -249,6 +250,13 @@ async function createWork(
   };
   if (!item.title) throw new Error("Title is required");
   await db.insert(workItems).values(item);
+  await recordActivity(db, {
+    workspaceId,
+    workItemId: item.id,
+    actorName: "agent",
+    kind: "create",
+    body: `Created ${item.type}`,
+  });
   return item;
 }
 
@@ -336,6 +344,13 @@ async function callTool(
     };
     await db.insert(sessions).values(session);
     await db.update(workItems).set({ status: "active", updatedAt: now() }).where(eq(workItems.id, item.id));
+    await recordActivity(db, {
+      workspaceId,
+      workItemId: item.id,
+      actorName: session.actorName,
+      kind: name === "resume_work" ? "resume" : "claim",
+      body: `${name === "resume_work" ? "Resumed" : "Claimed"} on ${session.machine || "unknown machine"}`,
+    });
     const brief = await getWorkspaceBrief(db, workspaceId, item.projectId);
     return {
       session,
@@ -357,6 +372,13 @@ async function callTool(
     };
     await db.insert(comments).values(comment);
     await db.update(workItems).set({ updatedAt: now() }).where(eq(workItems.id, item.id));
+    await recordActivity(db, {
+      workspaceId,
+      workItemId: item.id,
+      actorName: comment.authorName,
+      kind: "comment",
+      body: comment.body,
+    });
     return comment;
   }
   if (name === "leave_handoff") {
@@ -386,6 +408,13 @@ async function callTool(
       .update(sessions)
       .set({ status: "ended", endedAt: now() })
       .where(and(eq(sessions.workItemId, item.id), eq(sessions.status, "active")));
+    await recordActivity(db, {
+      workspaceId,
+      workItemId: item.id,
+      actorName: handoff.agent,
+      kind: "handoff",
+      body: handoff.summary,
+    });
     return { ...handoff, done: args.done || [], remaining: args.remaining || [] };
   }
   if (name === "block_work") {

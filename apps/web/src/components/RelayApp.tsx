@@ -21,6 +21,7 @@ type Me = {
   workspace: { id: string; name: string; plan: string; subscriptionStatus: string };
   projects: Project[];
   members: Array<{ id: string; role: string; user: { id: string; name: string; email: string } | null }>;
+  workspaces: Array<{ id: string; name: string; role: string }>;
   paddle: { enabled: boolean; clientToken: string | null; priceId: string | null };
 };
 
@@ -91,6 +92,20 @@ export default function RelayApp() {
           <span className="brand-mark">R</span> Relay
         </a>
         <div className="muted" style={{ padding: "0 10px 12px", fontSize: 13 }}>{me.workspace.name}</div>
+        {(me.workspaces || []).length > 1 && (
+          <select
+            value={me.workspace.id}
+            style={{ margin: "0 10px 12px" }}
+            onChange={async (event) => {
+              await api("workspaces/switch", { method: "POST", body: JSON.stringify({ workspaceId: event.target.value }) });
+              location.href = "/app";
+            }}
+          >
+            {me.workspaces.map((workspace) => (
+              <option key={workspace.id} value={workspace.id}>{workspace.name}</option>
+            ))}
+          </select>
+        )}
         <a className={`nav-link ${view === "home" ? "active" : ""}`} href="/app">Home</a>
         <a className={`nav-link ${view === "inbox" ? "active" : ""}`} href="/app/inbox">Inbox</a>
         <a className={`nav-link ${view === "needs-you" ? "active" : ""}`} href="/app/needs-you">Needs you</a>
@@ -420,6 +435,17 @@ function WorkDetail({ id, me, tick, onChange }: { id: string; me: Me; tick: numb
             />
           </div>
           <div className="panel stack">
+            <h2 style={{ margin: 0 }}>Activity</h2>
+            {(data.activity || []).length === 0 && <p className="muted">No activity yet.</p>}
+            {(data.activity || []).map((entry: any) => (
+              <div key={entry.id}>
+                <strong>{entry.actorName}</strong>
+                <span className="muted"> · {entry.kind}</span>
+                <div>{entry.body}</div>
+              </div>
+            ))}
+          </div>
+          <div className="panel stack">
             <h2 style={{ margin: 0 }}>Comments</h2>
             {data.comments.map((entry: any) => (
               <div key={entry.id}><strong>{entry.authorName}</strong><div>{entry.body}</div></div>
@@ -539,7 +565,31 @@ function Settings({ me, onChange }: { me: Me; onChange: () => Promise<void> }) {
       </section>
       <section className="panel stack">
         <h2 style={{ margin: 0 }}>Team</h2>
-        {me.members.map((member) => <div key={member.id}>{member.user?.name} · {member.role}</div>)}
+        {me.members.map((member) => (
+          <div key={member.id} className="row">
+            <div>{member.user?.name} · {member.user?.email} · {member.role}</div>
+            {me.user.role === "owner" && (
+              <>
+                <select
+                  value={member.role}
+                  onChange={async (event) => {
+                    await api(`members/${member.id}`, { method: "PATCH", body: JSON.stringify({ role: event.target.value }) });
+                    await onChange();
+                  }}
+                >
+                  <option value="owner">owner</option>
+                  <option value="member">member</option>
+                </select>
+                {member.user?.id !== me.user.id && (
+                  <button className="btn-ghost" type="button" onClick={async () => {
+                    await api(`members/${member.id}`, { method: "DELETE" });
+                    await onChange();
+                  }}>Remove</button>
+                )}
+              </>
+            )}
+          </div>
+        ))}
         <form className="row" onSubmit={async (event) => {
           event.preventDefault();
           const invite = await api<any>("invites", { method: "POST", body: JSON.stringify({ email }) });
