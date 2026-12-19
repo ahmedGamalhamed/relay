@@ -498,7 +498,11 @@ function Settings({ me, onChange }: { me: Me; onChange: () => Promise<void> }) {
   const [created, setCreated] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [inviteUrl, setInviteUrl] = useState<string | null>(null);
-  useEffect(() => { api<any[]>("tokens").then(setTokens).catch(() => undefined); }, []);
+  const [pendingInvites, setPendingInvites] = useState<Array<{ id: string; email: string; url: string }>>([]);
+  useEffect(() => {
+    api<any[]>("tokens").then(setTokens).catch(() => undefined);
+    api<Array<{ id: string; email: string; url: string }>>("invites").then(setPendingInvites).catch(() => undefined);
+  }, []);
   return (
     <div className="stack">
       <div className="page-head"><div><h1>Settings</h1><p className="muted">{me.user.email} · {me.workspace.plan} · {me.workspace.subscriptionStatus}</p></div></div>
@@ -520,12 +524,32 @@ function Settings({ me, onChange }: { me: Me; onChange: () => Promise<void> }) {
           event.preventDefault();
           const invite = await api<any>("invites", { method: "POST", body: JSON.stringify({ email }) });
           setInviteUrl(invite.url);
+          setEmail("");
+          setPendingInvites(await api("invites"));
           await onChange();
         }}>
           <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Invite email" />
           <button className="btn" type="submit">Invite</button>
         </form>
-        {inviteUrl && <div className="mono">{inviteUrl}</div>}
+        {inviteUrl && (
+          <div className="row">
+            <div className="mono">{inviteUrl}</div>
+            <button className="btn-ghost" type="button" onClick={() => navigator.clipboard.writeText(inviteUrl)}>Copy link</button>
+          </div>
+        )}
+        {pendingInvites.map((invite) => (
+          <div key={invite.id} className="row">
+            <div>
+              <div>{invite.email}</div>
+              <div className="mono">{invite.url}</div>
+            </div>
+            <button className="btn-ghost" type="button" onClick={() => navigator.clipboard.writeText(invite.url)}>Copy</button>
+            <button className="btn-ghost" type="button" onClick={async () => {
+              await api(`invites/${invite.id}`, { method: "DELETE" });
+              setPendingInvites(await api("invites"));
+            }}>Revoke</button>
+          </div>
+        ))}
       </section>
       <section className="panel stack">
         <h2 style={{ margin: 0 }}>Hosted billing</h2>

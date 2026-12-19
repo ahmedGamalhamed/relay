@@ -21,26 +21,19 @@ function secret() {
   return env.SESSION_SECRET || "relay-insecure-dev-secret";
 }
 
-export async function createSessionCookie(userId: string, workspaceId: string): Promise<string> {
+export async function createSessionCookie(userId: string, workspaceId: string, request?: Request): Promise<string> {
   const payload = btoa(JSON.stringify({ userId, workspaceId, exp: now() + 1000 * 60 * 60 * 24 * 30 }))
     .replaceAll("+", "-")
     .replaceAll("/", "_")
     .replaceAll("=", "");
   const signature = await hmacSign(secret(), payload);
-  return `${COOKIE}=${payload}.${signature}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`;
+  const secure = request ? cookieSecure(request) : "";
+  return `${COOKIE}=${payload}.${signature}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secure}`;
 }
 
-export function clearSessionCookie(): string {
-  return `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
-}
-
-function readCookie(request: Request, name: string): string | null {
-  const header = request.headers.get("cookie") || "";
-  const parts = header.split(";").map((part) => part.trim());
-  for (const part of parts) {
-    if (part.startsWith(`${name}=`)) return part.slice(name.length + 1);
-  }
-  return null;
+export function clearSessionCookie(request?: Request): string {
+  const secure = request ? cookieSecure(request) : "";
+  return `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`;
 }
 
 export async function getSessionUser(db: Db, request: Request): Promise<SessionUser | null> {
@@ -93,5 +86,24 @@ export function githubConfigured() {
 }
 
 export function devLoginEnabled() {
-  return env.RELAY_DEV_LOGIN === "true" || !githubConfigured();
+  return env.RELAY_DEV_LOGIN === "true";
+}
+
+export function safeNextPath(value: string | null | undefined, fallback = "/app") {
+  if (!value) return fallback;
+  if (!value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return fallback;
+  return value;
+}
+
+export function cookieSecure(request: Request) {
+  return new URL(request.url).protocol === "https:" ? "; Secure" : "";
+}
+
+export function readCookie(request: Request, name: string): string | null {
+  const header = request.headers.get("cookie") || "";
+  const parts = header.split(";").map((part) => part.trim());
+  for (const part of parts) {
+    if (part.startsWith(`${name}=`)) return part.slice(name.length + 1);
+  }
+  return null;
 }

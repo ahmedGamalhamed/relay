@@ -21,6 +21,10 @@ npm run dev
 
 Open [http://localhost:4321](http://localhost:4321) and continue locally. GitHub OAuth is used when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are set.
 
+Create a GitHub OAuth app with callback `http://localhost:4321/api/auth/github/callback` for local use, or `https://<your-domain>/api/auth/github/callback` when hosted. Put the client id and secret in `apps/web/.dev.vars`. Local continue works only while `RELAY_DEV_LOGIN` is `true`. Set it to `false` on a hosted deployment.
+
+Invite a teammate from Settings. They sign in with the invited email, then accept the link.
+
 Copy `.env.example` values into `apps/web/.dev.vars` for local secrets. Secrets must also be declared in `apps/web/cloudflare.config.ts`.
 
 ## Agents

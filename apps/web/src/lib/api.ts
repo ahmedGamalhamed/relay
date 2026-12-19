@@ -25,10 +25,13 @@ import {
 } from "../db/schema";
 import {
   clearSessionCookie,
+  cookieSecure,
   createSessionCookie,
   devLoginEnabled,
   getSessionUser,
   githubConfigured,
+  readCookie,
+  safeNextPath,
   type SessionUser,
 } from "./auth";
 import { getWorkspaceBrief } from "./brief";
@@ -167,7 +170,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
   if (route === "auth/dev" && method === "POST") {
     if (!devLoginEnabled()) return json({ error: "Dev login disabled" }, 403);
-    const body = await readJson<{ name?: string; email?: string }>(request);
+    const body = await readJson<{ name?: string; email?: string; next?: string }>(request);
     const email = (body.email || "dev@relay.local").trim().toLowerCase();
     const name = (body.name || "Local developer").trim();
     let user = await db.select().from(users).where(eq(users.email, email)).get();
@@ -183,36 +186,36 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       await db.insert(users).values(user);
     }
     const workspaceId = await ensureWorkspaceForUser(db, user.id, user.name);
+    const next = safeNextPath(body.next || url.searchParams.get("next"));
     return json(
-      { ok: true },
+      { ok: true, next },
       200,
-      { "set-cookie": await createSessionCookie(user.id, workspaceId) },
+      { "set-cookie": await createSessionCookie(user.id, workspaceId, request) },
     );
   }
 
   if (route === "auth/github" && method === "GET") {
     if (!githubConfigured()) return json({ error: "GitHub OAuth is not configured" }, 400);
     const state = randomToken(16);
+    const next = safeNextPath(url.searchParams.get("next"));
     const redirectUri = `${env.PUBLIC_APP_URL || url.origin}/api/auth/github/callback`;
     const github = new URL("https://github.com/login/oauth/authorize");
     github.searchParams.set("client_id", env.GITHUB_CLIENT_ID!);
     github.searchParams.set("redirect_uri", redirectUri);
     github.searchParams.set("scope", "read:user user:email");
     github.searchParams.set("state", state);
-    return redirect(github.toString(), {
-      "set-cookie": `relay_oauth_state=${state}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600`,
-    });
+    const secure = cookieSecure(request);
+    const headers = new Headers();
+    headers.append("set-cookie", `relay_oauth_state=${state}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600${secure}`);
+    headers.append("set-cookie", `relay_oauth_next=${encodeURIComponent(next)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600${secure}`);
+    return redirect(github.toString(), headers);
   }
 
   if (route === "auth/github/callback" && method === "GET") {
     if (!githubConfigured()) return json({ error: "GitHub OAuth is not configured" }, 400);
     const code = url.searchParams.get("code");
     const state = url.searchParams.get("state");
-    const cookieState = (request.headers.get("cookie") || "")
-      .split(";")
-      .map((part) => part.trim())
-      .find((part) => part.startsWith("relay_oauth_state="))
-      ?.slice("relay_oauth_state=".length);
+    const cookieState = readCookie(request, "relay_oauth_state");
     if (!code || !state || state !== cookieState) return json({ error: "Invalid OAuth state" }, 400);
 
     const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
@@ -280,11 +283,29 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         .where(eq(users.id, user.id));
     }
     const workspaceId = await ensureWorkspaceForUser(db, user.id, user.name);
-    return redirect("/app", { "set-cookie": await createSessionCookie(user.id, workspaceId) });
+    const next = safeNextPath(decodeURIComponent(readCookie(request, "relay_oauth_next") || "/app"));
+    const secure = cookieSecure(request);
+    const headers = new Headers();
+    headers.append("set-cookie", await createSessionCookie(user.id, workspaceId, request));
+    headers.append("set-cookie", `relay_oauth_state=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
+    headers.append("set-cookie", `relay_oauth_next=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
+    return redirect(next, headers);
   }
 
   if (route === "auth/logout" && method === "POST") {
-    return json({ ok: true }, 200, { "set-cookie": clearSessionCookie() });
+    return json({ ok: true }, 200, { "set-cookie": clearSessionCookie(request) });
+  }
+
+  if (route.startsWith("invites/") && method === "GET" && !route.endsWith("/accept")) {
+    const token = route.split("/")[1];
+    const invite = await db.select().from(invites).where(eq(invites.token, token)).get();
+    if (!invite) return json({ error: "Invite not found" }, 404);
+    const workspace = await db.select().from(workspaces).where(eq(workspaces.id, invite.workspaceId)).get();
+    if (!workspace) return json({ error: "Invite not found" }, 404);
+    return json({
+      email: invite.email,
+      workspaceName: workspace.name,
+    });
   }
 
   if (route.startsWith("invites/") && method === "POST" && route.endsWith("/accept")) {
@@ -293,6 +314,9 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const token = route.split("/")[1];
     const invite = await db.select().from(invites).where(eq(invites.token, token)).get();
     if (!invite) return json({ error: "Invite not found" }, 404);
+    if (invite.email && invite.email !== auth.user.email) {
+      return json({ error: "This invite was sent to a different email" }, 403);
+    }
     const existing = await db
       .select()
       .from(members)
@@ -311,7 +335,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     return json(
       { ok: true },
       200,
-      { "set-cookie": await createSessionCookie(auth.user.id, invite.workspaceId) },
+      { "set-cookie": await createSessionCookie(auth.user.id, invite.workspaceId, request) },
     );
   }
 
@@ -710,17 +734,39 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     }
   }
 
+  if (route === "invites" && method === "GET") {
+    const rows = await db.select().from(invites).where(eq(invites.workspaceId, user.workspaceId));
+    const origin = env.PUBLIC_APP_URL || url.origin;
+    return json(rows.map((invite) => ({
+      id: invite.id,
+      email: invite.email,
+      createdAt: invite.createdAt,
+      url: `${origin}/invite/${invite.token}`,
+    })));
+  }
+
   if (route === "invites" && method === "POST") {
     const body = await readJson<{ email: string }>(request);
+    const email = (body.email || "").trim().toLowerCase();
+    if (!email.includes("@")) return json({ error: "Invite email is required" }, 400);
     const invite = {
       id: id("inv"),
       workspaceId: user.workspaceId,
-      email: body.email.trim().toLowerCase(),
+      email,
       token: randomToken(16),
       createdAt: now(),
     };
     await db.insert(invites).values(invite);
-    return json({ ...invite, url: `/invite/${invite.token}` }, 201);
+    const origin = env.PUBLIC_APP_URL || url.origin;
+    return json({ ...invite, url: `${origin}/invite/${invite.token}` }, 201);
+  }
+
+  if (route.startsWith("invites/") && method === "DELETE") {
+    const inviteId = route.split("/")[1];
+    const invite = await db.select().from(invites).where(eq(invites.id, inviteId)).get();
+    if (!invite || invite.workspaceId !== user.workspaceId) return json({ error: "Invite not found" }, 404);
+    await db.delete(invites).where(eq(invites.id, invite.id));
+    return json({ ok: true });
   }
 
   if (route === "tokens" && method === "GET") {
