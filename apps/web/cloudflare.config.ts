@@ -6,12 +6,15 @@ export default defineConfig({
     compatibilityDate: "2026-12-01",
     compatibilityFlags: ["nodejs_compat"],
     env: {
-      DB: bindings.d1({ id: "7e1a9c20-4b3d-4f8a-9c11-2d6f0a8b5e31" }),
+      DB: bindings.d1({
+        name: "relay",
+        id: process.env.RELAY_D1_ID || "7e1a9c20-4b3d-4f8a-9c11-2d6f0a8b5e31",
+      }),
       SESSION_SECRET: bindings.secret(),
       GITHUB_CLIENT_ID: bindings.secret(),
       GITHUB_CLIENT_SECRET: bindings.secret(),
-      RELAY_DEV_LOGIN: bindings.text("true"),
-      PUBLIC_APP_URL: bindings.text("http://localhost:4321"),
+      RELAY_DEV_LOGIN: bindings.text(process.env.RELAY_DEV_LOGIN || "true"),
+      PUBLIC_APP_URL: bindings.text(process.env.PUBLIC_APP_URL || "http://localhost:4321"),
       PADDLE_API_KEY: bindings.secret(),
       PADDLE_WEBHOOK_SECRET: bindings.secret(),
       PADDLE_PRICE_ID: bindings.secret(),

@@ -41,6 +41,16 @@ npm run mcp-stdio
 
 Agents should load `get_workspace_brief` first, claim one item, follow project rules, and leave a handoff before stopping. See [`skills/relay/SKILL.md`](skills/relay/SKILL.md).
 
+## Hosted workspace
+
+Sign in to Cloudflare, create the `relay` D1 database, set production secrets, and deploy. Full steps are in [`docs/DEPLOY.md`](docs/DEPLOY.md).
+
+```bash
+npx cf auth login
+npm run deploy:dry
+npm run deploy
+```
+
 ## Self-host and billing
 
 Self-hosting on your Cloudflare account is free. Hosted billing uses Paddle Billing webhooks at `/api/billing/webhook`. Verify signatures against the raw body and ignore duplicate `event_id`s.

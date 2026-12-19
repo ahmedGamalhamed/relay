@@ -4,6 +4,7 @@ dist
 .cloudflare
 .wrangler
 .dev.vars
+.prod.vars
 .env
 .env.*
 !.env.example

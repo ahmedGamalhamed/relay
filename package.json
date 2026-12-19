@@ -14,6 +14,9 @@
     "build": "npm run build -w @relay/web",
     "preview": "npm run preview -w @relay/web",
     "db:migrate:local": "npm run db:migrate:local -w @relay/web",
+    "db:migrate:remote": "npm run db:migrate:remote -w @relay/web",
+    "deploy": "npm run deploy -w @relay/web",
+    "deploy:dry": "npm run deploy:dry -w @relay/web",
     "mcp-stdio": "npm run start -w @relay/mcp-stdio"
   },
   "allowScripts": {

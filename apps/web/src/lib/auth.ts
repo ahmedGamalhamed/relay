@@ -18,7 +18,9 @@ export type SessionUser = {
 };
 
 function secret() {
-  return env.SESSION_SECRET || "relay-insecure-dev-secret";
+  if (env.SESSION_SECRET) return env.SESSION_SECRET;
+  if (devLoginEnabled()) return "relay-insecure-dev-secret";
+  throw new Error("SESSION_SECRET is required when local login is disabled");
 }
 
 export async function createSessionCookie(userId: string, workspaceId: string, request?: Request): Promise<string> {
