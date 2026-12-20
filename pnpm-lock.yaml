@@ -48,6 +48,8 @@ importers:
         specifier: ^5.9.0
         version: 5.9.3
 
+  packages/git-hook: {}
+
   packages/mcp-stdio: {}
 
   packages/shared: {}

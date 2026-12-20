@@ -1,0 +1,9 @@
+{
+  "name": "@relay/git-hook",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "bin": {
+    "relay-hook": "./src/relay-hook.mjs"
+  }
+}

@@ -32,6 +32,7 @@ import {
   createSessionCookie,
   devLoginEnabled,
   getSessionUser,
+  getTokenWorkspace,
   githubConfigured,
   readCookie,
   safeNextPath,
@@ -41,13 +42,16 @@ import { recordActivity } from "./activity";
 import { notifyUser } from "./notify";
 import { getWorkspaceBrief } from "./brief";
 import {
-  assertClaimAllowed,
   getLastSession,
   getLatestHandoff,
+  recordCommit,
   resumePacket,
+  saveHandoff,
   serializeHandoff,
+  startSession,
 } from "./handoff";
 import { randomToken, sha256 } from "./crypto";
+import { repoKey } from "./github-url";
 import { json, readJson, redirect } from "./http";
 import { id, now, slugify } from "./ids";
 import { sendEmail } from "./email";
@@ -177,6 +181,24 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
   if (route === "billing/webhook" && method === "POST") {
     return handlePaddleWebhook(db, request);
+  }
+
+  if (route === "checkpoint" && method === "POST") {
+    const auth = await getTokenWorkspace(db, request);
+    if (!auth) return json({ error: "Unauthorized" }, 401);
+    const body = await readJson<Record<string, unknown>>(request).catch(() => ({}) as Record<string, unknown>);
+    const text = (value: unknown, max: number) => (typeof value === "string" ? value.trim().slice(0, max) : "");
+    const commit = text(body.commit, 64);
+    if (!/^[0-9a-f]{7,64}$/i.test(commit)) return json({ error: "A commit hash is required" }, 400);
+    const result = await recordCommit(db, auth.workspace.id, repoKey(text(body.repo, 300)), {
+      commit,
+      branch: text(body.branch, 200) || "detached HEAD",
+      subject: text(body.subject, 200),
+      files: (Array.isArray(body.files) ? body.files : []).map((file) => text(file, 300)).filter(Boolean),
+      machine: text(body.machine, 100) || null,
+      workId: text(body.work, 100) || undefined,
+    });
+    return json(result);
   }
 
   if (route === "auth/config" && method === "GET") {
@@ -834,36 +856,22 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     }
 
     if (rest === "claim" && method === "POST") {
-      const body = await readJson<{ machine?: string; actorName?: string }>(request).catch(() => ({}));
+      const body: { machine?: string; actorName?: string; takeover?: boolean } = await readJson<{
+        machine?: string;
+        actorName?: string;
+        takeover?: boolean;
+      }>(request).catch(() => ({}));
       try {
-        await assertClaimAllowed(db, item.id);
+        const { session, latestHandoff } = await startSession(
+          db,
+          item,
+          { actorType: "human", actorName: body.actorName || user.name, machine: body.machine || null, accountHint: null },
+          body.takeover === true,
+        );
+        return json({ ...session, latestHandoff, resume: resumePacket(latestHandoff) }, 201);
       } catch (error) {
         return json({ error: error instanceof Error ? error.message : "Cannot claim" }, 409);
       }
-      const latestHandoff = await getLatestHandoff(db, item.id);
-      const session = {
-        id: id("ses"),
-        workspaceId: user.workspaceId,
-        projectId: item.projectId,
-        workItemId: item.id,
-        actorType: "human",
-        actorName: body.actorName || user.name,
-        machine: body.machine || null,
-        accountHint: null,
-        status: "active",
-        startedAt: now(),
-        endedAt: null,
-      };
-      await db.insert(sessions).values(session);
-      await db.update(workItems).set({ status: "active", updatedAt: now() }).where(eq(workItems.id, item.id));
-      await recordActivity(db, {
-        workspaceId: user.workspaceId,
-        workItemId: item.id,
-        actorName: user.name,
-        kind: "claim",
-        body: `Claimed on ${session.machine || "this machine"}`,
-      });
-      return json({ ...session, latestHandoff, resume: resumePacket(latestHandoff) }, 201);
     }
 
     if (rest === "handoff" && method === "POST") {
@@ -881,25 +889,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         machine?: string;
         status?: WorkStatus;
       }>(request);
-      const handoff = {
-        id: id("hnd"),
-        workItemId: item.id,
-        sessionId: null,
-        summary: body.summary,
-        done: JSON.stringify(body.done || []),
-        remaining: JSON.stringify(body.remaining || []),
-        filesTouched: JSON.stringify(body.filesTouched || []),
-        decisions: JSON.stringify(body.decisions || []),
-        blockers: JSON.stringify(body.blockers || []),
-        nextAction: body.nextAction || "",
-        resumeInstructions: body.resumeInstructions || "",
-        gitBranch: body.gitBranch || null,
-        gitCommit: body.gitCommit || null,
-        machine: body.machine || null,
-        agent: user.name,
-        createdAt: now(),
-      };
-      await db.insert(handoffs).values(handoff);
+      const handoff = await saveHandoff(db, item, { ...body, agent: user.name });
       const nextStatus =
         body.status && WORK_STATUSES.includes(body.status)
           ? body.status
@@ -907,17 +897,6 @@ export async function handleApi(request: Request, path: string): Promise<Respons
             ? "blocked"
             : item.status;
       await db.update(workItems).set({ status: nextStatus, updatedAt: now() }).where(eq(workItems.id, item.id));
-      await db
-        .update(sessions)
-        .set({ status: "ended", endedAt: now() })
-        .where(and(eq(sessions.workItemId, item.id), eq(sessions.status, "active")));
-      await recordActivity(db, {
-        workspaceId: user.workspaceId,
-        workItemId: item.id,
-        actorName: user.name,
-        kind: "handoff",
-        body: body.summary,
-      });
       await notifyUser(db, {
         workspaceId: user.workspaceId,
         userId: item.assigneeId,
@@ -925,7 +904,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         body: body.summary,
         href: `/app/work/${item.id}`,
       });
-      return json(serializeHandoff(handoff), 201);
+      return json(handoff, 201);
     }
   }
 

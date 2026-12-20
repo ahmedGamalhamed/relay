@@ -43,7 +43,7 @@ set RELAY_MCP_URL=http://localhost:4321/mcp
 pnpm run mcp-stdio
 ```
 
-Agents should load `get_workspace_brief` first, resume from the latest handoff or claim one item, follow project rules, and leave a handoff before stopping. A second session cannot start until that handoff exists. See [`skills/relay/SKILL.md`](skills/relay/SKILL.md).
+Agents read once and write once: `claim_work` returns the task, rules, context and latest handoff, and `leave_handoff` saves where they stopped. In between, a [git hook](docs/SELF_HOST.md#save-commits-automatically) records their commits, so progress costs no tokens and a session that dies can be taken over. A second session cannot start until that handoff exists, unless it takes over from a session that is gone. See [`skills/relay/SKILL.md`](skills/relay/SKILL.md).
 
 ## Hosted workspace
 

@@ -505,14 +505,16 @@ function WorkDetail({ id, me, tick, onChange }: { id: string; me: Me; tick: numb
             {WORK_STATUSES.map((status) => <option key={status}>{status}</option>)}
           </select>
           <button className="btn" onClick={async () => {
+            const held = data.lastSession?.status === "active" ? data.lastSession : null;
+            if (held && !confirm(`${held.actorName} is still working on this${held.machine ? ` on ${held.machine}` : ""}. Take over only if that session is gone. Relay will continue from its last commit.`)) return;
             try {
-              await api(`work/${id}/claim`, { method: "POST", body: JSON.stringify({ machine: navigator.userAgent }) });
+              await api(`work/${id}/claim`, { method: "POST", body: JSON.stringify({ machine: "web app", takeover: Boolean(held) }) });
               await onChange();
               setData(await api(`work/${id}`));
             } catch (error) {
               alert(error instanceof Error ? error.message : "Could not claim this work");
             }
-          }}>{data.latestHandoff ? "Resume" : "Claim"}</button>
+          }}>{data.lastSession?.status === "active" ? "Take over" : data.latestHandoff ? "Resume" : "Claim"}</button>
         </div>
       </div>
       {data.lastSession && (

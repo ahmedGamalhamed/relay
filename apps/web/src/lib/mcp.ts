@@ -2,18 +2,19 @@ import { env } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
 import { MCP_TOOLS, type WorkStatus, type WorkType } from "@relay/shared";
 import { getDb } from "../db";
-import { comments, handoffs, projects, sessions, workItems } from "../db/schema";
+import { comments, projects, sessions, workItems } from "../db/schema";
 import { getTokenWorkspace } from "./auth";
 import { recordActivity } from "./activity";
 import { getWorkspaceBrief } from "./brief";
 import {
-  assertClaimAllowed,
   assertHandoffExists,
   getLastSession,
   getLatestHandoff,
-  resumePacket,
+  saveHandoff,
+  startSession,
 } from "./handoff";
 import { id, now } from "./ids";
+import { briefReply, listReply, replyText, startReply, workReply } from "./mcp-replies";
 
 type JsonRpc = {
   jsonrpc?: string;
@@ -25,7 +26,7 @@ type JsonRpc = {
 const TOOL_DEFS = [
   {
     name: "get_workspace_brief",
-    description: "Load merged workspace and project context plus rules. Call this first.",
+    description: "Load the rules and context without starting work. Skip it if you are about to claim or resume: those return the same.",
     inputSchema: {
       type: "object",
       properties: { project: { type: "string", description: "Project slug or id" } },
@@ -33,7 +34,7 @@ const TOOL_DEFS = [
   },
   {
     name: "get_now",
-    description: "See what needs a human, what is in flight, and what is next.",
+    description: "See what needs a human, what is in flight, and what is next, across projects.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -43,7 +44,7 @@ const TOOL_DEFS = [
   },
   {
     name: "list_work",
-    description: "List issues, tasks, ideas, and features.",
+    description: "List open work, newest first: id, title, type, status, priority. Set status to see released or dropped work.",
     inputSchema: {
       type: "object",
       properties: {
@@ -55,7 +56,7 @@ const TOOL_DEFS = [
   },
   {
     name: "get_work",
-    description: "Get a work item with comments, sessions, and the latest handoff.",
+    description: "Read one work item without starting it: description, newest comments, latest handoff.",
     inputSchema: {
       type: "object",
       properties: { id: { type: "string" } },
@@ -105,35 +106,37 @@ const TOOL_DEFS = [
   },
   {
     name: "resume_work",
-    description: "Resume a work item from the latest handoff and start a session.",
+    description: "Start a session on work that has a handoff. Returns the task, the handoff, the rules and the context.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string" },
         agent: { type: "string" },
-        machine: { type: "string" },
+        machine: { type: "string", description: "This computer's hostname" },
         accountHint: { type: "string" },
+        takeover: { type: "boolean" },
       },
       required: ["id"],
     },
   },
   {
     name: "claim_work",
-    description: "Claim a work item and start a session. Returns the latest handoff when one exists.",
+    description: "Start a session on a work item. Returns the task, the rules, the context and the latest handoff if there is one.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string" },
         agent: { type: "string" },
-        machine: { type: "string" },
+        machine: { type: "string", description: "This computer's hostname" },
         accountHint: { type: "string" },
+        takeover: { type: "boolean", description: "Replace a session that died. Only when a refused claim says you may" },
       },
       required: ["id"],
     },
   },
   {
     name: "update_progress",
-    description: "Write a progress comment on a work item.",
+    description: "Record a decision that changes the plan. Do not use it for routine progress: the handoff covers that.",
     inputSchema: {
       type: "object",
       properties: {
@@ -159,7 +162,7 @@ const TOOL_DEFS = [
   },
   {
     name: "leave_handoff",
-    description: "Leave a resume packet before stopping.",
+    description: "Call once, before stopping. Keep it short: what changed, what remains, the next action. Leave out fields with nothing to add. Branch, commit and files come from the git hook if it is installed.",
     inputSchema: {
       type: "object",
       properties: {
@@ -178,7 +181,7 @@ const TOOL_DEFS = [
         agent: { type: "string" },
         status: { type: "string" },
       },
-      required: ["id", "summary"],
+      required: ["id", "summary", "nextAction"],
     },
   },
   {
@@ -214,7 +217,7 @@ function rpcError(id: JsonRpc["id"], message: string, code = -32000) {
 }
 
 function textResult(data: unknown) {
-  return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+  return { content: [{ type: "text", text: replyText(data) }] };
 }
 
 async function findProject(db: Awaited<ReturnType<typeof getDb>>, workspaceId: string, key: string) {
@@ -257,7 +260,7 @@ async function createWork(
     kind: "create",
     body: `Created ${item.type}`,
   });
-  return item;
+  return { id: item.id, status: item.status };
 }
 
 async function callTool(
@@ -269,10 +272,11 @@ async function callTool(
 ) {
   if (name === "get_workspace_brief") {
     const project = args.project ? await findProject(db, workspaceId, String(args.project)) : null;
-    return getWorkspaceBrief(db, workspaceId, project?.id);
+    return briefReply(await getWorkspaceBrief(db, workspaceId, project?.id));
   }
   if (name === "list_projects") {
-    return db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
+    const rows = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
+    return rows.map(({ slug, name, repoUrl }) => ({ slug, name, repoUrl }));
   }
   if (name === "get_now") {
     const items = await db.select().from(workItems).where(eq(workItems.workspaceId, workspaceId));
@@ -280,22 +284,25 @@ async function callTool(
       .select()
       .from(sessions)
       .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active")));
+    const refs = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
     return {
-      needsYou: items.filter((item) => item.status === "blocked" || item.status === "built"),
-      inFlight: activeSessions,
-      next: items.filter((item) => item.status === "next"),
-      active: items.filter((item) => item.status === "active"),
+      needsYou: listReply(items.filter((item) => item.status === "blocked" || item.status === "built"), refs),
+      inFlight: activeSessions.map(({ workItemId, actorName, machine }) => ({ workItemId, actorName, machine })),
+      next: listReply(items, refs, { status: "next" }),
+      active: listReply(items, refs, { status: "active" }),
     };
   }
   if (name === "list_work") {
-    let rows = await db.select().from(workItems).where(eq(workItems.workspaceId, workspaceId));
-    if (args.project) {
-      const project = await findProject(db, workspaceId, String(args.project));
-      rows = rows.filter((item) => item.projectId === project?.id);
-    }
-    if (args.status) rows = rows.filter((item) => item.status === args.status);
-    if (args.type) rows = rows.filter((item) => item.type === args.type);
-    return rows;
+    const rows = await db.select().from(workItems).where(eq(workItems.workspaceId, workspaceId));
+    const refs = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
+    const key = args.project ? String(args.project) : null;
+    const project = key ? refs.find((row) => row.id === key || row.slug === key) : null;
+    if (key && !project) throw new Error("Project not found");
+    return listReply(rows, refs, {
+      project: project?.id,
+      status: args.status ? String(args.status) : undefined,
+      type: args.type ? String(args.type) : undefined,
+    });
   }
   if (name === "get_work") {
     const item = await db
@@ -307,8 +314,7 @@ async function callTool(
     const itemComments = await db.select().from(comments).where(eq(comments.workItemId, item.id));
     const latest = await getLatestHandoff(db, item.id);
     const lastSession = await getLastSession(db, item.id);
-    const brief = await getWorkspaceBrief(db, workspaceId, item.projectId);
-    return { item, comments: itemComments, latestHandoff: latest, lastSession, resume: resumePacket(latest), brief };
+    return workReply(item, itemComments, latest, lastSession);
   }
   if (name === "create_issue") return createWork(db, workspaceId, userId, "issue", args);
   if (name === "create_task") return createWork(db, workspaceId, userId, "task", args);
@@ -324,41 +330,22 @@ async function callTool(
 
   if (name === "claim_work" || name === "resume_work") {
     if (!item) throw new Error("Work item not found");
-    await assertClaimAllowed(db, item.id);
-    const latestHandoff = await getLatestHandoff(db, item.id);
-    if (name === "resume_work" && !latestHandoff) {
-      throw new Error("No handoff to resume. Claim the work and leave a handoff when you stop.");
+    if (name === "resume_work" && !(await getLastSession(db, item.id))) {
+      throw new Error("No handoff to resume. Use claim_work to start this item.");
     }
-    const session = {
-      id: id("ses"),
-      workspaceId,
-      projectId: item.projectId,
-      workItemId: item.id,
-      actorType: "agent",
-      actorName: String(args.agent || "agent"),
-      machine: args.machine ? String(args.machine) : null,
-      accountHint: args.accountHint ? String(args.accountHint) : null,
-      status: "active",
-      startedAt: now(),
-      endedAt: null,
-    };
-    await db.insert(sessions).values(session);
-    await db.update(workItems).set({ status: "active", updatedAt: now() }).where(eq(workItems.id, item.id));
-    await recordActivity(db, {
-      workspaceId,
-      workItemId: item.id,
-      actorName: session.actorName,
-      kind: name === "resume_work" ? "resume" : "claim",
-      body: `${name === "resume_work" ? "Resumed" : "Claimed"} on ${session.machine || "unknown machine"}`,
-    });
+    const { latestHandoff } = await startSession(
+      db,
+      item,
+      {
+        actorType: "agent",
+        actorName: String(args.agent || "agent"),
+        machine: args.machine ? String(args.machine) : null,
+        accountHint: args.accountHint ? String(args.accountHint) : null,
+      },
+      args.takeover === true,
+    );
     const brief = await getWorkspaceBrief(db, workspaceId, item.projectId);
-    return {
-      session,
-      item: { ...item, status: "active" },
-      latestHandoff,
-      resume: resumePacket(latestHandoff),
-      brief,
-    };
+    return startReply(item, latestHandoff, brief);
   }
   if (name === "update_progress" || name === "comment_work") {
     if (!item) throw new Error("Work item not found");
@@ -379,43 +366,29 @@ async function callTool(
       kind: "comment",
       body: comment.body,
     });
-    return comment;
+    return { ok: true };
   }
   if (name === "leave_handoff") {
     if (!item) throw new Error("Work item not found");
-    const handoff = {
-      id: id("hnd"),
-      workItemId: item.id,
-      sessionId: null,
+    const list = (value: unknown) => (Array.isArray(value) ? value.map(String) : []);
+    const text = (value: unknown) => (value ? String(value) : undefined);
+    await saveHandoff(db, item, {
       summary: String(args.summary || ""),
-      done: JSON.stringify(args.done || []),
-      remaining: JSON.stringify(args.remaining || []),
-      filesTouched: JSON.stringify(args.filesTouched || []),
-      decisions: JSON.stringify(args.decisions || []),
-      blockers: JSON.stringify(args.blockers || []),
-      nextAction: String(args.nextAction || ""),
-      resumeInstructions: String(args.resumeInstructions || ""),
-      gitBranch: args.gitBranch ? String(args.gitBranch) : null,
-      gitCommit: args.gitCommit ? String(args.gitCommit) : null,
-      machine: args.machine ? String(args.machine) : null,
-      agent: String(args.agent || "agent"),
-      createdAt: now(),
-    };
-    await db.insert(handoffs).values(handoff);
+      nextAction: text(args.nextAction),
+      resumeInstructions: text(args.resumeInstructions),
+      done: list(args.done),
+      remaining: list(args.remaining),
+      filesTouched: list(args.filesTouched),
+      decisions: list(args.decisions),
+      blockers: list(args.blockers),
+      gitBranch: text(args.gitBranch),
+      gitCommit: text(args.gitCommit),
+      machine: text(args.machine),
+      agent: text(args.agent),
+    });
     const nextStatus = (args.status as WorkStatus) || ((args.blockers as string[])?.length ? "blocked" : item.status);
     await db.update(workItems).set({ status: nextStatus, updatedAt: now() }).where(eq(workItems.id, item.id));
-    await db
-      .update(sessions)
-      .set({ status: "ended", endedAt: now() })
-      .where(and(eq(sessions.workItemId, item.id), eq(sessions.status, "active")));
-    await recordActivity(db, {
-      workspaceId,
-      workItemId: item.id,
-      actorName: handoff.agent,
-      kind: "handoff",
-      body: handoff.summary,
-    });
-    return { ...handoff, done: args.done || [], remaining: args.remaining || [] };
+    return { ok: true, status: nextStatus };
   }
   if (name === "block_work") {
     if (!item) throw new Error("Work item not found");

@@ -1,7 +1,10 @@
 import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "../db";
-import { handoffs, sessions } from "../db/schema";
-import { parseJsonArray } from "./ids";
+import { checkpoints, handoffs, projects, sessions, workItems } from "../db/schema";
+import { recordActivity } from "./activity";
+import { addCommit, claimRefusal, gitDetails, pickSession, recoveredHandoff, type Commit } from "./checkpoint";
+import { repoKey } from "./github-url";
+import { id, now, parseJsonArray } from "./ids";
 
 export function serializeHandoff(row: typeof handoffs.$inferSelect) {
   return {
@@ -35,16 +38,137 @@ export async function getLastSession(db: Db, workItemId: string) {
   );
 }
 
-export async function assertClaimAllowed(db: Db, workItemId: string) {
-  const lastSession = await getLastSession(db, workItemId);
-  if (!lastSession) return;
-  if (lastSession.status === "active") {
-    throw new Error("This work is already claimed. Leave a handoff before another session starts.");
+export async function getCheckpoint(db: Db, sessionId: string) {
+  const row = await db.select().from(checkpoints).where(eq(checkpoints.sessionId, sessionId)).get();
+  return row ? { ...row, filesTouched: parseJsonArray(row.filesTouched) } : null;
+}
+
+/** Starts a session, or refuses while another one holds the work. A takeover ends that one first. */
+export async function startSession(
+  db: Db,
+  item: typeof workItems.$inferSelect,
+  who: { actorType: "agent" | "human"; actorName: string; machine: string | null; accountHint: string | null },
+  takeover: boolean,
+) {
+  const last = await getLastSession(db, item.id);
+  let latest = await getLatestHandoff(db, item.id);
+  const unfinished = last && (last.status === "active" || !latest || latest.createdAt < last.startedAt);
+  if (unfinished) {
+    const saved = await getCheckpoint(db, last.id);
+    if (!takeover) throw new Error(claimRefusal(last, saved?.updatedAt || null, now()));
+    latest = await saveHandoff(db, item, { ...recoveredHandoff(last, saved, latest), sessionId: last.id });
   }
-  const latest = await getLatestHandoff(db, workItemId);
-  if (!latest || latest.createdAt < lastSession.startedAt) {
-    throw new Error("The previous session ended without a handoff. Leave a handoff before continuing.");
+  const session = {
+    id: id("ses"),
+    workspaceId: item.workspaceId,
+    projectId: item.projectId,
+    workItemId: item.id,
+    ...who,
+    status: "active",
+    startedAt: now(),
+    endedAt: null,
+  };
+  await db.insert(sessions).values(session);
+  await db.update(workItems).set({ status: "active", updatedAt: now() }).where(eq(workItems.id, item.id));
+  await recordActivity(db, {
+    workspaceId: item.workspaceId,
+    workItemId: item.id,
+    actorName: who.actorName,
+    kind: unfinished ? "takeover" : latest ? "resume" : "claim",
+    body: `${unfinished ? `Took over from ${last.actorName}, now` : latest ? "Resumed" : "Claimed"} on ${who.machine || "unknown machine"}`,
+  });
+  return { session, latestHandoff: latest };
+}
+
+export type WrittenHandoff = {
+  summary: string;
+  nextAction?: string;
+  resumeInstructions?: string;
+  done?: string[];
+  remaining?: string[];
+  filesTouched?: string[];
+  decisions?: string[];
+  blockers?: string[];
+  gitBranch?: string | null;
+  gitCommit?: string | null;
+  machine?: string | null;
+  agent?: string | null;
+  sessionId?: string | null;
+};
+
+/** Saves a handoff, fills its git details from the session's commits, and ends the open session. */
+export async function saveHandoff(db: Db, item: { id: string; workspaceId: string }, written: WrittenHandoff) {
+  const last = await getLastSession(db, item.id);
+  const open = last?.status === "active" ? last : null;
+  const git = gitDetails(written, open ? await getCheckpoint(db, open.id) : null);
+  const row = {
+    id: id("hnd"),
+    workItemId: item.id,
+    sessionId: written.sessionId || open?.id || null,
+    summary: written.summary,
+    done: JSON.stringify(written.done || []),
+    remaining: JSON.stringify(written.remaining || []),
+    filesTouched: JSON.stringify(git.filesTouched),
+    decisions: JSON.stringify(written.decisions || []),
+    blockers: JSON.stringify(written.blockers || []),
+    nextAction: written.nextAction || "",
+    resumeInstructions: written.resumeInstructions || "",
+    gitBranch: git.gitBranch,
+    gitCommit: git.gitCommit,
+    machine: written.machine || open?.machine || null,
+    agent: written.agent || open?.actorName || null,
+    createdAt: now(),
+  };
+  await db.insert(handoffs).values(row);
+  await db
+    .update(sessions)
+    .set({ status: "ended", endedAt: now() })
+    .where(and(eq(sessions.workItemId, item.id), eq(sessions.status, "active")));
+  await recordActivity(db, {
+    workspaceId: item.workspaceId,
+    workItemId: item.id,
+    actorName: row.agent || "agent",
+    kind: "handoff",
+    body: row.summary,
+  });
+  return serializeHandoff(row);
+}
+
+/** Adds a commit to the open session it belongs to. Says why when it can't. */
+export async function recordCommit(db: Db, workspaceId: string, repo: string | null, commit: Commit) {
+  const inRepo = (await db.select().from(projects).where(eq(projects.workspaceId, workspaceId)))
+    .filter((project) => repo && repoKey(project.repoUrl) === repo)
+    .map((project) => project.id);
+  if (!inRepo.length && !commit.workId) return { recorded: false, reason: `No project in this workspace uses ${repo || "this repo"}` };
+  const open = await db
+    .select({ id: sessions.id, workItemId: sessions.workItemId, actorName: sessions.actorName, projectId: sessions.projectId, machine: sessions.machine, branch: checkpoints.gitBranch })
+    .from(sessions)
+    .leftJoin(checkpoints, eq(checkpoints.sessionId, sessions.id))
+    .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active")));
+  const fits = open.filter((session) => commit.workId || (session.projectId && inRepo.includes(session.projectId)));
+  const session = pickSession(fits, commit);
+  if (!session?.workItemId) {
+    const reason = fits.length > 1 && !commit.workId
+      ? "More than one session is open here. Name one with: git config relay.work <work item id>"
+      : "No open session for this repo";
+    return { recorded: false, reason };
   }
+  const previous = await getCheckpoint(db, session.id);
+  if (previous?.gitCommit === commit.commit) return { recorded: true, work: session.workItemId };
+  const next = addCommit(previous, commit);
+  const row = { ...next, filesTouched: JSON.stringify(next.filesTouched), updatedAt: now() };
+  await db
+    .insert(checkpoints)
+    .values({ sessionId: session.id, workspaceId, ...row })
+    .onConflictDoUpdate({ target: checkpoints.sessionId, set: row });
+  await recordActivity(db, {
+    workspaceId,
+    workItemId: session.workItemId,
+    actorName: session.actorName,
+    kind: "commit",
+    body: `${commit.commit.slice(0, 7)} ${commit.subject}`,
+  });
+  return { recorded: true, work: session.workItemId };
 }
 
 export async function assertHandoffExists(db: Db, workItemId: string) {

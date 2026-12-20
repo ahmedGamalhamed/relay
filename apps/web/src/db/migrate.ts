@@ -146,6 +146,17 @@ CREATE TABLE IF NOT EXISTS activity (
   body TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS checkpoints (
+  session_id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  git_branch TEXT NOT NULL,
+  git_commit TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  machine TEXT,
+  commits INTEGER NOT NULL DEFAULT 0,
+  files_touched TEXT NOT NULL DEFAULT '[]',
+  updated_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_members_workspace ON members(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_projects_workspace ON projects(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_work_project ON work_items(project_id);

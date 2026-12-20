@@ -106,6 +106,19 @@ export const sessions = sqliteTable("sessions", {
   endedAt: integer("ended_at"),
 });
 
+// One row per session: what it has committed so far, sent by the git hook.
+export const checkpoints = sqliteTable("checkpoints", {
+  sessionId: text("session_id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  gitBranch: text("git_branch").notNull(),
+  gitCommit: text("git_commit").notNull(),
+  subject: text("subject").notNull(),
+  machine: text("machine"),
+  commits: integer("commits").notNull().default(0),
+  filesTouched: text("files_touched").notNull().default("[]"),
+  updatedAt: integer("updated_at").notNull(),
+});
+
 export const handoffs = sqliteTable("handoffs", {
   id: text("id").primaryKey(),
   workItemId: text("work_item_id").notNull(),

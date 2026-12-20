@@ -2,6 +2,7 @@ packages:
   - apps/web
   - packages/shared
   - packages/mcp-stdio
+  - packages/git-hook
 
 # Dependencies allowed to run install scripts.
 allowBuilds:
