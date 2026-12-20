@@ -1,0 +1,152 @@
+// Runs Relay's real API in Node: SQLite in memory stands in for D1, and FakeGithub for github.com.
+import { registerHooks } from "node:module";
+import { DatabaseSync } from "node:sqlite";
+
+const env: Record<string, unknown> = {};
+Object.assign(globalThis, { relayTestEnv: env });
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === "cloudflare:workers") return { url: "cloudflare:workers", shortCircuit: true };
+    // Vite resolves "./auth" to "./auth.ts". Node needs the extension.
+    if (/^\.\.?\//.test(specifier) && context.parentURL?.includes("/apps/web/src/")) {
+      for (const suffix of [".ts", "/index.ts"]) {
+        try {
+          return next(specifier + suffix, context);
+        } catch {
+          // Try the next form.
+        }
+      }
+    }
+    return next(specifier, context);
+  },
+  load(url, context, next) {
+    if (url !== "cloudflare:workers") return next(url, context);
+    const source = "export const env = globalThis.relayTestEnv; export const waitUntil = () => {};";
+    return { format: "module", source, shortCircuit: true };
+  },
+});
+
+const { handleApi } = await import("../../apps/web/src/lib/api.ts");
+
+function d1(sqlite: DatabaseSync) {
+  const prepare = (sql: string, params: any[] = []) => ({
+    bind: (...next: any[]) => prepare(sql, next),
+    run: async () => ({ success: true, meta: sqlite.prepare(sql).run(...params) }),
+    all: async () => ({ success: true, results: sqlite.prepare(sql).all(...params) }),
+    raw: async () => sqlite.prepare(sql).all(...params).map((row) => Object.values(row)),
+  });
+  return { prepare };
+}
+
+const reply = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+export class FakeGithub {
+  expiry = true; // The OAuth app's "Expire user access tokens" setting.
+  down = false;
+  delay = 0;
+  issued = 0;
+  access = new Set<string>();
+  refresh = new Set<string>();
+  renewals: Array<Record<string, string>> = [];
+  synced: Array<string | null> = [];
+  onSync: (() => void) | null = null;
+
+  issue() {
+    const n = ++this.issued;
+    this.access.add(`gho_${n}`);
+    const token = { access_token: `gho_${n}`, scope: "repo", token_type: "bearer" };
+    if (!this.expiry) return token;
+    this.refresh.add(`ghr_${n}`);
+    return { ...token, expires_in: 28800, refresh_token: `ghr_${n}`, refresh_token_expires_in: 15897600 };
+  }
+
+  fetch = async (input: string | URL | Request, init: RequestInit = {}) => {
+    const url = new URL(String(input));
+    if (url.host === "github.com") {
+      const body = JSON.parse(String(init.body)) as Record<string, string>;
+      if (body.grant_type !== "refresh_token") return reply(this.issue());
+      this.renewals.push(body);
+      const valid = this.refresh.has(body.refresh_token);
+      if (this.down) return new Response("<h1>Unicorn!</h1>", { status: 503 });
+      // GitHub retires the old pair as soon as it accepts the refresh token.
+      if (valid) {
+        this.refresh.delete(body.refresh_token);
+        this.access.delete(body.refresh_token.replace("ghr_", "gho_"));
+      }
+      await new Promise((done) => setTimeout(done, this.delay));
+      return valid ? reply(this.issue()) : reply({ error: "bad_refresh_token", error_description: "Expired." });
+    }
+    const token = new Headers(init.headers).get("authorization")?.replace("Bearer ", "") ?? null;
+    if (url.pathname.startsWith("/repos/")) {
+      this.onSync?.();
+      this.synced.push(token);
+    }
+    if (token && !this.access.has(token)) return reply({ message: "Bad credentials" }, 401);
+    if (url.pathname === "/user") return reply({ id: 7, login: "sam", name: "Sam", email: "sam@example.com" });
+    if (url.pathname === "/repos/acme/app") {
+      return reply({ full_name: "acme/app", html_url: "https://github.com/acme/app", default_branch: "main", description: null, private: true });
+    }
+    if (url.pathname.startsWith("/repos/acme/app/")) return reply([]);
+    return reply({ message: "Not Found" }, 404);
+  };
+}
+
+export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
+  const sqlite = new DatabaseSync(":memory:");
+  setup?.(sqlite);
+  const github = new FakeGithub();
+  globalThis.fetch = github.fetch as typeof fetch;
+  for (const key of Object.keys(env)) delete env[key];
+  Object.assign(env, {
+    DB: d1(sqlite),
+    SESSION_SECRET: "test-session-secret",
+    GITHUB_CLIENT_ID: "client-id",
+    GITHUB_CLIENT_SECRET: "client-secret",
+    PUBLIC_APP_URL: "https://relay.test",
+  });
+  let cookie = "";
+
+  const api = (path: string, init: { method?: string; body?: unknown } = {}) =>
+    handleApi(
+      new Request(`https://relay.test/api/${path}`, {
+        method: init.method,
+        headers: { cookie },
+        body: init.body ? JSON.stringify(init.body) : undefined,
+      }),
+      path.split("?")[0],
+    );
+  const keepCookies = (res: Response) => {
+    cookie = res.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
+  };
+
+  return {
+    env,
+    github,
+    api,
+    signIn: async () => {
+      const start = await api("auth/github");
+      keepCookies(start);
+      const state = new URL(start.headers.get("location")!).searchParams.get("state");
+      const done = await api(`auth/github/callback?code=abc&state=${state}`);
+      keepCookies(done);
+      return done;
+    },
+    devSignIn: async () => {
+      env.RELAY_DEV_LOGIN = "true";
+      keepCookies(await api("auth/dev", { method: "POST", body: {} }));
+    },
+    addProject: (repo = "acme/app") =>
+      api("projects", { method: "POST", body: { name: "App", repoUrl: `https://github.com/${repo}` } }),
+    sync: async () => {
+      const res = await api("projects/app/github");
+      return { status: res.status, body: (await res.json()) as any };
+    },
+    user: () => sqlite.prepare("SELECT * FROM users").get() as Record<string, any>,
+    setUser: (values: Record<string, string | number | null>) => {
+      const names = Object.keys(values);
+      sqlite.prepare(`UPDATE users SET ${names.map((name) => `${name} = ?`).join(", ")}`).run(...Object.values(values));
+    },
+  };
+}

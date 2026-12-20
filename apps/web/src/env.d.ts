@@ -20,4 +20,5 @@ type RelayEnv = {
 
 declare module "cloudflare:workers" {
   export const env: RelayEnv;
+  export function waitUntil(promise: Promise<unknown>): void;
 }

@@ -6,6 +6,10 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL,
   avatar_url TEXT,
   github_access_token TEXT,
+  github_refresh_token TEXT,
+  github_token_expires_at INTEGER,
+  github_refresh_token_expires_at INTEGER,
+  github_refresh_lock_until INTEGER,
   created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS workspaces (
@@ -169,6 +173,15 @@ CREATE INDEX IF NOT EXISTS idx_activity_work ON activity(work_item_id, created_a
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at);
 `;
 
+// Columns that databases created by an earlier version are missing.
+const ADDED_USER_COLUMNS = [
+  "github_access_token TEXT",
+  "github_refresh_token TEXT",
+  "github_token_expires_at INTEGER",
+  "github_refresh_token_expires_at INTEGER",
+  "github_refresh_lock_until INTEGER",
+];
+
 export async function ensureSchema(db: D1Database) {
   const statements = INIT_SQL.split(";")
     .map((part) => part.trim())
@@ -176,9 +189,16 @@ export async function ensureSchema(db: D1Database) {
   for (const statement of statements) {
     await db.prepare(statement).run();
   }
-  try {
-    await db.prepare("ALTER TABLE users ADD COLUMN github_access_token TEXT").run();
-  } catch {
-    // Column already exists on databases created before GitHub sync.
+  // One read per request, so databases that are up to date skip the ALTER statements.
+  const { results } = await db.prepare("PRAGMA table_info(users)").all<{ name: string }>();
+  const existing = new Set(results.map((column) => column.name));
+  for (const column of ADDED_USER_COLUMNS) {
+    if (existing.has(column.split(" ")[0])) continue;
+    try {
+      await db.prepare(`ALTER TABLE users ADD COLUMN ${column}`).run();
+    } catch (error) {
+      // Another request can add the column first.
+      if (!String(error).includes("duplicate column")) throw error;
+    }
   }
 }
