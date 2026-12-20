@@ -7,6 +7,11 @@ export const users = sqliteTable("users", {
   name: text("name").notNull(),
   avatarUrl: text("avatar_url"),
   githubAccessToken: text("github_access_token"),
+  // Null when the OAuth app's tokens do not expire. See lib/github-token.ts.
+  githubRefreshToken: text("github_refresh_token"),
+  githubTokenExpiresAt: integer("github_token_expires_at"),
+  githubRefreshTokenExpiresAt: integer("github_refresh_token_expires_at"),
+  githubRefreshLockUntil: integer("github_refresh_lock_until"),
   createdAt: integer("created_at").notNull(),
 });
 

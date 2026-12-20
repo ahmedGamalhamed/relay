@@ -1,6 +1,13 @@
 import { env } from "cloudflare:workers";
 import { parseGithubRepo } from "./github-url";
 
+export class GithubError extends Error {
+  status: number;
+  constructor(status: number) {
+    super(`GitHub request failed (${status})`);
+    this.status = status;
+  }
+}
 
 async function githubGet<T>(path: string, token?: string | null) {
   const headers: Record<string, string> = {
@@ -11,7 +18,7 @@ async function githubGet<T>(path: string, token?: string | null) {
   if (auth) headers.authorization = `Bearer ${auth}`;
   const res = await fetch(`https://api.github.com${path}`, { headers });
   if (!res.ok) {
-    throw new Error(`GitHub request failed (${res.status})`);
+    throw new GithubError(res.status);
   }
   return res.json() as Promise<T>;
 }

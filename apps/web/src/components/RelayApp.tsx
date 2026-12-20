@@ -401,6 +401,14 @@ function GithubSync({ slug, repoUrl }: { slug: string; repoUrl: string | null })
   if (!repoUrl) return <p className="muted">Save a GitHub repo URL to sync branches, pull requests, and issues.</p>;
   if (error) return <p className="muted">{error}</p>;
   if (!data) return <p className="muted">Loading GitHub…</p>;
+  if (data.signInRequired) {
+    return (
+      <div className="panel stack" style={{ justifyItems: "start" }}>
+        <p style={{ margin: 0 }}>Relay's access to your GitHub account has ended. Sign in again to see this repo's branches, pull requests, and issues.</p>
+        <a className="btn" href={`/api/auth/github?next=${encodeURIComponent(location.pathname)}`}>Sign in with GitHub</a>
+      </div>
+    );
+  }
   return (
     <div className="split">
       <section className="stack">

@@ -6,11 +6,17 @@ const given = process.env.RELAY_SECRETS?.split(",");
 const secrets = (...names: string[]) =>
   Object.fromEntries(names.filter((name) => !given || given.includes(name)).map((name) => [name, bindings.secret()]));
 
+// Your own domain is connected by the deploy, which also makes its DNS record and certificate.
+// A workers.dev address needs nothing, and local development has no domain.
+const { protocol, hostname } = new URL(process.env.PUBLIC_APP_URL || "http://localhost:4321");
+const domains = protocol === "https:" && !hostname.endsWith(".workers.dev") ? [hostname] : undefined;
+
 export default defineConfig({
   worker: {
     name: "relay",
     compatibilityDate: "2026-12-01",
     compatibilityFlags: ["nodejs_compat"],
+    domains,
     env: {
       DB: bindings.d1({
         name: "relay",
