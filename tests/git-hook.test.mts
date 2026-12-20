@@ -31,8 +31,13 @@ const commit = (file: string, message: string) => {
   git("add", file);
   git("commit", "-m", message);
 };
-async function until(check: () => boolean) {
-  for (let i = 0; i < 100 && !check(); i++) await new Promise((done) => setTimeout(done, 100));
+const hookLog = () => {
+  const file = join(repo, ".git", "relay-hook.log");
+  return existsSync(file) ? readFileSync(file, "utf8") : "";
+};
+// The hook runs in the background and writes its log last. Deleting the repo before that fails the test.
+async function hookFinished() {
+  for (let i = 0; i < 100 && !hookLog(); i++) await new Promise((done) => setTimeout(done, 100));
 }
 
 before(async () => {
@@ -56,7 +61,7 @@ beforeEach((t) => {
 test("a commit sends its branch, hash, message and files", async () => {
   relay("install");
   commit("api.ts", "Accept an assignee");
-  await until(() => calls.length > 0);
+  await hookFinished();
   assert.equal(calls.length, 1);
   assert.equal(calls[0].path, "/api/checkpoint");
   assert.equal(calls[0].auth, "Bearer rly_test");
@@ -74,7 +79,7 @@ test("a work item named in git config is sent along", async () => {
   relay("install");
   git("config", "relay.work", "wrk_9");
   commit("a.ts", "One");
-  await until(() => calls.length > 0);
+  await hookFinished();
   assert.equal(calls[0].body.work, "wrk_9");
 });
 
@@ -83,9 +88,8 @@ test("a commit still succeeds when Relay can't be reached, and the log says why"
   git("config", "relay.url", "http://127.0.0.1:1");
   commit("a.ts", "One");
   assert.equal(git("log", "-1", "--format=%s"), "One");
-  const log = join(repo, ".git", "relay-hook.log");
-  await until(() => existsSync(log));
-  assert.match(readFileSync(log, "utf8"), /Could not reach/);
+  await hookFinished();
+  assert.match(hookLog(), /Could not reach/);
 });
 
 test("installing keeps the hook that was already there, and installs once", () => {
@@ -126,7 +130,7 @@ test("a rebase does not send every replayed commit", async () => {
   relay("install");
   git("rebase", "main");
   commit("after.ts", "After");
-  await until(() => calls.length > 0);
+  await hookFinished();
   await new Promise((done) => setTimeout(done, 1500));
   assert.deepEqual(calls.map((call) => call.body.subject), ["After"]);
 });
