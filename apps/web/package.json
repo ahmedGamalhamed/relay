@@ -10,7 +10,6 @@
     "preview": "astro preview",
     "db:migrate:local": "cf d1 migrations apply 7e1a9c20-4b3d-4f8a-9c11-2d6f0a8b5e31 --dir ./drizzle --local",
     "db:migrate:remote": "cf d1 migrations apply relay --dir ./drizzle",
-    "deploy": "pnpm run build && cf deploy --prebuilt",
     "deploy:dry": "pnpm run build && cf deploy --dry-run --prebuilt"
   },
   "dependencies": {

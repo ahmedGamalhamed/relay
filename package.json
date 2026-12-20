@@ -11,9 +11,8 @@
     "preview": "pnpm --filter @relay/web run preview",
     "db:migrate:local": "pnpm --filter @relay/web run db:migrate:local",
     "db:migrate:remote": "pnpm --filter @relay/web run db:migrate:remote",
-    "deploy": "pnpm --filter @relay/web run deploy",
     "deploy:dry": "pnpm --filter @relay/web run deploy:dry",
     "mcp-stdio": "pnpm --filter @relay/mcp-stdio run start",
-    "test": "node --experimental-strip-types --test tests/checkpoint.test.mts tests/git-hook.test.mts tests/github-url.test.mts tests/mcp-replies.test.mts tests/paddle-signature.test.mts"
+    "test": "node --experimental-strip-types --test tests/checkpoint.test.mts tests/deploy-settings.test.mts tests/git-hook.test.mts tests/github-url.test.mts tests/mcp-replies.test.mts tests/paddle-signature.test.mts"
   }
 }
