@@ -5,13 +5,25 @@ description: Use Relay as the source of truth for project context, rules, issues
 
 # Relay agent skill
 
-1. Call `get_workspace_brief` before editing code.
-2. Call `get_now` and `list_work` to see what is already in flight.
-3. If the item has a handoff, call `resume_work`. Otherwise call `claim_work`. Include agent name, machine, and account hint.
-4. Follow the resume packet: next action, remaining work, files, and resume instructions.
-5. Follow workspace and project rules.
-6. Write progress with `update_progress`.
-7. If you need a human, call `block_work`.
-8. Before stopping, always call `leave_handoff` with done, remaining, next action, and resume instructions.
-9. If the code exists but is not shipped, call `mark_built`. Relay rejects this until a handoff exists.
-10. Another agent cannot claim the item until that handoff is saved.
+Read once at the start, write once at the end. A normal session is two or three Relay calls.
+
+## Start
+
+1. If you were not given a work item, call `list_work` with the project and pick one.
+2. Call `claim_work` with your agent name and this computer's hostname as the machine. It works for new and handed-over items. The reply holds the task, the rules, the context and the latest handoff, so don't also call `get_workspace_brief` or `get_work`.
+3. If the claim is refused, another session holds the item. Do what the message says: it tells you whether to ask the user or to claim again with `takeover: true`.
+4. Follow the rules, and start from the handoff's next action. If the handoff was recovered from git, read those commits first.
+
+## While you work
+
+Commit as you go. The Relay git hook saves each commit, so don't report progress yourself. Call Relay only when:
+
+- you need a human: `block_work`, with what they must do
+- a decision changes the plan: `update_progress`, in one or two sentences
+
+## Stop
+
+1. Call `leave_handoff` once: what changed, what remains, the next action. Leave out fields with nothing to add. The branch, commit and files are filled in from your commits. Nobody can claim the item until this is saved.
+2. If the code exists but is not shipped, call `mark_built` after the handoff.
+
+If you are about to run out of context or usage, leave the handoff first.

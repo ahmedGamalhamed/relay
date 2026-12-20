@@ -10,13 +10,12 @@
     "preview": "astro preview",
     "db:migrate:local": "cf d1 migrations apply 7e1a9c20-4b3d-4f8a-9c11-2d6f0a8b5e31 --dir ./drizzle --local",
     "db:migrate:remote": "cf d1 migrations apply relay --dir ./drizzle",
-    "deploy": "npm run build && cf deploy --prebuilt",
-    "deploy:dry": "npm run build && cf deploy --dry-run --prebuilt"
+    "deploy:dry": "pnpm run build && cf deploy --dry-run --prebuilt"
   },
   "dependencies": {
     "@astrojs/cloudflare": "^15.0.0",
     "@astrojs/react": "^7.1.10",
-    "@relay/shared": "*",
+    "@relay/shared": "workspace:*",
     "astro": "^7.5.2",
     "drizzle-orm": "^0.45.4",
     "react": "^19.3.1",

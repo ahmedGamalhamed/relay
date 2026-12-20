@@ -15,20 +15,21 @@ Relay keeps context, rules, issues, tasks, and session handoffs in one place so 
 ## Local development
 
 ```bash
-npm install
-npm run dev
+pnpm install
+cp .env.example apps/web/.dev.vars
+pnpm run dev
 ```
 
 Open [http://localhost:4321](http://localhost:4321) and continue locally. GitHub OAuth is used when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are set.
 
-Create a GitHub OAuth app with callback `http://localhost:4321/api/auth/github/callback` for local use, or `https://<your-domain>/api/auth/github/callback` when hosted. Request the `repo` scope so project pages can sync branches, pull requests, and issues. Put the client id and secret in `apps/web/.dev.vars`. Local continue works only while `RELAY_DEV_LOGIN` is `true`. Set it to `false` on a hosted deployment.
+Create a GitHub OAuth app with callback `http://localhost:4321/api/auth/github/callback` for local use, or `https://<your-domain>/api/auth/github/callback` when hosted. Request the `repo` scope so project pages can sync branches, pull requests, and issues. Put the client id and secret in `apps/web/.dev.vars`. Local continue signs in any email without a password. It's off by default, and `RELAY_DEV_LOGIN=true` in `apps/web/.dev.vars` turns it on for your computer. Never set it on a hosted deployment.
 
 Invite a teammate from Settings. They sign in with the invited email, then accept the link. If Resend is configured, Relay emails the invite and assignment notifications.
 
-Copy `.env.example` values into `apps/web/.dev.vars` for local secrets. Secrets must also be declared in `apps/web/cloudflare.config.ts`.
+Local secrets go in `apps/web/.dev.vars`. Secrets must also be declared in `apps/web/cloudflare.config.ts`.
 
 ```bash
-npm test
+pnpm test
 ```
 
 ## Agents
@@ -40,19 +41,17 @@ npm test
 ```bash
 set RELAY_TOKEN=rly_...
 set RELAY_MCP_URL=http://localhost:4321/mcp
-npm run mcp-stdio
+pnpm run mcp-stdio
 ```
 
-Agents should load `get_workspace_brief` first, resume from the latest handoff or claim one item, follow project rules, and leave a handoff before stopping. A second session cannot start until that handoff exists. See [`skills/relay/SKILL.md`](skills/relay/SKILL.md).
+Agents read once and write once: `claim_work` returns the task, rules, context and latest handoff, and `leave_handoff` saves where they stopped. In between, a [git hook](docs/SELF_HOST.md#save-commits-automatically) records their commits, so progress costs no tokens and a session that dies can be taken over. A second session cannot start until that handoff exists, unless it takes over from a session that is gone. See [`skills/relay/SKILL.md`](skills/relay/SKILL.md).
 
 ## Hosted workspace
 
-Sign in to Cloudflare, create the `relay` D1 database, set production secrets, and deploy. Full steps are in [`docs/DEPLOY.md`](docs/DEPLOY.md).
+Every merge to `main` deploys Relay to Cloudflare. [`docs/DEPLOY.md`](docs/DEPLOY.md) has the one-time setup. To check a deploy without uploading:
 
 ```bash
-npx cf auth login
-npm run deploy:dry
-npm run deploy
+pnpm run deploy:dry
 ```
 
 ## Self-host and billing

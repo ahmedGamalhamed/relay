@@ -17,3 +17,13 @@ export function splitList(value: string) {
     .map((item) => item.trim())
     .filter(Boolean);
 }
+
+/** One name for a repo, whichever form its address takes: "github.com/owner/repo". */
+export function repoKey(address: string | null | undefined): string | null {
+  const match = address
+    ?.trim()
+    .match(/^(?:(?:https?|ssh|git):\/\/(?:[^/@]+@)?|[^/@:]+@)([^/:]+)(?::\d+(?=\/))?[/:](.+?)\/*$/i);
+  const path = match?.[2].replace(/\.git$/i, "");
+  if (!match || !path?.includes("/")) return null;
+  return `${match[1].replace(/^www\./i, "")}/${path}`.toLowerCase();
+}

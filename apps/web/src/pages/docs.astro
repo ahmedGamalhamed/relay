@@ -12,7 +12,11 @@ import Base from "../layouts/Base.astro";
       <p>Create a token in Settings, then point Claude, Codex, Grok, or another MCP client at `/mcp`. Resume from the latest handoff and leave a new one before stopping.</p>
       <pre class="card mono">claude mcp add --transport http relay http://localhost:4321/mcp --header "Authorization: Bearer rly_..."</pre>
       <pre class="card mono">codex mcp add relay --url http://localhost:4321/mcp --header "Authorization: Bearer rly_..."</pre>
-      <pre class="card mono">RELAY_TOKEN=rly_... RELAY_MCP_URL=http://localhost:4321/mcp npm run mcp-stdio</pre>
+      <pre class="card mono">RELAY_TOKEN=rly_... RELAY_MCP_URL=http://localhost:4321/mcp pnpm run mcp-stdio</pre>
+      <h2>Save commits automatically</h2>
+      <p>Install the git hook in each repo, and Relay records every commit against the open session at no token cost. If an agent stops without a handoff, the next one can take over from its last commit.</p>
+      <pre class="card mono">node packages/git-hook/src/relay-hook.mjs install</pre>
+      <p>The settings it needs are in <code>docs/SELF_HOST.md</code>.</p>
       <p>Self-host steps are in the repository docs: <code>docs/SELF_HOST.md</code> and <code>docs/DEPLOY.md</code>.</p>
     </section>
   </div>

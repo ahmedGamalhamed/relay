@@ -1,5 +1,11 @@
 import { bindings, defineConfig } from "cf/config";
 
+// Cloudflare refuses a deploy when a declared secret has no value, so a deploy lists the ones it has.
+// Without the list, as in local development, all of them are declared.
+const given = process.env.RELAY_SECRETS?.split(",");
+const secrets = (...names: string[]) =>
+  Object.fromEntries(names.filter((name) => !given || given.includes(name)).map((name) => [name, bindings.secret()]));
+
 export default defineConfig({
   worker: {
     name: "relay",
@@ -10,19 +16,22 @@ export default defineConfig({
         name: "relay",
         id: process.env.RELAY_D1_ID || "7e1a9c20-4b3d-4f8a-9c11-2d6f0a8b5e31",
       }),
-      SESSION_SECRET: bindings.secret(),
-      GITHUB_CLIENT_ID: bindings.secret(),
-      GITHUB_CLIENT_SECRET: bindings.secret(),
-      GITHUB_TOKEN: bindings.secret(),
-      RESEND_API_KEY: bindings.secret(),
-      EMAIL_FROM: bindings.text(""),
+      ...secrets(
+        "SESSION_SECRET",
+        "GITHUB_CLIENT_ID",
+        "GITHUB_CLIENT_SECRET",
+        "GITHUB_TOKEN",
+        "RESEND_API_KEY",
+        "PADDLE_API_KEY",
+        "PADDLE_WEBHOOK_SECRET",
+        "PADDLE_PRICE_ID",
+        // Signs in anyone, as anyone. Only .dev.vars can turn it on, and a deploy never includes it.
+        "RELAY_DEV_LOGIN",
+      ),
+      EMAIL_FROM: bindings.text(process.env.EMAIL_FROM || ""),
       PADDLE_ENV: bindings.text(process.env.PADDLE_ENV || "sandbox"),
-      RELAY_DEV_LOGIN: bindings.text(process.env.RELAY_DEV_LOGIN || "true"),
       PUBLIC_APP_URL: bindings.text(process.env.PUBLIC_APP_URL || "http://localhost:4321"),
-      PADDLE_API_KEY: bindings.secret(),
-      PADDLE_WEBHOOK_SECRET: bindings.secret(),
-      PADDLE_PRICE_ID: bindings.secret(),
-      PUBLIC_PADDLE_CLIENT_TOKEN: bindings.text(""),
+      PUBLIC_PADDLE_CLIENT_TOKEN: bindings.text(process.env.PUBLIC_PADDLE_CLIENT_TOKEN || ""),
       RELAY_HOSTED: bindings.text(process.env.RELAY_HOSTED || "false"),
     },
   },
