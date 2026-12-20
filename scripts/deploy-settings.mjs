@@ -16,7 +16,7 @@ const { env } = process;
 const problems = REQUIRED.filter((name) => !env[name]).map((name) => `The secret ${NAME_ON_GITHUB[name] || name} is missing.`);
 if (env.SESSION_SECRET && env.SESSION_SECRET.length < 32) problems.push("The secret SESSION_SECRET needs at least 32 characters.");
 if (!/^https:\/\/[^/]+$/.test(env.PUBLIC_APP_URL || "")) {
-  problems.push("The variable PUBLIC_APP_URL must be Relay's address, like https://relay.example.com.");
+  problems.push("The variable PUBLIC_APP_URL must be Versolle's address, like https://relay.example.com.");
 }
 
 if (problems.length) {

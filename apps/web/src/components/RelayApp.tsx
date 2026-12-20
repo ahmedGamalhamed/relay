@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { PRIORITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import { splitList } from "../lib/github-url";
+import { siteName } from "../lib/site";
 
 type Project = { id: string; name: string; slug: string; description: string | null; repoUrl: string | null };
 type WorkItem = {
@@ -105,7 +106,7 @@ export default function RelayApp() {
     <div className="app-shell">
       <aside className="sidebar">
         <a className="brand" href="/app" style={{ marginBottom: 18 }}>
-          <span className="brand-mark">R</span> Relay
+          <span className="brand-mark">V</span> {siteName}
         </a>
         <div className="muted" style={{ padding: "0 10px 12px", fontSize: 13 }}>{me.workspace.name}</div>
         {(me.workspaces || []).length > 1 && (
@@ -403,7 +404,7 @@ function GithubSync({ slug, repoUrl }: { slug: string; repoUrl: string | null })
   if (data.signInRequired) {
     return (
       <div className="panel stack" style={{ justifyItems: "start" }}>
-        <p style={{ margin: 0 }}>Relay's access to your GitHub account has ended. Sign in again to see this repo's branches, pull requests, and issues.</p>
+        <p style={{ margin: 0 }}>{siteName}'s access to your GitHub account has ended. Sign in again to see this repo's branches, pull requests, and issues.</p>
         <a className="btn" href={`/api/auth/github?next=${encodeURIComponent(location.pathname)}`}>Sign in with GitHub</a>
       </div>
     );
@@ -514,7 +515,7 @@ function WorkDetail({ id, me, tick, onChange }: { id: string; me: Me; tick: numb
           </select>
           <button className="btn" onClick={async () => {
             const held = data.lastSession?.status === "active" ? data.lastSession : null;
-            if (held && !confirm(`${held.actorName} is still working on this${held.machine ? ` on ${held.machine}` : ""}. Take over only if that session is gone. Relay will continue from its last commit.`)) return;
+            if (held && !confirm(`${held.actorName} is still working on this${held.machine ? ` on ${held.machine}` : ""}. Take over only if that session is gone. ${siteName} will continue from its last commit.`)) return;
             try {
               await api(`work/${id}/claim`, { method: "POST", body: JSON.stringify({ machine: "web app", takeover: Boolean(held) }) });
               await onChange();
@@ -823,7 +824,7 @@ function Settings({ me, onChange }: { me: Me; onChange: () => Promise<void> }) {
       <section className="panel stack">
         <h2 style={{ margin: 0 }}>Hosted billing</h2>
         {me.billing?.hosted && !me.billing.paid && (
-          <p className="muted">This hosted workspace needs an active subscription before teammates can be invited.</p>
+          <p className="muted">{me.paddle.enabled ? "Subscribe to invite teammates to this workspace." : "Inviting teammates opens with the paid plan, which isn't on sale yet."}</p>
         )}
         {me.paddle.enabled ? (
           <button className="btn" onClick={async () => {
@@ -847,7 +848,7 @@ function Settings({ me, onChange }: { me: Me; onChange: () => Promise<void> }) {
             });
           }}>{me.billing?.paid ? "Manage subscription" : "Subscribe with Paddle"}</button>
         ) : (
-          <p className="muted">Paddle is not configured. Self-hosting stays free.</p>
+          <p className="muted">There is no paid plan on this site, so there is nothing to pay.</p>
         )}
       </section>
       <button className="btn-ghost" onClick={async () => {

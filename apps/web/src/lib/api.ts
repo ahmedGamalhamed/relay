@@ -64,6 +64,7 @@ import {
   paddlePublicConfig,
   workspaceHasHostedPlan,
 } from "./paddle";
+import { siteName } from "./site";
 
 type WorkRow = typeof workItems.$inferSelect;
 
@@ -936,8 +937,8 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const inviteUrl = `${origin}/invite/${invite.token}`;
     const emailed = await sendEmail({
       to: email,
-      subject: `Join ${workspace?.name || "a Relay workspace"}`,
-      text: `${user.name} invited you to ${workspace?.name || "a Relay workspace"}.\n\nAccept the invite: ${inviteUrl}`,
+      subject: `Join ${workspace?.name || `a ${siteName} workspace`}`,
+      text: `${user.name} invited you to ${workspace?.name || `a ${siteName} workspace`}.\n\nAccept the invite: ${inviteUrl}`,
     });
     return json({ ...invite, url: inviteUrl, emailed: emailed.sent }, 201);
   }

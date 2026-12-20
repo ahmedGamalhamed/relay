@@ -1,7 +1,15 @@
 ---
+import { env } from "cloudflare:workers";
+import { shareImage, siteName, siteUrl } from "../lib/site";
 import "../styles/global.css";
-interface Props { title: string }
-const { title } = Astro.props;
+interface Props {
+  title: string;
+  description: string;
+  /** The page's address. Leave it out to keep the page out of search engines. */
+  path?: string;
+}
+const { title, description, path } = Astro.props;
+const absolute = (to: string) => siteUrl(to, env.PUBLIC_APP_URL, Astro.url);
 ---
 <!doctype html>
 <html lang="en">
@@ -9,6 +17,22 @@ const { title } = Astro.props;
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
+    <meta name="description" content={description} />
+    {path ? <link rel="canonical" href={absolute(path)} /> : <meta name="robots" content="noindex" />}
+    <meta property="og:site_name" content={siteName} />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    {path && <meta property="og:url" content={absolute(path)} />}
+    <meta property="og:image" content={absolute(shareImage.path)} />
+    <meta property="og:image:width" content={String(shareImage.width)} />
+    <meta property="og:image:height" content={String(shareImage.height)} />
+    <meta property="og:image:alt" content={shareImage.alt} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#10110f" />
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;650&display=swap" rel="stylesheet" />

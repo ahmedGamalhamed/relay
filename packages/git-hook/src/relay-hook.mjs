@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Tells Relay about each commit, so a session's progress is saved without the agent writing it down.
+// Tells Versolle about each commit, so a session's progress is saved without the agent writing it down.
 // Install it in a repo:  node relay-hook.mjs install
 // It sends the repo address, branch, commit hash, message and file names. It never sends file contents.
 import { execFileSync } from "node:child_process";
@@ -54,8 +54,8 @@ function install() {
     writeFileSync(hook, `${shebang}\n${BLOCK}${rest.join("\n")}`);
     chmodSync(hook, 0o755);
   }
-  console.log("Relay will hear about each commit in this repo.");
-  if (!setting("RELAY_TOKEN", "relay.token")) console.log("Still to set: git config --global relay.token <token from Relay settings>");
+  console.log("Versolle will hear about each commit in this repo.");
+  if (!setting("RELAY_TOKEN", "relay.token")) console.log("Still to set: git config --global relay.token <token from Versolle settings>");
   if (!address()) console.log("Still to set: git config --global relay.url https://<your-relay-host>");
 }
 
@@ -72,7 +72,7 @@ function uninstall() {
     }
   }
   rmSync(script, { force: true });
-  console.log("Removed the Relay hook from this repo.");
+  console.log("Removed the Versolle hook from this repo.");
 }
 
 function setting(variable, key) {
@@ -108,7 +108,7 @@ async function send(commit) {
     });
     const reply = await response.json().catch(() => ({}));
     if (reply.recorded) log(`Saved ${commit.slice(0, 7)} to ${reply.work}.`);
-    else log(`Not saved: ${reply.reason || reply.error || `Relay answered ${response.status}`}.`);
+    else log(`Not saved: ${reply.reason || reply.error || `Versolle answered ${response.status}`}.`);
   } catch (error) {
     log(`Could not reach ${url}: ${error.cause?.code || error.message}`);
   }

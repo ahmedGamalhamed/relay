@@ -1,4 +1,4 @@
-// Runs Relay's real API in Node: SQLite in memory stands in for D1, and FakeGithub for github.com.
+// Runs Versolle's real API in Node: SQLite in memory stands in for D1, and FakeGithub for github.com.
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 

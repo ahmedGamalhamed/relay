@@ -1,11 +1,11 @@
 ---
 name: relay
-description: Use Relay as the source of truth for project context, rules, issues, tasks, and handoffs.
+description: Use Versolle as the source of truth for project context, rules, issues, tasks, and handoffs.
 ---
 
-# Relay agent skill
+# Versolle agent skill
 
-Read once at the start, write once at the end. A normal session is two or three Relay calls.
+Versolle's tools come from the MCP server named `relay`. Read once at the start, write once at the end. A normal session is two or three Versolle calls.
 
 ## Start
 
@@ -16,7 +16,7 @@ Read once at the start, write once at the end. A normal session is two or three 
 
 ## While you work
 
-Commit as you go. The Relay git hook saves each commit, so don't report progress yourself. Call Relay only when:
+Commit as you go. The Versolle git hook saves each commit, so don't report progress yourself. Call Versolle only when:
 
 - you need a human: `block_work`, with what they must do
 - a decision changes the plan: `update_progress`, in one or two sentences

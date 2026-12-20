@@ -1,11 +1,15 @@
 ---
+import Brand from "../../components/Brand.astro";
 import Base from "../../layouts/Base.astro";
 const { token } = Astro.params;
 ---
-<Base title="Join workspace — Relay">
+<Base
+  title="Join a workspace | Versolle"
+  description="Accept your invite to share project context, rules, tasks and agent handoffs with your team in Versolle."
+>
   <div class="login-wrap">
     <div class="card login-card stack">
-      <a class="brand" href="/"><span class="brand-mark">R</span> Relay</a>
+      <Brand />
       <h1 style="margin:0;">Join workspace</h1>
       <p class="muted" id="invite-copy">Loading invite…</p>
       <div id="invite-actions" class="stack"></div>
