@@ -15,6 +15,7 @@ import {
 } from "./handoff";
 import { id, now } from "./ids";
 import { briefReply, listReply, replyText, startReply, workReply } from "./mcp-replies";
+import { siteName } from "./site";
 
 type JsonRpc = {
   jsonrpc?: string;
@@ -459,7 +460,7 @@ export async function handleMcp(request: Request): Promise<Response> {
   }
 
   if (request.method === "GET") {
-    return new Response("Relay MCP", { status: 200 });
+    return new Response(`${siteName} MCP`, { status: 200 });
   }
   if (request.method !== "POST") {
     return new Response("Method not allowed", { status: 405 });

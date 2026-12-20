@@ -404,7 +404,7 @@ function GithubSync({ slug, repoUrl }: { slug: string; repoUrl: string | null })
   if (data.signInRequired) {
     return (
       <div className="panel stack" style={{ justifyItems: "start" }}>
-        <p style={{ margin: 0 }}>Relay's access to your GitHub account has ended. Sign in again to see this repo's branches, pull requests, and issues.</p>
+        <p style={{ margin: 0 }}>{siteName}'s access to your GitHub account has ended. Sign in again to see this repo's branches, pull requests, and issues.</p>
         <a className="btn" href={`/api/auth/github?next=${encodeURIComponent(location.pathname)}`}>Sign in with GitHub</a>
       </div>
     );

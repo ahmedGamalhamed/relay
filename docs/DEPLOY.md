@@ -1,6 +1,6 @@
-# Deploy Relay
+# Deploy Versolle
 
-Once Relay is online, every computer and agent shares the same workspace. It runs as a Cloudflare Worker with a D1 database.
+Once Versolle is online, every computer and agent shares the same workspace. It runs as a Cloudflare Worker with a D1 database.
 
 Every merge to `main` deploys it, after the tests pass. The deploy job is in [`ci.yml`](../.github/workflows/ci.yml), and it's skipped until you finish the setup below. You do the setup once.
 
@@ -11,7 +11,7 @@ pnpm --filter @relay/web exec cf auth login
 pnpm --filter @relay/web exec cf d1 create relay
 ```
 
-Keep the database id it prints. Relay creates its tables on the first request.
+Keep the database id it prints. Versolle creates its tables on the first request.
 
 ## 2. Create a GitHub OAuth app
 
@@ -21,9 +21,9 @@ People sign in with GitHub. In GitHub, open **Settings > Developer settings > OA
 
 To use your own domain, put it there instead: `https://example.com/api/auth/github/callback`.
 
-Your subdomain is shown in the Cloudflare dashboard under **Workers & Pages**. Relay asks for the `repo` scope so it can sync branches, pull requests, and issues.
+Your subdomain is shown in the Cloudflare dashboard under **Workers & Pages**. Versolle asks for the `repo` scope so it can sync branches, pull requests, and issues.
 
-Leave **Expire user access tokens** on if GitHub offers it: a leaked token then stops working within 8 hours, and Relay renews tokens by itself. Relay also works with it off.
+Leave **Expire user access tokens** on if GitHub offers it: a leaked token then stops working within 8 hours, and Versolle renews tokens by itself. Versolle also works with it off.
 
 ## 3. Add the settings to GitHub
 
@@ -56,7 +56,7 @@ With your own domain in `PUBLIC_APP_URL`, the deploy connects it and creates its
 
 ## 4. Merge to main
 
-The merge deploys Relay. If a setting is missing, the deploy stops and the job's log names it.
+The merge deploys Versolle. If a setting is missing, the deploy stops and the job's log names it.
 
 Change settings in GitHub, not in the Cloudflare dashboard. A change goes live with the next merge to `main`.
 
@@ -69,8 +69,8 @@ Open the address, sign in with GitHub, and invite teammates from Settings. Agent
 | Name | Kind | What it adds |
 | --- | --- | --- |
 | `RELAY_GITHUB_TOKEN` | Secret | Fallback for syncing public or shared repos |
-| `RESEND_API_KEY` and `EMAIL_FROM` | Secret, variable | Invite and notification email. Without them, Relay still creates the invite link |
-| `RELAY_HOSTED` | Variable | Set to `true` only on Relay cloud |
+| `RESEND_API_KEY` and `EMAIL_FROM` | Secret, variable | Invite and notification email. Without them, Versolle still creates the invite link |
+| `RELAY_HOSTED` | Variable | Set to `true` only on Versolle's own hosted site |
 | `PADDLE_API_KEY`, `PADDLE_WEBHOOK_SECRET`, `PADDLE_PRICE_ID` | Secrets | Paid plans. Point the Paddle webhook at `https://<your-host>/api/billing/webhook` |
 | `PADDLE_ENV` and `PUBLIC_PADDLE_CLIENT_TOKEN` | Variables | Paid plans. `PADDLE_ENV` is `sandbox` or `production` |
 

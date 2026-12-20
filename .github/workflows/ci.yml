@@ -18,7 +18,7 @@ jobs:
       - run: pnpm test
       - run: pnpm run build
 
-  # Merging to main is the only way Relay is deployed. Skipped until RELAY_D1_ID is set: see docs/DEPLOY.md.
+  # Merging to main is the only way Versolle is deployed. Skipped until RELAY_D1_ID is set: see docs/DEPLOY.md.
   deploy:
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.RELAY_D1_ID != ''

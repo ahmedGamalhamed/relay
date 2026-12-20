@@ -21,7 +21,7 @@ const server = createServer(async (req, res) => {
   res.end('{"recorded":true,"work":"wrk_1"}');
 });
 
-// Keep the developer's own git and Relay settings out of the test.
+// Keep the developer's own git and Versolle settings out of the test.
 const env = { ...process.env, GIT_CONFIG_GLOBAL: join(tmpdir(), "relay-no-config"), GIT_CONFIG_NOSYSTEM: "1" };
 for (const key of ["RELAY_TOKEN", "RELAY_URL", "RELAY_MCP_URL", "RELAY_WORK"]) delete env[key as keyof typeof env];
 const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8", stdio: "pipe" }).trim();
@@ -83,7 +83,7 @@ test("a work item named in git config is sent along", async () => {
   assert.equal(calls[0].body.work, "wrk_9");
 });
 
-test("a commit still succeeds when Relay can't be reached, and the log says why", async () => {
+test("a commit still succeeds when Versolle can't be reached, and the log says why", async () => {
   relay("install");
   git("config", "relay.url", "http://127.0.0.1:1");
   commit("a.ts", "One");
