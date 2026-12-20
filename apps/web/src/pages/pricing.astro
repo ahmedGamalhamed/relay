@@ -1,37 +1,11 @@
 ---
-import SiteNav from "../components/SiteNav.astro";
+import PricingPage from "../components/site/PricingPage";
 import Base from "../layouts/Base.astro";
 import { hostedBillingEnabled, paddlePublicConfig } from "../lib/paddle";
-import { publicPages, repoUrl } from "../lib/site";
-const onSale = paddlePublicConfig().enabled;
-const invitesNeedPlan = hostedBillingEnabled();
+import { publicPages } from "../lib/site";
+import "../styles/theme.css";
+const billing = { onSale: paddlePublicConfig().enabled, invitesNeedPlan: hostedBillingEnabled() };
 ---
 <Base {...publicPages.pricing}>
-  <div class="site-shell">
-    <SiteNav />
-    <section class="hero">
-      <h1>Run it yourself for free, or skip the setup.</h1>
-      <p>Both ways give you the same workspace: context, rules, tasks and handoffs for every coding agent you use.</p>
-    </section>
-    <section class="grid-3">
-      <article class="card">
-        <h2>Self-hosted: free</h2>
-        <p class="muted">Your data stays in your own Cloudflare account. You get every feature, and the code is open source under AGPL-3.0.</p>
-        <a class="btn-ghost" href={`${repoUrl}/blob/main/docs/SELF_HOST.md`}>Read the setup steps</a>
-      </article>
-      {onSale ? (
-        <article class="card">
-          <h2>Hosted: paid plan</h2>
-          <p class="muted">Nothing to deploy or update. Sign in on any computer, and subscribe in Settings to invite your team. Paddle handles the payment and shows the price before you pay.</p>
-          <a class="btn" href="/app/settings">Subscribe in Settings</a>
-        </article>
-      ) : (
-        <article class="card">
-          <h2>Hosted: no paid plan yet</h2>
-          <p class="muted">Nothing to deploy or update. Sign in with GitHub and use the same workspace on every computer. There is nothing to pay until a paid plan opens.{invitesNeedPlan && " Inviting teammates opens with that plan."}</p>
-          <a class="btn" href="/login">Start your workspace</a>
-        </article>
-      )}
-    </section>
-  </div>
+  <PricingPage billing={billing} />
 </Base>

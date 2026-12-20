@@ -15,17 +15,22 @@
   "dependencies": {
     "@astrojs/cloudflare": "^15.0.0",
     "@astrojs/react": "^7.1.10",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
     "@relay/shared": "workspace:*",
     "astro": "^7.5.2",
     "drizzle-orm": "^0.45.4",
+    "lucide-react": "^1.94.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "cf": "^1.1.0",
     "drizzle-kit": "^0.31.11",
+    "tailwindcss": "^4.3.5",
     "typescript": "^5.9.0"
   }
 }
