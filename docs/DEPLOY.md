@@ -19,6 +19,8 @@ People sign in with GitHub. In GitHub, open **Settings > Developer settings > OA
 
 `https://relay.<your-subdomain>.workers.dev/api/auth/github/callback`
 
+To use your own domain, put it there instead: `https://example.com/api/auth/github/callback`.
+
 Your subdomain is shown in the Cloudflare dashboard under **Workers & Pages**. Relay asks for the `repo` scope so it can sync branches, pull requests, and issues.
 
 ## 3. Add the settings to GitHub
@@ -29,7 +31,7 @@ Secrets:
 
 | Name | Value |
 | --- | --- |
-| `CLOUDFLARE_API_TOKEN` | A token made from Cloudflare's "Edit Cloudflare Workers" template, with **D1 > Edit** added |
+| `CLOUDFLARE_API_TOKEN` | A token made from Cloudflare's "Edit Cloudflare Workers" template, with **D1 > Edit** added. For your own domain, include its zone under **Zone Resources** |
 | `CLOUDFLARE_ACCOUNT_ID` | Your Cloudflare account id |
 | `SESSION_SECRET` | A random string of at least 32 characters. Changing it signs everyone out |
 | `RELAY_GITHUB_CLIENT_ID` | From the OAuth app |
@@ -47,6 +49,8 @@ Variables:
 | --- | --- |
 | `PUBLIC_APP_URL` | `https://relay.<your-subdomain>.workers.dev`, or your own domain |
 | `RELAY_D1_ID` | The database id from step 1. Add it last, because it turns deploys on |
+
+With your own domain in `PUBLIC_APP_URL`, the deploy connects it and creates its DNS record and certificate. The domain must be in the same Cloudflare account, and the `workers.dev` address is turned off.
 
 ## 4. Merge to main
 

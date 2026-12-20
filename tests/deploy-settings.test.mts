@@ -9,13 +9,15 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const script = join(root, "scripts", "deploy-settings.mjs");
 
-// What the Worker would be deployed with, given these settings and nothing from the developer's own shell.
-function deployed(settings: Record<string, string> = {}) {
-  const code = `const { default: config } = await import("./apps/web/cloudflare.config.ts"); console.log(JSON.stringify(config.worker.env));`;
+// The Worker that would be deployed, given these settings and nothing from the developer's own shell.
+function worker(settings: Record<string, string> = {}) {
+  const code = `const { default: config } = await import("./apps/web/cloudflare.config.ts"); console.log(JSON.stringify(config.worker));`;
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...settings };
   const out = execFileSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", code], { cwd: root, env, encoding: "utf8" });
   return JSON.parse(out);
 }
+
+const deployed = (settings?: Record<string, string>) => worker(settings).env;
 
 const required = {
   PUBLIC_APP_URL: "https://relay.example.com",
@@ -72,6 +74,16 @@ test("the email sender and Paddle client token reach the deploy", () => {
   const env = deployed({ EMAIL_FROM: "relay@example.com", PUBLIC_PADDLE_CLIENT_TOKEN: "live_x" });
   assert.equal(env.EMAIL_FROM.value, "relay@example.com");
   assert.equal(env.PUBLIC_PADDLE_CLIENT_TOKEN.value, "live_x");
+});
+
+test("a deploy to your own domain connects it", () => {
+  assert.deepEqual(worker({ PUBLIC_APP_URL: "https://relay.example.com" }).domains, ["relay.example.com"]);
+});
+
+test("a workers.dev address and local development connect no domain", () => {
+  assert.equal(worker({ PUBLIC_APP_URL: "https://relay.me.workers.dev" }).domains, undefined);
+  assert.equal(worker({ PUBLIC_APP_URL: "http://localhost:4321" }).domains, undefined);
+  assert.equal(worker().domains, undefined);
 });
 
 test("settings saves the given secrets and names them for the build", () => {
