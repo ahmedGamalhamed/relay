@@ -1,0 +1,9 @@
+packages:
+  - apps/web
+  - packages/shared
+  - packages/mcp-stdio
+
+# Dependencies allowed to run install scripts.
+allowBuilds:
+  esbuild: true
+  workerd: true

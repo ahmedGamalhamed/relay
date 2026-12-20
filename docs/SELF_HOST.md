@@ -22,7 +22,7 @@ Stdio bridge for clients that need it:
 ```bash
 set RELAY_TOKEN=rly_...
 set RELAY_MCP_URL=https://<your-host>/mcp
-npm run mcp-stdio
+pnpm run mcp-stdio
 ```
 
 Agents should call `get_workspace_brief`, then `resume_work` or `claim_work`, and always `leave_handoff` before stopping.

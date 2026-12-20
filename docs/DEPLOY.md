@@ -5,13 +5,13 @@ Relay runs as a Cloudflare Worker with a D1 database. The same hosted workspace 
 ## 1. Sign in
 
 ```bash
-npx cf auth login
+pnpm --filter @relay/web exec cf auth login
 ```
 
 ## 2. Create the database
 
 ```bash
-npx cf d1 create relay
+pnpm --filter @relay/web exec cf d1 create relay
 ```
 
 Copy the database id into `RELAY_D1_ID` when you deploy. Local development keeps using the id in `apps/web/cloudflare.config.ts`.
@@ -19,7 +19,7 @@ Copy the database id into `RELAY_D1_ID` when you deploy. Local development keeps
 Apply the schema:
 
 ```bash
-npm run db:migrate:remote
+pnpm run db:migrate:remote
 ```
 
 The app also creates missing tables on first request.
@@ -58,14 +58,14 @@ GitHub OAuth requests `repo` so Relay can sync branches, pull requests, and issu
 ## 4. Deploy
 
 ```bash
-npm run build
-npx cf deploy --prebuilt --secrets-file apps/web/.prod.vars
+pnpm run build
+pnpm --filter @relay/web exec cf deploy --prebuilt --secrets-file .prod.vars
 ```
 
 Validate the Worker without uploading:
 
 ```bash
-npm run deploy:dry
+pnpm run deploy:dry
 ```
 
 ## 5. Use it from every machine

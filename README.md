@@ -15,8 +15,8 @@ Relay keeps context, rules, issues, tasks, and session handoffs in one place so 
 ## Local development
 
 ```bash
-npm install
-npm run dev
+pnpm install
+pnpm run dev
 ```
 
 Open [http://localhost:4321](http://localhost:4321) and continue locally. GitHub OAuth is used when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are set.
@@ -28,7 +28,7 @@ Invite a teammate from Settings. They sign in with the invited email, then accep
 Copy `.env.example` values into `apps/web/.dev.vars` for local secrets. Secrets must also be declared in `apps/web/cloudflare.config.ts`.
 
 ```bash
-npm test
+pnpm test
 ```
 
 ## Agents
@@ -40,7 +40,7 @@ npm test
 ```bash
 set RELAY_TOKEN=rly_...
 set RELAY_MCP_URL=http://localhost:4321/mcp
-npm run mcp-stdio
+pnpm run mcp-stdio
 ```
 
 Agents should load `get_workspace_brief` first, resume from the latest handoff or claim one item, follow project rules, and leave a handoff before stopping. A second session cannot start until that handoff exists. See [`skills/relay/SKILL.md`](skills/relay/SKILL.md).
@@ -50,9 +50,9 @@ Agents should load `get_workspace_brief` first, resume from the latest handoff o
 Sign in to Cloudflare, create the `relay` D1 database, set production secrets, and deploy. Full steps are in [`docs/DEPLOY.md`](docs/DEPLOY.md).
 
 ```bash
-npx cf auth login
-npm run deploy:dry
-npm run deploy
+pnpm --filter @relay/web exec cf auth login
+pnpm run deploy:dry
+pnpm run deploy
 ```
 
 ## Self-host and billing
