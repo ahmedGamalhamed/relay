@@ -20,6 +20,7 @@ button, input, textarea, select { font: inherit; }
 button { cursor: pointer; }
 
 .site-shell { min-height: 100vh; }
+.site-nav { flex-wrap: wrap; gap: 12px; }
 .site-nav, .app-top {
   display: flex; justify-content: space-between; align-items: center;
   padding: 18px 28px; border-bottom: 1px solid var(--line);
@@ -32,6 +33,10 @@ button { cursor: pointer; }
 .hero { padding: 88px 28px 64px; max-width: 980px; }
 .hero h1 { font-size: clamp(40px, 7vw, 72px); line-height: 0.95; margin: 0 0 18px; }
 .hero p { color: var(--muted); font-size: 20px; max-width: 640px; }
+.hero p.small { font-size: 15px; }
+.hero h2 { margin: 36px 0 8px; font-size: 22px; }
+.hero p a { color: var(--text); text-decoration: underline; }
+.hero pre { overflow-x: auto; }
 .hero-actions, .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .btn, .btn-ghost, .btn-danger {
   border: 1px solid var(--line); background: var(--bg-3); color: var(--text);
@@ -133,4 +138,9 @@ button.nav-link { width: 100%; text-align: left; background: transparent; border
   .app-shell, .split, .grid-3, .work-row { grid-template-columns: 1fr; }
   .sidebar { border-right: 0; border-bottom: 1px solid var(--line); }
   .kanban { grid-auto-columns: minmax(200px, 80vw); }
+}
+
+@media (max-width: 480px) {
+  .site-nav .row { gap: 8px; }
+  .site-nav .btn, .site-nav .btn-ghost { padding: 9px 11px; }
 }

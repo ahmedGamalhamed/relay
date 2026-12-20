@@ -1,10 +1,14 @@
 ---
+import Brand from "../components/Brand.astro";
 import Base from "../layouts/Base.astro";
 ---
-<Base title="Sign in — Relay">
+<Base
+  title="Sign in | Versolle"
+  description="Sign in to Versolle with GitHub to open your project context, rules, tasks and agent handoffs on any computer."
+>
   <div class="login-wrap">
     <div class="card login-card stack">
-      <a class="brand" href="/"><span class="brand-mark">R</span> Relay</a>
+      <Brand />
       <h1 style="margin:0;">Open your workspace</h1>
       <p class="muted">Sign in with GitHub to use the same workspace on every machine.</p>
       <div id="login-root" class="stack"></div>

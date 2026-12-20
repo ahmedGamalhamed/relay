@@ -1,0 +1,37 @@
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { publicPages, shareImage, siteUrl } from "../apps/web/src/lib/site.ts";
+
+const web = fileURLToPath(new URL("../apps/web", import.meta.url));
+const pages = Object.values(publicPages);
+
+test("every public page has its own title and description, short enough for search results", () => {
+  for (const page of pages) {
+    assert.ok(page.title.length >= 45 && page.title.length <= 60, `${page.path} title: ${page.title.length}`);
+    assert.ok(page.description.length >= 150 && page.description.length <= 160, `${page.path} description: ${page.description.length}`);
+  }
+  assert.equal(new Set(pages.map((page) => page.title)).size, pages.length);
+  assert.equal(new Set(pages.map((page) => page.description)).size, pages.length);
+});
+
+test("only the listed pages can be indexed", () => {
+  const files = readdirSync(join(web, "src/pages"), { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".astro"));
+  const indexed = files.filter((file) => /<Base[^>]*(publicPages|\bpath=)/.test(readFileSync(join(web, "src/pages", file), "utf8")));
+  const listed = pages.map((page) => (page.path === "/" ? "index.astro" : `${page.path.slice(1)}.astro`));
+  assert.deepEqual(indexed.sort(), listed.sort());
+});
+
+test("the share image exists at the size the tags give", () => {
+  const png = readFileSync(join(web, "public", shareImage.path));
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [shareImage.width, shareImage.height]);
+  for (const icon of ["favicon.ico", "favicon.svg", "apple-touch-icon.png"]) assert.ok(existsSync(join(web, "public", icon)), icon);
+});
+
+test("addresses use the site's own address, and the request's when none is set", () => {
+  const request = new URL("http://localhost:4321/docs");
+  assert.equal(siteUrl("/pricing", "https://example.com", request), "https://example.com/pricing");
+  assert.equal(siteUrl("/pricing", undefined, request), "http://localhost:4321/pricing");
+});

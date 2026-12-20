@@ -1,36 +1,32 @@
 ---
+import SiteNav from "../components/SiteNav.astro";
 import Base from "../layouts/Base.astro";
+import { publicPages, repoUrl } from "../lib/site";
 ---
-<Base title="Relay — workspace for humans and coding agents">
+<Base {...publicPages.home}>
   <div class="site-shell">
-    <nav class="site-nav">
-      <a class="brand" href="/"><span class="brand-mark">R</span> Relay</a>
-      <div class="row">
-        <a class="btn-ghost" href="/pricing">Pricing</a>
-        <a class="btn" href="/login">Open workspace</a>
-      </div>
-    </nav>
+    <SiteNav />
     <section class="hero">
-      <p class="muted">Open source project workspace</p>
-      <h1>Keep the work, the rules, and the last session in one place.</h1>
-      <p>Relay is for solo founders, developers, and small teams who ship with Claude, Codex, Grok, and other coding agents across more than one machine.</p>
+      <h1>Switch coding agents without explaining your project again.</h1>
+      <p>Versolle keeps your project's context, rules, tasks and latest handoff in one place. Claude, Codex, Grok or another MCP client picks up where the last session stopped, on any of your computers.</p>
       <div class="hero-actions" style="margin-top: 28px;">
-        <a class="btn" href="/login">Start locally</a>
-        <a class="btn-ghost" href="/pricing">Hosted plan</a>
+        <a class="btn" href="/login">Start your workspace</a>
+        <a class="btn-ghost" href={`${repoUrl}/blob/main/docs/SELF_HOST.md`}>Host it yourself for free</a>
       </div>
+      <p class="small">Open source under AGPL-3.0. Made for solo founders and small teams.</p>
     </section>
     <section class="grid-3">
       <article class="card">
-        <h2>Context and rules</h2>
-        <p class="muted">Write workspace and project context once. Agents load the same brief a teammate would.</p>
+        <h2>Brief every agent once</h2>
+        <p class="muted">Write your project's context and rules one time. Every agent loads the same brief when it claims a task.</p>
       </article>
       <article class="card">
-        <h2>Issues and tasks</h2>
-        <p class="muted">Track bugs, ongoing work, ideas, and features through built and released.</p>
+        <h2>See what's left in one list</h2>
+        <p class="muted">You and your agents update the same bugs, tasks, ideas and features, so you can see what's being worked on and what has shipped.</p>
       </article>
       <article class="card">
-        <h2>Handoffs</h2>
-        <p class="muted">Stop on one PC, resume on another. The next session starts from the last packet, not a lost chat.</p>
+        <h2>Pick up where work stopped</h2>
+        <p class="muted">Each session ends with a handoff for the next one. With the git hook installed, an agent can also take over from the last commit of a session that died.</p>
       </article>
     </section>
   </div>
