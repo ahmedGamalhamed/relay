@@ -51,11 +51,12 @@ import {
   startSession,
 } from "./handoff";
 import { randomToken, sha256 } from "./crypto";
-import { repoKey } from "./github-url";
+import { parseGithubRepo, repoKey } from "./github-url";
 import { json, readJson, redirect } from "./http";
 import { id, now, slugify } from "./ids";
 import { sendEmail } from "./email";
 import { getGithubOverview } from "./github";
+import { githubTokenColumns, requestGithubToken, withGithubToken } from "./github-token";
 import {
   createCustomerPortalSession,
   handlePaddleWebhook,
@@ -222,7 +223,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         email,
         name,
         avatarUrl: null,
-        githubAccessToken: null,
+        ...githubTokenColumns({}),
         createdAt: now(),
       };
       await db.insert(users).values(user);
@@ -260,16 +261,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const cookieState = readCookie(request, "relay_oauth_state");
     if (!code || !state || state !== cookieState) return json({ error: "Invalid OAuth state" }, 400);
 
-    const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
-      method: "POST",
-      headers: { accept: "application/json", "content-type": "application/json" },
-      body: JSON.stringify({
-        client_id: env.GITHUB_CLIENT_ID,
-        client_secret: env.GITHUB_CLIENT_SECRET,
-        code,
-      }),
-    });
-    const tokenJson = (await tokenRes.json()) as { access_token?: string };
+    const tokenJson = await requestGithubToken({ code });
     if (!tokenJson.access_token) return json({ error: "GitHub token exchange failed" }, 400);
 
     const ghUserRes = await fetch("https://api.github.com/user", {
@@ -311,7 +303,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         email: email.toLowerCase(),
         name: ghUser.name || ghUser.login,
         avatarUrl: ghUser.avatar_url || null,
-        githubAccessToken: tokenJson.access_token,
+        ...githubTokenColumns(tokenJson),
         createdAt: now(),
       };
       await db.insert(users).values(user);
@@ -322,7 +314,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
           githubId: String(ghUser.id),
           name: ghUser.name || ghUser.login,
           avatarUrl: ghUser.avatar_url || null,
-          githubAccessToken: tokenJson.access_token,
+          ...githubTokenColumns(tokenJson),
         })
         .where(eq(users.id, user.id));
     }
@@ -392,7 +384,11 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const projectRows = await db.select().from(projects).where(eq(projects.workspaceId, user.workspaceId));
     const memberRows = await db.select().from(members).where(eq(members.workspaceId, user.workspaceId));
     const memberUsers = memberRows.length
-      ? await db.select().from(users).where(inArray(users.id, memberRows.map((row) => row.userId)))
+      ? await db
+          // Not the whole row: it holds the member's GitHub tokens.
+          .select({ id: users.id, name: users.name, email: users.email, avatarUrl: users.avatarUrl })
+          .from(users)
+          .where(inArray(users.id, memberRows.map((row) => row.userId)))
       : [];
     const memberships = await db.select().from(members).where(eq(members.userId, user.id));
     const workspaceRows = memberships.length
@@ -548,11 +544,11 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     }
 
     if (rest === "github" && method === "GET") {
-      const account = await db.select().from(users).where(eq(users.id, user.id)).get();
+      if (!parseGithubRepo(project.repoUrl)) {
+        return json({ error: "Add a GitHub repo URL to sync branches, pull requests, and issues" }, 400);
+      }
       try {
-        const overview = await getGithubOverview(project.repoUrl, account?.githubAccessToken);
-        if (!overview) return json({ error: "Add a GitHub repo URL to sync branches, pull requests, and issues" }, 400);
-        return json(overview);
+        return json(await withGithubToken(db, user.id, (token) => getGithubOverview(project.repoUrl, token)));
       } catch (error) {
         return json({ error: error instanceof Error ? error.message : "GitHub sync failed" }, 400);
       }

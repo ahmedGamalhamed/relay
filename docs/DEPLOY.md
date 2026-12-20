@@ -21,6 +21,8 @@ People sign in with GitHub. In GitHub, open **Settings > Developer settings > OA
 
 Your subdomain is shown in the Cloudflare dashboard under **Workers & Pages**. Relay asks for the `repo` scope so it can sync branches, pull requests, and issues.
 
+Leave **Expire user access tokens** on if GitHub offers it: a leaked token then stops working within 8 hours, and Relay renews tokens by itself. Relay also works with it off.
+
 ## 3. Add the settings to GitHub
 
 In this repository, open **Settings > Secrets and variables > Actions**.
