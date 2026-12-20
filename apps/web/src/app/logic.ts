@@ -1,0 +1,43 @@
+// The app's rules that need no browser, so the tests can run them.
+
+/** Where to send someone whose session ended, so they come back to the same screen. */
+export function signInPath({ pathname, search }: { pathname: string; search: string }) {
+  return `/login?next=${encodeURIComponent(pathname + search)}`;
+}
+
+/** Where to go after signing in. Only this site's own paths: anything else opens the workspace. */
+export function afterSignIn(search: string) {
+  const next = new URLSearchParams(search).get("next") || "";
+  return next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") ? next : "/app";
+}
+
+/** A plain C opens Capture. With Ctrl or Cmd it's a copy. */
+export function opensCapture(event: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean }, typing: boolean) {
+  return !typing && event.key.toLowerCase() === "c" && !event.ctrlKey && !event.metaKey && !event.altKey;
+}
+
+/** What to save after an edit. Sending other fields too would put their old values back. */
+export function changedField(name: string, before: string, after: string): Record<string, string> | null {
+  return before === after ? null : { [name]: after };
+}
+
+/** The message in a failed reply. */
+export function errorText(reply: string, status: number) {
+  try {
+    const { error } = JSON.parse(reply) as { error?: unknown };
+    if (typeof error === "string" && error) return error;
+  } catch {
+    // Not from our API.
+  }
+  return `Something went wrong (error ${status}). Try again.`;
+}
+
+export const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+export function ago(time: number, now = Date.now()) {
+  const minutes = Math.round((now - time) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 60 * 24) return `${Math.round(minutes / 60)}h ago`;
+  return `${Math.round(minutes / 60 / 24)}d ago`;
+}

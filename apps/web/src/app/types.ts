@@ -1,0 +1,93 @@
+export type Project = { id: string; name: string; slug: string; description: string | null; repoUrl: string | null };
+
+export type Handoff = {
+  id: string;
+  summary: string;
+  nextAction: string;
+  resumeInstructions: string;
+  done: string[];
+  remaining: string[];
+  filesTouched: string[];
+  decisions: string[];
+  blockers: string[];
+  gitBranch: string | null;
+  gitCommit: string | null;
+  agent: string | null;
+  machine: string | null;
+  createdAt: number;
+};
+
+export type Session = {
+  id: string;
+  workItemId: string | null;
+  actorName: string;
+  actorType: string;
+  machine: string | null;
+  accountHint: string | null;
+  status: string;
+  startedAt: number;
+};
+
+export type WorkItem = {
+  id: string;
+  projectId: string;
+  type: string;
+  title: string;
+  body: string;
+  status: string;
+  priority: string | null;
+  severity: string | null;
+  assigneeId: string | null;
+  updatedAt: number;
+  latestHandoff?: Handoff | null;
+  lastSession?: Session | null;
+};
+
+export type HomeData = {
+  needsYou: WorkItem[];
+  active: WorkItem[];
+  next: WorkItem[];
+  inbox: WorkItem[];
+  inFlight: (Session & { workItem: { title: string; status: string } | null })[];
+};
+
+export type Note = { id: string; title: string; body: string; enforcement?: string | null };
+export type Comment = { id: string; authorName: string; body: string; createdAt: number };
+export type Activity = { id: string; actorName: string; kind: string; body: string; createdAt: number };
+
+export type WorkData = {
+  item: WorkItem;
+  comments: Comment[];
+  handoffs: Handoff[];
+  latestHandoff: Handoff | null;
+  lastSession: Session | null;
+  activity: Activity[];
+  brief: { rules: Note[] };
+};
+
+export type ProjectData = { project: Project; items: WorkItem[] };
+
+export type GithubData =
+  | { signInRequired: true }
+  | {
+      signInRequired?: false;
+      repo: { fullName: string; description: string | null; defaultBranch: string };
+      pulls: { number: number; title: string; url: string }[];
+      issues: { number: number; title: string; url: string }[];
+      branches: { name: string; url: string }[];
+    };
+
+export type Notification = { id: string; title: string; body: string; href: string; readAt: number | null; createdAt: number };
+export type Invite = { id: string; email: string; url: string };
+export type Token = { id: string; name: string; prefix: string };
+
+export type Me = {
+  user: { id: string; name: string; email: string; role: string };
+  workspace: { id: string; name: string; plan: string; subscriptionStatus: string };
+  projects: Project[];
+  members: { id: string; role: string; user: { id: string; name: string; email: string } | null }[];
+  workspaces: { id: string; name: string; role: string }[];
+  paddle: { enabled: boolean; clientToken: string | null; priceId: string | null };
+  billing: { hosted: boolean; paid: boolean };
+  unreadNotifications?: number;
+};

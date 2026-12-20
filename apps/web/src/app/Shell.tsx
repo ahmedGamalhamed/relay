@@ -1,0 +1,154 @@
+import { Bell, CircleAlert, FileText, House, Inbox, Menu, Plus, Radio, Search, Settings } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, NavLink, Outlet, useLocation } from "react-router";
+import Dialog from "../components/ui/Dialog";
+import { Select } from "../components/ui/controls";
+import { ErrorNote, Loading } from "../components/ui/feedback";
+import { LogoMark } from "../components/ui/Logo";
+import { siteName } from "../lib/site";
+import { api, useAction, WorkspaceContext, type ApiError } from "./api";
+import { opensCapture } from "./logic";
+import { CaptureDialog, SearchDialog } from "./Overlays";
+import type { Me } from "./types";
+
+const screens = [
+  { to: "/app", label: "Home", icon: House },
+  { to: "/app/inbox", label: "Inbox", icon: Inbox },
+  { to: "/app/needs-you", label: "Needs you", icon: CircleAlert },
+  { to: "/app/in-flight", label: "In flight", icon: Radio },
+  { to: "/app/context", label: "Context and rules", icon: FileText },
+  { to: "/app/notifications", label: "Notifications", icon: Bell },
+];
+const row = "flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm transition-colors lg:min-h-8";
+const quiet = "text-muted hover:bg-raised hover:text-fg";
+const linkClass = ({ isActive }: { isActive: boolean }) => `${row} ${isActive ? "bg-raised text-fg" : quiet}`;
+
+function Sidebar({ me, onSearch, onCapture }: { me: Me; onSearch: () => void; onCapture: () => void }) {
+  const { run, error } = useAction();
+  const switchTo = (workspaceId: string) =>
+    run(async () => {
+      await api("workspaces/switch", { method: "POST", body: { workspaceId } });
+      location.assign("/app"); // A full load, so nothing from the old workspace stays on screen.
+    });
+  return (
+    <div className="flex min-h-full flex-col gap-5">
+      {me.workspaces.length > 1 ? (
+        <Select aria-label="Workspace" value={me.workspace.id} onChange={(event) => void switchTo(event.target.value)}>
+          {me.workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+        </Select>
+      ) : (
+        <p className="truncate px-2.5 text-[13px] text-faint">{me.workspace.name}</p>
+      )}
+      <ErrorNote message={error} />
+      <div className="grid gap-0.5">
+        <button type="button" className={`${row} ${quiet} cursor-pointer`} onClick={onSearch}><Search aria-hidden className="size-4" />Search<kbd className="ml-auto hidden lg:block font-sans text-xs text-faint">Ctrl K</kbd></button>
+        <button type="button" className={`${row} ${quiet} cursor-pointer`} onClick={onCapture}><Plus aria-hidden className="size-4" />Capture<kbd className="ml-auto hidden lg:block font-sans text-xs text-faint">C</kbd></button>
+      </div>
+      <nav aria-label="Workspace" className="grid gap-0.5">
+        {screens.map(({ to, label, icon: Icon }) => (
+          <NavLink key={to} to={to} end={to === "/app"} className={linkClass}>
+            <Icon aria-hidden className="size-4" />{label}
+            {to === "/app/notifications" && !!me.unreadNotifications && (
+              <span className="ml-auto rounded-full bg-fg px-1.5 text-xs font-medium text-bg">{me.unreadNotifications}<span className="sr-only"> unread</span></span>
+            )}
+          </NavLink>
+        ))}
+      </nav>
+      <nav aria-label="Projects" className="grid gap-0.5">
+        <p className="px-2.5 pb-1 text-[13px] text-faint">Projects</p>
+        {me.projects.map((project) => (
+          <NavLink key={project.id} to={`/app/projects/${project.slug}`} className={linkClass}><span className="truncate">{project.name}</span></NavLink>
+        ))}
+        {!me.projects.length && <p className="px-2.5 text-[13px] text-faint">None yet</p>}
+      </nav>
+      <div className="mt-auto"><NavLink to="/app/settings" className={linkClass}><Settings aria-hidden className="size-4" />Settings</NavLink></div>
+    </div>
+  );
+}
+
+const Brand = () => (
+  <Link to="/app" className="inline-flex min-h-11 items-center gap-2.5 font-semibold tracking-[-0.02em]"><LogoMark className="size-5" />{siteName}</Link>
+);
+
+/** The sidebar and the signed-in person's workspace, around every `/app` screen. */
+export default function Shell() {
+  const [me, setMe] = useState<Me | null>(null);
+  const [failed, setFailed] = useState<ApiError | null>(null);
+  const [version, setVersion] = useState(0);
+  const [open, setOpen] = useState<"search" | "capture" | "menu" | null>(null);
+  const { pathname } = useLocation();
+  const main = useRef<HTMLElement>(null);
+  const shownPath = useRef(pathname);
+
+  const load = useCallback(async () => {
+    setFailed(null);
+    try {
+      setMe(await api<Me>("me"));
+    } catch (error) {
+      setFailed(error as ApiError);
+    }
+  }, []);
+  // Every screen reloads too. Each shows its own error, so this never fails the save that asked for it.
+  const refresh = useCallback(async () => {
+    await load();
+    setVersion((value) => value + 1);
+  }, [load]);
+
+  useEffect(() => void load(), [load]);
+  useEffect(() => {
+    if (shownPath.current === pathname) return;
+    shownPath.current = pathname;
+    setOpen(null);
+    window.scrollTo({ top: 0, behavior: "instant" });
+    main.current?.focus({ preventScroll: true });
+  }, [pathname]);
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const target = event.target instanceof Element ? event.target : null;
+      const typing = Boolean(target?.closest("input, textarea, select, [contenteditable]"));
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setOpen("search");
+      } else if (opensCapture(event, typing) && !document.querySelector("dialog[open]")) {
+        event.preventDefault();
+        setOpen("capture");
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  if (!me) {
+    return (
+      <main className="mx-auto max-w-[560px] px-5 py-16">
+        {failed ? <ErrorNote message={failed.message} retry={load} /> : <Loading what="workspace" />}
+      </main>
+    );
+  }
+  // Only close what's still open: the menu closes itself after it has opened Search.
+  const close = (which: typeof open) => () => setOpen((now) => (now === which ? null : now));
+  const sidebar = <Sidebar me={me} onSearch={() => setOpen("search")} onCapture={() => setOpen("capture")} />;
+  const projectId = me.projects.find((project) => pathname === `/app/projects/${project.slug}`)?.id;
+  const iconButton = "flex size-11 cursor-pointer items-center justify-center rounded-lg hover:bg-raised";
+  return (
+    <WorkspaceContext.Provider value={{ me, version, refresh }}>
+      <div className="lg:grid lg:min-h-dvh lg:grid-cols-[232px_minmax(0,1fr)]">
+        <aside className="sticky top-0 hidden h-dvh flex-col gap-3 overflow-y-auto border-r border-line bg-surface px-3 pt-3 pb-4 lg:flex">
+          <div className="px-2.5"><Brand /></div>
+          <div className="flex-1">{sidebar}</div>
+        </aside>
+        <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-line bg-bg/90 px-5 backdrop-blur-md lg:hidden">
+          <Brand />
+          <div className="-mr-2 flex">
+            <button type="button" aria-label="Search" onClick={() => setOpen("search")} className={iconButton}><Search aria-hidden className="size-5" /></button>
+            <button type="button" aria-label="Menu" onClick={() => setOpen("menu")} className={iconButton}><Menu aria-hidden className="size-5" /></button>
+          </div>
+        </header>
+        <main ref={main} tabIndex={-1} className="min-w-0 px-5 py-7 outline-none lg:px-9 lg:py-8"><Outlet /></main>
+      </div>
+      {open === "menu" && <Dialog side title={siteName} onClose={close("menu")}>{sidebar}</Dialog>}
+      {open === "search" && <SearchDialog onClose={close("search")} />}
+      {open === "capture" && <CaptureDialog projectId={projectId} onClose={close("capture")} />}
+    </WorkspaceContext.Provider>
+  );
+}

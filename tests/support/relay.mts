@@ -31,7 +31,11 @@ const { handleApi } = await import("../../apps/web/src/lib/api.ts");
 
 function d1(sqlite: DatabaseSync) {
   const prepare = (sql: string, params: any[] = []) => ({
-    bind: (...next: any[]) => prepare(sql, next),
+    bind: (...next: any[]) => {
+      // D1's own limit. SQLite allows far more, so without this a query that fails in production passes here.
+      if (next.length > 100) throw new Error("D1_ERROR: too many SQL variables");
+      return prepare(sql, next);
+    },
     run: async () => ({ success: true, meta: sqlite.prepare(sql).run(...params) }),
     all: async () => ({ success: true, results: sqlite.prepare(sql).all(...params) }),
     raw: async () => sqlite.prepare(sql).all(...params).map((row) => Object.values(row)),

@@ -1,60 +1,9 @@
 ---
-import Brand from "../../components/Brand.astro";
+// Starts the React app. It has no interface of its own.
+import App from "../../app/App";
 import Base from "../../layouts/Base.astro";
-import "../../styles/global.css";
-const { token } = Astro.params;
+import "../../styles/theme.css";
 ---
-<Base
-  title="Join a workspace | Versolle"
-  description="Accept your invite to share project context, rules, tasks and agent handoffs with your team in Versolle."
->
-  <div class="login-wrap">
-    <div class="card login-card stack">
-      <Brand />
-      <h1 style="margin:0;">Join workspace</h1>
-      <p class="muted" id="invite-copy">Loading invite…</p>
-      <div id="invite-actions" class="stack"></div>
-    </div>
-  </div>
-  <script define:vars={{ token }}>
-    (async () => {
-      const copy = document.getElementById("invite-copy");
-      const actions = document.getElementById("invite-actions");
-      const invite = await fetch(`/api/invites/${token}`).then(async (res) => {
-        if (!res.ok) return null;
-        return res.json();
-      });
-      if (!invite) {
-        copy.textContent = "This invite is missing or already used.";
-        return;
-      }
-      copy.textContent = `Join ${invite.workspaceName} as ${invite.email}.`;
-      const me = await fetch("/api/me", { credentials: "include" });
-      if (me.status === 401) {
-        const link = document.createElement("a");
-        link.className = "btn";
-        link.href = `/login?next=${encodeURIComponent(`/invite/${token}`)}`;
-        link.textContent = "Sign in to accept";
-        actions.appendChild(link);
-        return;
-      }
-      const user = await me.json();
-      if (user.user?.email !== invite.email) {
-        copy.textContent = `This invite was sent to ${invite.email}. You are signed in as ${user.user?.email}.`;
-        return;
-      }
-      const button = document.createElement("button");
-      button.className = "btn";
-      button.textContent = "Accept invite";
-      button.addEventListener("click", async () => {
-        const res = await fetch(`/api/invites/${token}/accept`, { method: "POST", credentials: "include" });
-        if (res.ok) location.href = "/app";
-        else {
-          const payload = await res.json().catch(() => ({}));
-          alert(payload.error || "Invite could not be accepted");
-        }
-      });
-      actions.appendChild(button);
-    })();
-  </script>
+<Base title="Join a workspace | Versolle" description="Accept your invite to share project context, rules, tasks and agent handoffs with your team in Versolle.">
+  <App client:only="react" />
 </Base>

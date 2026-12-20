@@ -1,8 +1,9 @@
 ---
+// Starts the React app. It has no interface of its own.
+import App from "../../app/App";
 import Base from "../../layouts/Base.astro";
-import "../../styles/global.css";
-import RelayApp from "../../components/RelayApp";
+import "../../styles/theme.css";
 ---
 <Base title="Workspace | Versolle" description="Your project context, rules, tasks and agent handoffs.">
-  <RelayApp client:only="react" />
+  <App client:only="react" />
 </Base>

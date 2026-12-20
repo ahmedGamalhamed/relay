@@ -1,0 +1,139 @@
+// Home and the screens that are one list.
+import { useState } from "react";
+import { Link } from "react-router";
+import { Button } from "../../components/ui/Button";
+import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
+import { api, useApi, useWorkspace } from "../api";
+import { ago } from "../logic";
+import { NewProjectDialog } from "../Overlays";
+import { PageHead, Panel, WorkList } from "../parts";
+import type { HomeData, Notification, WorkItem } from "../types";
+
+function Sessions({ sessions }: { sessions: HomeData["inFlight"] }) {
+  return (
+    <ul className="divide-y divide-line">
+      {sessions.map((session) => {
+        const body = (
+          <>
+            <span className="flex items-center gap-2 text-sm font-medium">
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-ok" />
+              <span className="min-w-0 break-words">{session.workItem?.title || "No work item"}</span>
+            </span>
+            <span className="mt-0.5 block pl-3.5 text-[13px] break-words text-faint">{[session.actorName, session.machine || "unknown computer", session.accountHint, `started ${ago(session.startedAt)}`].filter(Boolean).join(" · ")}</span>
+          </>
+        );
+        return (
+          <li key={session.id}>
+            {session.workItemId ? <Link to={`/app/work/${session.workItemId}`} className="-mx-2 block rounded-lg px-2 py-3 hover:bg-raised">{body}</Link> : <div className="py-3">{body}</div>}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export function HomeScreen() {
+  const { me } = useWorkspace();
+  const { data, error, reload } = useApi<HomeData>("home");
+  const [creating, setCreating] = useState(false);
+  const groups: [string, WorkItem[]][] = data ? [["Needs you", data.needsYou], ["Active", data.active], ["Next", data.next], ["Inbox", data.inbox]] : [];
+  return (
+    <>
+      <PageHead title="What needs attention" note="Projects, blocked work, and sessions on every computer.">
+        <Button onClick={() => setCreating(true)}>New project</Button>
+      </PageHead>
+      <ErrorNote message={error?.message} retry={reload} className="mb-6" />
+      {!data && !error && <Loading what="your work" />}
+      {data && !me.projects.length && (
+        <Empty title="Create your first project">
+          <p>A project holds the rules, context, tasks and handoffs your agents share.</p>
+          <Button className="mt-5" onClick={() => setCreating(true)}>New project</Button>
+        </Empty>
+      )}
+      {data && !!me.projects.length && (
+        <div className="grid items-start gap-8 xl:grid-cols-[minmax(0,1fr)_320px]">
+          <div className="grid min-w-0 gap-8">
+            {groups.map(([title, items]) => (
+              <section key={title}>
+                <h2 className="mb-3 text-sm font-medium">{title} <span className="ml-1 font-normal text-faint">{items.length}</span></h2>
+                <WorkList items={items} />
+              </section>
+            ))}
+          </div>
+          <Panel title="In flight">
+            {data.inFlight.length ? <Sessions sessions={data.inFlight} /> : <p className="text-sm text-faint">No agent is working right now</p>}
+          </Panel>
+        </div>
+      )}
+      {creating && <NewProjectDialog onClose={() => setCreating(false)} />}
+    </>
+  );
+}
+
+export function InboxScreen() {
+  const { data, error, reload } = useApi<WorkItem[]>("work?status=inbox");
+  return (
+    <>
+      <PageHead title="Inbox" note="New work that hasn't been sorted yet." />
+      <ErrorNote message={error?.message} retry={reload} className="mb-6" />
+      {data ? <WorkList items={data} empty="Nothing to sort. Press C to capture something." /> : !error && <Loading what="inbox" />}
+    </>
+  );
+}
+
+export function NeedsYouScreen() {
+  const { data, error, reload } = useApi<HomeData>("home");
+  return (
+    <>
+      <PageHead title="Needs you" note="Blocked work, and work that's built but not released." />
+      <ErrorNote message={error?.message} retry={reload} className="mb-6" />
+      {data ? <WorkList items={data.needsYou} empty="Nothing is waiting for you" /> : !error && <Loading what="work" />}
+    </>
+  );
+}
+
+export function InFlightScreen() {
+  const { data, error, reload } = useApi<HomeData>("home");
+  return (
+    <>
+      <PageHead title="In flight" note="Sessions that are open now." />
+      <ErrorNote message={error?.message} retry={reload} className="mb-6" />
+      {!data && !error && <Loading what="sessions" />}
+      {data && !data.inFlight.length && <Empty title="No open sessions">When an agent claims a task, its session shows up here.</Empty>}
+      {!!data?.inFlight.length && <Panel><Sessions sessions={data.inFlight} /></Panel>}
+    </>
+  );
+}
+
+export function NotificationsScreen() {
+  const { refresh } = useWorkspace();
+  const { data, error, reload } = useApi<Notification[]>("notifications");
+  // Opening the link matters more than marking it read, so a failure here stays quiet.
+  const markRead = (note: Notification) => {
+    if (!note.readAt) api(`notifications/${note.id}`, { method: "POST" }).then(refresh, () => undefined);
+  };
+  return (
+    <>
+      <PageHead title="Notifications" note="Assignments, blocked work, and handoffs." />
+      <ErrorNote message={error?.message} retry={reload} className="mb-6" />
+      {!data && !error && <Loading what="notifications" />}
+      {data && !data.length && <Empty title="Nothing new" />}
+      {!!data?.length && (
+        <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+          {data.map((note) => (
+            <li key={note.id}>
+              <Link to={note.href} onClick={() => markRead(note)} className="flex gap-3 px-4 py-3 hover:bg-raised focus-visible:-outline-offset-2">
+                <span className="flex h-5 items-center"><span aria-hidden className={`size-2 rounded-full ${note.readAt ? "" : "bg-fg"}`} /></span>
+                <span className="min-w-0 flex-1">
+                  <span className={`block text-sm ${note.readAt ? "text-muted" : "font-medium"}`}>{note.title}{!note.readAt && <span className="sr-only"> (new)</span>}</span>
+                  <span className="mt-0.5 block text-[13px] break-words text-muted">{note.body}</span>
+                </span>
+                <span className="shrink-0 text-[13px] text-faint">{ago(note.createdAt)}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}

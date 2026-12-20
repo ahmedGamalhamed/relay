@@ -1,0 +1,195 @@
+import { useEffect, useState } from "react";
+import { Button } from "../../components/ui/Button";
+import { CopyButton } from "../../components/ui/CodeBox";
+import Dialog from "../../components/ui/Dialog";
+import { Input, Select } from "../../components/ui/controls";
+import { ErrorNote, Loading } from "../../components/ui/feedback";
+import { api, useAction, useApi, useWorkspace } from "../api";
+import { capitalize } from "../logic";
+import { PageHead, Panel } from "../parts";
+import type { Invite, Me, Token } from "../types";
+
+export default function SettingsScreen() {
+  const { me } = useWorkspace();
+  const { run, busy, error } = useAction();
+  const signOut = () =>
+    run(async () => {
+      await api("auth/logout", { method: "POST" });
+      location.assign("/");
+    });
+  return (
+    <div className="max-w-[760px]">
+      <PageHead title="Settings" note={<span className="break-words">{me.user.email}</span>}>
+        <Button kind="quiet" disabled={busy} onClick={signOut}>Sign out</Button>
+      </PageHead>
+      <ErrorNote message={error} className="mb-6" />
+      <div className="grid gap-6"><Tokens /><Team /><Billing /></div>
+    </div>
+  );
+}
+
+function Secret({ value }: { value: string }) {
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg py-1 pr-1 pl-3">
+      <code className="min-w-0 font-mono text-[12.5px] break-all">{value}</code>
+      <CopyButton text={value} />
+    </div>
+  );
+}
+
+function Tokens() {
+  const { data, error, reload } = useApi<Token[]>("tokens");
+  const [created, setCreated] = useState<string | null>(null);
+  const create = useAction();
+  const add = () =>
+    create.run(async () => {
+      const { token } = await api<{ token: string }>("tokens", { method: "POST", body: { name: "Coding agent" } });
+      setCreated(token);
+      await reload();
+    });
+  return (
+    <Panel title="Agent tokens">
+      <p className="text-sm leading-relaxed text-muted">An agent signs in with a token. <a href="/docs" className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg">See how to connect one</a></p>
+      <Button className="mt-4" disabled={create.busy} onClick={add}>Create token</Button>
+      <ErrorNote message={create.error} className="mt-4" />
+      <ErrorNote message={error?.message} retry={reload} className="mt-4" />
+      {created && <div className="mt-4 grid gap-2"><p className="text-sm">Copy this token now. It won't be shown again.</p><Secret value={created} /></div>}
+      {!data && !error && <Loading what="tokens" />}
+      {!!data?.length && (
+        <ul className="mt-4 divide-y divide-line border-t border-line text-sm">
+          {data.map((token) => <li key={token.id} className="flex justify-between gap-4 py-2.5"><span>{token.name}</span><span className="font-mono text-[12.5px] text-faint">{token.prefix}…</span></li>)}
+        </ul>
+      )}
+    </Panel>
+  );
+}
+
+function Team() {
+  const { me, refresh } = useWorkspace();
+  const invites = useApi<Invite[]>("invites");
+  const [email, setEmail] = useState("");
+  const [sent, setSent] = useState<{ url: string; emailed: boolean } | null>(null);
+  const [removing, setRemoving] = useState<Me["members"][number] | null>(null);
+  const { run, busy, error } = useAction();
+  const owner = me.user.role === "owner";
+  const setRole = (id: string, role: string) =>
+    run(async () => {
+      await api(`members/${id}`, { method: "PATCH", body: { role } });
+      await refresh();
+    });
+  const remove = (id: string) =>
+    run(async () => {
+      await api(`members/${id}`, { method: "DELETE" });
+      await refresh();
+    });
+  const invite = () =>
+    run(async () => {
+      setSent(await api<{ url: string; emailed: boolean }>("invites", { method: "POST", body: { email } }));
+      setEmail("");
+      await invites.reload();
+    });
+  const revoke = ({ id, url }: Invite) =>
+    run(async () => {
+      await api(`invites/${id}`, { method: "DELETE" });
+      if (sent?.url === url) setSent(null);
+      await invites.reload();
+    });
+  return (
+    <Panel title="Team">
+      <ul className="divide-y divide-line">
+        {me.members.map((member) => {
+          const name = member.user?.name || "Member";
+          return (
+            <li key={member.id} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0">
+              <div className="min-w-0 text-sm"><p className="font-medium break-words">{name}</p><p className="break-words text-faint">{member.user?.email}</p></div>
+              {owner ? (
+                <div className="flex gap-2">
+                  <Select aria-label={`Role of ${name}`} className="w-auto!" disabled={busy} value={member.role} onChange={(event) => void setRole(member.id, event.target.value)}>
+                    <option value="owner">Owner</option>
+                    <option value="member">Member</option>
+                  </Select>
+                  {member.user?.id !== me.user.id && <Button kind="quiet" disabled={busy} onClick={() => setRemoving(member)}>Remove</Button>}
+                </div>
+              ) : <span className="text-sm text-faint">{capitalize(member.role)}</span>}
+            </li>
+          );
+        })}
+      </ul>
+      <form
+        className="mt-4 flex gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!busy) void invite();
+        }}
+      >
+        <Input type="email" required aria-label="Teammate's email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="teammate@example.com" className="min-w-0" />
+        <Button type="submit" disabled={busy} className="min-h-10">Invite</Button>
+      </form>
+      <ErrorNote message={error} className="mt-4" />
+      {sent && <div className="mt-4 grid gap-2"><p className="text-sm">{sent.emailed ? "The invite was emailed. You can also share this link:" : "Email isn't set up, so send them this link:"}</p><Secret value={sent.url} /></div>}
+      <ErrorNote message={invites.error?.message} retry={invites.reload} className="mt-4" />
+      {!!invites.data?.length && (
+        <div className="mt-6">
+          <h3 className="text-sm text-faint">Waiting to join</h3>
+          <ul className="mt-2 divide-y divide-line">
+            {invites.data.map((entry) => (
+              <li key={entry.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <span className="min-w-0 text-sm break-words">{entry.email}</span>
+                <span className="flex gap-2"><CopyButton text={entry.url} label="Copy link" /><Button kind="quiet" disabled={busy} onClick={() => revoke(entry)}>Revoke</Button></span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {removing && (
+        <Dialog title={`Remove ${removing.user?.name || "this teammate"}?`} onClose={() => setRemoving(null)}>
+          <p className="text-sm leading-relaxed text-muted">They lose access to {me.workspace.name} right away. To add them back, you'd send a new invite.</p>
+          <div className="mt-6 flex justify-end gap-2">
+            <Button kind="quiet" onClick={() => setRemoving(null)}>Cancel</Button>
+            <Button kind="danger" onClick={() => { setRemoving(null); void remove(removing.id); }}>Remove</Button>
+          </div>
+        </Dialog>
+      )}
+    </Panel>
+  );
+}
+
+type Paddle = { Initialize: (options: { token: string }) => void; Checkout: { open: (options: object) => void } };
+const paddleJs = () => (window as { Paddle?: Paddle }).Paddle;
+
+function Billing() {
+  const { me } = useWorkspace();
+  const { enabled, clientToken, priceId } = me.paddle;
+  const { paid, hosted } = me.billing;
+  const { run, busy, error } = useAction();
+  useEffect(() => {
+    if (!enabled || !clientToken || paddleJs()) return;
+    const script = document.createElement("script");
+    script.src = "https://cdn.paddle.com/paddle/v2/paddle.js";
+    script.async = true;
+    script.onload = () => paddleJs()?.Initialize({ token: clientToken });
+    document.body.appendChild(script);
+  }, [enabled, clientToken]);
+  const open = () =>
+    run(async () => {
+      if (paid) {
+        const { url } = await api<{ url: string }>("billing/portal", { method: "POST" });
+        location.assign(url);
+        return;
+      }
+      const paddle = paddleJs();
+      if (!paddle) throw new Error("The payment window is still loading. Try again in a moment.");
+      paddle.Checkout.open({ items: [{ priceId, quantity: 1 }], customData: { workspace_id: me.workspace.id } });
+    });
+  let text = "There's no paid plan on this site, so there's nothing to pay.";
+  if (paid) text = `This workspace has the ${me.workspace.plan} plan (${me.workspace.subscriptionStatus}).`;
+  else if (enabled) text = "Subscribe to invite teammates to this workspace.";
+  else if (hosted) text = "Inviting teammates opens with the paid plan, which isn't on sale yet.";
+  return (
+    <Panel title="Billing">
+      <p className="text-sm leading-relaxed text-muted">{text}</p>
+      {enabled && <Button className="mt-4" disabled={busy} onClick={open}>{paid ? "Manage subscription" : "Subscribe"}</Button>}
+      <ErrorNote message={error} className="mt-4" />
+    </Panel>
+  );
+}
