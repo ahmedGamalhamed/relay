@@ -3,10 +3,18 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { publicPages, shareImage, siteUrl } from "../apps/web/src/lib/site.ts";
+import { pricingOnSale, publicPages, shareImage, siteUrl, teamPrice } from "../apps/web/src/lib/site.ts";
 
 const web = fileURLToPath(new URL("../apps/web", import.meta.url));
 const pages = Object.values(publicPages);
+
+test("while the plan is on sale, the pricing page's title and description name the price and fit search results", () => {
+  const { title, description } = pricingOnSale;
+  assert.ok(title.length >= 45 && title.length <= 60, `title: ${title.length}`);
+  assert.ok(description.length >= 150 && description.length <= 160, `description: ${description.length}`);
+  for (const text of [title, description]) assert.ok(text.includes(`$${teamPrice.amount}`), text);
+  for (const page of pages) assert.ok(page.title !== title && page.description !== description, page.path);
+});
 
 test("every public page has its own title and description, short enough for search results", () => {
   for (const page of pages) {
