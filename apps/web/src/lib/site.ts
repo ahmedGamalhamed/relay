@@ -42,7 +42,16 @@ export const publicPages = {
     description:
       "Connect Claude Code, Codex or another MCP client to Versolle by signing in or with a token. Each session then starts from your rules, context and last handoff.",
   },
+  privacy: {
+    path: "/privacy",
+    title: "Privacy Policy: What Versolle Collects and Why | Versolle",
+    description:
+      "See what Versolle stores when you sign in, connect agents or pay, who else handles it (Cloudflare, Google, GitHub, Paddle) and how to get a copy or delete it.",
+  },
 } satisfies Record<string, PublicPage>;
+
+// When the privacy policy last changed. Shown on the page and given to the sitemap.
+export const privacyUpdated = "2026-12-21";
 
 // The pricing page's title and description while the team plan is on sale, so search results show the price.
 export const pricingOnSale = {
