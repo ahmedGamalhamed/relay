@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { problems } from "../scripts/deploy.mjs";
+import { DEPLOY_COMMAND, problems } from "../scripts/deploy.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -82,4 +82,10 @@ test("the deploy command stops and names everything missing", () => {
 test("the deploy command refuses a local address and running outside Cloudflare's build", () => {
   assert.equal(problems({ ...inCloudflareBuild, PUBLIC_APP_URL: "http://localhost:4321" }).length, 1);
   assert.match(problems({ ...inCloudflareBuild, WORKERS_CI: "" }).join("\n"), /Merge to main/);
+});
+
+// Without --force, any difference from the dashboard (an empty plain-text variable, a binding added there) stops the
+// deploy in Cloudflare's build, which can't answer the prompt.
+test("the deploy replaces settings changed in the dashboard instead of stopping", () => {
+  assert.deepEqual(DEPLOY_COMMAND.slice(-4), ["cf", "deploy", "--prebuilt", "--force"]);
 });
