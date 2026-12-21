@@ -95,3 +95,9 @@ test("email goes through Cloudflare's send_email binding, with no Resend key", (
     assert.equal(env.RESEND_API_KEY, undefined);
   }
 });
+
+test("a deploy keeps Workers Logs on, without query strings", () => {
+  const { observability } = worker(inCloudflareBuild);
+  assert.equal(observability.enabled, true);
+  assert.equal(observability.redactQueryString, true);
+});

@@ -18,6 +18,9 @@ export default defineConfig({
     name: "relay",
     compatibilityDate: "2026-12-01",
     compatibilityFlags: ["nodejs_compat"],
+    // Workers Logs: the Worker's errors and console output, kept by Cloudflare and searchable in the dashboard.
+    // Query strings are dropped from logged URLs, since sign-in codes and other one-time values travel in them.
+    observability: { enabled: true, redactQueryString: true },
     domains,
     env: {
       DB: bindings.d1({
