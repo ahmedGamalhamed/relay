@@ -127,6 +127,7 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
 
   return {
     env,
+    sqlite,
     github,
     api,
     signIn: async () => {
