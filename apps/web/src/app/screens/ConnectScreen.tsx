@@ -3,11 +3,12 @@ import { Button, LinkButton } from "../../components/ui/Button";
 import { Code, CopyButton } from "../../components/ui/CodeBox";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { track } from "../../lib/analytics";
-import { connectCommands, connectPrompts } from "../../lib/commands";
+import { connectCommands, connectPrompts, signInCommands } from "../../lib/commands";
 import { api, useAction, useWorkspace } from "../api";
 import { PageHead } from "../parts";
 
 type Connection = { id: string; clientName: string | null; machine: string | null; lastUsedAt: string | null };
+type TokenRow = Connection & { userId: string; oauthClientId: string | null; createdAt: number };
 
 const WAITING_MS = 3000;
 const CONNECTED_MS = 5000;
@@ -30,8 +31,28 @@ async function dropUnusedToken() {
   }
 }
 
+/** An agent this person connected by signing in since the page opened, once it has made a call. */
+async function findSignedIn(userId: string, since: number): Promise<Connection | null> {
+  const rows = await api<TokenRow[]>("tokens");
+  return rows.find((row) => row.oauthClientId && row.userId === userId && row.createdAt >= since && (row.clientName || row.lastUsedAt)) ?? null;
+}
+
+const InlineCode = ({ children }: { children: string }) => <code className="rounded bg-raised px-1.5 py-0.5 font-mono text-[0.92em] text-fg">{children}</code>;
+
+/** A command in a box, with its own copy button. */
+function Command({ text }: { text: string }) {
+  return (
+    <div className="mt-2 flex items-start gap-2 rounded-lg border border-line">
+      <div className="min-w-0 flex-1"><Code>{text}</Code></div>
+      <div className="p-1"><CopyButton text={text} /></div>
+    </div>
+  );
+}
+
 export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean; onSkip?: () => void }) {
-  const { refresh } = useWorkspace();
+  const { me, refresh } = useWorkspace();
+  // Compared with the server's clock, so it allows for a computer clock that runs a few minutes fast.
+  const [openedAt] = useState(() => Date.now() - 5 * 60 * 1000);
   const { run, error } = useAction();
   const [token, setToken] = useState<{ id: string; value: string } | null>(null);
   const [connection, setConnection] = useState<Connection | null>(null);
@@ -69,11 +90,14 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
     const poll = async () => {
       let delay = WAITING_MS;
       try {
-        const next = await api<Connection>(`tokens/${token.id}`);
+        let next = await api<Connection>(`tokens/${token.id}`);
+        const pasted = Boolean(next.clientName || next.lastUsedAt);
+        // Signed in instead of pasting: the token above stays unused, and the next visit takes it back.
+        if (!pasted) next = (await findSignedIn(me.user.id, openedAt)) ?? next;
         if (stopped) return;
         setConnection(next);
         if (next.clientName || next.lastUsedAt) {
-          sessionStorage.removeItem(STORED_TOKEN); // In use now, so it must never be deleted.
+          if (pasted) sessionStorage.removeItem(STORED_TOKEN); // In use now, so it must never be deleted.
           connectedSince ||= Date.now();
           if (Date.now() - connectedSince > CONNECTED_FOR_MS || next.machine) return; // Nothing more to learn.
           delay = CONNECTED_MS;
@@ -88,15 +112,37 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
       stopped = true;
       clearTimeout(timer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
   const mcpUrl = `${window.location.origin}/mcp`;
   const commands = token ? connectCommands(mcpUrl, token.value) : null;
   const prompts = token ? connectPrompts(mcpUrl, token.value) : null;
+  const signIn = signInCommands(mcpUrl);
   const agents = commands && prompts
     ? [
-        { name: "Claude Code", prompt: prompts.claude, command: commands.claude, by: "Or run this in a terminal yourself:" },
-        { name: "Codex", prompt: prompts.codex, command: commands.codex, by: "Or paste this into ~/.codex/config.toml yourself:" },
+        {
+          name: "Claude Code",
+          prompt: prompts.claude,
+          command: commands.claude,
+          by: "Or run this in a terminal yourself:",
+          signIn: {
+            by: "Run this in a terminal once on each computer:",
+            command: signIn.claude,
+            then: <>Then type <InlineCode>/mcp</InlineCode> in Claude Code, pick relay and choose Authenticate.</>,
+          },
+        },
+        {
+          name: "Codex",
+          prompt: prompts.codex,
+          command: commands.codex,
+          by: "Or paste this into ~/.codex/config.toml yourself:",
+          signIn: {
+            by: "Paste this into ~/.codex/config.toml once on each computer:",
+            command: signIn.codex,
+            then: <>Then run <InlineCode>{signIn.codexLogin}</InlineCode> in a terminal.</>,
+          },
+        },
       ]
     : [];
   const agent = agents[active];
@@ -123,11 +169,16 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
           <details className="border-t border-line px-5 py-3 text-sm text-muted">
             <summary className="cursor-pointer hover:text-fg">Install it without the agent</summary>
             <p className="mt-3">{agent.by}</p>
-            <div className="mt-2 flex items-start gap-2 rounded-lg border border-line">
-              <div className="min-w-0 flex-1"><Code>{agent.command}</Code></div>
-              <div className="p-1"><CopyButton key={agent.name} text={agent.command} /></div>
-            </div>
+            <Command key={agent.name} text={agent.command} />
             <p className="mt-2">Then start a session in any repo. Your agent creates its project the first time.</p>
+          </details>
+          <details className="border-t border-line px-5 py-3 text-sm text-muted">
+            <summary className="cursor-pointer hover:text-fg">Sign in instead, with no token to copy or keep safe</summary>
+            <p className="mt-3">{agent.signIn.by}</p>
+            <Command key={agent.name} text={agent.signIn.command} />
+            <p className="mt-2">{agent.signIn.then} Approve it on the page that opens. Your agent renews its own access from then on, and you can disconnect it in Settings.</p>
+            <p className="mt-4">In claude.ai, or another app that adds a server by its address, add this address and sign in when it asks:</p>
+            <Command text={mcpUrl} />
           </details>
         </div>
       )}

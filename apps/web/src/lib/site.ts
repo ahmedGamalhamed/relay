@@ -40,7 +40,7 @@ export const publicPages = {
     path: "/docs",
     title: "Connect Claude Code or Codex Over MCP | Versolle Docs",
     description:
-      "Connect Claude Code, Codex or another MCP client to Versolle with a token and one command. Each session then starts from your rules, context and latest handoff.",
+      "Connect Claude Code, Codex or another MCP client to Versolle by signing in or with a token. Each session then starts from your rules, context and last handoff.",
   },
 } satisfies Record<string, PublicPage>;
 

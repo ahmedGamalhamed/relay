@@ -36,9 +36,12 @@ test("a database from the previous version gains the new columns and tables", as
   const tokenColumns = columns(relay.sqlite, "api_tokens");
   assert.ok(tokenColumns.includes("client_name"));
   assert.ok(tokenColumns.includes("machine"));
+  for (const column of ["oauth_client_id", "refresh_hash", "expires_at"]) assert.ok(tokenColumns.includes(column), column);
   const tables = objects(relay.sqlite, "table");
   assert.ok(tables.includes("notes"));
   assert.ok(tables.includes("revisions"));
+  assert.ok(tables.includes("oauth_clients"));
+  assert.ok(tables.includes("oauth_codes"));
   assert.ok(objects(relay.sqlite, "index").includes("idx_projects_repo_key"));
 });
 

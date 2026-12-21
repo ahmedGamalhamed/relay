@@ -29,6 +29,7 @@ registerHooks({
 
 const { handleApi } = await import("../../apps/web/src/lib/api.ts");
 const { handleMcp } = await import("../../apps/web/src/lib/mcp.ts");
+const { handleOAuth } = await import("../../apps/web/src/lib/oauth.ts");
 
 function d1(sqlite: DatabaseSync) {
   const prepare = (sql: string, params: any[] = []) => ({
@@ -143,9 +144,30 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
     return { data: text === undefined ? undefined : JSON.parse(text) };
   };
 
+  // An /oauth/* request, sent by the signed-in browser unless signedOut is set.
+  const oauth = (
+    route: string,
+    init: { method?: string; body?: string; json?: unknown; headers?: Record<string, string>; signedOut?: boolean } = {},
+  ) => {
+    const headers = new Headers(init.headers);
+    if (cookie && !init.signedOut) headers.set("cookie", cookie);
+    if (init.json !== undefined) headers.set("content-type", "application/json");
+    else if (init.body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/x-www-form-urlencoded");
+    const [path] = route.split("?");
+    return handleOAuth(
+      new Request(`https://relay.test/oauth/${route}`, {
+        method: init.method,
+        headers,
+        body: init.json !== undefined ? JSON.stringify(init.json) : init.body,
+      }),
+      path,
+    );
+  };
+
   return {
     env,
     sqlite,
+    oauth,
     github,
     api,
     signIn: async () => {

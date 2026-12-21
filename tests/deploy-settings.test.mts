@@ -1,13 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { problems } from "../scripts/deploy.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const script = join(root, "scripts", "deploy-settings.mjs");
 
 // The Worker that would be deployed, given these settings and nothing from the developer's own shell.
 function worker(settings: Record<string, string> = {}) {
@@ -17,80 +14,49 @@ function worker(settings: Record<string, string> = {}) {
   return JSON.parse(out);
 }
 
-const deployed = (settings?: Record<string, string>) => worker(settings).env;
+// Cloudflare's build sets WORKERS_CI.
+const inCloudflareBuild = { WORKERS_CI: "1", PUBLIC_APP_URL: "https://relay.example.com", RELAY_D1_ID: "d1-id" };
+const deployed = (settings: Record<string, string> = {}) => worker({ ...inCloudflareBuild, ...settings }).env;
+const local = () => worker().env;
 
-const required = {
-  PUBLIC_APP_URL: "https://relay.example.com",
-  SESSION_SECRET: "a".repeat(32),
-  GITHUB_CLIENT_ID: "client",
-  GITHUB_CLIENT_SECRET: "client-secret",
-};
-
-function settings(values: Record<string, string>) {
-  const dir = mkdtempSync(join(tmpdir(), "relay-deploy-"));
-  const file = join(dir, "secrets.json");
-  const exported = join(dir, "env");
-  const run = spawnSync(process.execPath, [script, file], {
-    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GITHUB_ENV: exported, ...values },
-    encoding: "utf8",
-  });
-  const read = (path: string) => {
-    try {
-      return readFileSync(path, "utf8");
-    } catch {
-      return "";
-    }
-  };
-  const result = { status: run.status, output: run.stdout + run.stderr, secrets: read(file), exported: read(exported) };
-  rmSync(dir, { recursive: true, force: true });
-  return result;
-}
-
-test("a deploy never carries the developer login, even when the shell asks for it", () => {
-  assert.equal(deployed({ RELAY_SECRETS: "SESSION_SECRET", RELAY_DEV_LOGIN: "true" }).RELAY_DEV_LOGIN, undefined);
-});
-
-test("local development reads the developer login from .dev.vars", () => {
-  assert.equal(deployed().RELAY_DEV_LOGIN.type, "secret");
-});
-
-test("settings ignores a developer login", () => {
-  assert.doesNotMatch(settings({ ...required, RELAY_DEV_LOGIN: "true" }).exported, /DEV_LOGIN/);
-});
-
-test("a deploy asks only for the secrets that were given", () => {
-  const env = deployed({ RELAY_SECRETS: "SESSION_SECRET,GITHUB_CLIENT_ID" });
-  const secrets = Object.keys(env).filter((name) => env[name].type === "secret");
-  assert.deepEqual(secrets, ["SESSION_SECRET", "GITHUB_CLIENT_ID"]);
-});
-
-test("local development still declares every secret", () => {
-  const env = deployed();
-  assert.equal(env.RESEND_API_KEY.type, "secret");
-  assert.equal(env.PADDLE_API_KEY.type, "secret");
-});
-
-test("the email sender reaches the deploy", () => {
-  assert.equal(deployed({ EMAIL_FROM: "relay@example.com" }).EMAIL_FROM.value, "relay@example.com");
-});
+const runtimeSettings = [
+  "SESSION_SECRET",
+  "GITHUB_CLIENT_ID",
+  "GITHUB_CLIENT_SECRET",
+  "GITHUB_TOKEN",
+  "RESEND_API_KEY",
+  "EMAIL_FROM",
+  "FIREBASE_API_KEY",
+  "FIREBASE_AUTH_DOMAIN",
+  "FIREBASE_PROJECT_ID",
+  "FIREBASE_APP_ID",
+  "PADDLE_API_KEY",
+  "PADDLE_WEBHOOK_SECRET",
+  "PADDLE_PRICE_ID",
+  "PADDLE_YEARLY_PRICE_ID",
+  "PADDLE_ENV",
+  "PUBLIC_PADDLE_CLIENT_TOKEN",
+  "RELAY_HOSTED",
+  "PUBLIC_GA_ID",
+  "RELAY_DEV_LOGIN",
+];
 
 // Cloudflare keeps a Worker's secrets across deploys, so the ones set in its dashboard survive only if a deploy leaves them out.
-const paidPlanSettings = ["PADDLE_API_KEY", "PADDLE_WEBHOOK_SECRET", "PADDLE_PRICE_ID", "PADDLE_YEARLY_PRICE_ID", "PADDLE_ENV", "PUBLIC_PADDLE_CLIENT_TOKEN", "RELAY_HOSTED", "PUBLIC_GA_ID"];
-
-test("a deploy leaves the paid-plan settings kept in Cloudflare alone", () => {
-  const env = deployed({ RELAY_SECRETS: "SESSION_SECRET", PADDLE_ENV: "sandbox", PUBLIC_PADDLE_CLIENT_TOKEN: "live_x", RELAY_HOSTED: "false" });
-  for (const name of paidPlanSettings) assert.equal(env[name], undefined, name);
+test("a deploy declares no secrets, so it keeps the ones set in Cloudflare", () => {
+  const env = deployed({ SESSION_SECRET: "from-the-build", RELAY_DEV_LOGIN: "true", FIREBASE_PROJECT_ID: "x" });
+  for (const name of runtimeSettings) assert.equal(env[name], undefined, name);
+  assert.deepEqual(Object.keys(env).filter((name) => env[name].type === "secret"), []);
 });
 
-test("local development reads the paid-plan settings from .dev.vars", () => {
+test("local development declares every setting, so .dev.vars can set them", () => {
+  const env = local();
+  for (const name of runtimeSettings) assert.equal(env[name]?.type, "secret", name);
+});
+
+test("a deploy uses the database and address from the build variables", () => {
   const env = deployed();
-  for (const name of paidPlanSettings) assert.equal(env[name]?.type, "secret", name);
-});
-
-test("settings never sends paid-plan settings from GitHub", () => {
-  const result = settings({ ...required, PADDLE_API_KEY: "pdl", PADDLE_PRICE_ID: "pri_x" });
-  assert.equal(result.status, 0, result.output);
-  assert.doesNotMatch(result.secrets + result.exported, /PADDLE|pdl/);
+  assert.equal(env.DB.id, "d1-id");
+  assert.deepEqual(env.PUBLIC_APP_URL, { type: "text", value: "https://relay.example.com" });
 });
 
 test("a deploy to your own domain connects it", () => {
@@ -103,32 +69,17 @@ test("a workers.dev address and local development connect no domain", () => {
   assert.equal(worker().domains, undefined);
 });
 
-test("settings saves the given secrets and names them for the build", () => {
-  const result = settings({ ...required, GITHUB_TOKEN: "", RESEND_API_KEY: "re_key" });
-  assert.equal(result.status, 0, result.output);
-  assert.deepEqual(JSON.parse(result.secrets), {
-    SESSION_SECRET: required.SESSION_SECRET,
-    GITHUB_CLIENT_ID: "client",
-    GITHUB_CLIENT_SECRET: "client-secret",
-    RESEND_API_KEY: "re_key",
-  });
-  assert.equal(result.exported, "RELAY_SECRETS=SESSION_SECRET,GITHUB_CLIENT_ID,GITHUB_CLIENT_SECRET,RESEND_API_KEY\n");
-  assert.doesNotMatch(result.output, /client-secret|re_key/);
+test("the deploy command accepts the build variables Cloudflare's build has", () => {
+  assert.deepEqual(problems(inCloudflareBuild), []);
 });
 
-test("settings stops the deploy and names everything missing", () => {
-  const result = settings({ ...required, SESSION_SECRET: "", PUBLIC_APP_URL: "" });
-  assert.equal(result.status, 1);
-  assert.match(result.output, /PUBLIC_APP_URL/);
-  assert.match(result.output, /SESSION_SECRET/);
-  assert.equal(result.secrets, "");
+test("the deploy command stops and names everything missing", () => {
+  const found = problems({ WORKERS_CI: "1" }).join("\n");
+  assert.match(found, /PUBLIC_APP_URL/);
+  assert.match(found, /RELAY_D1_ID/);
 });
 
-test("settings uses the names GitHub allows when it reports what is missing", () => {
-  assert.match(settings({ ...required, GITHUB_CLIENT_ID: "" }).output, /RELAY_GITHUB_CLIENT_ID/);
-});
-
-test("settings refuses a short session secret and a local address", () => {
-  assert.equal(settings({ ...required, SESSION_SECRET: "change-me" }).status, 1);
-  assert.equal(settings({ ...required, PUBLIC_APP_URL: "http://localhost:4321" }).status, 1);
+test("the deploy command refuses a local address and running outside Cloudflare's build", () => {
+  assert.equal(problems({ ...inCloudflareBuild, PUBLIC_APP_URL: "http://localhost:4321" }).length, 1);
+  assert.match(problems({ ...inCloudflareBuild, WORKERS_CI: "" }).join("\n"), /Merge to main/);
 });

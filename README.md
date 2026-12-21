@@ -24,7 +24,7 @@ pnpm run dev
 
 Open [http://localhost:4321](http://localhost:4321) and continue locally. GitHub OAuth is used when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are set.
 
-Create a GitHub OAuth app with callback `http://localhost:4321/api/auth/github/callback` for local use, or `https://<your-domain>/api/auth/github/callback` when hosted. Request the `repo` scope so project pages can sync branches, pull requests, and issues. Put the client id and secret in `apps/web/.dev.vars`. Local continue signs in any email without a password. It's off by default, and `RELAY_DEV_LOGIN=true` in `apps/web/.dev.vars` turns it on for your computer. Never set it on a hosted deployment.
+Create a GitHub OAuth app with callback `http://localhost:4321/api/auth/github/callback` for local use, or `https://<your-domain>/api/auth/github/callback` when hosted. Request the `repo` scope so project pages can sync branches, pull requests, and issues. Put the client id and secret in `apps/web/.dev.vars`. For Google and email-and-password sign-in, set the four `FIREBASE_*` values in `apps/web/.dev.vars` from your Firebase web app's config, turn on the Google and Email/Password providers in the Firebase console, and keep `localhost` in its authorized domains. Local continue signs in any email without a password. It's off by default, and `RELAY_DEV_LOGIN=true` in `apps/web/.dev.vars` turns it on for your computer. Never set it on a hosted deployment.
 
 Invite a teammate from Settings. They sign in with the invited email, then accept the link. If Resend is configured, Versolle emails the invite and assignment notifications.
 
@@ -36,8 +36,9 @@ pnpm test
 
 ## Agents
 
-1. Sign in and create an API token in Settings.
-2. Connect a remote MCP client to `http://localhost:4321/mcp` with `Authorization: Bearer <token>`.
+1. Add `http://localhost:4321/mcp` as a remote MCP server. A client that supports OAuth (Claude Code's `/mcp`,
+   `codex mcp login`, claude.ai connectors) opens a page where you sign in and approve it, with no token to copy.
+2. Or sign in, create an API token in Settings, and send `Authorization: Bearer <token>` with each request.
 3. Or run the stdio bridge:
 
 ```bash

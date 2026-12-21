@@ -76,6 +76,7 @@ export async function getTokenWorkspace(db: Db, request: Request) {
   const tokenHash = await sha256(token);
   const row = await db.select().from(apiTokens).where(eq(apiTokens.tokenHash, tokenHash)).get();
   if (!row) return null;
+  if (row.expiresAt && row.expiresAt < now()) return null; // An OAuth access token; the client refreshes it.
   await db.update(apiTokens).set({ lastUsedAt: now() }).where(eq(apiTokens.id, row.id));
   const workspace = await db.select().from(workspaces).where(eq(workspaces.id, row.workspaceId)).get();
   const user = await db.select().from(users).where(eq(users.id, row.userId)).get();
@@ -85,6 +86,17 @@ export async function getTokenWorkspace(db: Db, request: Request) {
 
 export function githubConfigured() {
   return Boolean(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET);
+}
+
+/** The Firebase web settings for Google and email sign-in, or null when they're off. None of them is secret. */
+export function firebasePublicConfig() {
+  if (!env.FIREBASE_API_KEY || !env.FIREBASE_AUTH_DOMAIN || !env.FIREBASE_PROJECT_ID || !env.FIREBASE_APP_ID) return null;
+  return {
+    apiKey: env.FIREBASE_API_KEY,
+    authDomain: env.FIREBASE_AUTH_DOMAIN,
+    projectId: env.FIREBASE_PROJECT_ID,
+    appId: env.FIREBASE_APP_ID,
+  };
 }
 
 export function devLoginEnabled() {
