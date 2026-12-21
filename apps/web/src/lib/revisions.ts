@@ -1,1 +1,187 @@
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import type { Db } from "../db";
+import { contextPages, notes, projects, revisions, rules } from "../db/schema";
+import { repoKey } from "./github-url";
+import { id, now } from "./ids";
+
 export type Who = { name: string; machine: string | null };
+export type EntityType = "note" | "context" | "rule" | "project";
+export type Revision = Omit<typeof revisions.$inferSelect, "snapshot"> & { snapshot: Record<string, any> | null };
+
+const parse = (row: typeof revisions.$inferSelect): Revision => ({
+  ...row,
+  snapshot: row.snapshot ? JSON.parse(row.snapshot) : null,
+});
+
+// Newest first. Revisions made in the same millisecond keep the order they were written in.
+const newestFirst = [desc(revisions.changedAt), sql`${revisions}.rowid desc`] as const;
+
+export async function recordRevision(
+  db: Db,
+  input: {
+    workspaceId: string;
+    projectId: string | null;
+    entityType: EntityType;
+    entityId: string;
+    action: "create" | "update" | "remove" | "restore";
+    title: string;
+    before: Record<string, unknown> | null;
+    who: Who;
+    reason?: string;
+  },
+): Promise<void> {
+  await db.insert(revisions).values({
+    id: id("rev"),
+    workspaceId: input.workspaceId,
+    projectId: input.projectId,
+    entityType: input.entityType,
+    entityId: input.entityId,
+    action: input.action,
+    title: input.title,
+    snapshot: input.before ? JSON.stringify(input.before) : null,
+    reason: input.reason ?? null,
+    changedBy: input.who.name,
+    machine: input.who.machine,
+    changedAt: now(),
+  });
+}
+
+export async function listRevisions(
+  db: Db,
+  workspaceId: string,
+  entityType: EntityType,
+  entityId: string,
+): Promise<Revision[]> {
+  const rows = await db
+    .select()
+    .from(revisions)
+    .where(
+      and(
+        eq(revisions.workspaceId, workspaceId),
+        eq(revisions.entityType, entityType),
+        eq(revisions.entityId, entityId),
+      ),
+    )
+    .orderBy(...newestFirst);
+  return rows.map(parse);
+}
+
+export async function recentChanges(
+  db: Db,
+  workspaceId: string,
+  projectId: string | null,
+  limit = 30,
+): Promise<Revision[]> {
+  const rows = await db
+    .select()
+    .from(revisions)
+    .where(
+      and(
+        eq(revisions.workspaceId, workspaceId),
+        projectId ? eq(revisions.projectId, projectId) : isNull(revisions.projectId),
+      ),
+    )
+    .orderBy(...newestFirst)
+    .limit(limit);
+  return rows.map(parse);
+}
+
+export async function restoreRevision(
+  db: Db,
+  workspaceId: string,
+  revisionId: string,
+  who: Who,
+): Promise<{ entityType: EntityType; entityId: string }> {
+  const row = await db
+    .select()
+    .from(revisions)
+    .where(and(eq(revisions.id, revisionId), eq(revisions.workspaceId, workspaceId)))
+    .get();
+  if (!row) throw new Error("Revision not found");
+  const snapshot = row.snapshot ? (JSON.parse(row.snapshot) as Record<string, any>) : null;
+  if (!snapshot) throw new Error("Nothing to restore");
+  const entityType = row.entityType as EntityType;
+  const entityId = row.entityId;
+  const stamp = now();
+
+  let current: Record<string, any> | undefined;
+  let title: string;
+  let projectId: string | null;
+  if (entityType === "context") {
+    current = await db
+      .select()
+      .from(contextPages)
+      .where(and(eq(contextPages.id, entityId), eq(contextPages.workspaceId, workspaceId)))
+      .get();
+    if (!current) throw new Error("Context page not found");
+    await db
+      .update(contextPages)
+      .set({ title: snapshot.title, body: snapshot.body, updatedAt: stamp })
+      .where(eq(contextPages.id, entityId));
+    title = snapshot.title;
+    projectId = current.projectId;
+  } else if (entityType === "rule") {
+    current = await db
+      .select()
+      .from(rules)
+      .where(and(eq(rules.id, entityId), eq(rules.workspaceId, workspaceId)))
+      .get();
+    if (!current) throw new Error("Rule not found");
+    await db
+      .update(rules)
+      .set({ title: snapshot.title, body: snapshot.body, enforcement: snapshot.enforcement ?? null, updatedAt: stamp })
+      .where(eq(rules.id, entityId));
+    title = snapshot.title;
+    projectId = current.projectId;
+  } else if (entityType === "note") {
+    current = await db
+      .select()
+      .from(notes)
+      .where(and(eq(notes.id, entityId), eq(notes.workspaceId, workspaceId)))
+      .get();
+    if (!current) throw new Error("Note not found");
+    await db
+      .update(notes)
+      .set({ title: snapshot.title, body: snapshot.body, removedAt: snapshot.removedAt ?? null, updatedAt: stamp, updatedBy: who.name })
+      .where(eq(notes.id, entityId));
+    title = snapshot.title;
+    projectId = current.projectId;
+  } else {
+    current = await db
+      .select()
+      .from(projects)
+      .where(and(eq(projects.id, entityId), eq(projects.workspaceId, workspaceId)))
+      .get();
+    if (!current) throw new Error("Project not found");
+    try {
+      await db
+        .update(projects)
+        .set({
+          name: snapshot.name,
+          description: snapshot.description ?? null,
+          repoUrl: snapshot.repoUrl ?? null,
+          repoKey: snapshot.repoUrl ? repoKey(snapshot.repoUrl) : null,
+        })
+        .where(eq(projects.id, entityId));
+    } catch (error) {
+      if (String(error instanceof Error ? `${error.message} ${error.cause ?? ""}` : error).includes("repo_key")) {
+        throw new Error("Another project already uses this repo");
+      }
+      throw error;
+    }
+    title = snapshot.name;
+    projectId = entityId;
+  }
+
+  await recordRevision(db, {
+    workspaceId,
+    projectId,
+    entityType,
+    entityId,
+    action: "restore",
+    title,
+    before: current,
+    who,
+  });
+  return { entityType, entityId };
+}

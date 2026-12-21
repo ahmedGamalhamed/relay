@@ -186,12 +186,11 @@ person asked for, not a guess (anti-goal 2).
 - **A `revisions` table** keeps the previous version whenever a note, context page, rule or project is changed or
   removed, by an agent or a person: `entity_type`, `entity_id`, `workspace_id`, `project_id`, the previous `title`
   and `body` (or the project's fields), `changed_by` (agent or person name), `machine`, `changed_at`.
-- **Activity for things that aren't work items**: `activity.work_item_id` becomes nullable, with new `project_id`,
-  `entity_type`, `entity_id` and `machine` columns. Creating, changing and removing notes, context pages, rules and
-  projects each add an entry.
+- **Activity stays as it is** (work items only). Creating, changing and removing notes, context pages, rules and
+  projects are recorded in `revisions` alone, so nothing is written twice.
 - **In the app**:
   - each note, context page and rule has a **History** view listing earlier versions, with **Restore**;
-  - the project page and the workspace Context screen get a **Recent changes** list from that activity, so a person
+  - the project page and the workspace Context screen get a **Recent changes** list from `revisions`, so a person
     sees what agents changed without opening each item.
 
 Restoring is itself a change, so it gets a revision too.

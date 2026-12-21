@@ -65,6 +65,8 @@ import {
   workspaceHasHostedPlan,
 } from "./paddle";
 import { siteName } from "./site";
+import { writeContext, writeRule } from "./pages";
+import { listRevisions, recentChanges, restoreRevision, type EntityType, type Who } from "./revisions";
 
 type WorkRow = typeof workItems.$inferSelect;
 
@@ -109,6 +111,21 @@ async function withLatestHandoffs(
 function matchesQuery(item: WorkRow, query: string) {
   const haystack = `${item.title} ${item.body} ${item.type} ${item.status}`.toLowerCase();
   return haystack.includes(query);
+}
+
+const who = (user: { name: string }): Who => ({ name: user.name, machine: null });
+
+// Turns the errors the writers throw on purpose into the right status.
+async function writeAs(run: () => Promise<Response>): Promise<Response> {
+  try {
+    return await run();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Request failed";
+    if (message.endsWith("not found")) return json({ error: message }, 404);
+    if (message === "Another project already uses this repo") return json({ error: message }, 409);
+    if (message === "Nothing to restore" || message === "Title is required") return json({ error: message }, 400);
+    throw error;
+  }
 }
 
 async function requireUser(db: Awaited<ReturnType<typeof getDb>>, request: Request) {
@@ -583,26 +600,16 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
   if (route === "context" && method === "POST") {
     const body = await readJson<{ title: string; body: string; projectId?: string | null }>(request);
-    const page = {
-      id: id("ctx"),
-      workspaceId: user.workspaceId,
-      projectId: body.projectId || null,
-      title: body.title,
-      body: body.body,
-      updatedAt: now(),
-    };
-    await db.insert(contextPages).values(page);
-    return json(page, 201);
+    return writeAs(async () => json(await writeContext(db, user.workspaceId, { ...body }, who(user)), 201));
   }
 
   const contextMatch = route.match(/^context\/([^/]+)$/);
   if (contextMatch && method === "PATCH") {
     const body = await readJson<{ title?: string; body?: string }>(request);
-    await db
-      .update(contextPages)
-      .set({ title: body.title, body: body.body, updatedAt: now() })
-      .where(and(eq(contextPages.id, contextMatch[1]), eq(contextPages.workspaceId, user.workspaceId)));
-    return json({ ok: true });
+    return writeAs(async () => {
+      await writeContext(db, user.workspaceId, { id: contextMatch[1], title: body.title, body: body.body }, who(user));
+      return json({ ok: true });
+    });
   }
 
   if (route === "rules" && method === "GET") {
@@ -620,38 +627,36 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "rules" && method === "POST") {
-    const body = await readJson<{
-      title: string;
-      body: string;
-      enforcement?: string;
-      projectId?: string | null;
-    }>(request);
-    const rule = {
-      id: id("rule"),
-      workspaceId: user.workspaceId,
-      projectId: body.projectId || null,
-      title: body.title,
-      body: body.body,
-      enforcement: body.enforcement || null,
-      updatedAt: now(),
-    };
-    await db.insert(rules).values(rule);
-    return json(rule, 201);
+    const body = await readJson<{ title: string; body: string; enforcement?: string; projectId?: string | null }>(request);
+    return writeAs(async () => json(await writeRule(db, user.workspaceId, { ...body }, who(user)), 201));
   }
 
   const ruleMatch = route.match(/^rules\/([^/]+)$/);
   if (ruleMatch && method === "PATCH") {
     const body = await readJson<{ title?: string; body?: string; enforcement?: string }>(request);
-    await db
-      .update(rules)
-      .set({
-        title: body.title,
-        body: body.body,
-        enforcement: body.enforcement,
-        updatedAt: now(),
-      })
-      .where(and(eq(rules.id, ruleMatch[1]), eq(rules.workspaceId, user.workspaceId)));
-    return json({ ok: true });
+    return writeAs(async () => {
+      await writeRule(db, user.workspaceId, { id: ruleMatch[1], ...body }, who(user));
+      return json({ ok: true });
+    });
+  }
+
+  if (route === "revisions" && method === "GET") {
+    const entityType = url.searchParams.get("entityType") as EntityType | null;
+    const entityId = url.searchParams.get("entityId");
+    if (!entityType || !entityId) return json({ error: "entityType and entityId are required" }, 400);
+    return json(await listRevisions(db, user.workspaceId, entityType, entityId));
+  }
+
+  const restoreMatch = route.match(/^revisions\/([^/]+)\/restore$/);
+  if (restoreMatch && method === "POST") {
+    return writeAs(async () => {
+      const restored = await restoreRevision(db, user.workspaceId, restoreMatch[1], who(user));
+      return json({ ok: true, ...restored });
+    });
+  }
+
+  if (route === "changes" && method === "GET") {
+    return json(await recentChanges(db, user.workspaceId, url.searchParams.get("projectId")));
   }
 
   if (route === "work" && method === "GET") {
