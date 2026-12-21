@@ -76,6 +76,7 @@ export async function getTokenWorkspace(db: Db, request: Request) {
   const tokenHash = await sha256(token);
   const row = await db.select().from(apiTokens).where(eq(apiTokens.tokenHash, tokenHash)).get();
   if (!row) return null;
+  if (row.expiresAt && row.expiresAt < now()) return null; // An OAuth access token; the client refreshes it.
   await db.update(apiTokens).set({ lastUsedAt: now() }).where(eq(apiTokens.id, row.id));
   const workspace = await db.select().from(workspaces).where(eq(workspaces.id, row.workspaceId)).get();
   const user = await db.select().from(users).where(eq(users.id, row.userId)).get();
