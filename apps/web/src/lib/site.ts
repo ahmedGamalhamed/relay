@@ -48,10 +48,16 @@ export const publicPages = {
     description:
       "See what Versolle stores when you sign in, connect agents or pay, who else handles it (Cloudflare, Google, GitHub, Paddle) and how to get a copy or delete it.",
   },
+  terms: {
+    path: "/terms",
+    title: "Terms of Service: Plans, Refunds and Your Content | Versolle",
+    description:
+      "See what the hosted Versolle team plan costs, how renewals, cancelling and 14-day refunds work, who owns your workspace content and what use is not allowed.",
+  },
 } satisfies Record<string, PublicPage>;
 
-// When the privacy policy last changed. Shown on the page and given to the sitemap.
-export const privacyUpdated = "2026-12-21";
+// When each legal page last changed. Shown on the page and given to the sitemap.
+export const legalUpdated = { privacy: "2026-12-21", terms: "2026-12-21" };
 
 // The pricing page's title and description while the team plan is on sale, so search results show the price.
 export const pricingOnSale = {

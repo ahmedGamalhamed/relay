@@ -1,4 +1,4 @@
-This policy covers the hosted Versolle at versolle.com: what it stores about you, why, who else handles it, and how to get it changed or deleted. If you run Versolle on your own Cloudflare account, your data stays in that account and this policy doesn't apply to it.
+This policy covers the hosted Versolle at versolle.com, run by Ahmed Gamal, an individual based in Egypt, who decides how your data is used ("we", "us"). It says what Versolle stores about you, why, who else handles it, and how to get it changed or deleted. If you run Versolle on your own Cloudflare account, your data stays in that account and this policy doesn't apply to it.
 
 ## What we collect
 
