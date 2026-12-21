@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import type { Db } from "../db";
-import { projects, users, workItems } from "../db/schema";
+import { members, projects, users, workItems } from "../db/schema";
 import { recordActivity } from "./activity";
 import { id, now } from "./ids";
 import { notifyUser } from "./notify";
@@ -26,6 +26,16 @@ function check(field: string, value: unknown, allowed: readonly string[]) {
   }
 }
 
+async function assertAssignee(db: Db, workspaceId: string, userId: string | null | undefined) {
+  if (!userId) return;
+  const member = await db
+    .select({ userId: members.userId })
+    .from(members)
+    .where(and(eq(members.workspaceId, workspaceId), eq(members.userId, userId)))
+    .get();
+  if (!member) throw new Error("Assignee not found");
+}
+
 function validate(input: Fields) {
   check("type", input.type, WORK_TYPES);
   check("status", input.status, WORK_STATUSES);
@@ -48,6 +58,7 @@ export async function createWorkItem(
   actor: Actor,
   input: Fields & { projectId: string; type: string; title: string },
 ): Promise<WorkRow> {
+  if (!input.type) throw new Error(`Invalid type: ${input.type || "(none)"}. Use one of ${WORK_TYPES.join(", ")}`);
   validate(input);
   const title = String(input.title || "").trim();
   if (!title) throw new Error("Title is required");
@@ -58,6 +69,7 @@ export async function createWorkItem(
     .get();
   if (!project) throw new Error("Project not found");
   if (input.parentId) await assertParent(db, workspaceId, input.parentId);
+  await assertAssignee(db, workspaceId, input.assigneeId);
   const created = now();
   const item: WorkRow = {
     id: id("wrk"),
@@ -104,6 +116,7 @@ export async function updateWorkItem(
     if (change.parentId === item.id) throw new Error("Parent not found");
     await assertParent(db, workspaceId, change.parentId);
   }
+  await assertAssignee(db, workspaceId, change.assigneeId);
   const next = {
     title: change.title?.trim() || item.title,
     body: change.body ?? item.body,
