@@ -60,8 +60,8 @@ export const TOOL_DEFS = [
       type: "object",
       properties: {
         project: { type: "string" },
-        status: { type: "string" },
-        type: { type: "string" },
+        status: { type: "string", enum: [...WORK_STATUSES] },
+        type: { type: "string", enum: [...WORK_TYPES] },
       },
     },
   },

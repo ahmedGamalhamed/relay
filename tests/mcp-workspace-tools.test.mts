@@ -148,3 +148,13 @@ test("a handoff with an unknown status is refused and leaves the session open", 
   assert.equal(got.data.lastSession.status, "active");
   assert.equal(got.data.resume, undefined);
 });
+
+test("list_work refuses filters that don't exist instead of returning nothing", async () => {
+  const { relay, token } = await setup();
+  await relay.addProject();
+  await relay.call(token, "create_task", { project: "app", title: "Search" });
+  const status = await relay.call(token, "list_work", { status: "open" });
+  assert.equal(status.error, "Invalid status: open. Use one of inbox, next, active, blocked, built, released, dropped");
+  const type = await relay.call(token, "list_work", { type: "bug" });
+  assert.equal(type.error, "Invalid type: bug. Use one of issue, task, idea, feature");
+});

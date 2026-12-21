@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
-import { MCP_TOOLS, WORK_STATUSES } from "@relay/shared";
+import { MCP_TOOLS, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import { getDb, type Db } from "../db";
 import { apiTokens, comments, projects, sessions, workItems } from "../db/schema";
 import { getTokenWorkspace } from "./auth";
@@ -208,6 +208,9 @@ async function callTool(
     };
   }
   if (name === "list_work") {
+    // An empty list would read as "no work", so a filter that can't match anything is an error.
+    assertAllowed("status", args.status, WORK_STATUSES);
+    assertAllowed("type", args.type, WORK_TYPES);
     const rows = await db.select().from(workItems).where(eq(workItems.workspaceId, workspaceId));
     const refs = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
     const key = args.project ? String(args.project) : null;
