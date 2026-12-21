@@ -28,6 +28,7 @@ registerHooks({
 });
 
 const { handleApi } = await import("../../apps/web/src/lib/api.ts");
+const { handleMcp } = await import("../../apps/web/src/lib/mcp.ts");
 
 function d1(sqlite: DatabaseSync) {
   const prepare = (sql: string, params: any[] = []) => ({
@@ -125,6 +126,23 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
     cookie = res.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
   };
 
+  const mcp = async (token: string, method: string, params?: unknown) => {
+    const res = await handleMcp(
+      new Request("https://relay.test/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      }),
+    );
+    return { status: res.status, body: (await res.json()) as any };
+  };
+  const call = async (token: string, name: string, args: Record<string, unknown> = {}) => {
+    const { body } = await mcp(token, "tools/call", { name, arguments: args });
+    const text = body.result?.content?.[0]?.text as string | undefined;
+    if (body.result?.isError || body.error) return { error: text ?? body.error?.message ?? "Tool failed" };
+    return { data: text === undefined ? undefined : JSON.parse(text) };
+  };
+
   return {
     env,
     sqlite,
@@ -138,10 +156,16 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
       keepCookies(done);
       return done;
     },
-    devSignIn: async () => {
+    devSignIn: async (email?: string, name?: string) => {
       env.RELAY_DEV_LOGIN = "true";
-      keepCookies(await api("auth/dev", { method: "POST", body: {} }));
+      keepCookies(await api("auth/dev", { method: "POST", body: { email, name } }));
     },
+    token: async (name?: string) => {
+      const res = await api("tokens", { method: "POST", body: { name } });
+      return (await res.json()) as { id: string; token: string };
+    },
+    mcp,
+    call,
     addProject: (repo = "acme/app") =>
       api("projects", { method: "POST", body: { name: "App", repoUrl: `https://github.com/${repo}` } }),
     sync: async () => {

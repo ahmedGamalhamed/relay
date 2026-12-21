@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
 import { MCP_TOOLS, type WorkStatus, type WorkType } from "@relay/shared";
 import { getDb } from "../db";
-import { comments, projects, sessions, workItems } from "../db/schema";
+import { apiTokens, comments, projects, sessions, workItems } from "../db/schema";
 import { getTokenWorkspace } from "./auth";
 import { recordActivity } from "./activity";
 import { getWorkspaceBrief } from "./brief";
@@ -14,6 +14,8 @@ import {
   startSession,
 } from "./handoff";
 import { id, now } from "./ids";
+import { TOOL_DEFS, SERVER_INSTRUCTIONS } from "./mcp-tools";
+import type { Who } from "./revisions";
 import { briefReply, listReply, replyText, startReply, workReply } from "./mcp-replies";
 import { siteName } from "./site";
 
@@ -24,190 +26,11 @@ type JsonRpc = {
   params?: Record<string, unknown>;
 };
 
-const TOOL_DEFS = [
-  {
-    name: "get_workspace_brief",
-    description: "Load the rules and context without starting work. Skip it if you are about to claim or resume: those return the same.",
-    inputSchema: {
-      type: "object",
-      properties: { project: { type: "string", description: "Project slug or id" } },
-    },
-  },
-  {
-    name: "get_now",
-    description: "See what needs a human, what is in flight, and what is next, across projects.",
-    inputSchema: { type: "object", properties: {} },
-  },
-  {
-    name: "list_projects",
-    description: "List projects in the workspace.",
-    inputSchema: { type: "object", properties: {} },
-  },
-  {
-    name: "list_work",
-    description: "List open work, newest first: id, title, type, status, priority. Set status to see released or dropped work.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project: { type: "string" },
-        status: { type: "string" },
-        type: { type: "string" },
-      },
-    },
-  },
-  {
-    name: "get_work",
-    description: "Read one work item without starting it: description, newest comments, latest handoff.",
-    inputSchema: {
-      type: "object",
-      properties: { id: { type: "string" } },
-      required: ["id"],
-    },
-  },
-  {
-    name: "create_issue",
-    description: "Create an issue in a project.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project: { type: "string" },
-        title: { type: "string" },
-        body: { type: "string" },
-        severity: { type: "string" },
-      },
-      required: ["project", "title"],
-    },
-  },
-  {
-    name: "create_task",
-    description: "Create a task in a project.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project: { type: "string" },
-        title: { type: "string" },
-        body: { type: "string" },
-        priority: { type: "string" },
-      },
-      required: ["project", "title"],
-    },
-  },
-  {
-    name: "capture_idea",
-    description: "Capture an idea in a project inbox.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project: { type: "string" },
-        title: { type: "string" },
-        body: { type: "string" },
-      },
-      required: ["project", "title"],
-    },
-  },
-  {
-    name: "resume_work",
-    description: "Start a session on work that has a handoff. Returns the task, the handoff, the rules and the context.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-        agent: { type: "string" },
-        machine: { type: "string", description: "This computer's hostname" },
-        accountHint: { type: "string" },
-        takeover: { type: "boolean" },
-      },
-      required: ["id"],
-    },
-  },
-  {
-    name: "claim_work",
-    description: "Start a session on a work item. Returns the task, the rules, the context and the latest handoff if there is one.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-        agent: { type: "string" },
-        machine: { type: "string", description: "This computer's hostname" },
-        accountHint: { type: "string" },
-        takeover: { type: "boolean", description: "Replace a session that died. Only when a refused claim says you may" },
-      },
-      required: ["id"],
-    },
-  },
-  {
-    name: "update_progress",
-    description: "Record a decision that changes the plan. Do not use it for routine progress: the handoff covers that.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-        body: { type: "string" },
-        agent: { type: "string" },
-      },
-      required: ["id", "body"],
-    },
-  },
-  {
-    name: "comment_work",
-    description: "Add a comment to a work item.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-        body: { type: "string" },
-        agent: { type: "string" },
-      },
-      required: ["id", "body"],
-    },
-  },
-  {
-    name: "leave_handoff",
-    description: "Call once, before stopping. Keep it short: what changed, what remains, the next action. Leave out fields with nothing to add. Branch, commit and files come from the git hook if it is installed.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-        summary: { type: "string" },
-        done: { type: "array", items: { type: "string" } },
-        remaining: { type: "array", items: { type: "string" } },
-        filesTouched: { type: "array", items: { type: "string" } },
-        decisions: { type: "array", items: { type: "string" } },
-        blockers: { type: "array", items: { type: "string" } },
-        nextAction: { type: "string" },
-        resumeInstructions: { type: "string" },
-        gitBranch: { type: "string" },
-        gitCommit: { type: "string" },
-        machine: { type: "string" },
-        agent: { type: "string" },
-        status: { type: "string" },
-      },
-      required: ["id", "summary", "nextAction"],
-    },
-  },
-  {
-    name: "block_work",
-    description: "Mark work blocked and record what a human must do.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-        reason: { type: "string" },
-        agent: { type: "string" },
-      },
-      required: ["id", "reason"],
-    },
-  },
-  {
-    name: "mark_built",
-    description: "Mark work built but not released.",
-    inputSchema: {
-      type: "object",
-      properties: { id: { type: "string" } },
-      required: ["id"],
-    },
-  },
-];
+
+export function whoFor(token: { clientName: string | null; machine: string | null }, args: Record<string, unknown>): Who {
+  const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null);
+  return { name: text(args.agent) || token.clientName || "agent", machine: text(args.machine) || token.machine || null };
+}
 
 function rpcResult(id: JsonRpc["id"], result: unknown) {
   return { jsonrpc: "2.0", id: id ?? null, result };
@@ -417,14 +240,21 @@ async function handleRpc(
   db: Awaited<ReturnType<typeof getDb>>,
   workspaceId: string,
   userId: string,
+  token: typeof apiTokens.$inferSelect,
   message: JsonRpc,
 ) {
   if (!message.method) return rpcError(message.id, "Invalid request", -32600);
   if (message.method === "initialize") {
+    const clientInfo = message.params?.clientInfo as { name?: unknown } | undefined;
+    const clientName = typeof clientInfo?.name === "string" ? clientInfo.name.trim().slice(0, 80) : "";
+    if (clientName && clientName !== token.clientName) {
+      await db.update(apiTokens).set({ clientName }).where(eq(apiTokens.id, token.id));
+    }
     return rpcResult(message.id, {
       protocolVersion: "2025-03-26",
       capabilities: { tools: {} },
       serverInfo: { name: "relay", version: "0.1.0" },
+      instructions: SERVER_INSTRUCTIONS,
     });
   }
   if (message.method === "notifications/initialized" || message.method === "ping") {
@@ -470,7 +300,7 @@ export async function handleMcp(request: Request): Promise<Response> {
   const messages = Array.isArray(payload) ? payload : [payload];
   const replies = [];
   for (const message of messages) {
-    const reply = await handleRpc(db, auth.workspace.id, auth.user.id, message);
+    const reply = await handleRpc(db, auth.workspace.id, auth.user.id, auth.token, message);
     if (reply) replies.push(reply);
   }
 

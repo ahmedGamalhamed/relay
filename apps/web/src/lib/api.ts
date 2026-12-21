@@ -989,6 +989,13 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     return json(rows.map(({ tokenHash, ...rest }) => rest));
   }
 
+  if (route.startsWith("tokens/") && method === "GET") {
+    const row = await db.select().from(apiTokens).where(eq(apiTokens.id, route.split("/")[1])).get();
+    if (!row || row.workspaceId !== user.workspaceId) return json({ error: "Token not found" }, 404);
+    const { id: tokenId, name, prefix, clientName, machine, lastUsedAt } = row;
+    return json({ id: tokenId, name, prefix, clientName, machine, lastUsedAt });
+  }
+
   if (route === "tokens" && method === "POST") {
     const body = await readJson<{ name?: string }>(request);
     const raw = `rly_${randomToken(24)}`;
