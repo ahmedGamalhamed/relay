@@ -1,4 +1,5 @@
 import { ArrowRight } from "lucide-react";
+import { teamPrice } from "../../lib/site";
 import { selfHostUrl } from "./SiteFrame";
 
 export type Billing = { onSale: boolean; invitesNeedPlan: boolean };
@@ -7,14 +8,14 @@ export const teamAnswer = ({ onSale, invitesNeedPlan }: Billing) =>
   !invitesNeedPlan
     ? "Yes. Invite teammates from Settings and they share the same projects, rules and handoffs."
     : onSale
-      ? "Yes, with the paid plan. Subscribe in Settings, then invite teammates to share the same projects, rules and handoffs."
-      : "Inviting teammates opens with the paid plan, which isn't on sale yet. You can use the workspace yourself today.";
+      ? `Yes, for ${teamPrice.text}, with every teammate included. Subscribe in Settings, then invite them to share the same projects, rules and handoffs.`
+      : `Inviting teammates opens with the paid plan, ${teamPrice.text}, which isn't on sale yet. You can use the workspace yourself today.`;
 
 /** `cta` is where the hosted side leads when a plan is on sale: pricing from home, Settings from pricing. */
 export default function Hosting({ onSale, invitesNeedPlan, cta }: Billing & { cta: { href: string; label: string } }) {
   const hosted = onSale
-    ? { line: "Paid plan to invite your team", body: "There's nothing to deploy or update. Sign in on any computer, and subscribe in Settings to invite your team. Paddle handles the payment and shows the price before you pay.", ...cta }
-    : { line: "Free today", body: `Sign in with GitHub and use the same workspace on every computer. There's nothing to deploy or update.${invitesNeedPlan ? " Inviting teammates opens with a paid plan." : ""}`, href: "/login", label: "Start your workspace" };
+    ? { line: `${teamPrice.text}, for your whole team`, body: "Your team and its agents share the same projects, rules and handoffs, on every computer, with nothing to deploy or update. Working alone costs nothing; subscribe in Settings when you invite teammates.", ...cta }
+    : { line: "Free today", body: `Sign in with GitHub and use the same workspace on every computer. There's nothing to deploy or update.${invitesNeedPlan ? ` Inviting teammates opens with a paid plan, ${teamPrice.text}.` : ""}`, href: "/login", label: "Start your workspace" };
   const options = [
     { name: "Hosted by us", ...hosted },
     { name: "Hosted by you", line: "Free, open source under AGPL-3.0", body: "Run it on your own Cloudflare account, so your data stays there. Every feature is included.", href: selfHostUrl, label: "Read the setup steps" },

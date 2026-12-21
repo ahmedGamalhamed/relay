@@ -6,8 +6,10 @@ interface Props {
   description: string;
   /** The page's address. Leave it out to keep the page out of search engines. */
   path?: string;
+  /** Structured data for search engines and AI answers, written into the head as JSON-LD. */
+  jsonLd?: object;
 }
-const { title, description, path } = Astro.props;
+const { title, description, path, jsonLd } = Astro.props;
 const absolute = (to: string) => siteUrl(to, env.PUBLIC_APP_URL, Astro.url);
 ---
 <!doctype html>
@@ -32,6 +34,7 @@ const absolute = (to: string) => siteUrl(to, env.PUBLIC_APP_URL, Astro.url);
     <link rel="icon" href="/favicon.ico" sizes="32x32" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    {jsonLd && <script type="application/ld+json" set:html={JSON.stringify(jsonLd).replace(/</g, "\\u003c")} />}
   </head>
   <body>
     <slot />
