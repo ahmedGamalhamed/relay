@@ -36,7 +36,7 @@ test("every public page has its own title and description, short enough for sear
 test("only the listed pages can be indexed", () => {
   const files = readdirSync(join(web, "src/pages"), { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".astro"));
   const indexed = files
-    .filter((file) => /<Base[^>]*(publicPages|guidesHub|\bpath=)/.test(readFileSync(join(web, "src/pages", file), "utf8")))
+    .filter((file) => /<(Base|LegalPage)[^>]*(publicPages|guidesHub|\bpath=)/.test(readFileSync(join(web, "src/pages", file), "utf8")))
     .map((file) => file.replaceAll("\\", "/"));
   const listed = Object.values(publicPages).map((page) => (page.path === "/" ? "index.astro" : `${page.path.slice(1)}.astro`));
   // The guides page, and one route for every guide in the list.

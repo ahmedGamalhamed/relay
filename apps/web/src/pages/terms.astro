@@ -1,0 +1,7 @@
+---
+import LegalPage from "../components/site/LegalPage.astro";
+import { Content } from "../legal/terms.md";
+import { legalUpdated, publicPages } from "../lib/site";
+import "../styles/theme.css";
+---
+<LegalPage page={publicPages.terms} heading="Terms of service" updated={legalUpdated.terms}><Content /></LegalPage>

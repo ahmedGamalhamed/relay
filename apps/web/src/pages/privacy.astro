@@ -1,22 +1,7 @@
 ---
-import SiteFrame, { shell } from "../components/site/SiteFrame";
+import LegalPage from "../components/site/LegalPage.astro";
 import { Content } from "../legal/privacy.md";
-import Base from "../layouts/Base.astro";
-import { privacyUpdated, publicPages } from "../lib/site";
+import { legalUpdated, publicPages } from "../lib/site";
 import "../styles/theme.css";
-
-const updated = new Date(`${privacyUpdated}T00:00:00Z`).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
 ---
-<Base {...publicPages.privacy}>
-  <SiteFrame path={publicPages.privacy.path}>
-    <article class={`${shell} pt-12 pb-24 sm:pt-16`}>
-      <div class="mx-auto max-w-[720px]">
-        <h1 class="text-[34px] leading-[1.1] font-medium tracking-[-0.035em] text-balance sm:text-[46px]">Privacy policy</h1>
-        <p class="mt-5 text-sm text-faint">Updated <time datetime={privacyUpdated}>{updated}</time></p>
-        <div class="guide mt-10">
-          <Content />
-        </div>
-      </div>
-    </article>
-  </SiteFrame>
-</Base>
+<LegalPage page={publicPages.privacy} heading="Privacy policy" updated={legalUpdated.privacy}><Content /></LegalPage>

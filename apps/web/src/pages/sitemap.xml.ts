@@ -1,12 +1,12 @@
 import type { APIRoute } from "astro";
 import { env } from "cloudflare:workers";
 import { guidePath, guides, guidesHub } from "../lib/guides";
-import { privacyUpdated, publicPages, siteUrl } from "../lib/site";
+import { legalUpdated, publicPages, siteUrl } from "../lib/site";
 
 export const GET: APIRoute = ({ url }) => {
   const latest = guides.map((guide) => guide.checked).sort().at(-1);
   const pages: { path: string; lastmod?: string }[] = [
-    ...Object.values(publicPages).map((page) => (page === publicPages.privacy ? { ...page, lastmod: privacyUpdated } : page)),
+    ...Object.entries(publicPages).map(([name, page]) => ({ ...page, lastmod: legalUpdated[name as keyof typeof legalUpdated] })),
     { path: guidesHub.path, lastmod: latest },
     ...guides.map((guide) => ({ path: guidePath(guide.slug), lastmod: guide.checked })),
   ];
