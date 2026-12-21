@@ -19,7 +19,7 @@ type Fields = {
   assigneeId?: string | null;
 };
 
-function check(field: string, value: unknown, allowed: readonly string[]) {
+export function assertAllowed(field: string, value: unknown, allowed: readonly string[]) {
   if (value === undefined || value === null || value === "") return;
   if (!allowed.includes(String(value))) {
     throw new Error(`Invalid ${field}: ${String(value)}. Use one of ${allowed.join(", ")}`);
@@ -37,10 +37,10 @@ async function assertAssignee(db: Db, workspaceId: string, userId: string | null
 }
 
 function validate(input: Fields) {
-  check("type", input.type, WORK_TYPES);
-  check("status", input.status, WORK_STATUSES);
-  check("priority", input.priority, PRIORITIES);
-  check("severity", input.severity, SEVERITIES);
+  assertAllowed("type", input.type, WORK_TYPES);
+  assertAllowed("status", input.status, WORK_STATUSES);
+  assertAllowed("priority", input.priority, PRIORITIES);
+  assertAllowed("severity", input.severity, SEVERITIES);
 }
 
 async function assertParent(db: Db, workspaceId: string, parentId: string) {

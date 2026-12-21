@@ -135,3 +135,16 @@ test("an assignee must belong to the workspace", async () => {
   assert.equal(row.assignee_id, null);
   void token;
 });
+
+test("a handoff with an unknown status is refused and leaves the session open", async () => {
+  const { relay, token } = await setup();
+  await relay.addProject();
+  const made = await relay.call(token, "create_task", { project: "app", title: "Search" });
+  await relay.call(token, "claim_work", { id: made.data.id, agent: "codex" });
+  const bad = await relay.call(token, "leave_handoff", { id: made.data.id, summary: "Did it", nextAction: "Ship", status: "done" });
+  assert.equal(bad.error, "Invalid status: done. Use one of inbox, next, active, blocked, built, released, dropped");
+  const got = await relay.call(token, "get_work", { id: made.data.id });
+  assert.equal(got.data.work.status, "active");
+  assert.equal(got.data.lastSession.status, "active");
+  assert.equal(got.data.resume, undefined);
+});

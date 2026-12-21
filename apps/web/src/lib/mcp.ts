@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
-import { MCP_TOOLS, type WorkStatus } from "@relay/shared";
+import { MCP_TOOLS, WORK_STATUSES } from "@relay/shared";
 import { getDb, type Db } from "../db";
 import { apiTokens, comments, projects, sessions, workItems } from "../db/schema";
 import { getTokenWorkspace } from "./auth";
@@ -20,7 +20,7 @@ import type { Who } from "./revisions";
 import { briefReply, listReply, openReply, replyText, startReply, workReply } from "./mcp-replies";
 import { writeContext, writeRule } from "./pages";
 import { createProject, openProject, updateProject } from "./projects";
-import { createWorkItem, updateWorkItem } from "./work";
+import { assertAllowed, createWorkItem, updateWorkItem } from "./work";
 import { siteName } from "./site";
 import { resourceMetadataUrl } from "./oauth";
 
@@ -339,6 +339,8 @@ async function callTool(
   }
   if (name === "leave_handoff") {
     if (!item) throw new Error("Work item not found");
+    // Before saving: a refused handoff must leave the session open, so the agent can send it again.
+    assertAllowed("status", args.status, WORK_STATUSES);
     const list = (value: unknown) => (Array.isArray(value) ? value.map(String) : []);
     const text = (value: unknown) => (value ? String(value) : undefined);
     await saveHandoff(db, item, {
@@ -355,7 +357,7 @@ async function callTool(
       machine: text(args.machine),
       agent: text(args.agent),
     });
-    const nextStatus = (args.status as WorkStatus) || ((args.blockers as string[])?.length ? "blocked" : item.status);
+    const nextStatus = text(args.status) || ((args.blockers as string[])?.length ? "blocked" : item.status);
     await db.update(workItems).set({ status: nextStatus, updatedAt: now() }).where(eq(workItems.id, item.id));
     return { ok: true, status: nextStatus };
   }

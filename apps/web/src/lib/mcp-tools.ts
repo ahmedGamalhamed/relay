@@ -190,7 +190,7 @@ export const TOOL_DEFS = [
         gitCommit: { type: "string" },
         machine: { type: "string" },
         agent: { type: "string" },
-        status: { type: "string" },
+        status: { type: "string", enum: [...WORK_STATUSES] },
       },
       required: ["id", "summary", "nextAction"],
     },
