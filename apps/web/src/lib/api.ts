@@ -76,21 +76,25 @@ async function withLatestHandoffs(
   db: Awaited<ReturnType<typeof getDb>>,
   items: WorkRow[],
 ) {
-  if (!items.length) return [];
-  const rows = await db
-    .select()
-    .from(handoffs)
-    .where(inArray(handoffs.workItemId, items.map((item) => item.id)))
-    .orderBy(desc(handoffs.createdAt));
+  // D1 takes at most 100 values in a query, and each item is one.
+  const batches: string[][] = [];
+  for (let start = 0; start < items.length; start += 90) {
+    batches.push(items.slice(start, start + 90).map((item) => item.id));
+  }
+  const rows = (
+    await Promise.all(
+      batches.map((ids) => db.select().from(handoffs).where(inArray(handoffs.workItemId, ids)).orderBy(desc(handoffs.createdAt))),
+    )
+  ).flat();
   const latest = new Map<string, ReturnType<typeof serializeHandoff>>();
   for (const row of rows) {
     if (!latest.has(row.workItemId)) latest.set(row.workItemId, serializeHandoff(row));
   }
-  const sessionRows = await db
-    .select()
-    .from(sessions)
-    .where(inArray(sessions.workItemId, items.map((item) => item.id)))
-    .orderBy(desc(sessions.startedAt));
+  const sessionRows = (
+    await Promise.all(
+      batches.map((ids) => db.select().from(sessions).where(inArray(sessions.workItemId, ids)).orderBy(desc(sessions.startedAt))),
+    )
+  ).flat();
   const lastSessions = new Map<string, (typeof sessionRows)[number]>();
   for (const row of sessionRows) {
     if (row.workItemId && !lastSessions.has(row.workItemId)) lastSessions.set(row.workItemId, row);
@@ -466,7 +470,11 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "home" && method === "GET") {
-    const items = await db.select().from(workItems).where(eq(workItems.workspaceId, user.workspaceId));
+    const items = await withLatestHandoffs(
+      db,
+      await db.select().from(workItems).where(eq(workItems.workspaceId, user.workspaceId)),
+    );
+    const byId = new Map(items.map((item) => [item.id, item]));
     const activeSessions = await db
       .select()
       .from(sessions)
@@ -474,7 +482,10 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       .orderBy(desc(sessions.startedAt));
     return json({
       needsYou: items.filter((item) => item.status === "blocked" || item.status === "built"),
-      inFlight: activeSessions,
+      inFlight: activeSessions.map((session) => {
+        const item = byId.get(session.workItemId || "");
+        return { ...session, workItem: item ? { title: item.title, status: item.status } : null };
+      }),
       next: items.filter((item) => item.status === "next"),
       inbox: items.filter((item) => item.status === "inbox"),
       active: items.filter((item) => item.status === "active"),
