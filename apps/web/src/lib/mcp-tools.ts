@@ -62,6 +62,7 @@ export const TOOL_DEFS = [
         project: { type: "string" },
         status: { type: "string", enum: [...WORK_STATUSES] },
         type: { type: "string", enum: [...WORK_TYPES] },
+        offset: { type: "integer", description: "Items to skip, when the last reply had more" },
       },
     },
   },
@@ -70,7 +71,10 @@ export const TOOL_DEFS = [
     description: "Read one work item without starting it: description, newest comments, latest handoff.",
     inputSchema: {
       type: "object",
-      properties: { id: { type: "string" } },
+      properties: {
+        id: { type: "string" },
+        skipComments: { type: "integer", description: "Newest comments to skip, when the last reply had olderComments" },
+      },
       required: ["id"],
     },
   },

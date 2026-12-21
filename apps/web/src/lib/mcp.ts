@@ -49,6 +49,10 @@ function textResult(data: unknown) {
   return { content: [{ type: "text", text: replyText(data) }] };
 }
 
+function count(value: unknown) {
+  return Math.max(0, Math.floor(Number(value) || 0));
+}
+
 async function findProject(db: Db, workspaceId: string, key: string) {
   const rows = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
   return rows.find((row) => row.id === key || row.slug === key) || null;
@@ -220,6 +224,7 @@ async function callTool(
       project: project?.id,
       status: args.status ? String(args.status) : undefined,
       type: args.type ? String(args.type) : undefined,
+      offset: count(args.offset),
     });
   }
   if (name === "get_work") {
@@ -232,7 +237,7 @@ async function callTool(
     const itemComments = await db.select().from(comments).where(eq(comments.workItemId, item.id));
     const latest = await getLatestHandoff(db, item.id);
     const lastSession = await getLastSession(db, item.id);
-    return workReply(item, itemComments, latest, lastSession);
+    return workReply(item, itemComments, latest, lastSession, count(args.skipComments));
   }
   const actor = { userId, name: whoFor(token, args).name };
   if (name === "create_issue") return createWork(db, workspaceId, actor, "issue", args);

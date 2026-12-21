@@ -158,3 +158,30 @@ test("list_work refuses filters that don't exist instead of returning nothing", 
   const type = await relay.call(token, "list_work", { type: "bug" });
   assert.equal(type.error, "Invalid type: bug. Use one of issue, task, idea, feature");
 });
+
+test("list_work reads on from where a long list was cut", async () => {
+  const { relay, token } = await setup();
+  await relay.addProject();
+  for (let n = 0; n < 33; n++) await relay.call(token, "create_task", { project: "app", title: `Task ${n}` });
+  const first = await relay.call(token, "list_work", {});
+  assert.equal(first.data.work.length, 30);
+  assert.equal(first.data.more, 3);
+  const rest = await relay.call(token, "list_work", { offset: 30 });
+  assert.equal(rest.data.work.length, 3);
+  assert.equal(rest.data.more, undefined);
+  const ids = [...first.data.work, ...rest.data.work].map((item: any) => item.id);
+  assert.equal(new Set(ids).size, 33);
+});
+
+test("get_work reads older comments", async () => {
+  const { relay, token } = await setup();
+  await relay.addProject();
+  const { data } = await relay.call(token, "create_task", { project: "app", title: "Search" });
+  for (let n = 0; n < 7; n++) await relay.call(token, "comment_work", { id: data.id, body: `c${n}` });
+  const newest = await relay.call(token, "get_work", { id: data.id });
+  assert.deepEqual(newest.data.comments.map((c: any) => c.body), ["c2", "c3", "c4", "c5", "c6"]);
+  assert.equal(newest.data.olderComments, 2);
+  const older = await relay.call(token, "get_work", { id: data.id, skipComments: 5 });
+  assert.deepEqual(older.data.comments.map((c: any) => c.body), ["c0", "c1"]);
+  assert.equal(older.data.olderComments, undefined);
+});
