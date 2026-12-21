@@ -3,6 +3,7 @@ import type { Db } from "../db";
 import { notes } from "../db/schema";
 import { id, now } from "./ids";
 import { recordRevision, type Who } from "./revisions";
+import { matchesWords } from "./text-match";
 
 export type NoteRow = typeof notes.$inferSelect;
 type Scope = "project" | "workspace";
@@ -118,7 +119,6 @@ export async function searchNotes(
   projectId: string | null,
   query: string,
 ): Promise<NoteRow[]> {
-  const needle = query.trim().toLowerCase();
   // No project: search every live note in the workspace, so an agent can find a fact without knowing where it was filed.
   const rows = projectId
     ? await listNotes(db, workspaceId, projectId)
@@ -127,7 +127,7 @@ export async function searchNotes(
         .from(notes)
         .where(and(eq(notes.workspaceId, workspaceId), isNull(notes.removedAt)))
         .orderBy(desc(notes.updatedAt));
-  return rows.filter((n) => `${n.title}\n${n.body}`.toLowerCase().includes(needle)).slice(0, 20);
+  return rows.filter((n) => matchesWords(query, `${n.title}\n${n.body}`)).slice(0, 20);
 }
 
 export function notesForBrief(notes: NoteRow[], budget = NOTES_BUDGET) {

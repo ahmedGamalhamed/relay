@@ -338,7 +338,7 @@ export const TOOL_DEFS = [
   },
   {
     name: "search_notes",
-    description: "Find notes by text in the title or body.",
+    description: "Find notes whose title or body has every word of the query, in any order.",
     inputSchema: {
       type: "object",
       properties: { query: { type: "string" }, project: { type: "string" } },
