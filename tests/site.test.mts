@@ -12,8 +12,14 @@ test("while the plan is on sale, the pricing page's title and description name t
   const { title, description } = pricingOnSale;
   assert.ok(title.length >= 45 && title.length <= 60, `title: ${title.length}`);
   assert.ok(description.length >= 150 && description.length <= 160, `description: ${description.length}`);
-  for (const text of [title, description]) assert.ok(text.includes(`$${teamPrice.amount}`), text);
+  for (const text of [title, description]) assert.ok(text.includes(`$${teamPrice.monthly.amount}`), text);
+  assert.ok(description.includes(`$${teamPrice.yearly.amount}`), "the description names the yearly price");
   for (const page of pages) assert.ok(page.title !== title && page.description !== description, page.path);
+});
+
+test("the yearly plan costs less than twelve months", () => {
+  assert.ok(teamPrice.yearly.amount < teamPrice.monthly.amount * 12);
+  assert.equal(teamPrice.yearly.saving, `$${teamPrice.monthly.amount * 12 - teamPrice.yearly.amount}`);
 });
 
 test("every public page has its own title and description, short enough for search results", () => {

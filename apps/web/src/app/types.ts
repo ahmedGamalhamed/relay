@@ -87,7 +87,7 @@ export type Me = {
   projects: Project[];
   members: { id: string; role: string; user: { id: string; name: string; email: string } | null }[];
   workspaces: { id: string; name: string; role: string }[];
-  paddle: { enabled: boolean; clientToken: string | null; priceId: string | null };
+  paddle: { enabled: boolean; clientToken: string | null; prices: { monthly: string | null; yearly: string | null } };
   billing: { hosted: boolean; paid: boolean };
   unreadNotifications?: number;
   agentConnected: boolean;

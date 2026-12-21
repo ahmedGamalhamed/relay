@@ -14,7 +14,7 @@ export const teamAnswer = ({ onSale, invitesNeedPlan }: Billing) =>
 /** `cta` is where the hosted side leads when a plan is on sale: pricing from home, Settings from pricing. */
 export default function Hosting({ onSale, invitesNeedPlan, cta }: Billing & { cta: { href: string; label: string } }) {
   const hosted = onSale
-    ? { line: `${teamPrice.text}, for your whole team`, body: "Your team and its agents share the same projects, rules and handoffs, on every computer, with nothing to deploy or update. Working alone costs nothing; subscribe in Settings when you invite teammates.", ...cta }
+    ? { line: `${teamPrice.monthly.text} or ${teamPrice.yearly.text}, for your whole team`, body: "Your team and its agents share the same projects, rules and handoffs, on every computer, with nothing to deploy or update. Working alone costs nothing; subscribe in Settings when you invite teammates.", ...cta }
     : { line: "Free today", body: `Sign in with GitHub and use the same workspace on every computer. There's nothing to deploy or update.${invitesNeedPlan ? ` Inviting teammates opens with a paid plan, ${teamPrice.text}.` : ""}`, href: "/login", label: "Start your workspace" };
   const options = [
     { name: "Hosted by us", ...hosted },

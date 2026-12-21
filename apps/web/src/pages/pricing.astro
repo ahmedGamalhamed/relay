@@ -7,6 +7,10 @@ import { pricingOnSale, publicPages, siteName, siteUrl, teamPrice } from "../lib
 import "../styles/theme.css";
 const billing = { onSale: paddlePublicConfig().enabled, invitesNeedPlan: hostedBillingEnabled() };
 const url = siteUrl(publicPages.pricing.path, env.PUBLIC_APP_URL, Astro.url);
+const hostedOffer = (name: string, amount: number, unitCode: "MON" | "ANN") => ({
+  "@type": "Offer", name, price: String(amount), priceCurrency: teamPrice.currency, url,
+  priceSpecification: { "@type": "UnitPriceSpecification", price: String(amount), priceCurrency: teamPrice.currency, unitCode, referenceQuantity: { "@type": "QuantitativeValue", value: 1, unitCode } },
+});
 // Offers are listed only while the plan can be bought, so search engines never show a price nobody can pay.
 const jsonLd = billing.onSale
   ? {
@@ -17,8 +21,8 @@ const jsonLd = billing.onSale
       operatingSystem: "Web",
       url,
       offers: [
-        { "@type": "Offer", name: "Hosted team plan", price: String(teamPrice.amount), priceCurrency: teamPrice.currency, url,
-          priceSpecification: { "@type": "UnitPriceSpecification", price: String(teamPrice.amount), priceCurrency: teamPrice.currency, unitCode: "MON", referenceQuantity: { "@type": "QuantitativeValue", value: 1, unitCode: "MON" } } },
+        hostedOffer("Hosted team plan, monthly", teamPrice.monthly.amount, "MON"),
+        hostedOffer("Hosted team plan, yearly", teamPrice.yearly.amount, "ANN"),
         { "@type": "Offer", name: "Self-hosted", price: "0", priceCurrency: teamPrice.currency, url },
       ],
     }

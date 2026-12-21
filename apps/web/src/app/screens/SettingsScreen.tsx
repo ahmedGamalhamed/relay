@@ -174,7 +174,7 @@ const paddleJs = () => (window as { Paddle?: Paddle }).Paddle;
 
 function Billing() {
   const { me } = useWorkspace();
-  const { enabled, clientToken, priceId } = me.paddle;
+  const { enabled, clientToken, prices } = me.paddle;
   const { paid, hosted } = me.billing;
   const { run, busy, error } = useAction();
   useEffect(() => {
@@ -185,7 +185,7 @@ function Billing() {
     script.onload = () => paddleJs()?.Initialize({ token: clientToken });
     document.body.appendChild(script);
   }, [enabled, clientToken]);
-  const open = () =>
+  const open = (period: "monthly" | "yearly" = "monthly") =>
     run(async () => {
       if (paid) {
         const { url } = await api<{ url: string }>("billing/portal", { method: "POST" });
@@ -194,16 +194,22 @@ function Billing() {
       }
       const paddle = paddleJs();
       if (!paddle) throw new Error("The payment window is still loading. Try again in a moment.");
-      paddle.Checkout.open({ items: [{ priceId, quantity: 1 }], customData: { workspace_id: me.workspace.id } });
+      paddle.Checkout.open({ items: [{ priceId: prices[period], quantity: 1 }], customData: { workspace_id: me.workspace.id } });
     });
   let text = "There's no paid plan on this site, so there's nothing to pay.";
   if (paid) text = `This workspace has the ${me.workspace.plan} plan (${me.workspace.subscriptionStatus}).`;
-  else if (enabled) text = `Subscribe for ${teamPrice.text} to invite teammates to this workspace.`;
+  else if (enabled) text = `Subscribe to invite teammates to this workspace: ${teamPrice.monthly.text}, or ${teamPrice.yearly.text}, which saves ${teamPrice.yearly.saving}.`;
   else if (hosted) text = `Inviting teammates opens with the paid plan, ${teamPrice.text}, which isn't on sale yet.`;
   return (
     <Panel title="Billing">
       <p className="text-sm leading-relaxed text-muted">{text}</p>
-      {enabled && <Button className="mt-4" disabled={busy} onClick={open}>{paid ? "Manage subscription" : "Subscribe"}</Button>}
+      {enabled && paid && <Button className="mt-4" disabled={busy} onClick={() => open()}>Manage subscription</Button>}
+      {enabled && !paid && (
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Button disabled={busy} onClick={() => open("yearly")}>Pay yearly, {teamPrice.yearly.text}</Button>
+          <Button kind="quiet" disabled={busy} onClick={() => open("monthly")}>Pay monthly, {teamPrice.monthly.text}</Button>
+        </div>
+      )}
       <ErrorNote message={error} className="mt-4" />
     </Panel>
   );

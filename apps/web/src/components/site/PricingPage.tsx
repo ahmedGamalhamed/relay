@@ -5,7 +5,7 @@ import SiteFrame, { shell } from "./SiteFrame";
 
 export default function PricingPage({ billing }: { billing: Billing }) {
   const hostedCost = billing.onSale
-    ? `${teamPrice.text}, billed monthly through Paddle, with every teammate included. Working alone in a hosted workspace costs nothing: the plan is what lets you invite teammates. Paddle shows any tax before you pay, and you manage or cancel the plan in Settings.`
+    ? `${teamPrice.monthly.text}, or ${teamPrice.yearly.text} (you save ${teamPrice.yearly.saving}), per workspace, billed through Paddle, with every teammate included. Working alone in a hosted workspace costs nothing: the plan is what lets you invite teammates. Paddle shows any tax before you pay, and you manage or cancel the plan in Settings.`
     : "Nothing today. There is no paid plan on sale.";
   return (
     <SiteFrame path="/pricing">

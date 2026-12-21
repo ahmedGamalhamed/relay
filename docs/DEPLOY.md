@@ -80,8 +80,9 @@ Paid plans are the one thing set in Cloudflare instead of GitHub. In the Cloudfl
 | Name | What it does |
 | --- | --- |
 | `PADDLE_ENV` | `production` for real payments. Without it, Versolle talks to Paddle's sandbox |
-| `PUBLIC_PADDLE_CLIENT_TOKEN` | Paddle's client-side token. Paid plans go on sale when this and `PADDLE_PRICE_ID` are set |
-| `PADDLE_PRICE_ID` | The monthly price (`pri_...`). Keep it equal to `teamPrice` in `apps/web/src/lib/site.ts` |
+| `PUBLIC_PADDLE_CLIENT_TOKEN` | Paddle's client-side token. Paid plans go on sale when this and both price ids are set |
+| `PADDLE_PRICE_ID` | The monthly price (`pri_...`). Keep it equal to `teamPrice.monthly` in `apps/web/src/lib/site.ts` |
+| `PADDLE_YEARLY_PRICE_ID` | The yearly price (`pri_...`). Keep it equal to `teamPrice.yearly` in the same file |
 | `PADDLE_API_KEY` | Lets the Manage subscription button open Paddle's customer portal |
 | `PADDLE_WEBHOOK_SECRET` | From the Paddle notification destination at `https://<your-host>/api/billing/webhook`, sent `subscription.created`, `subscription.updated`, `subscription.canceled` and `subscription.past_due` |
 | `RELAY_HOSTED` | `true` only on Versolle's own hosted site: inviting teammates then needs the paid plan. Add it last |

@@ -39,6 +39,7 @@ export default defineConfig({
         "PADDLE_API_KEY",
         "PADDLE_WEBHOOK_SECRET",
         "PADDLE_PRICE_ID",
+        "PADDLE_YEARLY_PRICE_ID",
         "PADDLE_ENV",
         "PUBLIC_PADDLE_CLIENT_TOKEN",
         "RELAY_HOSTED",
