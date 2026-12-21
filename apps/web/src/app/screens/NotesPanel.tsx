@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button } from "../../components/ui/Button";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
-import { api, useAction, useApi } from "../api";
+import { api, useAction, useApi, useReloadOn } from "../api";
 import { ago } from "../logic";
 import { SavedText } from "../parts";
 import type { NoteRow, Revision } from "../types";
@@ -10,15 +10,16 @@ import { HistoryDialog } from "./HistoryDialog";
 const who = (note: NoteRow) =>
   `${note.agent ?? note.updatedBy ?? "someone"}${note.machine ? ` on ${note.machine}` : ""} · ${ago(note.updatedAt)}`;
 
-export function NotesPanel({ projectId, onChanged }: { projectId?: string; onChanged?: () => void }) {
+export function NotesPanel({ projectId, refresh, onChanged }: { projectId?: string; refresh?: number; onChanged?: () => void }) {
   const [showRemoved, setShowRemoved] = useState(false);
   const [history, setHistory] = useState<string | null>(null);
   const query = `notes${projectId ? `?projectId=${projectId}` : ""}`;
   const list = useApi<NoteRow[]>(showRemoved ? `${query}${projectId ? "&" : "?"}removed=1` : query);
+  useReloadOn(refresh, list.reload);
   const action = useAction();
   const reloadAll = async () => {
-    await list.reload();
     onChanged?.();
+    if (!onChanged) await list.reload();
   };
   const add = () => action.run(async () => {
     await api("notes", { method: "POST", body: { title: "New note", body: "", projectId: projectId || null } });

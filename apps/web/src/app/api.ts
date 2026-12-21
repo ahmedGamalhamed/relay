@@ -85,6 +85,15 @@ export function useApi<T>(path: string) {
   };
 }
 
+/** Loads again when `refresh` changes, in place. The first load is `useApi`'s own. */
+export function useReloadOn(refresh: number | undefined, reload: () => Promise<void>) {
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) first.current = false;
+    else void reload();
+  }, [refresh, reload]);
+}
+
 /** Runs something the person asked for, and keeps the reason when it fails. Resolves to whether it worked. */
 export function useAction() {
   const [busy, setBusy] = useState(false);

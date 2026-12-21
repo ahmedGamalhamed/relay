@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button } from "../../components/ui/Button";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
-import { api, useAction, useApi } from "../api";
+import { api, useAction, useApi, useReloadOn } from "../api";
 import { PageHead, SavedText } from "../parts";
 import type { Page } from "../types";
 import { HistoryDialog } from "./HistoryDialog";
@@ -13,10 +13,11 @@ const kinds = {
   rules: { title: "Rules", add: "Add rule", first: "New rule", body: "What agents must do" },
 };
 
-function NoteList({ kind, hint, projectId, onChanged }: { kind: keyof typeof kinds; hint: string; projectId?: string; onChanged?: () => void }) {
+function NoteList({ kind, hint, projectId, refresh, onChanged }: { kind: keyof typeof kinds; hint: string; projectId?: string; refresh?: number; onChanged?: () => void }) {
   const [history, setHistory] = useState<string | null>(null);
   const words = kinds[kind];
   const { data, error, reload } = useApi<Page[]>(`${kind}${projectId ? `?projectId=${projectId}` : ""}`);
+  useReloadOn(refresh, reload);
   const create = useAction();
   const add = () =>
     create.run(async () => {
@@ -57,12 +58,12 @@ function NoteList({ kind, hint, projectId, onChanged }: { kind: keyof typeof kin
   );
 }
 
-export function ContextAndRules({ projectId, onChanged }: { projectId?: string; onChanged?: () => void }) {
+export function ContextAndRules({ projectId, refresh, onChanged }: { projectId?: string; refresh?: number; onChanged?: () => void }) {
   const where = projectId ? "this project" : "every project";
   return (
     <div className="grid items-start gap-10 xl:grid-cols-2">
-      <NoteList kind="context" hint={`What agents should know about ${where}.`} projectId={projectId} onChanged={onChanged} />
-      <NoteList kind="rules" hint={`What agents must follow in ${where}.`} projectId={projectId} onChanged={onChanged} />
+      <NoteList kind="context" hint={`What agents should know about ${where}.`} projectId={projectId} refresh={refresh} onChanged={onChanged} />
+      <NoteList kind="rules" hint={`What agents must follow in ${where}.`} projectId={projectId} refresh={refresh} onChanged={onChanged} />
     </div>
   );
 }
@@ -73,9 +74,9 @@ export default function ContextScreen() {
   return (
     <>
       <PageHead title="Context and rules" note="Every agent gets these with its task, in all your projects. Changes save when you leave a field." />
-      <ContextAndRules onChanged={changed} />
-      <div className="mt-10"><NotesPanel onChanged={changed} /></div>
-      <RecentChanges key={tick} />
+      <ContextAndRules refresh={tick} onChanged={changed} />
+      <div className="mt-10"><NotesPanel refresh={tick} onChanged={changed} /></div>
+      <RecentChanges refresh={tick} onChanged={changed} />
     </>
   );
 }

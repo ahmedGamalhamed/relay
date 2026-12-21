@@ -76,8 +76,8 @@ function ProjectView({ slug }: { slug: string }) {
           <Button className="mt-5" onClick={() => setEditing(true)}>Add repo</Button>
         </Empty>
       ))}
-      {tab === "context" && <><ContextAndRules projectId={project.id} onChanged={changed} /><RecentChanges key={tick} projectId={project.id} /></>}
-      {tab === "notes" && <><NotesPanel projectId={project.id} onChanged={changed} /><RecentChanges key={tick} projectId={project.id} /></>}
+      {tab === "context" && <><ContextAndRules projectId={project.id} refresh={tick} onChanged={changed} /><RecentChanges projectId={project.id} refresh={tick} onChanged={changed} /></>}
+      {tab === "notes" && <><NotesPanel projectId={project.id} refresh={tick} onChanged={changed} /><RecentChanges projectId={project.id} refresh={tick} onChanged={changed} /></>}
       {editing && <EditProject project={project} onClose={() => setEditing(false)} />}
     </>
   );
