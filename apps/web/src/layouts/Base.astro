@@ -8,10 +8,12 @@ interface Props {
   path?: string;
   /** Structured data for search engines and AI answers, written into the head as JSON-LD. */
   jsonLd?: object;
+  /** An article's dates, as YYYY-MM-DD. With them the page is shared as an article rather than a website. */
+  article?: { published: string; modified: string };
   /** Set to false to keep Google Analytics off a page, as on invite pages, whose address holds a secret token. */
   analytics?: boolean;
 }
-const { title, description, path, jsonLd, analytics = true } = Astro.props;
+const { title, description, path, jsonLd, article, analytics = true } = Astro.props;
 // Google Analytics loads only when PUBLIC_GA_ID holds a GA4 measurement id, so a copy without it sends nothing.
 const gaId = analytics && /^G-[A-Z0-9]+$/.test(env.PUBLIC_GA_ID || "") ? env.PUBLIC_GA_ID : undefined;
 const absolute = (to: string) => siteUrl(to, env.PUBLIC_APP_URL, Astro.url);
@@ -25,7 +27,9 @@ const absolute = (to: string) => siteUrl(to, env.PUBLIC_APP_URL, Astro.url);
     <meta name="description" content={description} />
     {path ? <link rel="canonical" href={absolute(path)} /> : <meta name="robots" content="noindex" />}
     <meta property="og:site_name" content={siteName} />
-    <meta property="og:type" content="website" />
+    <meta property="og:type" content={article ? "article" : "website"} />
+    {article && <meta property="article:published_time" content={article.published} />}
+    {article && <meta property="article:modified_time" content={article.modified} />}
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     {path && <meta property="og:url" content={absolute(path)} />}

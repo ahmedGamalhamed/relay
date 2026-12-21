@@ -1,20 +1,23 @@
 import { Menu } from "lucide-react";
 import type { ReactNode } from "react";
+import { guidePath, guides } from "../../lib/guides";
 import { repoUrl } from "../../lib/site";
 import { LinkButton } from "../ui/Button";
 import { Logo } from "../ui/Logo";
 
 export const shell = "mx-auto w-full max-w-[1160px] px-5 sm:px-8";
 export const selfHostUrl = `${repoUrl}/blob/main/docs/SELF_HOST.md`;
-const links: [string, string][] = [["Docs", "/docs"], ["Pricing", "/pricing"], ["GitHub", repoUrl]];
+const links: [string, string][] = [["Docs", "/docs"], ["Guides", "/guides"], ["Pricing", "/pricing"], ["GitHub", repoUrl]];
 const footer: [string, [string, string][]][] = [
   ["Product", [["Pricing", "/pricing"], ["Open workspace", "/login"]]],
   ["Developers", [["Docs", "/docs"], ["Self-hosting", selfHostUrl], ["GitHub", repoUrl]]],
+  ["Guides", [...guides.map((guide): [string, string] => [guide.short, guidePath(guide.slug)]), ["All guides", "/guides"]]],
 ];
 
 /** The header and footer around every public page. The phone menu is a <details>, so it works without a script. */
 export default function SiteFrame({ path, children }: { path: string; children: ReactNode }) {
-  const current = (href: string) => (href === path ? ("page" as const) : undefined);
+  // A guide marks Guides in the menu as the section it's in, not as the page itself.
+  const current = (href: string) => (href === path ? ("page" as const) : href !== "/" && path.startsWith(`${href}/`) ? ("true" as const) : undefined);
   return (
     <>
       <header className="sticky top-0 z-30 border-b border-line bg-bg/85 backdrop-blur-md">
@@ -38,7 +41,7 @@ export default function SiteFrame({ path, children }: { path: string; children: 
       <footer className="border-t border-line">
         <div className={`${shell} flex flex-wrap justify-between gap-12 py-14`}>
           <div><Logo /><p className="mt-2 text-sm text-faint">Open source under AGPL-3.0</p></div>
-          <div className="flex gap-16 sm:gap-24">
+          <div className="flex flex-wrap gap-x-16 gap-y-10 sm:gap-x-24">
             {footer.map(([title, items]) => (
               <div key={title} className="text-sm">
                 <p className="font-medium">{title}</p>

@@ -3,10 +3,12 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { guidePath, guides, guidesHub } from "../apps/web/src/lib/guides.ts";
 import { pricingOnSale, publicPages, shareImage, siteUrl, teamPrice } from "../apps/web/src/lib/site.ts";
 
 const web = fileURLToPath(new URL("../apps/web", import.meta.url));
-const pages = Object.values(publicPages);
+const pages = [...Object.values(publicPages), guidesHub, ...guides.map((guide) => ({ ...guide, path: guidePath(guide.slug) }))];
+const guideBody = (slug: string) => readFileSync(join(web, "src/guides", `${slug}.md`), "utf8");
 
 test("while the plan is on sale, the pricing page's title and description name the price and fit search results", () => {
   const { title, description } = pricingOnSale;
@@ -33,9 +35,34 @@ test("every public page has its own title and description, short enough for sear
 
 test("only the listed pages can be indexed", () => {
   const files = readdirSync(join(web, "src/pages"), { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".astro"));
-  const indexed = files.filter((file) => /<Base[^>]*(publicPages|\bpath=)/.test(readFileSync(join(web, "src/pages", file), "utf8")));
-  const listed = pages.map((page) => (page.path === "/" ? "index.astro" : `${page.path.slice(1)}.astro`));
-  assert.deepEqual(indexed.sort(), listed.sort());
+  const indexed = files
+    .filter((file) => /<Base[^>]*(publicPages|guidesHub|\bpath=)/.test(readFileSync(join(web, "src/pages", file), "utf8")))
+    .map((file) => file.replaceAll("\\", "/"));
+  const listed = Object.values(publicPages).map((page) => (page.path === "/" ? "index.astro" : `${page.path.slice(1)}.astro`));
+  // The guides page, and one route for every guide in the list.
+  assert.deepEqual(indexed.sort(), [...listed, "guides/index.astro", "guides/[slug].astro"].sort());
+});
+
+test("every guide has a body, and every body is a listed guide", () => {
+  const files = readdirSync(join(web, "src/guides")).filter((file) => file.endsWith(".md"));
+  assert.deepEqual(files.map((file) => file.slice(0, -3)).sort(), guides.map((guide) => guide.slug).sort());
+  assert.equal(new Set(guides.map((guide) => guide.slug)).size, guides.length);
+  for (const guide of guides) {
+    assert.match(guide.slug, /^[a-z0-9]+(-[a-z0-9]+)*$/, guide.slug);
+    for (const day of [guide.published, guide.checked]) assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day)), `${guide.slug}: ${day}`);
+    assert.ok(guide.checked >= guide.published, `${guide.slug}: checked before it was published`);
+    assert.ok(!/^#\s/m.test(guideBody(guide.slug)), `${guide.slug}: the page gives the H1, so the body starts at H2`);
+  }
+});
+
+test("guides link only to pages that exist, and each links to at least two other guides", () => {
+  const known = new Set(["/", "/login", ...pages.map((page) => page.path)]);
+  for (const guide of guides) {
+    const links = [...guideBody(guide.slug).matchAll(/\]\((\/[^)\s#]*)(#[^)\s]*)?\)/g)].map((match) => match[1]);
+    for (const link of links) assert.ok(known.has(link), `${guide.slug} links to ${link}, which isn't a page`);
+    const others = new Set(links.filter((link) => link.startsWith("/guides/") && link !== guidePath(guide.slug)));
+    assert.ok(others.size >= 2, `${guide.slug} links to ${others.size} other guides`);
+  }
 });
 
 test("the share image exists at the size the tags give", () => {
