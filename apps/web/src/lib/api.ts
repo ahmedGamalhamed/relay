@@ -2,12 +2,8 @@ import { env } from "cloudflare:workers";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import {
   MEMBER_ROLES,
-  PRIORITIES,
-  SEVERITIES,
   WORK_STATUSES,
-  WORK_TYPES,
   type WorkStatus,
-  type WorkType,
 } from "@relay/shared";
 import { getDb } from "../db";
 import {
@@ -55,6 +51,7 @@ import { parseGithubRepo, repoKey } from "./github-url";
 import { json, readJson, redirect } from "./http";
 import { id, now, slugify } from "./ids";
 import { createProject, updateProject } from "./projects";
+import { createWorkItem, updateWorkItem } from "./work";
 import { sendEmail } from "./email";
 import { getGithubOverview } from "./github";
 import { githubTokenColumns, requestGithubToken, withGithubToken } from "./github-token";
@@ -124,6 +121,7 @@ async function writeAs(run: () => Promise<Response>): Promise<Response> {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Request failed";
     if (message.endsWith("not found")) return json({ error: message }, 404);
+    if (message.startsWith("Invalid ")) return json({ error: message }, 400);
     if (message === "Another project already uses this repo") return json({ error: message }, 409);
     if (message === "Nothing to restore" || message === "Title is required") return json({ error: message }, 400);
     throw error;
@@ -690,51 +688,10 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "work" && method === "POST") {
-    const body = await readJson<{
-      projectId: string;
-      type: WorkType;
-      title: string;
-      body?: string;
-      status?: WorkStatus;
-      priority?: string;
-      severity?: string;
-      parentId?: string;
-      assigneeId?: string;
-    }>(request);
-    if (!WORK_TYPES.includes(body.type)) return json({ error: "Invalid type" }, 400);
-    if (!body.title?.trim()) return json({ error: "Title is required" }, 400);
-    const project = await db
-      .select()
-      .from(projects)
-      .where(and(eq(projects.id, body.projectId), eq(projects.workspaceId, user.workspaceId)))
-      .get();
-    if (!project) return json({ error: "Project not found" }, 404);
-    const created = now();
-    const item = {
-      id: id("wrk"),
-      workspaceId: user.workspaceId,
-      projectId: project.id,
-      parentId: body.parentId || null,
-      type: body.type,
-      title: body.title.trim(),
-      body: body.body || "",
-      status: body.status && WORK_STATUSES.includes(body.status) ? body.status : "inbox",
-      priority: body.priority && PRIORITIES.includes(body.priority as never) ? body.priority : "medium",
-      severity: body.severity && SEVERITIES.includes(body.severity as never) ? body.severity : null,
-      assigneeId: body.assigneeId || null,
-      createdBy: user.id,
-      createdAt: created,
-      updatedAt: created,
-    };
-    await db.insert(workItems).values(item);
-    await recordActivity(db, {
-      workspaceId: user.workspaceId,
-      workItemId: item.id,
-      actorName: user.name,
-      kind: "create",
-      body: `Created ${item.type}`,
-    });
-    return json(item, 201);
+    const body = await readJson<Parameters<typeof createWorkItem>[3]>(request);
+    return writeAs(async () =>
+      json(await createWorkItem(db, user.workspaceId, { userId: user.id, name: user.name }, body), 201),
+    );
   }
 
   const workMatch = route.match(/^work\/([^/]+)(?:\/(.*))?$/);
@@ -796,59 +753,11 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     }
 
     if (!rest && method === "PATCH") {
-      const body = await readJson<Partial<WorkRow>>(request);
-      const nextStatus = body.status && WORK_STATUSES.includes(body.status as WorkStatus) ? body.status : item.status;
-      await db
-        .update(workItems)
-        .set({
-          title: body.title ?? item.title,
-          body: body.body ?? item.body,
-          status: nextStatus,
-          priority: body.priority ?? item.priority,
-          severity: body.severity ?? item.severity,
-          assigneeId: body.assigneeId === undefined ? item.assigneeId : body.assigneeId,
-          type: body.type && WORK_TYPES.includes(body.type as WorkType) ? body.type : item.type,
-          updatedAt: now(),
-        })
-        .where(eq(workItems.id, item.id));
-      if (body.status && body.status !== item.status) {
-        await recordActivity(db, {
-          workspaceId: user.workspaceId,
-          workItemId: item.id,
-          actorName: user.name,
-          kind: "status",
-          body: `Moved to ${body.status}`,
-        });
-      }
-      if (body.assigneeId !== undefined && body.assigneeId !== item.assigneeId) {
-        const assignee = body.assigneeId
-          ? await db.select().from(users).where(eq(users.id, body.assigneeId)).get()
-          : null;
-        await recordActivity(db, {
-          workspaceId: user.workspaceId,
-          workItemId: item.id,
-          actorName: user.name,
-          kind: "assign",
-          body: assignee ? `Assigned to ${assignee.name}` : "Unassigned",
-        });
-        await notifyUser(db, {
-          workspaceId: user.workspaceId,
-          userId: body.assigneeId,
-          title: "Assigned to you",
-          body: item.title,
-          href: `/app/work/${item.id}`,
-        });
-      }
-      if (body.status === "blocked" && item.status !== "blocked") {
-        await notifyUser(db, {
-          workspaceId: user.workspaceId,
-          userId: item.assigneeId || user.id,
-          title: "Work blocked",
-          body: item.title,
-          href: `/app/work/${item.id}`,
-        });
-      }
-      return json({ ok: true });
+      const body = await readJson<Parameters<typeof updateWorkItem>[4]>(request);
+      return writeAs(async () => {
+        await updateWorkItem(db, user.workspaceId, item.id, { userId: user.id, name: user.name }, body);
+        return json({ ok: true });
+      });
     }
 
     if (rest === "comments" && method === "POST") {

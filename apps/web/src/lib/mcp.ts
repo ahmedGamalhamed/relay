@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
-import { MCP_TOOLS, type WorkStatus, type WorkType } from "@relay/shared";
-import { getDb } from "../db";
+import { MCP_TOOLS, type WorkStatus } from "@relay/shared";
+import { getDb, type Db } from "../db";
 import { apiTokens, comments, projects, sessions, workItems } from "../db/schema";
 import { getTokenWorkspace } from "./auth";
 import { recordActivity } from "./activity";
@@ -18,7 +18,9 @@ import { listNotes, notesForBrief, removeNote, saveNote, searchNotes } from "./n
 import { TOOL_DEFS, SERVER_INSTRUCTIONS } from "./mcp-tools";
 import type { Who } from "./revisions";
 import { briefReply, listReply, openReply, replyText, startReply, workReply } from "./mcp-replies";
+import { writeContext, writeRule } from "./pages";
 import { createProject, openProject, updateProject } from "./projects";
+import { createWorkItem, updateWorkItem } from "./work";
 import { siteName } from "./site";
 
 type JsonRpc = {
@@ -46,51 +48,45 @@ function textResult(data: unknown) {
   return { content: [{ type: "text", text: replyText(data) }] };
 }
 
-async function findProject(db: Awaited<ReturnType<typeof getDb>>, workspaceId: string, key: string) {
+async function findProject(db: Db, workspaceId: string, key: string) {
   const rows = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
   return rows.find((row) => row.id === key || row.slug === key) || null;
 }
 
 async function createWork(
-  db: Awaited<ReturnType<typeof getDb>>,
+  db: Db,
   workspaceId: string,
-  userId: string,
-  type: WorkType,
+  actor: { userId: string; name: string },
+  type: string,
   args: Record<string, unknown>,
 ) {
   const project = await findProject(db, workspaceId, String(args.project || ""));
   if (!project) throw new Error("Project not found");
-  const created = now();
-  const item = {
-    id: id("wrk"),
-    workspaceId,
+  const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+  const item = await createWorkItem(db, workspaceId, actor, {
     projectId: project.id,
-    parentId: null,
     type,
-    title: String(args.title || "").trim(),
-    body: String(args.body || ""),
-    status: "inbox",
-    priority: String(args.priority || "medium"),
-    severity: args.severity ? String(args.severity) : type === "issue" ? "medium" : null,
-    assigneeId: null,
-    createdBy: userId,
-    createdAt: created,
-    updatedAt: created,
-  };
-  if (!item.title) throw new Error("Title is required");
-  await db.insert(workItems).values(item);
-  await recordActivity(db, {
-    workspaceId,
-    workItemId: item.id,
-    actorName: "agent",
-    kind: "create",
-    body: `Created ${item.type}`,
+    title: String(args.title || ""),
+    body: typeof args.body === "string" ? args.body : undefined,
+    status: text(args.status),
+    priority: text(args.priority),
+    severity: text(args.severity),
+    parentId: text(args.parentId),
   });
   return { id: item.id, status: item.status };
 }
 
+// Pages and rules belong to one project or to the whole workspace.
+async function scopeProject(db: Db, workspaceId: string, args: Record<string, unknown>, what: string) {
+  if (args.scope === "workspace") return null;
+  if (!args.project) throw new Error(`project is required for a project ${what}`);
+  const project = await findProject(db, workspaceId, String(args.project));
+  if (!project) throw new Error("Project not found");
+  return project.id;
+}
+
 async function callTool(
-  db: Awaited<ReturnType<typeof getDb>>,
+  db: Db,
   workspaceId: string,
   userId: string,
   token: typeof apiTokens.$inferSelect,
@@ -234,9 +230,63 @@ async function callTool(
     const lastSession = await getLastSession(db, item.id);
     return workReply(item, itemComments, latest, lastSession);
   }
-  if (name === "create_issue") return createWork(db, workspaceId, userId, "issue", args);
-  if (name === "create_task") return createWork(db, workspaceId, userId, "task", args);
-  if (name === "capture_idea") return createWork(db, workspaceId, userId, "idea", args);
+  const actor = { userId, name: whoFor(token, args).name };
+  if (name === "create_issue") return createWork(db, workspaceId, actor, "issue", args);
+  if (name === "create_task") return createWork(db, workspaceId, actor, "task", args);
+  if (name === "capture_idea") return createWork(db, workspaceId, actor, "idea", args);
+  if (name === "create_work") return createWork(db, workspaceId, actor, String(args.type || ""), args);
+  if (name === "update_work") {
+    const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+    const item = await updateWorkItem(db, workspaceId, String(args.id || ""), actor, {
+      title: text(args.title),
+      body: typeof args.body === "string" ? args.body : undefined,
+      type: text(args.type),
+      status: text(args.status),
+      priority: text(args.priority),
+      severity: text(args.severity),
+      parentId: args.parentId === undefined ? undefined : text(args.parentId) ?? null,
+    });
+    return { id: item.id, status: item.status };
+  }
+  if (name === "write_context") {
+    const projectId = args.id ? null : await scopeProject(db, workspaceId, args, "page");
+    const page = await writeContext(
+      db,
+      workspaceId,
+      { id: args.id ? String(args.id) : undefined, title: String(args.title || "").trim() || undefined, body: String(args.body ?? ""), projectId },
+      whoFor(token, args),
+    );
+    return { id: page.id, title: page.title, scope: page.projectId ? "project" : "workspace" };
+  }
+  if (name === "add_rule") {
+    const projectId = await scopeProject(db, workspaceId, args, "rule");
+    const rule = await writeRule(
+      db,
+      workspaceId,
+      {
+        title: String(args.title || "").trim() || undefined,
+        body: String(args.body ?? ""),
+        enforcement: args.enforcement ? String(args.enforcement) : null,
+        projectId,
+      },
+      whoFor(token, args),
+    );
+    return { id: rule.id, title: rule.title, scope: rule.projectId ? "project" : "workspace" };
+  }
+  if (name === "update_rule") {
+    const rule = await writeRule(
+      db,
+      workspaceId,
+      {
+        id: String(args.id || ""),
+        title: typeof args.title === "string" ? args.title : undefined,
+        body: typeof args.body === "string" ? args.body : undefined,
+        enforcement: typeof args.enforcement === "string" ? args.enforcement : undefined,
+      },
+      whoFor(token, args),
+    );
+    return { id: rule.id, title: rule.title };
+  }
 
   const item = args.id
     ? await db
@@ -331,7 +381,7 @@ async function callTool(
 }
 
 async function handleRpc(
-  db: Awaited<ReturnType<typeof getDb>>,
+  db: Db,
   workspaceId: string,
   userId: string,
   token: typeof apiTokens.$inferSelect,

@@ -1,3 +1,5 @@
+import { PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
+
 export const TOOL_DEFS = [
   {
     name: "open_project",
@@ -212,6 +214,94 @@ export const TOOL_DEFS = [
     inputSchema: {
       type: "object",
       properties: { id: { type: "string" } },
+      required: ["id"],
+    },
+  },
+  {
+    name: "create_work",
+    description: "Create a work item of any type, optionally under a parent.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "Project slug." },
+        type: { type: "string", enum: [...WORK_TYPES] },
+        title: { type: "string" },
+        body: { type: "string" },
+        status: { type: "string", enum: [...WORK_STATUSES] },
+        priority: { type: "string", enum: [...PRIORITIES] },
+        severity: { type: "string", enum: [...SEVERITIES] },
+        parentId: { type: "string", description: "Id of the parent work item." },
+        agent: { type: "string" },
+      },
+      required: ["project", "type", "title"],
+    },
+  },
+  {
+    name: "update_work",
+    description: "Change a work item's title, body, type, status, priority, severity or parent.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        title: { type: "string" },
+        body: { type: "string" },
+        type: { type: "string", enum: [...WORK_TYPES] },
+        status: { type: "string", enum: [...WORK_STATUSES] },
+        priority: { type: "string", enum: [...PRIORITIES] },
+        severity: { type: "string", enum: [...SEVERITIES] },
+        parentId: { type: "string" },
+        agent: { type: "string" },
+      },
+      required: ["id"],
+    },
+  },
+  {
+    name: "write_context",
+    description: "Write a context page (stack, structure, how things work). Pass id to replace an existing page's body; the old text is kept in history.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        title: { type: "string" },
+        body: { type: "string" },
+        scope: { type: "string", enum: ["project", "workspace"] },
+        project: { type: "string", description: "Project slug; required when scope is project." },
+        agent: { type: "string" },
+        machine: { type: "string" },
+      },
+      required: ["title", "body", "scope"],
+    },
+  },
+  {
+    name: "add_rule",
+    description: "Only when a person asked for this rule in this session. Adds a rule every agent must follow.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        body: { type: "string" },
+        enforcement: { type: "string", description: "How an agent checks it, if it can." },
+        scope: { type: "string", enum: ["project", "workspace"] },
+        project: { type: "string", description: "Project slug; required when scope is project." },
+        agent: { type: "string" },
+        machine: { type: "string" },
+      },
+      required: ["title", "body", "scope"],
+    },
+  },
+  {
+    name: "update_rule",
+    description: "Only when a person asked for this rule in this session. Changes a rule by id; the old text is kept in history.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        title: { type: "string" },
+        body: { type: "string" },
+        enforcement: { type: "string" },
+        agent: { type: "string" },
+        machine: { type: "string" },
+      },
       required: ["id"],
     },
   },

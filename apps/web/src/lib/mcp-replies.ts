@@ -64,10 +64,11 @@ export function listReply(
   return rows.length > LIST_LIMIT ? { work, more: rows.length - LIST_LIMIT } : { work };
 }
 
-export function briefReply(brief: WorkspaceBrief) {
+// Ids are only sent where an agent may go on to update a page or rule.
+export function briefReply(brief: WorkspaceBrief, withIds = false) {
   return {
-    rules: brief.rules.map(({ title, body, enforcement }) => withoutEmpty({ title, body, enforcement })),
-    context: brief.context.map(({ title, body }) => ({ title, body })),
+    rules: brief.rules.map(({ id, title, body, enforcement }) => withoutEmpty({ ...(withIds ? { id } : {}), title, body, enforcement })),
+    context: brief.context.map(({ id, title, body }) => ({ ...(withIds ? { id } : {}), title, body })),
   };
 }
 
@@ -114,7 +115,7 @@ export function openReply(input: {
   return {
     project: { slug: project.slug, name: project.name, repoUrl: project.repoUrl },
     created,
-    ...briefReply(brief),
+    ...briefReply(brief, true),
     notes,
     ...listReply(work, []),
     ...(inFlight.length ? { inFlight } : {}),
