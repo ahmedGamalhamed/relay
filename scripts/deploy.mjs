@@ -34,7 +34,9 @@ function main() {
   // It only ever warns: a failed submission must not fail a deploy that already went out.
   const snapshot = join(tmpdir(), `relay-indexnow-${process.env.WORKERS_CI_BUILD_UUID || process.pid}.json`);
   run(["node", "scripts/indexnow.mjs", "before", snapshot]);
-  const status = run(["pnpm", "--filter", "@relay/web", "exec", "cf", "deploy", "--prebuilt"]);
+  // --force: changing a secret in the dashboard makes the deploy compare this config with the Worker's and refuse to
+  // replace it. This config is the source of truth, and secrets are never part of that comparison: deploys keep them.
+  const status = run(["pnpm", "--filter", "@relay/web", "exec", "cf", "deploy", "--prebuilt", "--force"]);
   if (status !== 0) process.exit(status ?? 1);
   run(["node", "scripts/indexnow.mjs", "after", snapshot]);
 }
