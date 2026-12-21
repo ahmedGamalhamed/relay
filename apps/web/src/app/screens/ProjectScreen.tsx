@@ -11,10 +11,12 @@ import { api, useAction, useApi, useWorkspace } from "../api";
 import { capitalize } from "../logic";
 import { Missing, PageHead, Panel, Status, useWho, WorkList } from "../parts";
 import type { GithubData, Project, ProjectData, WorkItem } from "../types";
-import { Notes } from "./ContextScreen";
+import { ContextAndRules } from "./ContextScreen";
+import { NotesPanel } from "./NotesPanel";
+import { RecentChanges } from "./RecentChanges";
 
-const tabs = ["board", "list", "issues", "github", "context"] as const;
-const tabNames = { board: "Board", list: "List", issues: "Issues", github: "GitHub", context: "Context" };
+const tabs = ["board", "list", "issues", "github", "context", "notes"] as const;
+const tabNames = { board: "Board", list: "List", issues: "Issues", github: "GitHub", context: "Context", notes: "Notes" };
 
 export default function ProjectScreen() {
   const { slug = "" } = useParams();
@@ -29,6 +31,8 @@ function ProjectView({ slug }: { slug: string }) {
   const [editing, setEditing] = useState(false);
   const [filter, setFilter] = useState<Filter>({ type: "", priority: "", assignee: "" });
   const move = useAction();
+  const [tick, setTick] = useState(0);
+  const changed = () => setTick((n) => n + 1);
   if (error?.status === 404) return <Missing title="This project doesn't exist"><p>It may be in another workspace.</p></Missing>;
   if (!data) return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="project" />;
 
@@ -72,7 +76,8 @@ function ProjectView({ slug }: { slug: string }) {
           <Button className="mt-5" onClick={() => setEditing(true)}>Add repo</Button>
         </Empty>
       ))}
-      {tab === "context" && <Notes projectId={project.id} />}
+      {tab === "context" && <><ContextAndRules projectId={project.id} onChanged={changed} /><RecentChanges key={tick} projectId={project.id} /></>}
+      {tab === "notes" && <><NotesPanel projectId={project.id} onChanged={changed} /><RecentChanges key={tick} projectId={project.id} /></>}
       {editing && <EditProject project={project} onClose={() => setEditing(false)} />}
     </>
   );

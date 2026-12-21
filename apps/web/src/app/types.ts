@@ -51,7 +51,7 @@ export type HomeData = {
   inFlight: (Session & { workItem: { title: string; status: string } | null })[];
 };
 
-export type Note = { id: string; title: string; body: string; enforcement?: string | null };
+export type Page = { id: string; title: string; body: string; enforcement?: string | null };
 export type Comment = { id: string; authorName: string; body: string; createdAt: number };
 export type Activity = { id: string; actorName: string; kind: string; body: string; createdAt: number };
 
@@ -62,7 +62,7 @@ export type WorkData = {
   latestHandoff: Handoff | null;
   lastSession: Session | null;
   activity: Activity[];
-  brief: { rules: Note[] };
+  brief: { rules: Page[] };
 };
 
 export type ProjectData = { project: Project; items: WorkItem[] };
@@ -91,4 +91,29 @@ export type Me = {
   billing: { hosted: boolean; paid: boolean };
   unreadNotifications?: number;
   agentConnected: boolean;
+};
+
+export type NoteRow = {
+  id: string;
+  projectId: string | null;
+  title: string;
+  body: string;
+  agent: string | null;
+  machine: string | null;
+  updatedBy: string | null;
+  updatedAt: number;
+  removedAt: number | null;
+};
+
+export type Revision = {
+  id: string;
+  entityType: "note" | "context" | "rule" | "project";
+  entityId: string;
+  action: "create" | "update" | "remove" | "restore";
+  title: string | null;
+  snapshot: Record<string, unknown> | null;
+  reason: string | null;
+  changedBy: string | null;
+  machine: string | null;
+  changedAt: number;
 };
