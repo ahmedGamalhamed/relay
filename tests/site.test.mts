@@ -35,3 +35,11 @@ test("addresses use the site's own address, and the request's when none is set",
   assert.equal(siteUrl("/pricing", "https://example.com", request), "https://example.com/pricing");
   assert.equal(siteUrl("/pricing", undefined, request), "http://localhost:4321/pricing");
 });
+
+test("connect commands install for every repo and carry the token", async () => {
+  const { connectCommands } = await import("../apps/web/src/lib/commands.ts");
+  const commands = connectCommands("https://x.test/mcp", "rly_abc");
+  assert.ok(commands.claude.includes("--scope user"));
+  assert.ok(commands.claude.includes("Bearer rly_abc"));
+  assert.ok(commands.codex.includes('http_headers = { Authorization = "Bearer rly_abc" }'));
+});

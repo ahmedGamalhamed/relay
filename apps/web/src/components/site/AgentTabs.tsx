@@ -6,7 +6,7 @@ export default function AgentTabs({ mcpUrl }: { mcpUrl: string }) {
   const commands = connectCommands(mcpUrl);
   const agents = [
     { name: "Claude Code", command: commands.claude, note: "Put your token in place of rly_..." },
-    { name: "Codex", command: commands.codex, note: "Set RELAY_TOKEN to your token wherever Codex runs." },
+    { name: "Codex", command: commands.codex, note: "Paste into ~/.codex/config.toml, with your token in place of rly_..." },
   ];
   const [active, setActive] = useState(0);
   const agent = agents[active];

@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import {
   MEMBER_ROLES,
   WORK_STATUSES,
@@ -400,9 +400,15 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const workspaceRows = memberships.length
       ? await db.select().from(workspaces).where(inArray(workspaces.id, memberships.map((row) => row.workspaceId)))
       : [];
+    const connectedToken = await db
+      .select({ id: apiTokens.id })
+      .from(apiTokens)
+      .where(and(eq(apiTokens.workspaceId, user.workspaceId), eq(apiTokens.userId, user.id), isNotNull(apiTokens.lastUsedAt)))
+      .get();
     return json({
       user,
       workspace,
+      agentConnected: Boolean(connectedToken),
       workspaces: workspaceRows.map((row) => ({
         id: row.id,
         name: row.name,
@@ -912,6 +918,15 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!row || row.workspaceId !== user.workspaceId) return json({ error: "Token not found" }, 404);
     const { id: tokenId, name, prefix, clientName, machine, lastUsedAt } = row;
     return json({ id: tokenId, name, prefix, clientName, machine, lastUsedAt });
+  }
+
+  if (route.startsWith("tokens/") && method === "DELETE") {
+    const row = await db.select().from(apiTokens).where(eq(apiTokens.id, route.split("/")[1])).get();
+    if (!row || row.workspaceId !== user.workspaceId) return json({ error: "Token not found" }, 404);
+    if (row.userId !== user.id && user.role !== "owner") return json({ error: "Only the token's owner or a workspace owner can revoke it" }, 403);
+    // The one hard delete: it's a credential, and removing the hash is what stops it working.
+    await db.delete(apiTokens).where(eq(apiTokens.id, row.id));
+    return json({ ok: true });
   }
 
   if (route === "tokens" && method === "POST") {

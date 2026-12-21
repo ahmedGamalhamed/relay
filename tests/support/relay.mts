@@ -160,6 +160,14 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
       env.RELAY_DEV_LOGIN = "true";
       keepCookies(await api("auth/dev", { method: "POST", body: { email, name } }));
     },
+    // Joins the signed-in user to a workspace as a plain member, then makes it their current one.
+    joinWorkspace: async (workspaceId: string) => {
+      const me = (await (await api("me")).json()) as any;
+      sqlite
+        .prepare("INSERT INTO members (id, workspace_id, user_id, role, created_at) VALUES (?, ?, ?, 'member', ?)")
+        .run(`mem_${Math.random().toString(36).slice(2)}`, workspaceId, me.user.id, Date.now());
+      keepCookies(await api("workspaces/switch", { method: "POST", body: { workspaceId } }));
+    },
     token: async (name?: string) => {
       const res = await api("tokens", { method: "POST", body: { name } });
       return (await res.json()) as { id: string; token: string };

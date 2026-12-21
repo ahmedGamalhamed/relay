@@ -30,3 +30,37 @@ test("a token from another workspace can't be read", async () => {
   await relay.devSignIn("other@relay.local", "Other");
   assert.equal((await relay.api(`tokens/${id}`)).status, 404);
 });
+
+test("a revoked token is refused on its next call", async () => {
+  const relay = startRelay();
+  await relay.devSignIn();
+  const { id, token } = await relay.token();
+  assert.equal((await relay.mcp(token, "initialize", {})).status, 200);
+  const res = await relay.api(`tokens/${id}`, { method: "DELETE" });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true });
+  assert.equal((await relay.mcp(token, "tools/list", {})).status, 401);
+  assert.equal((await relay.api(`tokens/${id}`, { method: "DELETE" })).status, 404);
+});
+
+test("a teammate can't revoke someone else's token", async () => {
+  const relay = startRelay();
+  await relay.devSignIn();
+  const { id, token } = await relay.token();
+  const me = (await (await relay.api("me")).json()) as any;
+  await relay.devSignIn("mate@relay.local", "Mate");
+  await relay.joinWorkspace(me.workspace.id);
+  assert.equal((await relay.api(`tokens/${id}`, { method: "DELETE" })).status, 403);
+  assert.equal((await relay.mcp(token, "tools/list", {})).status, 200);
+});
+
+test("me says when this person's agent has connected", async () => {
+  const relay = startRelay();
+  await relay.devSignIn();
+  const connected = async () => ((await (await relay.api("me")).json()) as any).agentConnected;
+  assert.equal(await connected(), false);
+  const { token } = await relay.token();
+  assert.equal(await connected(), false);
+  await relay.mcp(token, "initialize", {});
+  assert.equal(await connected(), true);
+});
