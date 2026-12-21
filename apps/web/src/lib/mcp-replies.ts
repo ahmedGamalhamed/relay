@@ -120,6 +120,6 @@ export function openReply(input: {
     ...listReply(work, []),
     ...(inFlight.length ? { inFlight } : {}),
     ...(Object.keys(resumes).length ? { handoffs: resumes } : {}),
-    ...(created ? { next: "New project: fill its context with write_context from the README and the stack." } : {}),
+    ...(created ? { next: `New project: replace its context page (write_context id=${brief.context.find((page) => page.scope === "project")?.id ?? "<ctx id>"}) with what you learn from the README and the stack.` } : {}),
   };
 }

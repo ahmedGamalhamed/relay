@@ -306,8 +306,8 @@ async function callTool(
       item,
       {
         actorType: "agent",
-        actorName: String(args.agent || "agent"),
-        machine: args.machine ? String(args.machine) : null,
+        actorName: whoFor(token, args).name,
+        machine: whoFor(token, args).machine,
         accountHint: args.accountHint ? String(args.accountHint) : null,
       },
       args.takeover === true,
@@ -321,7 +321,7 @@ async function callTool(
       id: id("cmt"),
       workItemId: item.id,
       authorType: "agent",
-      authorName: String(args.agent || "agent"),
+      authorName: whoFor(token, args).name,
       body: String(args.body || ""),
       createdAt: now(),
     };
@@ -364,7 +364,7 @@ async function callTool(
       id: id("cmt"),
       workItemId: item.id,
       authorType: "agent",
-      authorName: String(args.agent || "agent"),
+      authorName: whoFor(token, args).name,
       body: `Blocked: ${String(args.reason || "")}`,
       createdAt: now(),
     });

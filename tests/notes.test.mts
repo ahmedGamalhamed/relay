@@ -109,6 +109,6 @@ test("one note bigger than the budget doesn't crowd out the rest", async () => {
     agent: null, machine: null, createdAt: 1, updatedAt, updatedBy: null, removedAt: null,
   });
   const brief = notesForBrief([note("big", 5000, "p", 3), note("mid", 300, "p", 2), note("small", 200, null, 1)]);
-  assert.equal(brief.index.length, 3);
+  assert.deepEqual(brief.index.map((n) => n.id), ["big"]); // only what `full` leaves out
   assert.deepEqual(brief.full.map((n) => n.id), ["mid", "small"]);
 });

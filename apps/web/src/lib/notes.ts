@@ -137,8 +137,12 @@ export function notesForBrief(notes: NoteRow[], budget = NOTES_BUDGET) {
   );
   let left = budget;
   const full = [];
+  const leftOut = [];
   for (const note of ordered) {
-    if (note.body.length > left) continue;
+    if (note.body.length > left) {
+      leftOut.push(note);
+      continue;
+    }
     left -= note.body.length;
     full.push({
       id: note.id,
@@ -150,5 +154,5 @@ export function notesForBrief(notes: NoteRow[], budget = NOTES_BUDGET) {
       updatedAt: note.updatedAt,
     });
   }
-  return { index: ordered.map((n) => ({ id: n.id, title: n.title, scope: scopeOf(n) })), full };
+  return { index: leftOut.map((n) => ({ id: n.id, title: n.title, scope: scopeOf(n) })), full };
 }

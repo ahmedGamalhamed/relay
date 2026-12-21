@@ -17,7 +17,7 @@ Only needed for clients that don't read MCP server instructions. Claude Code and
 
 ## Also
 
-- A new project: fill its context with `write_context` from the README and the stack.
+- A new project: replace its context page (`write_context` with `id=<ctx id>`, from the open_project reply) with what you learn from the README and the stack.
 - Need a human: `block_work`, with what they must do.
 - Change rules (`add_rule`, `update_rule`) only when a person asked for that rule in this session.
 - Every change to notes, context, rules and projects is versioned and can be restored in the app.

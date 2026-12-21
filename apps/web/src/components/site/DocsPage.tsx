@@ -9,7 +9,7 @@ const InlineCode = ({ children }: { children: string }) => <code className="roun
 export default function DocsPage({ claude, codex, bridge, hook }: { claude?: ReactNode; codex?: ReactNode; bridge?: ReactNode; hook?: ReactNode }) {
   const sections: { id: string; title: string; text: ReactNode; box?: ReactNode }[] = [
     { id: "claude-code", title: "Claude Code", text: "Run this in a terminal, with your token in place of rly_...", box: claude },
-    { id: "codex", title: "Codex", text: <>Set <InlineCode>RELAY_TOKEN</InlineCode> to your token wherever Codex runs, then:</>, box: codex },
+    { id: "codex", title: "Codex", text: <>Paste this into <InlineCode>~/.codex/config.toml</InlineCode>, with your token in place of rly_...</>, box: codex },
     { id: "local-clients", title: "Clients that only run local servers", text: <>Clone <a className={link} href={repoUrl}>the repository</a>, run <InlineCode>pnpm install</InlineCode> in it, then start the bridge there:</>, box: bridge },
     { id: "git-hook", title: "Save commits automatically", text: "Optional. If an agent stops without a handoff, the next one can take over from its last commit. In a cloned repo, install the git hook and Versolle records every commit against the open session without using tokens.", box: hook },
     { id: "self-hosting", title: "Host it yourself", text: <>To keep everything in your own Cloudflare account, follow the <a className={link} href={selfHostUrl}>self-hosting guide</a>.</> },

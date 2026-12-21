@@ -64,3 +64,17 @@ test("me says when this person's agent has connected", async () => {
   await relay.mcp(token, "initialize", {});
   assert.equal(await connected(), true);
 });
+
+test("removing a member also ends their tokens", async () => {
+  const relay = startRelay();
+  await relay.devSignIn();
+  const me = (await (await relay.api("me")).json()) as any;
+  await relay.devSignIn("mate@relay.local", "Mate");
+  await relay.joinWorkspace(me.workspace.id);
+  const { token } = await relay.token("Mate agent");
+  assert.equal((await relay.mcp(token, "tools/list", {})).status, 200);
+  await relay.devSignIn();
+  const member = relay.sqlite.prepare("SELECT m.id FROM members m JOIN users u ON u.id = m.user_id WHERE u.email = ? AND m.workspace_id = ?").get("mate@relay.local", me.workspace.id) as any;
+  assert.equal((await relay.api(`members/${member.id}`, { method: "DELETE" })).status, 200);
+  assert.equal((await relay.mcp(token, "tools/list", {})).status, 401);
+});

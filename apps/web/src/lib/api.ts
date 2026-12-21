@@ -895,6 +895,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const member = await db.select().from(members).where(eq(members.id, memberId)).get();
     if (!member || member.workspaceId !== user.workspaceId) return json({ error: "Member not found" }, 404);
     if (member.userId === user.id) return json({ error: "Owners cannot remove themselves" }, 400);
+    await db.delete(apiTokens).where(and(eq(apiTokens.workspaceId, member.workspaceId), eq(apiTokens.userId, member.userId)));
     await db.delete(members).where(eq(members.id, member.id));
     return json({ ok: true });
   }
