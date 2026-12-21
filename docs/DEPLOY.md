@@ -73,6 +73,8 @@ The merge deploys Versolle. If a build variable is missing, the deploy stops and
 
 A changed setting goes live with the next merge to `main`. Don't redeploy from the dashboard.
 
+The repository is the Worker's configuration, so each deploy replaces what was changed in the dashboard outside **Variables and Secrets**: plain-text variables and bindings added there are removed. Secrets stay.
+
 After each deploy, the public pages that changed (home, pricing, docs) are sent to IndexNow, which tells Bing, Yandex, Naver, Seznam and Yep to read them again. The deploy reads each page in the sitemap before and after, and sends only the ones that changed, appeared or went away. If the submission fails, the build log shows a warning, but the deploy still counts. The key is the `.txt` file in `apps/web/public` whose name matches what it holds. On your own copy, replace it with a key of your own, or delete it to turn this off.
 
 ## 6. Use it from every computer
