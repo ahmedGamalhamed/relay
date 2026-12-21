@@ -12,6 +12,7 @@ const footer: [string, [string, string][]][] = [
   ["Product", [["Pricing", "/pricing"], ["Open workspace", "/login"]]],
   ["Developers", [["Docs", "/docs"], ["Self-hosting", selfHostUrl], ["GitHub", repoUrl]]],
   ["Guides", [...guides.map((guide): [string, string] => [guide.short, guidePath(guide.slug)]), ["All guides", "/guides"]]],
+  ["Legal", [["Privacy", "/privacy"]]],
 ];
 
 /** The header and footer around every public page. The phone menu is a <details>, so it works without a script. */
