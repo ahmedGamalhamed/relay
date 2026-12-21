@@ -80,6 +80,18 @@ test("two people can't point projects at the same repo", async () => {
   await relay.api("projects", { method: "POST", body: { name: "Two" } });
   const res = await relay.api("projects/two", { method: "PATCH", body: { repoUrl: "git@github.com:acme/one.git" } });
   assert.equal(res.status, 409);
+  const second = (await (await relay.api("projects/two")).json()) as any;
+  assert.equal(second.project.repoUrl, null);
+  const changes = (await (await relay.api(`changes?projectId=${second.project.id}`)).json()) as any[];
+  assert.deepEqual(changes.map((c) => c.action), ["create"]);
+});
+
+test("only the unique index counts as a repo conflict", async () => {
+  const { isRepoConflict } = await import("../apps/web/src/lib/repo-conflict.ts");
+  const wrap = (cause: string) => new Error('Failed query: insert into "projects" ("repo_key") values (?)', { cause: new Error(cause) });
+  assert.equal(isRepoConflict(wrap("UNIQUE constraint failed: projects.workspace_id, projects.repo_key")), true);
+  assert.equal(isRepoConflict(wrap("NOT NULL constraint failed: projects.name")), false);
+  assert.equal(isRepoConflict(wrap("D1_ERROR: network connection lost")), false);
 });
 
 test("the reply carries rules, notes and open work", async () => {

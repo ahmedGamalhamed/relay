@@ -2,6 +2,7 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Db } from "../db";
 import { contextPages, notes, projects, revisions, rules } from "../db/schema";
 import { repoKey } from "./github-url";
+import { isRepoConflict } from "./repo-conflict";
 import { id, now } from "./ids";
 
 export type Who = { name: string; machine: string | null };
@@ -164,7 +165,7 @@ export async function restoreRevision(
         })
         .where(eq(projects.id, entityId));
     } catch (error) {
-      if (String(error instanceof Error ? `${error.message} ${error.cause ?? ""}` : error).includes("repo_key")) {
+      if (isRepoConflict(error)) {
         throw new Error("Another project already uses this repo");
       }
       throw error;

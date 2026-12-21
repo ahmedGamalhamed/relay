@@ -3,15 +3,12 @@ import type { Db } from "../db";
 import { contextPages, projects } from "../db/schema";
 import { repoKey } from "./github-url";
 import { id, now, slugify } from "./ids";
+import { isRepoConflict } from "./repo-conflict";
 import { recordRevision, type Who } from "./revisions";
 
 export type ProjectRow = typeof projects.$inferSelect;
 
 const TAKEN = "Another project already uses this repo";
-
-function isRepoConflict(error: unknown) {
-  return String(error instanceof Error ? `${error.message} ${error.cause ?? ""}` : error).includes("repo_key");
-}
 
 export async function uniqueSlug(db: Db, workspaceId: string, name: string) {
   const base = slugify(name);
@@ -95,6 +92,17 @@ export async function updateProject(
     repoUrl,
     repoKey: repoUrl === old.repoUrl ? old.repoKey : repoKey(repoUrl),
   };
+  if (next.repoKey && next.repoKey !== old.repoKey) {
+    const owner = await byKey(db, workspaceId, next.repoKey);
+    if (owner && owner.id !== old.id) throw new Error(TAKEN);
+  }
+  try {
+    await db.update(projects).set(next).where(eq(projects.id, old.id));
+  } catch (error) {
+    if (isRepoConflict(error)) throw new Error(TAKEN);
+    throw error;
+  }
+  // After the write, so a refused change leaves no revision behind.
   await recordRevision(db, {
     workspaceId,
     projectId: old.id,
@@ -105,12 +113,6 @@ export async function updateProject(
     before: old,
     who,
   });
-  try {
-    await db.update(projects).set(next).where(eq(projects.id, old.id));
-  } catch (error) {
-    if (isRepoConflict(error)) throw new Error(TAKEN);
-    throw error;
-  }
   return { ...old, ...next };
 }
 
