@@ -11,7 +11,7 @@ Self-hosting is free. You run the same Worker and D1 database on your Cloudflare
 Remote clients:
 
 ```bash
-claude mcp add --transport http relay https://<your-host>/mcp --header "Authorization: Bearer rly_..."
+claude mcp add --scope user --transport http relay https://<your-host>/mcp --header "Authorization: Bearer rly_..."
 ```
 
 Stdio bridge for clients that need it:

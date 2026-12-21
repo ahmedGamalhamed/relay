@@ -64,10 +64,11 @@ export function listReply(
   return rows.length > LIST_LIMIT ? { work, more: rows.length - LIST_LIMIT } : { work };
 }
 
-export function briefReply(brief: WorkspaceBrief) {
+// Ids are only sent where an agent may go on to update a page or rule.
+export function briefReply(brief: WorkspaceBrief, withIds = false) {
   return {
-    rules: brief.rules.map(({ title, body, enforcement }) => withoutEmpty({ title, body, enforcement })),
-    context: brief.context.map(({ title, body }) => ({ title, body })),
+    rules: brief.rules.map(({ id, title, body, enforcement }) => withoutEmpty({ ...(withIds ? { id } : {}), title, body, enforcement })),
+    context: brief.context.map(({ id, title, body }) => ({ ...(withIds ? { id } : {}), title, body })),
   };
 }
 
@@ -97,5 +98,28 @@ export function workReply(item: Item, comments: Comment[], handoff: Handoff | nu
     ...(older ? { olderComments: older } : {}),
     ...(handoff ? { resume: resume(handoff) } : {}),
     ...(session ? { lastSession: { actorName: session.actorName, machine: session.machine, status: session.status } } : {}),
+  };
+}
+
+export function openReply(input: {
+  project: { slug: string; name: string; repoUrl: string | null };
+  created: boolean;
+  brief: WorkspaceBrief;
+  notes: unknown;
+  work: Item[];
+  inFlight: Array<{ workItemId: string | null; actorName: string; machine: string | null }>;
+  handoffs: Record<string, Handoff>;
+}) {
+  const { project, created, brief, notes, work, inFlight, handoffs } = input;
+  const resumes = Object.fromEntries(Object.entries(handoffs).map(([itemId, handoff]) => [itemId, resume(handoff)]));
+  return {
+    project: { slug: project.slug, name: project.name, repoUrl: project.repoUrl },
+    created,
+    ...briefReply(brief, true),
+    notes,
+    ...listReply(work, []),
+    ...(inFlight.length ? { inFlight } : {}),
+    ...(Object.keys(resumes).length ? { handoffs: resumes } : {}),
+    ...(created ? { next: `New project: replace its context page (write_context id=${brief.context.find((page) => page.scope === "project")?.id ?? "<ctx id>"}) with what you learn from the README and the stack.` } : {}),
   };
 }

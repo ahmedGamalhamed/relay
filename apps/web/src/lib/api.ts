@@ -1,13 +1,9 @@
 import { env } from "cloudflare:workers";
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import {
   MEMBER_ROLES,
-  PRIORITIES,
-  SEVERITIES,
   WORK_STATUSES,
-  WORK_TYPES,
   type WorkStatus,
-  type WorkType,
 } from "@relay/shared";
 import { getDb } from "../db";
 import {
@@ -54,6 +50,8 @@ import { randomToken, sha256 } from "./crypto";
 import { parseGithubRepo, repoKey } from "./github-url";
 import { json, readJson, redirect } from "./http";
 import { id, now, slugify } from "./ids";
+import { createProject, updateProject } from "./projects";
+import { createWorkItem, updateWorkItem } from "./work";
 import { sendEmail } from "./email";
 import { getGithubOverview } from "./github";
 import { githubTokenColumns, requestGithubToken, withGithubToken } from "./github-token";
@@ -65,6 +63,9 @@ import {
   workspaceHasHostedPlan,
 } from "./paddle";
 import { siteName } from "./site";
+import { getNote, listNotes, removeNote, saveNote } from "./notes";
+import { writeContext, writeRule } from "./pages";
+import { listRevisions, recentChanges, restoreRevision, type EntityType, type Who } from "./revisions";
 
 type WorkRow = typeof workItems.$inferSelect;
 
@@ -111,26 +112,26 @@ function matchesQuery(item: WorkRow, query: string) {
   return haystack.includes(query);
 }
 
+const who = (user: { name: string }): Who => ({ name: user.name, machine: null });
+
+// Turns the errors the writers throw on purpose into the right status.
+async function writeAs(run: () => Promise<Response>): Promise<Response> {
+  try {
+    return await run();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Request failed";
+    if (message.endsWith("not found")) return json({ error: message }, 404);
+    if (message.startsWith("Invalid ")) return json({ error: message }, 400);
+    if (message === "Another project already uses this repo") return json({ error: message }, 409);
+    if (message === "Nothing to restore" || message === "Title is required") return json({ error: message }, 400);
+    throw error;
+  }
+}
+
 async function requireUser(db: Awaited<ReturnType<typeof getDb>>, request: Request) {
   const user = await getSessionUser(db, request);
   if (!user) return { error: json({ error: "Unauthorized" }, 401) };
   return { user };
-}
-
-async function uniqueSlug(db: Awaited<ReturnType<typeof getDb>>, workspaceId: string, name: string) {
-  const base = slugify(name);
-  let slug = base;
-  let i = 2;
-  while (true) {
-    const existing = await db
-      .select()
-      .from(projects)
-      .where(and(eq(projects.workspaceId, workspaceId), eq(projects.slug, slug)))
-      .get();
-    if (!existing) return slug;
-    slug = `${base}-${i}`;
-    i += 1;
-  }
 }
 
 async function ensureWorkspaceForUser(
@@ -399,9 +400,15 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const workspaceRows = memberships.length
       ? await db.select().from(workspaces).where(inArray(workspaces.id, memberships.map((row) => row.workspaceId)))
       : [];
+    const connectedToken = await db
+      .select({ id: apiTokens.id })
+      .from(apiTokens)
+      .where(and(eq(apiTokens.workspaceId, user.workspaceId), eq(apiTokens.userId, user.id), isNotNull(apiTokens.lastUsedAt)))
+      .get();
     return json({
       user,
       workspace,
+      agentConnected: Boolean(connectedToken),
       workspaces: workspaceRows.map((row) => ({
         id: row.id,
         name: row.name,
@@ -499,26 +506,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "projects" && method === "POST") {
     const body = await readJson<{ name: string; description?: string; repoUrl?: string }>(request);
     if (!body.name?.trim()) return json({ error: "Name is required" }, 400);
-    const created = now();
-    const project = {
-      id: id("prj"),
-      workspaceId: user.workspaceId,
-      name: body.name.trim(),
-      slug: await uniqueSlug(db, user.workspaceId, body.name),
-      description: body.description || "",
-      repoUrl: body.repoUrl || null,
-      createdAt: created,
-    };
-    await db.insert(projects).values(project);
-    await db.insert(contextPages).values({
-      id: id("ctx"),
-      workspaceId: user.workspaceId,
-      projectId: project.id,
-      title: `${project.name} context`,
-      body: project.description || "Add product intent, stack, environments, and current goals.",
-      updatedAt: created,
-    });
-    return json(project, 201);
+    return writeAs(async () => json(await createProject(db, user.workspaceId, body, who(user)), 201));
   }
 
   const projectMatch = route.match(/^projects\/([^/]+)(?:\/(.*))?$/);
@@ -539,16 +527,11 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     }
 
     if (!rest && method === "PATCH") {
-      const body = await readJson<{ name?: string; description?: string; repoUrl?: string }>(request);
-      await db
-        .update(projects)
-        .set({
-          name: body.name ?? project.name,
-          description: body.description ?? project.description,
-          repoUrl: body.repoUrl ?? project.repoUrl,
-        })
-        .where(eq(projects.id, project.id));
-      return json({ ok: true });
+      const body = await readJson<{ name?: string; description?: string; repoUrl?: string | null }>(request);
+      return writeAs(async () => {
+        await updateProject(db, user.workspaceId, project.id, body, who(user));
+        return json({ ok: true });
+      });
     }
 
     if (rest === "brief" && method === "GET") {
@@ -583,26 +566,16 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
   if (route === "context" && method === "POST") {
     const body = await readJson<{ title: string; body: string; projectId?: string | null }>(request);
-    const page = {
-      id: id("ctx"),
-      workspaceId: user.workspaceId,
-      projectId: body.projectId || null,
-      title: body.title,
-      body: body.body,
-      updatedAt: now(),
-    };
-    await db.insert(contextPages).values(page);
-    return json(page, 201);
+    return writeAs(async () => json(await writeContext(db, user.workspaceId, { ...body }, who(user)), 201));
   }
 
   const contextMatch = route.match(/^context\/([^/]+)$/);
   if (contextMatch && method === "PATCH") {
     const body = await readJson<{ title?: string; body?: string }>(request);
-    await db
-      .update(contextPages)
-      .set({ title: body.title, body: body.body, updatedAt: now() })
-      .where(and(eq(contextPages.id, contextMatch[1]), eq(contextPages.workspaceId, user.workspaceId)));
-    return json({ ok: true });
+    return writeAs(async () => {
+      await writeContext(db, user.workspaceId, { id: contextMatch[1], title: body.title, body: body.body }, who(user));
+      return json({ ok: true });
+    });
   }
 
   if (route === "rules" && method === "GET") {
@@ -620,38 +593,78 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "rules" && method === "POST") {
-    const body = await readJson<{
-      title: string;
-      body: string;
-      enforcement?: string;
-      projectId?: string | null;
-    }>(request);
-    const rule = {
-      id: id("rule"),
-      workspaceId: user.workspaceId,
-      projectId: body.projectId || null,
-      title: body.title,
-      body: body.body,
-      enforcement: body.enforcement || null,
-      updatedAt: now(),
-    };
-    await db.insert(rules).values(rule);
-    return json(rule, 201);
+    const body = await readJson<{ title: string; body: string; enforcement?: string; projectId?: string | null }>(request);
+    return writeAs(async () => json(await writeRule(db, user.workspaceId, { ...body }, who(user)), 201));
   }
 
   const ruleMatch = route.match(/^rules\/([^/]+)$/);
   if (ruleMatch && method === "PATCH") {
     const body = await readJson<{ title?: string; body?: string; enforcement?: string }>(request);
-    await db
-      .update(rules)
-      .set({
-        title: body.title,
-        body: body.body,
-        enforcement: body.enforcement,
-        updatedAt: now(),
-      })
-      .where(and(eq(rules.id, ruleMatch[1]), eq(rules.workspaceId, user.workspaceId)));
-    return json({ ok: true });
+    return writeAs(async () => {
+      await writeRule(db, user.workspaceId, { id: ruleMatch[1], ...body }, who(user));
+      return json({ ok: true });
+    });
+  }
+
+  if (route === "notes" && method === "GET") {
+    const removed = url.searchParams.get("removed") === "1";
+    return json(await listNotes(db, user.workspaceId, url.searchParams.get("projectId") || null, { removed }));
+  }
+
+  if (route === "notes" && method === "POST") {
+    const body = await readJson<{ title: string; body: string; projectId?: string | null }>(request);
+    return writeAs(async () =>
+      json(
+        await saveNote(db, user.workspaceId, user.id, who(user), {
+          title: String(body.title || "").trim(),
+          body: String(body.body ?? ""),
+          projectId: body.projectId || null,
+        }),
+        201,
+      ),
+    );
+  }
+
+  const noteMatch = route.match(/^notes\/([^/]+)$/);
+  if (noteMatch && method === "PATCH") {
+    const body = await readJson<{ title?: string; body?: string }>(request);
+    return writeAs(async () => {
+      const note = await getNote(db, user.workspaceId, noteMatch[1]);
+      if (!note) throw new Error("Note not found");
+      await saveNote(db, user.workspaceId, user.id, who(user), {
+        id: note.id,
+        title: body.title ?? note.title,
+        body: body.body ?? note.body,
+        projectId: note.projectId,
+      });
+      return json({ ok: true });
+    });
+  }
+  if (noteMatch && method === "DELETE") {
+    const body = await readJson<{ reason?: string }>(request).catch(() => ({}) as { reason?: string });
+    return writeAs(async () => {
+      await removeNote(db, user.workspaceId, noteMatch[1], who(user), body.reason?.trim() || "Removed in the app");
+      return json({ ok: true });
+    });
+  }
+
+  if (route === "revisions" && method === "GET") {
+    const entityType = url.searchParams.get("entityType") as EntityType | null;
+    const entityId = url.searchParams.get("entityId");
+    if (!entityType || !entityId) return json({ error: "entityType and entityId are required" }, 400);
+    return json(await listRevisions(db, user.workspaceId, entityType, entityId));
+  }
+
+  const restoreMatch = route.match(/^revisions\/([^/]+)\/restore$/);
+  if (restoreMatch && method === "POST") {
+    return writeAs(async () => {
+      const restored = await restoreRevision(db, user.workspaceId, restoreMatch[1], who(user));
+      return json({ ok: true, ...restored });
+    });
+  }
+
+  if (route === "changes" && method === "GET") {
+    return json(await recentChanges(db, user.workspaceId, url.searchParams.get("projectId")));
   }
 
   if (route === "work" && method === "GET") {
@@ -681,51 +694,10 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "work" && method === "POST") {
-    const body = await readJson<{
-      projectId: string;
-      type: WorkType;
-      title: string;
-      body?: string;
-      status?: WorkStatus;
-      priority?: string;
-      severity?: string;
-      parentId?: string;
-      assigneeId?: string;
-    }>(request);
-    if (!WORK_TYPES.includes(body.type)) return json({ error: "Invalid type" }, 400);
-    if (!body.title?.trim()) return json({ error: "Title is required" }, 400);
-    const project = await db
-      .select()
-      .from(projects)
-      .where(and(eq(projects.id, body.projectId), eq(projects.workspaceId, user.workspaceId)))
-      .get();
-    if (!project) return json({ error: "Project not found" }, 404);
-    const created = now();
-    const item = {
-      id: id("wrk"),
-      workspaceId: user.workspaceId,
-      projectId: project.id,
-      parentId: body.parentId || null,
-      type: body.type,
-      title: body.title.trim(),
-      body: body.body || "",
-      status: body.status && WORK_STATUSES.includes(body.status) ? body.status : "inbox",
-      priority: body.priority && PRIORITIES.includes(body.priority as never) ? body.priority : "medium",
-      severity: body.severity && SEVERITIES.includes(body.severity as never) ? body.severity : null,
-      assigneeId: body.assigneeId || null,
-      createdBy: user.id,
-      createdAt: created,
-      updatedAt: created,
-    };
-    await db.insert(workItems).values(item);
-    await recordActivity(db, {
-      workspaceId: user.workspaceId,
-      workItemId: item.id,
-      actorName: user.name,
-      kind: "create",
-      body: `Created ${item.type}`,
-    });
-    return json(item, 201);
+    const body = await readJson<Parameters<typeof createWorkItem>[3]>(request);
+    return writeAs(async () =>
+      json(await createWorkItem(db, user.workspaceId, { userId: user.id, name: user.name }, body), 201),
+    );
   }
 
   const workMatch = route.match(/^work\/([^/]+)(?:\/(.*))?$/);
@@ -787,59 +759,11 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     }
 
     if (!rest && method === "PATCH") {
-      const body = await readJson<Partial<WorkRow>>(request);
-      const nextStatus = body.status && WORK_STATUSES.includes(body.status as WorkStatus) ? body.status : item.status;
-      await db
-        .update(workItems)
-        .set({
-          title: body.title ?? item.title,
-          body: body.body ?? item.body,
-          status: nextStatus,
-          priority: body.priority ?? item.priority,
-          severity: body.severity ?? item.severity,
-          assigneeId: body.assigneeId === undefined ? item.assigneeId : body.assigneeId,
-          type: body.type && WORK_TYPES.includes(body.type as WorkType) ? body.type : item.type,
-          updatedAt: now(),
-        })
-        .where(eq(workItems.id, item.id));
-      if (body.status && body.status !== item.status) {
-        await recordActivity(db, {
-          workspaceId: user.workspaceId,
-          workItemId: item.id,
-          actorName: user.name,
-          kind: "status",
-          body: `Moved to ${body.status}`,
-        });
-      }
-      if (body.assigneeId !== undefined && body.assigneeId !== item.assigneeId) {
-        const assignee = body.assigneeId
-          ? await db.select().from(users).where(eq(users.id, body.assigneeId)).get()
-          : null;
-        await recordActivity(db, {
-          workspaceId: user.workspaceId,
-          workItemId: item.id,
-          actorName: user.name,
-          kind: "assign",
-          body: assignee ? `Assigned to ${assignee.name}` : "Unassigned",
-        });
-        await notifyUser(db, {
-          workspaceId: user.workspaceId,
-          userId: body.assigneeId,
-          title: "Assigned to you",
-          body: item.title,
-          href: `/app/work/${item.id}`,
-        });
-      }
-      if (body.status === "blocked" && item.status !== "blocked") {
-        await notifyUser(db, {
-          workspaceId: user.workspaceId,
-          userId: item.assigneeId || user.id,
-          title: "Work blocked",
-          body: item.title,
-          href: `/app/work/${item.id}`,
-        });
-      }
-      return json({ ok: true });
+      const body = await readJson<Parameters<typeof updateWorkItem>[4]>(request);
+      return writeAs(async () => {
+        await updateWorkItem(db, user.workspaceId, item.id, { userId: user.id, name: user.name }, body);
+        return json({ ok: true });
+      });
     }
 
     if (rest === "comments" && method === "POST") {
@@ -971,6 +895,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const member = await db.select().from(members).where(eq(members.id, memberId)).get();
     if (!member || member.workspaceId !== user.workspaceId) return json({ error: "Member not found" }, 404);
     if (member.userId === user.id) return json({ error: "Owners cannot remove themselves" }, 400);
+    await db.delete(apiTokens).where(and(eq(apiTokens.workspaceId, member.workspaceId), eq(apiTokens.userId, member.userId)));
     await db.delete(members).where(eq(members.id, member.id));
     return json({ ok: true });
   }
@@ -987,6 +912,22 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "tokens" && method === "GET") {
     const rows = await db.select().from(apiTokens).where(eq(apiTokens.workspaceId, user.workspaceId));
     return json(rows.map(({ tokenHash, ...rest }) => rest));
+  }
+
+  if (route.startsWith("tokens/") && method === "GET") {
+    const row = await db.select().from(apiTokens).where(eq(apiTokens.id, route.split("/")[1])).get();
+    if (!row || row.workspaceId !== user.workspaceId) return json({ error: "Token not found" }, 404);
+    const { id: tokenId, name, prefix, clientName, machine, lastUsedAt } = row;
+    return json({ id: tokenId, name, prefix, clientName, machine, lastUsedAt });
+  }
+
+  if (route.startsWith("tokens/") && method === "DELETE") {
+    const row = await db.select().from(apiTokens).where(eq(apiTokens.id, route.split("/")[1])).get();
+    if (!row || row.workspaceId !== user.workspaceId) return json({ error: "Token not found" }, 404);
+    if (row.userId !== user.id && user.role !== "owner") return json({ error: "Only the token's owner or a workspace owner can revoke it" }, 403);
+    // The one hard delete: it's a credential, and removing the hash is what stops it working.
+    await db.delete(apiTokens).where(eq(apiTokens.id, row.id));
+    return json({ ok: true });
   }
 
   if (route === "tokens" && method === "POST") {

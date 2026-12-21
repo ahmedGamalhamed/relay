@@ -1,5 +1,6 @@
 import { BrowserRouter, Route, Routes } from "react-router";
 import { Missing } from "./parts";
+import ConnectScreen from "./screens/ConnectScreen";
 import ContextScreen from "./screens/ContextScreen";
 import { InviteScreen, SignInScreen } from "./screens/entry";
 import { HomeScreen, InboxScreen, InFlightScreen, NeedsYouScreen, NotificationsScreen } from "./screens/lists";
@@ -22,6 +23,7 @@ export default function App() {
           <Route path="in-flight" element={<InFlightScreen />} />
           <Route path="context" element={<ContextScreen />} />
           <Route path="notifications" element={<NotificationsScreen />} />
+          <Route path="connect" element={<ConnectScreen />} />
           <Route path="settings" element={<SettingsScreen />} />
           <Route path="projects/:slug" element={<ProjectScreen />} />
           <Route path="work/:id" element={<WorkScreen />} />

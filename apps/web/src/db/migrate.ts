@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS projects (
   slug TEXT NOT NULL,
   description TEXT,
   repo_url TEXT,
+  repo_key TEXT,
   created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS context_pages (
@@ -124,6 +125,8 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   name TEXT NOT NULL,
   token_hash TEXT NOT NULL,
   prefix TEXT NOT NULL,
+  client_name TEXT,
+  machine TEXT,
   created_at INTEGER NOT NULL,
   last_used_at INTEGER
 );
@@ -161,6 +164,34 @@ CREATE TABLE IF NOT EXISTS checkpoints (
   files_touched TEXT NOT NULL DEFAULT '[]',
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS notes (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  project_id TEXT,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_by_user_id TEXT,
+  agent TEXT,
+  machine TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT,
+  removed_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS revisions (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  project_id TEXT,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  title TEXT NOT NULL,
+  snapshot TEXT,
+  reason TEXT,
+  changed_by TEXT,
+  machine TEXT,
+  changed_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_members_workspace ON members(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_projects_workspace ON projects(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_work_project ON work_items(project_id);
@@ -171,15 +202,27 @@ CREATE INDEX IF NOT EXISTS idx_handoffs_work ON handoffs(work_item_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id, status);
 CREATE INDEX IF NOT EXISTS idx_activity_work ON activity(work_item_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_notes_workspace ON notes(workspace_id, project_id);
+CREATE INDEX IF NOT EXISTS idx_revisions_entity ON revisions(entity_type, entity_id, changed_at);
+CREATE INDEX IF NOT EXISTS idx_revisions_workspace ON revisions(workspace_id, changed_at);
 `;
 
-// Columns that databases created by an earlier version are missing.
-const ADDED_USER_COLUMNS = [
-  "github_access_token TEXT",
-  "github_refresh_token TEXT",
-  "github_token_expires_at INTEGER",
-  "github_refresh_token_expires_at INTEGER",
-  "github_refresh_lock_until INTEGER",
+// Columns that databases created by an earlier version are missing, per table.
+const ADDED_COLUMNS: Record<string, string[]> = {
+  users: [
+    "github_access_token TEXT",
+    "github_refresh_token TEXT",
+    "github_token_expires_at INTEGER",
+    "github_refresh_token_expires_at INTEGER",
+    "github_refresh_lock_until INTEGER",
+  ],
+  projects: ["repo_key TEXT"],
+  api_tokens: ["client_name TEXT", "machine TEXT"],
+};
+
+// Needs the repo_key column, so it runs after the ALTER statements.
+const AFTER_ALTER_SQL = [
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_repo_key ON projects(workspace_id, repo_key) WHERE repo_key IS NOT NULL",
 ];
 
 export async function ensureSchema(db: D1Database) {
@@ -190,15 +233,19 @@ export async function ensureSchema(db: D1Database) {
     await db.prepare(statement).run();
   }
   // One read per request, so databases that are up to date skip the ALTER statements.
-  const { results } = await db.prepare("PRAGMA table_info(users)").all<{ name: string }>();
-  const existing = new Set(results.map((column) => column.name));
-  for (const column of ADDED_USER_COLUMNS) {
-    if (existing.has(column.split(" ")[0])) continue;
-    try {
-      await db.prepare(`ALTER TABLE users ADD COLUMN ${column}`).run();
-    } catch (error) {
-      // Another request can add the column first.
-      if (!String(error).includes("duplicate column")) throw error;
+  const tables = Object.keys(ADDED_COLUMNS);
+  const reads = await db.batch<{ name: string }>(tables.map((table) => db.prepare(`PRAGMA table_info(${table})`)));
+  const existing = new Set(reads.flatMap((read, i) => read.results.map((row) => `${tables[i]}.${row.name}`)));
+  for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
+    for (const column of columns) {
+      if (existing.has(`${table}.${column.split(" ")[0]}`)) continue;
+      try {
+        await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column}`).run();
+      } catch (error) {
+        // Another request can add the column first.
+        if (!String(error).includes("duplicate column")) throw error;
+      }
     }
   }
+  for (const statement of AFTER_ALTER_SQL) await db.prepare(statement).run();
 }

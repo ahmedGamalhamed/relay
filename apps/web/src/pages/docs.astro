@@ -11,7 +11,7 @@ const commands = connectCommands(siteUrl("/mcp", env.PUBLIC_APP_URL, Astro.url))
 <Base {...publicPages.docs}>
   <DocsPage>
     <CodeBox client:visible slot="claude" label="Terminal" code={commands.claude} />
-    <CodeBox client:visible slot="codex" label="Terminal" code={commands.codex} />
+    <CodeBox client:visible slot="codex" label="~/.codex/config.toml" code={commands.codex} />
     <CodeBox client:visible slot="bridge" label="Terminal, in the repository" code={commands.bridge} />
     <CodeBox client:visible slot="hook" label="Terminal, in each repo" code={commands.hook} />
   </DocsPage>

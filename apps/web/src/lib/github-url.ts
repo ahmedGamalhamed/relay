@@ -27,3 +27,16 @@ export function repoKey(address: string | null | undefined): string | null {
   if (!match || !path?.includes("/")) return null;
   return `${match[1].replace(/^www\./i, "")}/${path}`.toLowerCase();
 }
+
+/** One https address for a repo, whatever form the remote took, with no credentials in it. */
+export function canonicalRepoUrl(remote: string | null | undefined): string | null {
+  const text = remote?.trim();
+  if (!text) return null;
+  const match = text.match(/^(?:(?:https?|ssh|git):\/\/(?:[^/@]+@)?|[^/@:]+@)([^/:]+)(?::\d+(?=\/))?[/:](.+?)\/*$/i);
+  const path = match?.[2].replace(/\.git$/i, "").replace(/\/+$/, "");
+  if (match && path?.includes("/")) return `https://${match[1].replace(/^www\./i, "")}/${path}`;
+  const bare = text.match(/^([^/\s:@]+\.[^/\s:@]+)\/(.+?)\/*$/);
+  const barePath = bare?.[2].replace(/\.git$/i, "");
+  if (bare && barePath?.includes("/")) return `https://${bare[1].replace(/^www\./i, "")}/${barePath}`;
+  return text.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, "$1").replace(/^[^/@:]+@/, "");
+}

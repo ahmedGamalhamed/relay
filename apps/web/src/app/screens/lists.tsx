@@ -7,6 +7,7 @@ import { api, useApi, useWorkspace } from "../api";
 import { ago } from "../logic";
 import { NewProjectDialog } from "../Overlays";
 import { PageHead, Panel, WorkList } from "../parts";
+import ConnectScreen from "./ConnectScreen";
 import type { HomeData, Notification, WorkItem } from "../types";
 
 function Sessions({ sessions }: { sessions: HomeData["inFlight"] }) {
@@ -33,6 +34,17 @@ function Sessions({ sessions }: { sessions: HomeData["inFlight"] }) {
 }
 
 export function HomeScreen() {
+  const { me } = useWorkspace();
+  const flag = `versolle.skipConnect.${me.user.id}`;
+  const [skipped, setSkipped] = useState(() => localStorage.getItem(flag) === "1");
+  const skip = () => {
+    localStorage.setItem(flag, "1");
+    setSkipped(true);
+  };
+  return me.agentConnected || skipped ? <Dashboard /> : <ConnectScreen gate onSkip={skip} />;
+}
+
+function Dashboard() {
   const { me } = useWorkspace();
   const { data, error, reload } = useApi<HomeData>("home");
   const [creating, setCreating] = useState(false);

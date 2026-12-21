@@ -50,6 +50,9 @@ export type WorkspaceBrief = {
 };
 
 export const MCP_TOOLS = [
+  "open_project",
+  "create_project",
+  "update_project",
   "get_workspace_brief",
   "get_now",
   "list_projects",
@@ -58,6 +61,11 @@ export const MCP_TOOLS = [
   "create_issue",
   "create_task",
   "capture_idea",
+  "create_work",
+  "update_work",
+  "write_context",
+  "add_rule",
+  "update_rule",
   "claim_work",
   "resume_work",
   "update_progress",
@@ -65,4 +73,7 @@ export const MCP_TOOLS = [
   "leave_handoff",
   "block_work",
   "mark_built",
+  "save_note",
+  "remove_note",
+  "search_notes",
 ] as const;

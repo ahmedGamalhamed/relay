@@ -49,6 +49,7 @@ export const projects = sqliteTable("projects", {
   slug: text("slug").notNull(),
   description: text("description"),
   repoUrl: text("repo_url"),
+  repoKey: text("repo_key"),
   createdAt: integer("created_at").notNull(),
 });
 
@@ -150,8 +151,41 @@ export const apiTokens = sqliteTable("api_tokens", {
   name: text("name").notNull(),
   tokenHash: text("token_hash").notNull(),
   prefix: text("prefix").notNull(),
+  clientName: text("client_name"),
+  machine: text("machine"),
   createdAt: integer("created_at").notNull(),
   lastUsedAt: integer("last_used_at"),
+});
+
+export const notes = sqliteTable("notes", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  projectId: text("project_id"), // null = a workspace-wide note
+  title: text("title").notNull(),
+  body: text("body").notNull(),
+  createdByUserId: text("created_by_user_id"),
+  agent: text("agent"),
+  machine: text("machine"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+  updatedBy: text("updated_by"),
+  removedAt: integer("removed_at"),
+});
+
+// One row per change to a note, context page, rule or project, with the entity as it was before.
+export const revisions = sqliteTable("revisions", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  projectId: text("project_id"),
+  entityType: text("entity_type").notNull(), // note | context | rule | project
+  entityId: text("entity_id").notNull(),
+  action: text("action").notNull(), // create | update | remove | restore
+  title: text("title").notNull(), // the entity's title or name after the change
+  snapshot: text("snapshot"), // JSON of the entity before the change, null for create
+  reason: text("reason"),
+  changedBy: text("changed_by"),
+  machine: text("machine"),
+  changedAt: integer("changed_at").notNull(),
 });
 
 export const paddleEvents = sqliteTable("paddle_events", {

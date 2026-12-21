@@ -1,4 +1,4 @@
-import { Bell, CircleAlert, FileText, House, Inbox, Menu, Plus, Radio, Search, Settings } from "lucide-react";
+import { Bell, CircleAlert, FileText, House, Inbox, Menu, Plug, Plus, Radio, Search, Settings } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
 import Dialog from "../components/ui/Dialog";
@@ -61,7 +61,10 @@ function Sidebar({ me, onSearch, onCapture }: { me: Me; onSearch: () => void; on
         ))}
         {!me.projects.length && <p className="px-2.5 text-[13px] text-faint">None yet</p>}
       </nav>
-      <div className="mt-auto"><NavLink to="/app/settings" className={linkClass}><Settings aria-hidden className="size-4" />Settings</NavLink></div>
+      <div className="mt-auto grid gap-0.5">
+        <NavLink to="/app/connect" className={linkClass}><Plug aria-hidden className="size-4" />Connect a computer</NavLink>
+        <NavLink to="/app/settings" className={linkClass}><Settings aria-hidden className="size-4" />Settings</NavLink>
+      </div>
     </div>
   );
 }
