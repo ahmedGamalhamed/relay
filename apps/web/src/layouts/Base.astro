@@ -8,8 +8,10 @@ interface Props {
   path?: string;
   /** Structured data for search engines and AI answers, written into the head as JSON-LD. */
   jsonLd?: object;
+  /** An article's dates, as YYYY-MM-DD. With them the page is shared as an article rather than a website. */
+  article?: { published: string; modified: string };
 }
-const { title, description, path, jsonLd } = Astro.props;
+const { title, description, path, jsonLd, article } = Astro.props;
 const absolute = (to: string) => siteUrl(to, env.PUBLIC_APP_URL, Astro.url);
 ---
 <!doctype html>
@@ -21,7 +23,9 @@ const absolute = (to: string) => siteUrl(to, env.PUBLIC_APP_URL, Astro.url);
     <meta name="description" content={description} />
     {path ? <link rel="canonical" href={absolute(path)} /> : <meta name="robots" content="noindex" />}
     <meta property="og:site_name" content={siteName} />
-    <meta property="og:type" content="website" />
+    <meta property="og:type" content={article ? "article" : "website"} />
+    {article && <meta property="article:published_time" content={article.published} />}
+    {article && <meta property="article:modified_time" content={article.modified} />}
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     {path && <meta property="og:url" content={absolute(path)} />}

@@ -1,5 +1,6 @@
 import { GitCommitHorizontal } from "lucide-react";
 import type { ReactNode } from "react";
+import { guidePath, guides } from "../../lib/guides";
 import { LinkButton } from "../ui/Button";
 import HeroFlow from "./HeroFlow";
 import Hosting, { teamAnswer, type Billing } from "./Hosting";
@@ -142,6 +143,23 @@ export default function HomePage({ billing, children }: { billing: Billing; chil
       <section className={`${shell} pt-32 sm:pt-40`}>
         <h2 className="mb-12 max-w-[640px] text-3xl leading-tight font-medium tracking-[-0.03em] text-balance sm:text-[42px]">Sign in and start, or keep it on your own account</h2>
         <Hosting {...billing} cta={{ href: "/pricing", label: "See pricing" }} />
+      </section>
+      <section className={`${shell} pt-32 sm:pt-40`}>
+        <div className="grid gap-5 lg:grid-cols-2 lg:items-end lg:gap-16">
+          <h2 className="text-3xl leading-tight font-medium tracking-[-0.03em] text-balance sm:text-4xl">Guides for switching agents, sessions and computers</h2>
+          <p className="max-w-[520px] text-[17px] leading-relaxed text-muted">What Claude Code and Codex remember on their own, and how to carry the rest across.</p>
+        </div>
+        <ul className="mt-10 grid divide-y divide-line border-y border-line md:grid-cols-2 md:divide-y-0">
+          {guides.filter((guide) => guide.kind === "use-case").map((guide) => (
+            <li key={guide.slug} className="md:border-b md:border-line md:odd:pr-10 md:even:pl-10 md:[&:nth-last-child(-n+2)]:border-b-0">
+              <a href={guidePath(guide.slug)} className="block py-6">
+                <span className="text-lg leading-snug font-medium">{guide.h1}</span>
+                <span className="mt-1.5 block leading-relaxed text-muted">{guide.summary}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+        <a href="/guides" className="mt-6 inline-flex min-h-11 items-center font-medium">All guides</a>
       </section>
       <Questions title="Before you connect an agent" items={[...questions, ["Can my team use it?", teamAnswer(billing)]]} />
       <section className={`${shell} py-32 sm:py-44`}>
