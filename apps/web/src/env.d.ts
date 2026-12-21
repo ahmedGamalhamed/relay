@@ -17,6 +17,10 @@ type RelayEnv = {
   PUBLIC_PADDLE_CLIENT_TOKEN?: string;
   PUBLIC_APP_URL?: string;
   RELAY_HOSTED?: string;
+  FIREBASE_API_KEY?: string;
+  FIREBASE_AUTH_DOMAIN?: string;
+  FIREBASE_PROJECT_ID?: string;
+  FIREBASE_APP_ID?: string;
 };
 
 declare module "cloudflare:workers" {

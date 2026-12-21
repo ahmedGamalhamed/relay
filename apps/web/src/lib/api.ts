@@ -29,6 +29,7 @@ import {
   devLoginEnabled,
   getSessionUser,
   getTokenWorkspace,
+  firebasePublicConfig,
   githubConfigured,
   readCookie,
   safeNextPath,
@@ -47,6 +48,7 @@ import {
   startSession,
 } from "./handoff";
 import { randomToken, sha256 } from "./crypto";
+import { googleKeys, verifyFirebaseToken } from "./firebase-token";
 import { parseGithubRepo, repoKey } from "./github-url";
 import { json, readJson, redirect } from "./http";
 import { id, now, slugify } from "./ids";
@@ -211,6 +213,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "auth/config" && method === "GET") {
     return json({
       github: githubConfigured(),
+      firebase: firebasePublicConfig(),
       devLogin: devLoginEnabled(),
       paddle: paddlePublicConfig(),
     });
@@ -241,6 +244,36 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       200,
       { "set-cookie": await createSessionCookie(user.id, workspaceId, request) },
     );
+  }
+
+  if (route === "auth/firebase" && method === "POST") {
+    const firebase = firebasePublicConfig();
+    if (!firebase) return json({ error: "Google and email sign-in are not configured" }, 400);
+    const body = await readJson<{ idToken?: unknown; next?: unknown }>(request).catch(() => ({}) as { idToken?: unknown; next?: unknown });
+    const idToken = typeof body.idToken === "string" ? body.idToken.slice(0, 8000) : "";
+    const identity = await verifyFirebaseToken(idToken, firebase.projectId, googleKeys);
+    if (!identity) return json({ error: "That sign-in didn't work. Try again." }, 401);
+    // Accounts are matched by email, so an address must be proven before it can open the account that uses it.
+    if (!identity.emailVerified) return json({ error: "Confirm your email first: open the link we sent you, then sign in again." }, 403);
+    const fallbackName = identity.email.split("@")[0];
+    let user = await db.select().from(users).where(eq(users.email, identity.email)).get();
+    if (!user) {
+      user = {
+        id: id("usr"),
+        githubId: null,
+        email: identity.email,
+        name: identity.name || fallbackName,
+        avatarUrl: identity.picture,
+        ...githubTokenColumns({}),
+        createdAt: now(),
+      };
+      await db.insert(users).values(user);
+    } else if (!user.avatarUrl && identity.picture) {
+      await db.update(users).set({ avatarUrl: identity.picture }).where(eq(users.id, user.id));
+    }
+    const workspaceId = await ensureWorkspaceForUser(db, user.id, user.name);
+    const next = safeNextPath(typeof body.next === "string" ? body.next : null);
+    return json({ ok: true, next }, 200, { "set-cookie": await createSessionCookie(user.id, workspaceId, request) });
   }
 
   if (route === "auth/github" && method === "GET") {

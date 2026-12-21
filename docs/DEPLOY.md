@@ -72,6 +72,9 @@ Open the address, sign in with GitHub, and invite teammates from Settings. Agent
 | --- | --- | --- |
 | `RELAY_GITHUB_TOKEN` | Secret | Fallback for syncing public or shared repos |
 | `RESEND_API_KEY` and `EMAIL_FROM` | Secret, variable | Invite and notification email. Without them, Versolle still creates the invite link |
+| `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID` and `FIREBASE_APP_ID` | Variables | Sign-in with Google and with email and password, through Firebase Authentication. Set all four, from the web app's `firebaseConfig` in the Firebase console |
+
+For Google and email sign-in, open the Firebase console, go to **Authentication > Sign-in method** and turn on **Google** and **Email/Password**. Under **Authentication > Settings > Authorized domains**, add the host from `PUBLIC_APP_URL`. These values are public, so they are variables rather than secrets. People who sign up with a password must open the link Firebase emails them before they can sign in, because Versolle matches accounts by email.
 
 ## Paid plans (set in Cloudflare)
 

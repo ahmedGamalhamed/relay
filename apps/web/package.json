@@ -20,6 +20,7 @@
     "@relay/shared": "workspace:*",
     "astro": "^7.5.2",
     "drizzle-orm": "^0.45.4",
+    "firebase": "^13.5.1",
     "lucide-react": "^1.94.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

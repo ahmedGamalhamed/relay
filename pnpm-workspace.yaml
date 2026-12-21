@@ -6,5 +6,7 @@ packages:
 
 # Dependencies allowed to run install scripts.
 allowBuilds:
+  '@firebase/util': false
   esbuild: true
+  protobufjs: false
   workerd: true
