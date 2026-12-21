@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { guidePath, guides, guidesHub } from "../apps/web/src/lib/guides.ts";
+import { guideImage, guidePath, guides, guidesHub } from "../apps/web/src/lib/guides.ts";
 import { pricingOnSale, publicPages, shareImage, siteUrl, teamPrice } from "../apps/web/src/lib/site.ts";
 
 const web = fileURLToPath(new URL("../apps/web", import.meta.url));
@@ -69,6 +69,16 @@ test("the share image exists at the size the tags give", () => {
   const png = readFileSync(join(web, "public", shareImage.path));
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [shareImage.width, shareImage.height]);
   for (const icon of ["favicon.ico", "favicon.svg", "apple-touch-icon.png"]) assert.ok(existsSync(join(web, "public", icon)), icon);
+});
+
+test("every guide has its own share image at the size the tags give", () => {
+  for (const guide of guides) {
+    const image = guideImage(guide.slug);
+    const file = join(web, "public", image.path);
+    assert.ok(existsSync(file), `${guide.slug}: run node --experimental-strip-types scripts/guide-images.mjs`);
+    const png = readFileSync(file);
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [image.width, image.height], guide.slug);
+  }
 });
 
 test("addresses use the site's own address, and the request's when none is set", () => {

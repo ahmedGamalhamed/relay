@@ -54,7 +54,7 @@ Add HANDOFF.md to `.gitignore` unless you want handoffs in the repo's history. I
 
 A file works for one person, one computer and one agent. It gets harder when:
 
-- **You switch computers.** An ignored file stays behind. A committed one turns every handoff into a commit and conflicts when two branches both change it.
+- **You switch computers.** An ignored file stays behind. A committed one turns every handoff into a commit and conflicts when two branches both change it. See [how to use Claude Code on more than one computer](/guides/claude-code-multiple-computers).
 - **Codex picks up the work.** Codex reads AGENTS.md, not CLAUDE.md, so an `@HANDOFF.md` import never reaches it. See [how to use Claude Code and Codex on one project](/guides/claude-code-and-codex).
 - **The session dies first.** A crash, a closed laptop or a hard limit means no handoff gets written. See [how to recover a lost Claude Code session](/guides/recover-lost-claude-code-session).
 - **Two sessions run at once.** Both write HANDOFF.md, and the second overwrites the first.
