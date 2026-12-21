@@ -102,7 +102,7 @@ const invite = await req("/api/invites", {
   body: JSON.stringify({ email: `gap-invite-${Date.now()}@relay.local` }),
 });
 if (!invite.res.ok) throw new Error(`invite failed: ${JSON.stringify(invite.data)}`);
-if (invite.data.emailed !== false) throw new Error("invite should report emailed=false without Resend");
+if (invite.data.emailed !== false) throw new Error("invite should report emailed=false without EMAIL_FROM");
 if (!invite.data.url) throw new Error("invite url missing");
 
 const portal = await req("/api/billing/portal", { method: "POST" });

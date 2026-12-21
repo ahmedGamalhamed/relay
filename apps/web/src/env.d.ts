@@ -6,7 +6,16 @@ type RelayEnv = {
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
   GITHUB_TOKEN?: string;
-  RESEND_API_KEY?: string;
+  // Cloudflare Email Service's send_email binding: https://developers.cloudflare.com/email-service/api/send-emails/workers-api/
+  EMAIL?: {
+    send(message: {
+      to: string | string[];
+      from: string | { email: string; name: string };
+      subject: string;
+      text?: string;
+      html?: string;
+    }): Promise<{ messageId: string }>;
+  };
   EMAIL_FROM?: string;
   PADDLE_ENV?: string;
   RELAY_DEV_LOGIN?: string;

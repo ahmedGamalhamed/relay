@@ -24,7 +24,6 @@ const runtimeSettings = [
   "GITHUB_CLIENT_ID",
   "GITHUB_CLIENT_SECRET",
   "GITHUB_TOKEN",
-  "RESEND_API_KEY",
   "EMAIL_FROM",
   "FIREBASE_API_KEY",
   "FIREBASE_AUTH_DOMAIN",
@@ -88,4 +87,11 @@ test("the deploy command refuses a local address and running outside Cloudflare'
 // deploy in Cloudflare's build, which can't answer the prompt.
 test("the deploy replaces settings changed in the dashboard instead of stopping", () => {
   assert.deepEqual(DEPLOY_COMMAND.slice(-4), ["cf", "deploy", "--prebuilt", "--force"]);
+});
+
+test("email goes through Cloudflare's send_email binding, with no Resend key", () => {
+  for (const env of [deployed(), local()]) {
+    assert.deepEqual(env.EMAIL, { type: "send-email" });
+    assert.equal(env.RESEND_API_KEY, undefined);
+  }
 });
