@@ -22,6 +22,7 @@ import { writeContext, writeRule } from "./pages";
 import { createProject, openProject, updateProject } from "./projects";
 import { createWorkItem, updateWorkItem } from "./work";
 import { siteName } from "./site";
+import { resourceMetadataUrl } from "./oauth";
 
 type JsonRpc = {
   jsonrpc?: string;
@@ -427,9 +428,12 @@ export async function handleMcp(request: Request): Promise<Response> {
   const db = await getDb(env.DB);
   const auth = await getTokenWorkspace(db, request);
   if (!auth) {
+    // Points an MCP client at the OAuth metadata, so it can sign the person in by itself (RFC 9728 §5.1).
+    const given = (request.headers.get("authorization") || "").startsWith("Bearer ");
+    const challenge = `Bearer ${given ? 'error="invalid_token", ' : ""}resource_metadata="${resourceMetadataUrl(request)}"`;
     return new Response(JSON.stringify({ error: "Unauthorized" }), {
       status: 401,
-      headers: { "content-type": "application/json", "www-authenticate": "Bearer" },
+      headers: { "content-type": "application/json", "www-authenticate": challenge },
     });
   }
 

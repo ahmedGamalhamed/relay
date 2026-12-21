@@ -9,6 +9,18 @@ export function connectCommands(mcpUrl: string, token = "rly_...") {
 }
 
 /**
+ * Connecting by signing in (OAuth, see lib/oauth.ts): no token in the command. The agent opens a browser page where the
+ * person approves it, and it renews its own access from then on.
+ */
+export function signInCommands(mcpUrl: string) {
+  return {
+    claude: `claude mcp add --scope user --transport http relay ${mcpUrl}`,
+    codex: `[mcp_servers.relay]\nurl = "${mcpUrl}"`,
+    codexLogin: "codex mcp login relay",
+  };
+}
+
+/**
  * The one message a person pastes into their agent. The agent installs Versolle for every repo on the computer,
  * then sets up the repo it is in right away. A newly added MCP server only loads in the next session, so this
  * session calls the server over plain HTTP: the same JSON-RPC the tools use.

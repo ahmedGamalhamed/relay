@@ -944,7 +944,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
   if (route === "tokens" && method === "GET") {
     const rows = await db.select().from(apiTokens).where(eq(apiTokens.workspaceId, user.workspaceId));
-    return json(rows.map(({ tokenHash, ...rest }) => rest));
+    return json(rows.map(({ tokenHash, refreshHash, ...rest }) => rest));
   }
 
   if (route.startsWith("tokens/") && method === "GET") {

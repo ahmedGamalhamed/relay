@@ -3,15 +3,20 @@ import { env } from "cloudflare:workers";
 import DocsPage from "../components/site/DocsPage";
 import CodeBox from "../components/ui/CodeBox";
 import Base from "../layouts/Base.astro";
-import { connectCommands } from "../lib/commands";
+import { connectCommands, signInCommands } from "../lib/commands";
 import { publicPages, siteUrl } from "../lib/site";
 import "../styles/theme.css";
-const commands = connectCommands(siteUrl("/mcp", env.PUBLIC_APP_URL, Astro.url));
+const mcpUrl = siteUrl("/mcp", env.PUBLIC_APP_URL, Astro.url);
+const commands = connectCommands(mcpUrl);
+const signIn = signInCommands(mcpUrl);
 ---
 <Base {...publicPages.docs}>
   <DocsPage>
     <CodeBox client:visible slot="claude" label="Terminal" code={commands.claude} />
     <CodeBox client:visible slot="codex" label="~/.codex/config.toml" code={commands.codex} />
+    <CodeBox client:visible slot="signInClaude" label="Terminal" code={signIn.claude} />
+    <CodeBox client:visible slot="signInCodex" label="~/.codex/config.toml" code={signIn.codex} />
+    <CodeBox client:visible slot="signInUrl" label="Server address" code={mcpUrl} />
     <CodeBox client:visible slot="bridge" label="Terminal, in the repository" code={commands.bridge} />
     <CodeBox client:visible slot="hook" label="Terminal, in each repo" code={commands.hook} />
   </DocsPage>

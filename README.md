@@ -36,8 +36,9 @@ pnpm test
 
 ## Agents
 
-1. Sign in and create an API token in Settings.
-2. Connect a remote MCP client to `http://localhost:4321/mcp` with `Authorization: Bearer <token>`.
+1. Add `http://localhost:4321/mcp` as a remote MCP server. A client that supports OAuth (Claude Code's `/mcp`,
+   `codex mcp login`, claude.ai connectors) opens a page where you sign in and approve it, with no token to copy.
+2. Or sign in, create an API token in Settings, and send `Authorization: Bearer <token>` with each request.
 3. Or run the stdio bridge:
 
 ```bash
