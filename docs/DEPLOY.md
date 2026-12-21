@@ -60,6 +60,8 @@ The merge deploys Versolle. If a setting is missing, the deploy stops and the jo
 
 Change settings in GitHub, not in the Cloudflare dashboard. A change goes live with the next merge to `main`.
 
+After each deploy, the public pages that changed (home, pricing, docs) are sent to IndexNow, which tells Bing, Yandex, Naver, Seznam and Yep to read them again. The deploy reads each page in the sitemap before and after, and sends only the ones that changed, appeared or went away. If the submission fails, the job shows a warning, but the deploy still counts. The key is the `.txt` file in `apps/web/public` whose name matches what it holds. On your own copy, replace it with a key of your own, or delete it to turn this off.
+
 ## 5. Use it from every computer
 
 Open the address, sign in with GitHub, and invite teammates from Settings. Agents connect to `https://<your-host>/mcp` with a workspace token.
