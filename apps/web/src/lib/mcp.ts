@@ -53,6 +53,16 @@ function count(value: unknown) {
   return Math.max(0, Math.floor(Number(value) || 0));
 }
 
+// People paste links from the app where a tool wants an id or a project slug.
+function idsFromLinks(args: Record<string, unknown>) {
+  const out = { ...args };
+  for (const key of ["id", "parentId", "project"]) {
+    const link = typeof out[key] === "string" && (out[key] as string).match(/\/app\/(?:work|projects)\/([^/?#\s]+)/);
+    if (link) out[key] = link[1];
+  }
+  return out;
+}
+
 async function findProject(db: Db, workspaceId: string, key: string) {
   const rows = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
   return rows.find((row) => row.id === key || row.slug === key) || null;
@@ -421,7 +431,7 @@ async function handleRpc(
   }
   if (message.method === "tools/call") {
     const name = String(message.params?.name || "");
-    const args = (message.params?.arguments || {}) as Record<string, unknown>;
+    const args = idsFromLinks((message.params?.arguments || {}) as Record<string, unknown>);
     try {
       const result = await callTool(db, workspaceId, userId, token, name, args);
       return rpcResult(message.id, textResult(result));

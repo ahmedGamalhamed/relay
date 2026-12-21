@@ -73,7 +73,7 @@ export const TOOL_DEFS = [
     inputSchema: {
       type: "object",
       properties: {
-        id: { type: "string" },
+        id: { type: "string", description: "Id, or a link copied from the app" },
         skipComments: { type: "integer", description: "Newest comments to skip, when the last reply had olderComments" },
       },
       required: ["id"],

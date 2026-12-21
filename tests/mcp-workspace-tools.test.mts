@@ -199,3 +199,18 @@ test("list_work finds open work by words in its title or description", async () 
   const released = await relay.call(token, "list_work", { query: "webhooks retry", status: "released" });
   assert.deepEqual(released.data.work.map((item: any) => item.id), [closed.data.id]);
 });
+
+test("a link copied from the app works wherever an id does", async () => {
+  const { relay, token } = await setup();
+  await relay.addProject();
+  const project = "https://relay.test/app/projects/app";
+  const made = await relay.call(token, "create_work", { project, type: "task", title: "Search" });
+  assert.equal(made.error, undefined);
+  const link = `https://relay.test/app/work/${made.data.id}`;
+  const got = await relay.call(token, "get_work", { id: `${link}?from=inbox#comments` });
+  assert.equal(got.data?.work.id, made.data.id);
+  const child = await relay.call(token, "create_work", { project: "app", type: "task", title: "Filters", parentId: link });
+  assert.equal(child.error, undefined);
+  const opened = await relay.call(token, "open_project", { project });
+  assert.equal(opened.data?.project.slug, "app");
+});
