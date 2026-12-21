@@ -1,11 +1,11 @@
 // Tells the search engines that use IndexNow (Bing, Yandex, Naver, Seznam, Yep) which public pages a deploy changed.
 // Google doesn't use IndexNow: it reads the sitemap.
-// The deploy job in .github/workflows/ci.yml runs it twice:
+// scripts/deploy.mjs runs it twice, around the deploy in Cloudflare's build:
 //   node scripts/indexnow.mjs before <file>   reads the live pages in the sitemap and saves what they say
 //   node scripts/indexnow.mjs after <file>    reads them again once deployed and submits the ones that changed,
 //                                             appeared or went away
 // It needs PUBLIC_APP_URL, and does nothing without a key file in apps/web/public: a .txt file whose name is the key
-// and which holds only the key. A failed submission warns but doesn't fail the job, because the deploy already happened.
+// and which holds only the key. A failed submission warns but doesn't fail the build, because the deploy already happened.
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -91,7 +91,7 @@ async function main(mode, file) {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   main(process.argv[2], process.argv[3]).catch((error) => {
-    // A warning on the job rather than a failure: the deploy has already gone out.
-    console.log(`::warning title=IndexNow::Not submitted. ${error.message}`);
+    // A warning in the build log rather than a failure: the deploy has already gone out.
+    console.log(`Warning: IndexNow not submitted. ${error.message}`);
   });
 }
