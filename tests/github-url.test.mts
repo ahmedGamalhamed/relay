@@ -26,3 +26,18 @@ test("splitList accepts lines or commas", () => {
   assert.deepEqual(splitList("one\ntwo, three\n"), ["one", "two", "three"]);
   assert.deepEqual(splitList("  "), []);
 });
+
+test("canonicalRepoUrl gives one https address and drops credentials", async () => {
+  const { canonicalRepoUrl } = await import("../apps/web/src/lib/github-url.ts");
+  for (const input of [
+    "git@github.com:Acme/Shop.git",
+    "ssh://git@github.com/Acme/Shop.git",
+    "https://user:pw@github.com/Acme/Shop/",
+    "https://github.com/Acme/Shop.git",
+    "github.com/Acme/Shop",
+  ]) {
+    assert.equal(canonicalRepoUrl(input), "https://github.com/Acme/Shop", input);
+  }
+  assert.equal(canonicalRepoUrl(""), null);
+  assert.equal(canonicalRepoUrl("https://tok:SECRET@host/odd"), "https://host/odd");
+});

@@ -1,7 +1,7 @@
 import { and, asc, eq, isNotNull, isNull } from "drizzle-orm";
 import type { Db } from "../db";
 import { contextPages, projects } from "../db/schema";
-import { repoKey } from "./github-url";
+import { canonicalRepoUrl, repoKey } from "./github-url";
 import { id, now, slugify } from "./ids";
 import { isRepoConflict } from "./repo-conflict";
 import { recordRevision, type Who } from "./revisions";
@@ -34,14 +34,16 @@ export async function createProject(
 ): Promise<ProjectRow> {
   const name = input.name?.trim();
   if (!name) throw new Error("Name is required");
+  const repoUrl = canonicalRepoUrl(input.repoUrl);
+  if (repoUrl) await backfillRepoKeys(db, workspaceId);
   const project: ProjectRow = {
     id: id("prj"),
     workspaceId,
     name,
     slug: await uniqueSlug(db, workspaceId, name),
     description: input.description || "",
-    repoUrl: input.repoUrl || null,
-    repoKey: repoKey(input.repoUrl),
+    repoUrl,
+    repoKey: repoKey(repoUrl),
     createdAt: now(),
   };
   try {
@@ -85,12 +87,13 @@ export async function updateProject(
     .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
     .get();
   if (!old) throw new Error("Project not found");
-  const repoUrl = change.repoUrl === undefined ? old.repoUrl : change.repoUrl || null;
+  const repoUrl = change.repoUrl === undefined ? old.repoUrl : canonicalRepoUrl(change.repoUrl);
+  if (repoUrl) await backfillRepoKeys(db, workspaceId);
   const next = {
     name: change.name?.trim() || old.name,
     description: change.description ?? old.description,
     repoUrl,
-    repoKey: repoUrl === old.repoUrl ? old.repoKey : repoKey(repoUrl),
+    repoKey: repoUrl === old.repoUrl && old.repoKey ? old.repoKey : repoKey(repoUrl),
   };
   if (next.repoKey && next.repoKey !== old.repoKey) {
     const owner = await byKey(db, workspaceId, next.repoKey);
@@ -119,11 +122,13 @@ export async function updateProject(
 // Projects made before repo keys existed have a repoUrl but no key. Key them oldest first, so when
 // two share a repo the older one keeps it.
 async function backfillRepoKeys(db: Db, workspaceId: string) {
-  const pending = await db
-    .select()
-    .from(projects)
-    .where(and(eq(projects.workspaceId, workspaceId), isNotNull(projects.repoUrl), isNull(projects.repoKey)))
-    .orderBy(asc(projects.createdAt));
+  const pending = (
+    await db
+      .select()
+      .from(projects)
+      .where(and(eq(projects.workspaceId, workspaceId), isNotNull(projects.repoUrl), isNull(projects.repoKey)))
+      .orderBy(asc(projects.createdAt))
+  ).filter((row) => repoKey(row.repoUrl)); // rows that can't be keyed never need the second query
   if (!pending.length) return;
   const taken = new Set(
     (await db.select().from(projects).where(eq(projects.workspaceId, workspaceId)))
@@ -168,15 +173,16 @@ export async function openProject(
     const match = await byKey(db, workspaceId, key);
     if (match) return { project: match, created: false };
 
-    const name = key.split("/").pop()!;
+    const canonical = canonicalRepoUrl(input.repoUrl)!;
+    const name = canonical.split("/").pop()!;
     const adoptable = (await all()).find(
-      (row) => !row.repoUrl && (row.name.toLowerCase() === name || row.slug.toLowerCase() === name),
+      (row) => !row.repoUrl && (row.name.toLowerCase() === name.toLowerCase() || row.slug.toLowerCase() === name.toLowerCase()),
     );
     if (adoptable) {
-      return { project: await updateProject(db, workspaceId, adoptable.id, { repoUrl: input.repoUrl }, who), created: false };
+      return { project: await updateProject(db, workspaceId, adoptable.id, { repoUrl: canonical }, who), created: false };
     }
     try {
-      return { project: await createProject(db, workspaceId, { name, repoUrl: input.repoUrl }, who), created: true };
+      return { project: await createProject(db, workspaceId, { name, repoUrl: canonical }, who), created: true };
     } catch (error) {
       const winner = error instanceof Error && error.message === TAKEN ? await byKey(db, workspaceId, key) : null;
       if (winner) return { project: winner, created: false };

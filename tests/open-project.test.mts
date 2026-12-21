@@ -44,7 +44,7 @@ test("a project made in the app is adopted, not duplicated", async () => {
   assert.equal(opened.created, false);
   assert.equal(opened.project.slug, "shop");
   const read = await json(await relay.api("projects/shop"));
-  assert.equal(read.project.repoUrl, "git@github.com:acme/shop.git");
+  assert.equal(read.project.repoUrl, "https://github.com/acme/shop");
   assert.equal((await json(await relay.api("projects"))).length, 1);
 });
 
@@ -109,4 +109,49 @@ test("the reply carries rules, notes and open work", async () => {
   assert.ok(again.work.some((w: any) => w.title === "Build cart"));
   const row = relay.sqlite.prepare("SELECT machine FROM api_tokens").get() as any;
   assert.equal(row.machine, "laptop");
+});
+
+test("a scp-style remote is stored as an https address the GitHub tab can read", async () => {
+  const { relay, json, open } = await setup();
+  const { parseGithubRepo } = await import("../apps/web/src/lib/github-url.ts");
+  const opened = await open({ repoUrl: "git@github.com:Acme/Shop.git" });
+  assert.equal(opened.project.repoUrl, "https://github.com/Acme/Shop");
+  assert.equal(opened.project.name, "Shop");
+  assert.deepEqual(parseGithubRepo(opened.project.repoUrl), { owner: "Acme", repo: "Shop", fullName: "Acme/Shop" });
+  const read = await json(await relay.api("projects/shop"));
+  assert.equal(read.project.repoUrl, "https://github.com/Acme/Shop");
+  const again = await open({ repoUrl: "https://github.com/acme/shop" });
+  assert.equal(again.created, false);
+});
+
+test("a remote with a credential in it is stored without it", async () => {
+  const { relay, token } = await setup();
+  const opened = await relay.call(token, "open_project", { repoUrl: "https://x-access-token:SECRET@github.com/acme/secret.git" });
+  assert.equal(opened.error, undefined);
+  assert.ok(!JSON.stringify(opened.data).includes("SECRET"));
+  assert.equal(opened.data.project.repoUrl, "https://github.com/acme/secret");
+  const rows = relay.sqlite.prepare("SELECT repo_url, repo_key FROM projects").all() as any[];
+  assert.ok(!JSON.stringify(rows).includes("SECRET"));
+  const made = await relay.api("projects", { method: "POST", body: { name: "Other", repoUrl: "https://u:SECRET@github.com/acme/other.git" } });
+  assert.ok(!JSON.stringify(await made.json()).includes("SECRET"));
+  await relay.api("projects/other", { method: "PATCH", body: { repoUrl: "ssh://git:SECRET@github.com/acme/other2.git" } });
+  assert.ok(!JSON.stringify(relay.sqlite.prepare("SELECT * FROM projects").all()).includes("SECRET"));
+});
+
+test("a project made before canonical urls still matches by its repo key", async () => {
+  const { relay, open } = await setup();
+  const first = await open({ repoUrl: "https://github.com/acme/legacy" });
+  relay.sqlite.prepare("UPDATE projects SET repo_url = 'git@github.com:acme/legacy.git'").run();
+  const again = await open({ repoUrl: "https://github.com/acme/legacy" });
+  assert.equal(again.created, false);
+  assert.equal(again.project.slug, first.project.slug);
+});
+
+test("a new project's reply names its context page", async () => {
+  const { relay, open } = await setup();
+  const first = await open({ repoUrl: "https://github.com/acme/fresh" });
+  const page = relay.sqlite.prepare("SELECT id FROM context_pages WHERE project_id IS NOT NULL").get() as any;
+  assert.ok(page.id);
+  assert.ok(first.next.includes(`write_context id=${page.id}`), first.next);
+  assert.ok(first.context.some((c: any) => c.id === page.id));
 });

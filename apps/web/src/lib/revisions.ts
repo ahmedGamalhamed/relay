@@ -1,7 +1,7 @@
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Db } from "../db";
 import { contextPages, notes, projects, revisions, rules } from "../db/schema";
-import { repoKey } from "./github-url";
+import { canonicalRepoUrl, repoKey } from "./github-url";
 import { isRepoConflict } from "./repo-conflict";
 import { id, now } from "./ids";
 
@@ -160,8 +160,8 @@ export async function restoreRevision(
         .set({
           name: snapshot.name,
           description: snapshot.description ?? null,
-          repoUrl: snapshot.repoUrl ?? null,
-          repoKey: snapshot.repoUrl ? repoKey(snapshot.repoUrl) : null,
+          repoUrl: canonicalRepoUrl(snapshot.repoUrl),
+          repoKey: repoKey(canonicalRepoUrl(snapshot.repoUrl)),
         })
         .where(eq(projects.id, entityId));
     } catch (error) {
