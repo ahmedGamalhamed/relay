@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router";
 import { Button } from "../../components/ui/Button";
 import { CopyButton } from "../../components/ui/CodeBox";
 import Dialog from "../../components/ui/Dialog";
@@ -41,6 +42,14 @@ function Tokens() {
   const { data, error, reload } = useApi<Token[]>("tokens");
   const [created, setCreated] = useState<string | null>(null);
   const create = useAction();
+  const revoke = useAction();
+  const drop = (token: Token) => {
+    if (!confirm(`Revoke "${token.name}"? Agents using it lose access right away.`)) return;
+    void revoke.run(async () => {
+      await api(`tokens/${token.id}`, { method: "DELETE" });
+      await reload();
+    });
+  };
   const add = () =>
     create.run(async () => {
       const { token } = await api<{ token: string }>("tokens", { method: "POST", body: { name: "Coding agent" } });
@@ -50,14 +59,18 @@ function Tokens() {
   return (
     <Panel title="Agent tokens">
       <p className="text-sm leading-relaxed text-muted">An agent signs in with a token. <a href="/docs" className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg">See how to connect one</a></p>
-      <Button className="mt-4" disabled={create.busy} onClick={add}>Create token</Button>
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <Button disabled={create.busy} onClick={add}>Create token</Button>
+        <Link to="/app/connect" className="text-sm text-fg underline decoration-faint underline-offset-4 hover:decoration-fg">Connect a computer</Link>
+      </div>
       <ErrorNote message={create.error} className="mt-4" />
+      <ErrorNote message={revoke.error} className="mt-4" />
       <ErrorNote message={error?.message} retry={reload} className="mt-4" />
       {created && <div className="mt-4 grid gap-2"><p className="text-sm">Copy this token now. It won't be shown again.</p><Secret value={created} /></div>}
       {!data && !error && <Loading what="tokens" />}
       {!!data?.length && (
         <ul className="mt-4 divide-y divide-line border-t border-line text-sm">
-          {data.map((token) => <li key={token.id} className="flex justify-between gap-4 py-2.5"><span>{token.name}</span><span className="font-mono text-[12.5px] text-faint">{token.prefix}…</span></li>)}
+          {data.map((token) => <li key={token.id} className="flex items-center justify-between gap-4 py-2.5"><span className="min-w-0 break-words">{token.name}</span><span className="flex items-center gap-3"><span className="font-mono text-[12.5px] text-faint">{token.prefix}…</span><Button kind="quiet" disabled={revoke.busy} onClick={() => drop(token)}>Revoke</Button></span></li>)}
         </ul>
       )}
     </Panel>

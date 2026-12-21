@@ -1,0 +1,109 @@
+import { useEffect, useRef, useState } from "react";
+import { Button, LinkButton } from "../../components/ui/Button";
+import { Code, CopyButton } from "../../components/ui/CodeBox";
+import { ErrorNote, Loading } from "../../components/ui/feedback";
+import { connectCommands } from "../../lib/commands";
+import { api, useAction, useWorkspace } from "../api";
+import { PageHead } from "../parts";
+
+type Connection = { id: string; clientName: string | null; machine: string | null; lastUsedAt: string | null };
+
+const WAITING_MS = 3000;
+const CONNECTED_MS = 5000;
+const CONNECTED_FOR_MS = 10 * 60 * 1000;
+
+/** One command with a fresh token already in it, and a live sign that the agent used it. */
+export default function ConnectScreen({ gate = false }: { gate?: boolean }) {
+  const { refresh } = useWorkspace();
+  const { run, error } = useAction();
+  const [token, setToken] = useState<{ id: string; value: string } | null>(null);
+  const [connection, setConnection] = useState<Connection | null>(null);
+  const [active, setActive] = useState(0);
+  const started = useRef(false);
+
+  // StrictMode runs this twice on mount; the ref keeps it to one token.
+  const create = () =>
+    run(async () => {
+      const day = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+      const made = await api<{ id: string; token: string }>("tokens", { method: "POST", body: { name: `Connect · ${day}` } });
+      setToken({ id: made.id, value: made.token });
+    });
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    void create();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const connected = Boolean(connection?.clientName || connection?.lastUsedAt);
+  useEffect(() => {
+    if (!token) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let connectedSince = 0;
+    const poll = async () => {
+      let delay = WAITING_MS;
+      try {
+        const next = await api<Connection>(`tokens/${token.id}`);
+        if (stopped) return;
+        setConnection(next);
+        if (next.clientName || next.lastUsedAt) {
+          connectedSince ||= Date.now();
+          if (Date.now() - connectedSince > CONNECTED_FOR_MS || next.machine) return; // Nothing more to learn.
+          delay = CONNECTED_MS;
+        }
+      } catch {
+        // A missed poll is not worth an error. The next one tries again.
+      }
+      if (!stopped) timer = setTimeout(poll, delay);
+    };
+    timer = setTimeout(poll, WAITING_MS);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [token]);
+
+  const mcpUrl = `${window.location.origin}/mcp`;
+  const commands = token ? connectCommands(mcpUrl, token.value) : null;
+  const agents = commands
+    ? [{ name: "Claude Code", command: commands.claude }, { name: "Codex", command: commands.codex }]
+    : [];
+  const agent = agents[active];
+  const who = connection?.clientName || "Your agent";
+  const status = !connected ? "Waiting for your agent…" : connection?.machine ? `${who} connected from ${connection.machine}` : `${who} connected`;
+
+  return (
+    <div className="max-w-[720px]">
+      <PageHead title="Connect your coding agent" note="Run this once on each computer. Every repo on it will use Versolle." />
+      <ErrorNote message={error} retry={() => void create()} className="mb-6" />
+      {!token && !error && <Loading what="your command" />}
+      {agent && (
+        <div className="overflow-hidden rounded-xl border border-line bg-surface">
+          <div className="flex items-center justify-between border-b border-line px-2">
+            <div role="group" aria-label="Choose your agent" className="flex">
+              {agents.map((item, index) => (
+                <button key={item.name} type="button" aria-pressed={index === active} onClick={() => setActive(index)}
+                  className={`-mb-px min-h-12 cursor-pointer border-b px-3 text-sm transition-colors ${index === active ? "border-fg text-fg" : "border-transparent text-muted hover:text-fg"}`}>{item.name}</button>
+              ))}
+            </div>
+            <CopyButton key={agent.name} text={agent.command} />
+          </div>
+          <Code>{agent.command}</Code>
+        </div>
+      )}
+      <p className="mt-4 text-sm leading-relaxed text-muted">Then open any repo and start a session. Your agent sets up the project.</p>
+      {token && (
+        <p role="status" className={`mt-6 flex items-center gap-2.5 text-sm ${connected ? "text-fg" : "text-muted"}`}>
+          <span aria-hidden className={`size-2 rounded-full ${connected ? "bg-ok" : "animate-pulse bg-faint"}`} />
+          {status}
+        </p>
+      )}
+      {connected && (
+        <div className="mt-6">
+          {gate ? <Button size="large" onClick={() => void refresh()}>Go to your workspace</Button> : <LinkButton href="/app">Go to your workspace</LinkButton>}
+        </div>
+      )}
+    </div>
+  );
+}

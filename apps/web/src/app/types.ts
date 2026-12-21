@@ -90,4 +90,5 @@ export type Me = {
   paddle: { enabled: boolean; clientToken: string | null; priceId: string | null };
   billing: { hosted: boolean; paid: boolean };
   unreadNotifications?: number;
+  agentConnected: boolean;
 };
