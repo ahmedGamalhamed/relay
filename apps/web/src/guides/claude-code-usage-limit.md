@@ -1,4 +1,4 @@
-"You've hit your session limit" always lands mid-task. You can wait for the reset, pay for more, or carry on in another agent. This guide explains how the limits work, what each option costs you, and how to switch to Codex or a second account without explaining the project again.
+"You've hit your session limit" always lands mid-task. You can wait for the reset, pay for more, or carry on in another agent. This guide explains how the limits work, what each option costs you, and how to switch to Codex without explaining the project again.
 
 ## How Claude Code's usage limits work
 
@@ -19,7 +19,7 @@ Two things soften the stop. A wrap-up allowance can let Claude finish the curren
 | Turn on usage credits | You need to finish now and the task is worth paying for | Billed as you go; switch on with `/usage-credits` or in Settings > Usage on claude.ai |
 | Use an API key | You already pay for the Claude API | With `ANTHROPIC_API_KEY` set, Claude Code bills the key instead of your plan |
 | Continue in Codex | You have a ChatGPT plan with Codex usage left | Codex starts without your Claude Code context unless you carry it over |
-| Continue on a second account | A teammate's or work seat has room | The new session starts without the old one's conversation |
+| Continue on another account you hold | The work is for your employer and you have a work seat | It's for that account's work, not a way round your own limit; the new session starts without the old conversation |
 
 Codex has limits of its own. On ChatGPT Plus there's a 5-hour window and a weekly one; Pro plans have a weekly limit only, and the allowance is shared with ChatGPT ([OpenAI's usage limits article](https://help.openai.com/en/articles/20001625-understanding-chatgpt-usage-limits)). Running both agents roughly doubles how much you can do before you're stuck waiting, as long as switching is quick.
 
@@ -63,8 +63,8 @@ The 5-hour limit resets five hours after the window started; the weekly limit re
 
 ### Does starting a new session or /clear reset the limit?
 
-No. `/clear` empties the context but uses the same allowance. Only the reset, usage credits or another account or agent gets you going again.
+No. `/clear` empties the context but uses the same allowance. Only the reset, usage credits, an API key or another agent gets you going again.
 
 ### Can I use two Claude accounts with Claude Code?
 
-You can sign in to another account with `/login`. The new session doesn't see the old one's conversation, so leave a handoff before switching, the same as when moving to Codex.
+Yes, for separate purposes such as work and personal, with `/login` or a separate config folder per account ([how to set it up](/guides/claude-code-multiple-accounts)). Anthropic's Usage Policy forbids using extra accounts to get around limits or detection. Either way, the new session doesn't see the old conversation, so leave a handoff before switching.

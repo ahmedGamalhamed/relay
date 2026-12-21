@@ -1,0 +1,40 @@
+<!doctype html>
+<!--
+  A guide's share image, drawn at 1200x630 from the address's ?title=...&kind=... values.
+  scripts/guide-images.mjs renders one per guide into public/share/guides/. Run it after adding a guide or changing a
+  guide's heading, and bump guideImageVersion in src/lib/guides.ts when an existing picture changes: share sites keep
+  a picture by its address.
+-->
+<meta charset="utf-8" />
+<style>
+  @font-face { font-family: Geist; src: url("../node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2"); font-weight: 100 900; }
+  body { margin: 0; width: 1200px; height: 630px; box-sizing: border-box; padding: 64px 72px; background: #0a0a0b; color: #f4f4f5; font-family: Geist; position: relative; overflow: hidden; display: flex; flex-direction: column; }
+  body::before { content: ""; position: absolute; right: -180px; bottom: -260px; width: 760px; height: 760px; background: radial-gradient(closest-side, rgb(240 176 64 / 0.16), transparent); }
+  .brand { display: flex; align-items: center; gap: 14px; font-size: 34px; font-weight: 600; letter-spacing: -0.02em; }
+  .kind { margin-top: 52px; font-size: 26px; font-weight: 500; color: #f0b040; letter-spacing: 0.01em; }
+  h1 { margin: 16px 0 0; max-width: 1000px; font-size: 68px; line-height: 1.07; font-weight: 500; letter-spacing: -0.035em; text-wrap: balance; }
+  .foot { margin-top: auto; display: flex; justify-content: space-between; align-items: center; font-size: 25px; color: #a0a0a9; position: relative; }
+  .agents { display: flex; gap: 12px; }
+  .agents span { border: 1.5px solid rgb(255 255 255 / 0.12); border-radius: 999px; padding: 8px 18px; background: #111113; }
+</style>
+<div class="brand">
+  <svg width="46" height="46" viewBox="0 0 24 24"><path d="M2 4h5.5l6.3 16H8.3z" fill="#f4f4f5"/><path d="M22 4h-5.5l-3.8 9.7 2.6 6.6z" fill="#f0b040"/></svg>
+  Versolle
+</div>
+<p class="kind" id="kind"></p>
+<h1 id="title"></h1>
+<div class="foot">
+  <span>versolle.com/guides</span>
+  <span class="agents"><span>Claude Code</span><span>Codex</span></span>
+</div>
+<script>
+  const params = new URLSearchParams(location.search);
+  document.getElementById("title").textContent = params.get("title") || "";
+  document.getElementById("kind").textContent = params.get("kind") === "compare" ? "Compare" : "Guide";
+  // Long headings step down a size so they never run past three lines.
+  const h1 = document.getElementById("title");
+  for (const size of [68, 62, 56, 50]) {
+    h1.style.fontSize = `${size}px`;
+    if (h1.getBoundingClientRect().height <= size * 1.07 * 3 + 2) break;
+  }
+</script>

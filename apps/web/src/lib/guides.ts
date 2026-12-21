@@ -42,7 +42,7 @@ export const guides: Guide[] = [
     description: "Hit the Claude Code usage limit mid-task? See how the 5-hour and weekly limits work, what each option costs, and how to carry on in Codex without starting over.",
     h1: "Claude Code usage limit reached: how to keep working",
     short: "Claude Code usage limit",
-    summary: "How the 5-hour and weekly limits work, your options when you hit one, and how to continue in Codex or on another account.",
+    summary: "How the 5-hour and weekly limits work, your options when you hit one, and how to carry on in Codex without starting over.",
     kind: "use-case",
     published: "2026-12-21",
     checked: "2026-12-21",
@@ -65,6 +65,28 @@ export const guides: Guide[] = [
     h1: "How to recover a lost Claude Code session",
     short: "Recover a lost session",
     summary: "Reopen the session, find out why it's missing, and recover the work from git and memory files when the chat is gone.",
+    kind: "use-case",
+    published: "2026-12-21",
+    checked: "2026-12-21",
+  },
+  {
+    slug: "claude-code-multiple-computers",
+    title: "Claude Code on Multiple Computers: What Syncs | Versolle",
+    description: "Use Claude Code on a laptop and a desktop without losing track: what syncs, what stays on each machine, how to carry setup across, and how to pick up a task.",
+    h1: "How to use Claude Code on more than one computer",
+    short: "Multiple computers",
+    summary: "What stays on each machine, what syncs, how to carry your setup across, and how to continue a task on another computer.",
+    kind: "use-case",
+    published: "2026-12-21",
+    checked: "2026-12-21",
+  },
+  {
+    slug: "claude-code-multiple-accounts",
+    title: "Claude Code Multiple Accounts: Work and Personal | Versolle",
+    description: "Run Claude Code with a work and a personal account: switch with /login, keep both signed in with CLAUDE_CONFIG_DIR, and check which account a session is using.",
+    h1: "How to use Claude Code with a work and a personal account",
+    short: "Multiple accounts",
+    summary: "Switch with /login, keep both signed in with separate config folders, and see which account or API key is in use.",
     kind: "use-case",
     published: "2026-12-21",
     checked: "2026-12-21",
@@ -105,6 +127,15 @@ export const guides: Guide[] = [
 ];
 
 export const guidePath = (slug: string) => `/guides/${slug}`;
+
+// Share sites keep a picture by its address: bump this when the pictures change, and run scripts/guide-images.mjs.
+export const guideImageVersion = 1;
+
+/** A guide's share image, drawn by scripts/guide-images.mjs from apps/web/art/guide-share.html. */
+export function guideImage(slug: string) {
+  const guide = guides.find((item) => item.slug === slug);
+  return { path: `/share/guides/v${guideImageVersion}/${slug}.png`, width: 1200, height: 630, alt: guide ? `${guide.h1}, a Versolle guide` : "A Versolle guide" };
+}
 
 export const guidesHub = {
   path: "/guides",

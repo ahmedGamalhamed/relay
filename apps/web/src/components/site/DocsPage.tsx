@@ -1,9 +1,16 @@
 import type { ReactNode } from "react";
+import { guidePath, guides } from "../../lib/guides";
 import { repoUrl } from "../../lib/site";
 import SiteFrame, { selfHostUrl, shell } from "./SiteFrame";
 
 const link = "text-fg underline decoration-faint underline-offset-4 transition-colors hover:decoration-fg";
 const InlineCode = ({ children }: { children: string }) => <code className="rounded bg-raised px-1.5 py-0.5 font-mono text-[0.88em] text-fg">{children}</code>;
+
+// Guides that pick up where these steps stop, in the order a new user meets the problem.
+const nextGuides = ["claude-code-and-codex", "claude-code-handoff", "claude-code-multiple-computers", "claude-code-usage-limit", "recover-lost-claude-code-session"]
+  .map((slug) => guides.find((guide) => guide.slug === slug))
+  .filter((guide) => guide !== undefined);
+const recover = guides.find((guide) => guide.slug === "recover-lost-claude-code-session");
 
 type Boxes = Record<"claude" | "codex" | "signInClaude" | "signInCodex" | "signInUrl" | "bridge" | "hook", ReactNode>;
 
@@ -26,8 +33,21 @@ export default function DocsPage({ claude, codex, signInClaude, signInCodex, sig
       box: signIn,
     },
     { id: "local-clients", title: "Clients that only run local servers", text: <>Clone <a className={link} href={repoUrl}>the repository</a>, run <InlineCode>pnpm install</InlineCode> in it, then start the bridge there:</>, box: bridge },
-    { id: "git-hook", title: "Save commits automatically", text: "Optional. If an agent stops without a handoff, the next one can take over from its last commit. In a cloned repo, install the git hook and Versolle records every commit against the open session without using tokens.", box: hook },
+    { id: "git-hook", title: "Save commits automatically", text: <>Optional. If an agent stops without a handoff, the next one can take over from its last commit. In a cloned repo, install the git hook and Versolle records every commit against the open session without using tokens.{recover && <> When a session is lost anyway: <a className={link} href={guidePath(recover.slug)}>{recover.h1}</a>.</>}</>, box: hook },
     { id: "self-hosting", title: "Host it yourself", text: <>To keep everything in your own Cloudflare account, follow the <a className={link} href={selfHostUrl}>self-hosting guide</a>.</> },
+    {
+      id: "guides",
+      title: "Next: working across agents and computers",
+      text: "Once your agents are connected, these guides cover the jobs Versolle is built for.",
+      box: (
+        <ul className="divide-y divide-line border-y border-line">
+          {nextGuides.map((guide) => (
+            <li key={guide.slug}><a href={guidePath(guide.slug)} className="block py-4"><span className="font-medium">{guide.h1}</span><span className="mt-1 block text-sm leading-relaxed text-muted">{guide.summary}</span></a></li>
+          ))}
+          <li><a href="/guides" className="flex min-h-12 items-center font-medium">All guides</a></li>
+        </ul>
+      ),
+    },
   ];
   return (
     <SiteFrame path="/docs">
