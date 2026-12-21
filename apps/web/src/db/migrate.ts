@@ -234,12 +234,8 @@ export async function ensureSchema(db: D1Database) {
   }
   // One read per request, so databases that are up to date skip the ALTER statements.
   const tables = Object.keys(ADDED_COLUMNS);
-  const { results } = await db
-    .prepare(
-      `SELECT m.name AS tbl, p.name AS col FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type = 'table' AND m.name IN (${tables.map((t) => `'${t}'`).join(", ")})`,
-    )
-    .all<{ tbl: string; col: string }>();
-  const existing = new Set(results.map((row) => `${row.tbl}.${row.col}`));
+  const reads = await db.batch<{ name: string }>(tables.map((table) => db.prepare(`PRAGMA table_info(${table})`)));
+  const existing = new Set(reads.flatMap((read, i) => read.results.map((row) => `${tables[i]}.${row.name}`)));
   for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
     for (const column of columns) {
       if (existing.has(`${table}.${column.split(" ")[0]}`)) continue;

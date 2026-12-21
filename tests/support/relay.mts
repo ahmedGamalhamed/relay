@@ -40,7 +40,7 @@ function d1(sqlite: DatabaseSync) {
     all: async () => ({ success: true, results: sqlite.prepare(sql).all(...params) }),
     raw: async () => sqlite.prepare(sql).all(...params).map((row) => Object.values(row)),
   });
-  return { prepare };
+  return { prepare, batch: async (statements: Array<{ all: () => Promise<unknown> }>) => Promise.all(statements.map((s) => s.all())) };
 }
 
 const reply = (body: unknown, status = 200) =>
