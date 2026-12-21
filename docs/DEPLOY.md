@@ -73,6 +73,8 @@ The merge deploys Versolle. If a build variable is missing, the deploy stops and
 
 A changed setting goes live with the next merge to `main`. Don't redeploy from the dashboard.
 
+The repository is the Worker's configuration, so each deploy replaces what was changed in the dashboard outside **Variables and Secrets**: plain-text variables and bindings added there are removed. Secrets stay.
+
 After each deploy, the public pages that changed (home, pricing, docs) are sent to IndexNow, which tells Bing, Yandex, Naver, Seznam and Yep to read them again. The deploy reads each page in the sitemap before and after, and sends only the ones that changed, appeared or went away. If the submission fails, the build log shows a warning, but the deploy still counts. The key is the `.txt` file in `apps/web/public` whose name matches what it holds. On your own copy, replace it with a key of your own, or delete it to turn this off.
 
 ## 6. Use it from every computer
@@ -106,6 +108,12 @@ Paid plans are Worker secrets too.
 | `RELAY_HOSTED` | `true` only on Versolle's own hosted site: inviting teammates then needs the paid plan. Add it last |
 
 For local development, put the same names in `apps/web/.dev.vars`.
+
+## Google Analytics (set in Cloudflare)
+
+Add `PUBLIC_GA_ID`, your GA4 measurement id (`G-...`), the same way: in Cloudflare, with the type **Secret**. Without it, Versolle loads nothing from Google. Invite pages never load it, and invite tokens are removed from any address sent to Google. Versolle shows no cookie banner, so check whether the places your visitors come from require one.
+
+Besides page views, the app sends `sign_up` and `login` (with `method`: `github`, `google` or `email`), `agent_connected` (with `agent`), `begin_checkout` and `purchase` (with the plan, price and Paddle's transaction id). Mark `sign_up` and `purchase` as key events in GA.
 
 ## The developer login
 

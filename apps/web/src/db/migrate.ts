@@ -128,7 +128,29 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   client_name TEXT,
   machine TEXT,
   created_at INTEGER NOT NULL,
-  last_used_at INTEGER
+  last_used_at INTEGER,
+  oauth_client_id TEXT,
+  refresh_hash TEXT,
+  expires_at INTEGER,
+  refresh_expires_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  redirect_uris TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  registered_from TEXT,
+  last_token_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  code_hash TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS paddle_events (
   event_id TEXT PRIMARY KEY,
@@ -217,11 +239,16 @@ const ADDED_COLUMNS: Record<string, string[]> = {
     "github_refresh_lock_until INTEGER",
   ],
   projects: ["repo_key TEXT"],
-  api_tokens: ["client_name TEXT", "machine TEXT"],
+  api_tokens: ["client_name TEXT", "machine TEXT", "oauth_client_id TEXT", "refresh_hash TEXT", "expires_at INTEGER", "refresh_expires_at INTEGER"],
+  oauth_clients: ["registered_from TEXT", "last_token_at INTEGER"],
 };
 
 // Needs the repo_key column, so it runs after the ALTER statements.
 const AFTER_ALTER_SQL = [
+  "CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash)",
+  "CREATE INDEX IF NOT EXISTS idx_api_tokens_refresh ON api_tokens(refresh_hash) WHERE refresh_hash IS NOT NULL",
+  "CREATE INDEX IF NOT EXISTS idx_api_tokens_client ON api_tokens(oauth_client_id) WHERE oauth_client_id IS NOT NULL",
+  "CREATE INDEX IF NOT EXISTS idx_oauth_clients_from ON oauth_clients(registered_from, created_at) WHERE registered_from IS NOT NULL",
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_repo_key ON projects(workspace_id, repo_key) WHERE repo_key IS NOT NULL",
 ];
 

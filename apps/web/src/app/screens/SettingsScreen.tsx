@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { Button } from "../../components/ui/Button";
 import { CopyButton } from "../../components/ui/CodeBox";
 import Dialog from "../../components/ui/Dialog";
 import { Input, Select } from "../../components/ui/controls";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
+import { track } from "../../lib/analytics";
 import { teamPrice } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
 import { capitalize } from "../logic";
@@ -171,10 +172,11 @@ function Team() {
 
 type Paddle = {
   Environment: { set: (environment: "sandbox") => void };
-  Initialize: (options: { token: string; eventCallback: (event: { name?: string }) => void }) => void;
+  Initialize: (options: { token: string; eventCallback: (event: { name?: string; data?: CheckoutData }) => void }) => void;
   Checkout: { open: (options: object) => void };
 };
 const paddleJs = () => (window as { Paddle?: Paddle }).Paddle;
+type CheckoutData = { transaction_id?: string; currency_code?: string; totals?: { subtotal?: number } };
 // Paddle.js takes one callback for the whole page and is set up once, so its events go out here to whichever
 // Billing panel is showing.
 const paddleEvents = new EventTarget();
@@ -188,6 +190,7 @@ function Billing() {
   const { paid, hosted } = me.billing;
   const { run, busy, error } = useAction();
   const [setup, setSetup] = useState<"waiting" | "slow" | null>(null);
+  const period = useRef<"monthly" | "yearly">("monthly");
   useEffect(() => {
     if (!enabled || !clientToken || paddleJs()) return;
     const script = document.createElement("script");
@@ -198,12 +201,25 @@ function Billing() {
       if (!paddle) return;
       // Paddle.js assumes production, so a sandbox token works only after this.
       if (environment === "sandbox") paddle.Environment.set("sandbox");
-      paddle.Initialize({ token: clientToken, eventCallback: (event) => event.name && paddleEvents.dispatchEvent(new Event(event.name)) });
+      paddle.Initialize({
+        token: clientToken,
+        eventCallback: (event) => event.name && paddleEvents.dispatchEvent(new CustomEvent(event.name, { detail: event.data })),
+      });
     };
     document.body.appendChild(script);
   }, [enabled, clientToken, environment]);
   useEffect(() => {
-    const completed = () => setSetup("waiting");
+    const completed = (event: Event) => {
+      setSetup("waiting");
+      const data = (event as CustomEvent<CheckoutData | undefined>).detail;
+      const plan = teamPrice[period.current];
+      track("purchase", {
+        transaction_id: data?.transaction_id,
+        currency: data?.currency_code || teamPrice.currency,
+        value: data?.totals?.subtotal ?? plan.amount,
+        items: [{ item_id: `team_${period.current}`, item_name: `Team plan, ${period.current}`, price: plan.amount, quantity: 1 }],
+      });
+    };
     paddleEvents.addEventListener("checkout.completed", completed);
     return () => paddleEvents.removeEventListener("checkout.completed", completed);
   }, []);
@@ -219,7 +235,7 @@ function Billing() {
     }, SETUP_CHECK_MS);
     return () => clearInterval(timer);
   }, [setup, paid, refresh]);
-  const open = (period: "monthly" | "yearly" = "monthly") =>
+  const open = (choice: "monthly" | "yearly" = "monthly") =>
     run(async () => {
       if (paid) {
         const { url } = await api<{ url: string }>("billing/portal", { method: "POST" });
@@ -228,7 +244,14 @@ function Billing() {
       }
       const paddle = paddleJs();
       if (!paddle) throw new Error("The payment window is still loading. Try again in a moment.");
-      paddle.Checkout.open({ items: [{ priceId: prices[period], quantity: 1 }], customData: { workspace_id: me.workspace.id } });
+      period.current = choice;
+      const plan = teamPrice[choice];
+      track("begin_checkout", {
+        currency: teamPrice.currency,
+        value: plan.amount,
+        items: [{ item_id: `team_${choice}`, item_name: `Team plan, ${choice}`, price: plan.amount, quantity: 1 }],
+      });
+      paddle.Checkout.open({ items: [{ priceId: prices[choice], quantity: 1 }], customData: { workspace_id: me.workspace.id } });
     });
   let text = "There's no paid plan on this site, so there's nothing to pay.";
   if (paid) text = `This workspace has the ${me.workspace.plan} plan (${me.workspace.subscriptionStatus}).`;

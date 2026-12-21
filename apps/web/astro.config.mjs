@@ -6,6 +6,8 @@ import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig({
   output: "server",
+  // Sign-in keeps its own sessions in D1. Off, Astro's sessions add no SESSION KV binding for the deploy to carry.
+  session: false,
   adapter: cloudflare(),
   integrations: [react()],
   vite: {

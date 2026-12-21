@@ -98,3 +98,14 @@ test("connect prompts install Versolle and set up the repo's project in the same
     assert.ok(prompt.includes(`"create": true`), `${agent}: creates a project for a repo with no remote`);
   }
 });
+
+test("sign-in commands add the server with no token, and the docs say both ways", async () => {
+  const { signInCommands } = await import("../apps/web/src/lib/commands.ts");
+  const commands = signInCommands("https://x.test/mcp");
+  assert.ok(commands.claude.includes("--scope user"));
+  assert.ok(commands.claude.endsWith("https://x.test/mcp"));
+  assert.equal(commands.codex, '[mcp_servers.relay]\nurl = "https://x.test/mcp"');
+  for (const text of Object.values(commands)) assert.ok(!/bearer|rly_|header/i.test(text), text);
+  assert.match(publicPages.docs.description, /signing in/);
+  assert.match(readFileSync(join(web, "src/components/site/DocsPage.tsx"), "utf8"), /id: "sign-in"/);
+});

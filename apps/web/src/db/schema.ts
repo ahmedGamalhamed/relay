@@ -155,6 +155,36 @@ export const apiTokens = sqliteTable("api_tokens", {
   machine: text("machine"),
   createdAt: integer("created_at").notNull(),
   lastUsedAt: integer("last_used_at"),
+  // Set only for tokens issued through OAuth (lib/oauth.ts). A pasted token never expires and has no refresh token.
+  oauthClientId: text("oauth_client_id"),
+  refreshHash: text("refresh_hash"),
+  expiresAt: integer("expires_at"),
+  // OAuth only: the refresh token stops working after this, unless a refresh moves it on.
+  refreshExpiresAt: integer("refresh_expires_at"),
+});
+
+/** An MCP client that registered itself (OAuth dynamic client registration). Public: it has no secret. */
+export const oauthClients = sqliteTable("oauth_clients", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  redirectUris: text("redirect_uris").notNull(), // JSON array
+  createdAt: integer("created_at").notNull(),
+  // A keyed hash of the address that registered it, for the registration limit. Cleared once the limit's hour is over.
+  registeredFrom: text("registered_from"),
+  // When it last got tokens; a client with none for long enough is removed.
+  lastTokenAt: integer("last_token_at"),
+});
+
+/** A one-time authorization code, between the consent page and the client's token request. */
+export const oauthCodes = sqliteTable("oauth_codes", {
+  codeHash: text("code_hash").primaryKey(),
+  clientId: text("client_id").notNull(),
+  userId: text("user_id").notNull(),
+  workspaceId: text("workspace_id").notNull(),
+  redirectUri: text("redirect_uri").notNull(),
+  codeChallenge: text("code_challenge").notNull(),
+  scope: text("scope").notNull(),
+  expiresAt: integer("expires_at").notNull(),
 });
 
 export const notes = sqliteTable("notes", {

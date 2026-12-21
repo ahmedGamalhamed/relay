@@ -10,8 +10,12 @@ interface Props {
   jsonLd?: object;
   /** An article's dates, as YYYY-MM-DD. With them the page is shared as an article rather than a website. */
   article?: { published: string; modified: string };
+  /** Set to false to keep Google Analytics off a page, as on invite pages, whose address holds a secret token. */
+  analytics?: boolean;
 }
-const { title, description, path, jsonLd, article } = Astro.props;
+const { title, description, path, jsonLd, article, analytics = true } = Astro.props;
+// Google Analytics loads only when PUBLIC_GA_ID holds a GA4 measurement id, so a copy without it sends nothing.
+const gaId = analytics && /^G-[A-Z0-9]+$/.test(env.PUBLIC_GA_ID || "") ? env.PUBLIC_GA_ID : undefined;
 const absolute = (to: string) => siteUrl(to, env.PUBLIC_APP_URL, Astro.url);
 ---
 <!doctype html>
@@ -39,6 +43,12 @@ const absolute = (to: string) => siteUrl(to, env.PUBLIC_APP_URL, Astro.url);
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     {jsonLd && <script type="application/ld+json" set:html={JSON.stringify(jsonLd).replace(/</g, "\\u003c")} />}
+    {gaId && <meta name="ga-id" content={gaId} />}
+    {gaId && <script is:inline async src={`https://www.googletagmanager.com/gtag/js?id=${gaId}`}></script>}
+    <script>
+      import { startAnalytics } from "../lib/analytics";
+      startAnalytics();
+    </script>
   </head>
   <body>
     <slot />

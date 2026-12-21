@@ -20,6 +20,11 @@ export function problems(env) {
   return found;
 }
 
+// --force: a change in the dashboard (a secret, a plain-text variable, a binding) makes the deploy compare this config
+// with the Worker's and refuse to replace it, and the build can't answer that prompt. This config is the source of
+// truth, and secrets are never part of that comparison: deploys keep them.
+export const DEPLOY_COMMAND = ["pnpm", "--filter", "@relay/web", "exec", "cf", "deploy", "--prebuilt", "--force"];
+
 function run(args) {
   return spawnSync(args[0], args.slice(1), { cwd: root, stdio: "inherit", shell: process.platform === "win32" }).status;
 }
@@ -34,7 +39,7 @@ function main() {
   // It only ever warns: a failed submission must not fail a deploy that already went out.
   const snapshot = join(tmpdir(), `relay-indexnow-${process.env.WORKERS_CI_BUILD_UUID || process.pid}.json`);
   run(["node", "scripts/indexnow.mjs", "before", snapshot]);
-  const status = run(["pnpm", "--filter", "@relay/web", "exec", "cf", "deploy", "--prebuilt"]);
+  const status = run(DEPLOY_COMMAND);
   if (status !== 0) process.exit(status ?? 1);
   run(["node", "scripts/indexnow.mjs", "after", snapshot]);
 }
