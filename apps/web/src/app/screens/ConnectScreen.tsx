@@ -13,7 +13,23 @@ const CONNECTED_MS = 5000;
 const CONNECTED_FOR_MS = 10 * 60 * 1000;
 
 /** One command with a fresh token already in it, and a live sign that the agent used it. */
-export default function ConnectScreen({ gate = false }: { gate?: boolean }) {
+const STORED_TOKEN = "versolle.connectToken";
+
+/** Takes back the connect token an earlier visit left unused, so visits don't pile up live tokens. */
+async function dropUnusedToken() {
+  const old = sessionStorage.getItem(STORED_TOKEN);
+  if (!old) return;
+  sessionStorage.removeItem(STORED_TOKEN);
+  try {
+    const seen = await api<Connection>(`tokens/${old}`);
+    if (seen.clientName || seen.lastUsedAt) return; // Used: it belongs to a working agent.
+    await api(`tokens/${old}`, { method: "DELETE" });
+  } catch {
+    // Already gone (404) or not ours to delete. Either way there is nothing to clean up.
+  }
+}
+
+export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean; onSkip?: () => void }) {
   const { refresh } = useWorkspace();
   const { run, error } = useAction();
   const [token, setToken] = useState<{ id: string; value: string } | null>(null);
@@ -24,8 +40,10 @@ export default function ConnectScreen({ gate = false }: { gate?: boolean }) {
   // StrictMode runs this twice on mount; the ref keeps it to one token.
   const create = () =>
     run(async () => {
+      await dropUnusedToken();
       const day = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short" });
       const made = await api<{ id: string; token: string }>("tokens", { method: "POST", body: { name: `Connect · ${day}` } });
+      sessionStorage.setItem(STORED_TOKEN, made.id);
       setToken({ id: made.id, value: made.token });
     });
   useEffect(() => {
@@ -48,6 +66,7 @@ export default function ConnectScreen({ gate = false }: { gate?: boolean }) {
         if (stopped) return;
         setConnection(next);
         if (next.clientName || next.lastUsedAt) {
+          sessionStorage.removeItem(STORED_TOKEN); // In use now, so it must never be deleted.
           connectedSince ||= Date.now();
           if (Date.now() - connectedSince > CONNECTED_FOR_MS || next.machine) return; // Nothing more to learn.
           delay = CONNECTED_MS;
@@ -99,6 +118,9 @@ export default function ConnectScreen({ gate = false }: { gate?: boolean }) {
           <span aria-hidden className={`size-2 rounded-full ${connected ? "bg-ok" : "animate-pulse bg-faint"}`} />
           {status}
         </p>
+      )}
+      {gate && !connected && onSkip && (
+        <p className="mt-4"><button type="button" onClick={onSkip} className="min-h-9 cursor-pointer text-sm text-muted underline decoration-faint underline-offset-4 hover:text-fg hover:decoration-fg">Skip for now</button></p>
       )}
       {connected && (
         <div className="mt-6">

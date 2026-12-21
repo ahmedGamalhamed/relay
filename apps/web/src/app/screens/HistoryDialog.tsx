@@ -1,7 +1,7 @@
 import { Button } from "../../components/ui/Button";
 import Dialog from "../../components/ui/Dialog";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
-import { api, useAction, useApi } from "../api";
+import { api, useAction, useApi, useWorkspace } from "../api";
 import { ago } from "../logic";
 import type { Revision } from "../types";
 
@@ -10,11 +10,13 @@ const fields = ["title", "name", "body", "description", "repoUrl", "enforcement"
 
 export function HistoryDialog({ entityType, entityId, onClose, onRestored }: { entityType: Revision["entityType"]; entityId: string; onClose: () => void; onRestored?: () => void }) {
   const { data, error, reload } = useApi<Revision[]>(`revisions?entityType=${entityType}&entityId=${entityId}`);
+  const { refresh } = useWorkspace();
   const restore = useAction();
   const put = (id: string) =>
     restore.run(async () => {
       await api(`revisions/${id}/restore`, { method: "POST" });
       await reload();
+      if (entityType === "project") await refresh(); // The header and sidebar show the project's name.
       onRestored?.();
     });
   return (

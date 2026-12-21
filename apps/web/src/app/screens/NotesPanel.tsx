@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button } from "../../components/ui/Button";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
+import { Input, Textarea } from "../../components/ui/controls";
 import { api, useAction, useApi, useReloadOn } from "../api";
 import { ago } from "../logic";
 import { SavedText } from "../parts";
@@ -21,10 +22,17 @@ export function NotesPanel({ projectId, refresh, onChanged }: { projectId?: stri
     onChanged?.();
     if (!onChanged) await list.reload();
   };
-  const add = () => action.run(async () => {
-    await api("notes", { method: "POST", body: { title: "New note", body: "", projectId: projectId || null } });
-    await reloadAll();
-  });
+  const [draft, setDraft] = useState<{ title: string; body: string } | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const saveDraft = async () => {
+    if (!draft?.title.trim()) return setDraftError("Give the note a title.");
+    setDraftError(null);
+    const saved = await action.run(async () => {
+      await api("notes", { method: "POST", body: { title: draft.title.trim(), body: draft.body, projectId: projectId || null } });
+      await reloadAll();
+    });
+    if (saved) setDraft(null);
+  };
   const remove = (note: NoteRow) => action.run(async () => {
     await api(`notes/${note.id}`, { method: "DELETE", body: {} });
     await reloadAll();
@@ -42,13 +50,24 @@ export function NotesPanel({ projectId, refresh, onChanged }: { projectId?: stri
         <div><h2 className="font-medium">Notes</h2><p className="mt-1 text-sm text-muted">What agents and people wrote down {projectId ? "in this project" : "for every project"}.</p></div>
         <div className="flex gap-2">
           <Button kind="quiet" aria-pressed={showRemoved} onClick={() => setShowRemoved(!showRemoved)}>{showRemoved ? "Hide removed" : "Removed"}</Button>
-          <Button kind="quiet" disabled={action.busy} onClick={add}>Add note</Button>
+          <Button kind="quiet" disabled={action.busy || !!draft} onClick={() => { setDraft({ title: "", body: "" }); setDraftError(null); }}>Add note</Button>
         </div>
       </div>
       <ErrorNote message={action.error} className="mb-4" />
       <ErrorNote message={list.error?.message} retry={list.reload} className="mb-4" />
       {!list.data && !list.error && <Loading what="notes" />}
       {list.data && !list.data.length && <p className="rounded-xl border border-dashed border-line px-4 py-5 text-sm text-faint">{showRemoved ? "No removed notes" : "No notes yet"}</p>}
+      {draft && (
+        <div className="mb-4 grid gap-3 rounded-xl border border-line bg-surface p-4">
+          <Input aria-label="Title" placeholder="Title" autoFocus value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} />
+          <Textarea aria-label="Note" placeholder="The fact a later session would need" value={draft.body} onChange={(event) => setDraft({ ...draft, body: event.target.value })} />
+          {draftError && <p role="alert" className="text-sm text-bad">{draftError}</p>}
+          <div className="flex gap-2">
+            <Button disabled={action.busy} onClick={() => void saveDraft()}>Save</Button>
+            <Button kind="quiet" disabled={action.busy} onClick={() => { setDraft(null); setDraftError(null); }}>Cancel</Button>
+          </div>
+        </div>
+      )}
       <div className="grid gap-4">
         {list.data?.map((note) => {
           const save = async (change: Record<string, string>) => {

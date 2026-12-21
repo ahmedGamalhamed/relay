@@ -35,7 +35,13 @@ function Sessions({ sessions }: { sessions: HomeData["inFlight"] }) {
 
 export function HomeScreen() {
   const { me } = useWorkspace();
-  return me.agentConnected ? <Dashboard /> : <ConnectScreen gate />;
+  const flag = `versolle.skipConnect.${me.user.id}`;
+  const [skipped, setSkipped] = useState(() => localStorage.getItem(flag) === "1");
+  const skip = () => {
+    localStorage.setItem(flag, "1");
+    setSkipped(true);
+  };
+  return me.agentConnected || skipped ? <Dashboard /> : <ConnectScreen gate onSkip={skip} />;
 }
 
 function Dashboard() {

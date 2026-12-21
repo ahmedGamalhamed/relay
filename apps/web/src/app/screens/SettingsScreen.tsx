@@ -39,6 +39,7 @@ function Secret({ value }: { value: string }) {
 }
 
 function Tokens() {
+  const { me } = useWorkspace();
   const { data, error, reload } = useApi<Token[]>("tokens");
   const [created, setCreated] = useState<string | null>(null);
   const create = useAction();
@@ -70,7 +71,7 @@ function Tokens() {
       {!data && !error && <Loading what="tokens" />}
       {!!data?.length && (
         <ul className="mt-4 divide-y divide-line border-t border-line text-sm">
-          {data.map((token) => <li key={token.id} className="flex items-center justify-between gap-4 py-2.5"><span className="min-w-0 break-words">{token.name}</span><span className="flex items-center gap-3"><span className="font-mono text-[12.5px] text-faint">{token.prefix}…</span><Button kind="quiet" disabled={revoke.busy} onClick={() => drop(token)}>Revoke</Button></span></li>)}
+          {data.map((token) => <li key={token.id} className="flex items-center justify-between gap-4 py-2.5"><span className="min-w-0 break-words">{token.name}</span><span className="flex items-center gap-3"><span className="font-mono text-[12.5px] text-faint">{token.prefix}…</span>{(token.userId === me.user.id || me.user.role === "owner") && <Button kind="quiet" disabled={revoke.busy} onClick={() => drop(token)}>Revoke</Button>}</span></li>)}
         </ul>
       )}
     </Panel>
