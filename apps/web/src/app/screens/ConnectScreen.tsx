@@ -67,7 +67,7 @@ export default function ConnectScreen({ gate = false }: { gate?: boolean }) {
   const mcpUrl = `${window.location.origin}/mcp`;
   const commands = token ? connectCommands(mcpUrl, token.value) : null;
   const agents = commands
-    ? [{ name: "Claude Code", command: commands.claude }, { name: "Codex", command: commands.codex }]
+    ? [{ name: "Claude Code", command: commands.claude, where: "Run this in a terminal." }, { name: "Codex", command: commands.codex, where: "Paste this into ~/.codex/config.toml." }]
     : [];
   const agent = agents[active];
   const who = connection?.clientName || "Your agent";
@@ -90,6 +90,7 @@ export default function ConnectScreen({ gate = false }: { gate?: boolean }) {
             <CopyButton key={agent.name} text={agent.command} />
           </div>
           <Code>{agent.command}</Code>
+          <p className="border-t border-line px-5 py-3 text-sm text-muted">{agent.where}</p>
         </div>
       )}
       <p className="mt-4 text-sm leading-relaxed text-muted">Then open any repo and start a session. Your agent sets up the project.</p>
