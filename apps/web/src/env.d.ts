@@ -16,6 +16,7 @@ type RelayEnv = {
   PADDLE_YEARLY_PRICE_ID?: string;
   PUBLIC_PADDLE_CLIENT_TOKEN?: string;
   PUBLIC_APP_URL?: string;
+  PUBLIC_GA_ID?: string;
   RELAY_HOSTED?: string;
 };
 

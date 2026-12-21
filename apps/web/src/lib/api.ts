@@ -178,6 +178,12 @@ async function ensureWorkspaceForUser(
   return workspaceId;
 }
 
+// Tells the app a sign-in just finished, so it can send Google Analytics sign_up or login once. Readable by the
+// page, short-lived, and holding nothing about the person.
+function signedInCookie(created: boolean, method: "github" | "dev", secure: string) {
+  return `relay_signed_in=${created ? "sign_up" : "login"}.${method}; Path=/; SameSite=Lax; Max-Age=300${secure}`;
+}
+
 export async function handleApi(request: Request, path: string): Promise<Response> {
   const db = await getDb(env.DB);
   const url = new URL(request.url);
@@ -222,6 +228,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const email = (body.email || "dev@relay.local").trim().toLowerCase();
     const name = (body.name || "Local developer").trim();
     let user = await db.select().from(users).where(eq(users.email, email)).get();
+    const created = !user;
     if (!user) {
       user = {
         id: id("usr"),
@@ -236,11 +243,10 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     }
     const workspaceId = await ensureWorkspaceForUser(db, user.id, user.name);
     const next = safeNextPath(body.next || url.searchParams.get("next"));
-    return json(
-      { ok: true, next },
-      200,
-      { "set-cookie": await createSessionCookie(user.id, workspaceId, request) },
-    );
+    const headers = new Headers();
+    headers.append("set-cookie", await createSessionCookie(user.id, workspaceId, request));
+    headers.append("set-cookie", signedInCookie(created, "dev", cookieSecure(request)));
+    return json({ ok: true, next }, 200, headers);
   }
 
   if (route === "auth/github" && method === "GET") {
@@ -302,6 +308,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!user) {
       user = await db.select().from(users).where(eq(users.email, email.toLowerCase())).get();
     }
+    const created = !user;
     if (!user) {
       user = {
         id: id("usr"),
@@ -331,6 +338,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     headers.append("set-cookie", await createSessionCookie(user.id, workspaceId, request));
     headers.append("set-cookie", `relay_oauth_state=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
     headers.append("set-cookie", `relay_oauth_next=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
+    headers.append("set-cookie", signedInCookie(created, "github", secure));
     return redirect(next, headers);
   }
 

@@ -75,7 +75,7 @@ test("the email sender reaches the deploy", () => {
 });
 
 // Cloudflare keeps a Worker's secrets across deploys, so the ones set in its dashboard survive only if a deploy leaves them out.
-const paidPlanSettings = ["PADDLE_API_KEY", "PADDLE_WEBHOOK_SECRET", "PADDLE_PRICE_ID", "PADDLE_YEARLY_PRICE_ID", "PADDLE_ENV", "PUBLIC_PADDLE_CLIENT_TOKEN", "RELAY_HOSTED"];
+const paidPlanSettings = ["PADDLE_API_KEY", "PADDLE_WEBHOOK_SECRET", "PADDLE_PRICE_ID", "PADDLE_YEARLY_PRICE_ID", "PADDLE_ENV", "PUBLIC_PADDLE_CLIENT_TOKEN", "RELAY_HOSTED", "PUBLIC_GA_ID"];
 
 test("a deploy leaves the paid-plan settings kept in Cloudflare alone", () => {
   const env = deployed({ RELAY_SECRETS: "SESSION_SECRET", PADDLE_ENV: "sandbox", PUBLIC_PADDLE_CLIENT_TOKEN: "live_x", RELAY_HOSTED: "false" });

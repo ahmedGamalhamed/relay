@@ -6,8 +6,8 @@ const given = process.env.RELAY_SECRETS?.split(",");
 const secrets = (...names: string[]) =>
   Object.fromEntries(names.filter((name) => !given || given.includes(name)).map((name) => [name, bindings.secret()]));
 
-// Paid-plan settings live in the Cloudflare dashboard as secrets, which every deploy keeps. A deploy leaves them out,
-// so it never overwrites them. Local development declares them, so .dev.vars can set them.
+// Paid-plan and analytics settings live in the Cloudflare dashboard as secrets, which every deploy keeps. A deploy
+// leaves them out, so it never overwrites them. Local development declares them, so .dev.vars can set them.
 const inCloudflare = (...names: string[]) => (given ? {} : Object.fromEntries(names.map((name) => [name, bindings.secret()])));
 
 // Your own domain is connected by the deploy, which also makes its DNS record and certificate.
@@ -43,6 +43,7 @@ export default defineConfig({
         "PADDLE_ENV",
         "PUBLIC_PADDLE_CLIENT_TOKEN",
         "RELAY_HOSTED",
+        "PUBLIC_GA_ID",
       ),
       EMAIL_FROM: bindings.text(process.env.EMAIL_FROM || ""),
       PUBLIC_APP_URL: bindings.text(process.env.PUBLIC_APP_URL || "http://localhost:4321"),

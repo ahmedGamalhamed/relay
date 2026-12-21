@@ -89,6 +89,12 @@ Paid plans are the one thing set in Cloudflare instead of GitHub. In the Cloudfl
 
 For local development, put the same names in `apps/web/.dev.vars`.
 
+## Google Analytics (set in Cloudflare)
+
+Add `PUBLIC_GA_ID`, your GA4 measurement id (`G-...`), the same way: in Cloudflare, with the type **Secret**. Without it, Versolle loads nothing from Google. Invite pages never load it, and invite tokens are removed from any address sent to Google. Versolle shows no cookie banner, so check whether the places your visitors come from require one.
+
+Besides page views, the app sends `sign_up` and `login` (with `method`), `agent_connected` (with `agent`), `begin_checkout` and `purchase` (with the plan, price and Paddle's transaction id). Mark `sign_up` and `purchase` as key events in GA.
+
 ## The developer login
 
 Local development has a login that accepts any email without a password. It's off unless `RELAY_DEV_LOGIN=true` is in `apps/web/.dev.vars` on your computer, and a deploy never includes it.

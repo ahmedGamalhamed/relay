@@ -5,6 +5,7 @@ import Dialog from "../components/ui/Dialog";
 import { Select } from "../components/ui/controls";
 import { ErrorNote, Loading } from "../components/ui/feedback";
 import { LogoMark } from "../components/ui/Logo";
+import { trackSignIn } from "../lib/analytics";
 import { siteName } from "../lib/site";
 import { api, useAction, WorkspaceContext, type ApiError } from "./api";
 import { opensCapture } from "./logic";
@@ -98,6 +99,10 @@ export default function Shell() {
   }, [load]);
 
   useEffect(() => void load(), [load]);
+  const signedIn = Boolean(me);
+  useEffect(() => {
+    if (signedIn) trackSignIn();
+  }, [signedIn]);
   useEffect(() => {
     if (shownPath.current === pathname) return;
     shownPath.current = pathname;
