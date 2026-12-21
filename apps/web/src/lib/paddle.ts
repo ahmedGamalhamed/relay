@@ -57,6 +57,7 @@ export function paddlePublicConfig() {
     // Both plans go on sale together, so the site never offers a plan it can't sell.
     enabled: Boolean(env.PUBLIC_PADDLE_CLIENT_TOKEN && env.PADDLE_PRICE_ID && env.PADDLE_YEARLY_PRICE_ID),
     clientToken: env.PUBLIC_PADDLE_CLIENT_TOKEN || null,
+    environment: env.PADDLE_ENV === "production" ? ("production" as const) : ("sandbox" as const),
     prices: { monthly: env.PADDLE_PRICE_ID || null, yearly: env.PADDLE_YEARLY_PRICE_ID || null },
   };
 }

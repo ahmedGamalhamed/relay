@@ -169,22 +169,56 @@ function Team() {
   );
 }
 
-type Paddle = { Initialize: (options: { token: string }) => void; Checkout: { open: (options: object) => void } };
+type Paddle = {
+  Environment: { set: (environment: "sandbox") => void };
+  Initialize: (options: { token: string; eventCallback: (event: { name?: string }) => void }) => void;
+  Checkout: { open: (options: object) => void };
+};
 const paddleJs = () => (window as { Paddle?: Paddle }).Paddle;
+// Paddle.js takes one callback for the whole page and is set up once, so its events go out here to whichever
+// Billing panel is showing.
+const paddleEvents = new EventTarget();
+// After a payment, the plan turns on when Paddle's webhook reaches the server, usually within seconds.
+const SETUP_CHECK_MS = 2000;
+const SETUP_CHECKS = 30;
 
 function Billing() {
-  const { me } = useWorkspace();
-  const { enabled, clientToken, prices } = me.paddle;
+  const { me, refresh } = useWorkspace();
+  const { enabled, clientToken, environment, prices } = me.paddle;
   const { paid, hosted } = me.billing;
   const { run, busy, error } = useAction();
+  const [setup, setSetup] = useState<"waiting" | "slow" | null>(null);
   useEffect(() => {
     if (!enabled || !clientToken || paddleJs()) return;
     const script = document.createElement("script");
     script.src = "https://cdn.paddle.com/paddle/v2/paddle.js";
     script.async = true;
-    script.onload = () => paddleJs()?.Initialize({ token: clientToken });
+    script.onload = () => {
+      const paddle = paddleJs();
+      if (!paddle) return;
+      // Paddle.js assumes production, so a sandbox token works only after this.
+      if (environment === "sandbox") paddle.Environment.set("sandbox");
+      paddle.Initialize({ token: clientToken, eventCallback: (event) => event.name && paddleEvents.dispatchEvent(new Event(event.name)) });
+    };
     document.body.appendChild(script);
-  }, [enabled, clientToken]);
+  }, [enabled, clientToken, environment]);
+  useEffect(() => {
+    const completed = () => setSetup("waiting");
+    paddleEvents.addEventListener("checkout.completed", completed);
+    return () => paddleEvents.removeEventListener("checkout.completed", completed);
+  }, []);
+  useEffect(() => {
+    if (setup !== "waiting" || paid) return;
+    let checks = 0;
+    const timer = setInterval(() => {
+      checks += 1;
+      if (checks > SETUP_CHECKS) {
+        clearInterval(timer);
+        setSetup("slow");
+      } else void refresh();
+    }, SETUP_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [setup, paid, refresh]);
   const open = (period: "monthly" | "yearly" = "monthly") =>
     run(async () => {
       if (paid) {
@@ -198,13 +232,15 @@ function Billing() {
     });
   let text = "There's no paid plan on this site, so there's nothing to pay.";
   if (paid) text = `This workspace has the ${me.workspace.plan} plan (${me.workspace.subscriptionStatus}).`;
+  else if (setup === "waiting") text = "Payment received. Turning on your plan, which takes a few seconds…";
+  else if (setup === "slow") text = "Your payment went through and Paddle has emailed your receipt, but the plan isn't on yet. Reload this page in a minute.";
   else if (enabled) text = `Subscribe to invite teammates to this workspace: ${teamPrice.monthly.text}, or ${teamPrice.yearly.text}, which saves ${teamPrice.yearly.saving}.`;
   else if (hosted) text = `Inviting teammates opens with the paid plan, ${teamPrice.text}, which isn't on sale yet.`;
   return (
     <Panel title="Billing">
       <p className="text-sm leading-relaxed text-muted">{text}</p>
       {enabled && paid && <Button className="mt-4" disabled={busy} onClick={() => open()}>Manage subscription</Button>}
-      {enabled && !paid && (
+      {enabled && !paid && !setup && (
         <div className="mt-4 flex flex-wrap gap-2">
           <Button disabled={busy} onClick={() => open("yearly")}>Pay yearly, {teamPrice.yearly.text}</Button>
           <Button kind="quiet" disabled={busy} onClick={() => open("monthly")}>Pay monthly, {teamPrice.monthly.text}</Button>
