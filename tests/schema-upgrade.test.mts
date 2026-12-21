@@ -29,6 +29,12 @@ test("a database from the previous version gains the new columns and tables", as
         created_at INTEGER NOT NULL,
         last_used_at INTEGER
       );
+      CREATE TABLE oauth_clients (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        redirect_uris TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
     `);
   });
   await relay.devSignIn();
@@ -36,13 +42,14 @@ test("a database from the previous version gains the new columns and tables", as
   const tokenColumns = columns(relay.sqlite, "api_tokens");
   assert.ok(tokenColumns.includes("client_name"));
   assert.ok(tokenColumns.includes("machine"));
-  for (const column of ["oauth_client_id", "refresh_hash", "expires_at"]) assert.ok(tokenColumns.includes(column), column);
+  for (const column of ["oauth_client_id", "refresh_hash", "expires_at", "refresh_expires_at"]) assert.ok(tokenColumns.includes(column), column);
+  for (const column of ["registered_from", "last_token_at"]) assert.ok(columns(relay.sqlite, "oauth_clients").includes(column), column);
   const tables = objects(relay.sqlite, "table");
   assert.ok(tables.includes("notes"));
   assert.ok(tables.includes("revisions"));
   assert.ok(tables.includes("oauth_clients"));
   assert.ok(tables.includes("oauth_codes"));
-  assert.ok(objects(relay.sqlite, "index").includes("idx_projects_repo_key"));
+  for (const index of ["idx_projects_repo_key", "idx_api_tokens_client", "idx_oauth_clients_from"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
 });
 
 test("two projects can't share a repo key in one workspace", async () => {

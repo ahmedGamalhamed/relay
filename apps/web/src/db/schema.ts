@@ -159,6 +159,8 @@ export const apiTokens = sqliteTable("api_tokens", {
   oauthClientId: text("oauth_client_id"),
   refreshHash: text("refresh_hash"),
   expiresAt: integer("expires_at"),
+  // OAuth only: the refresh token stops working after this, unless a refresh moves it on.
+  refreshExpiresAt: integer("refresh_expires_at"),
 });
 
 /** An MCP client that registered itself (OAuth dynamic client registration). Public: it has no secret. */
@@ -167,6 +169,10 @@ export const oauthClients = sqliteTable("oauth_clients", {
   name: text("name").notNull(),
   redirectUris: text("redirect_uris").notNull(), // JSON array
   createdAt: integer("created_at").notNull(),
+  // A keyed hash of the address that registered it, for the registration limit. Cleared once the limit's hour is over.
+  registeredFrom: text("registered_from"),
+  // When it last got tokens; a client with none for long enough is removed.
+  lastTokenAt: integer("last_token_at"),
 });
 
 /** A one-time authorization code, between the consent page and the client's token request. */
