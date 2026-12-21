@@ -6,6 +6,7 @@ import { Field, Input } from "../../components/ui/controls";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { Logo } from "../../components/ui/Logo";
 import { ApiError, request, useAction, useApi } from "../api";
+import { createAccount, NeedsVerification, resendVerification, resetPassword, signInWithGoogle, signInWithPassword, type FirebaseSettings } from "../firebase";
 import { afterSignIn } from "../logic";
 import { usePageTitle } from "../parts";
 
@@ -21,19 +22,44 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
 
 const Setting = ({ children }: { children: string }) => <code className="font-mono text-[12.5px] text-fg">{children}</code>;
 
+type AuthConfig = { github: boolean; firebase: FirebaseSettings | null; devLogin: boolean };
+
 export function SignInScreen() {
   usePageTitle("Sign in");
-  const { data: config, error, reload } = useApi<{ github: boolean; devLogin: boolean }>("auth/config");
+  const { data: config, error, reload } = useApi<AuthConfig>("auth/config");
   const next = afterSignIn(location.search);
   const local = useAction();
+  const google = useAction();
+  const firebase = config?.firebase ?? null;
+  const none = config && !config.github && !firebase;
   return (
     <Card title="Open your workspace">
-      <p className="leading-relaxed text-muted">Sign in with GitHub to use the same workspace on every computer.</p>
+      <p className="leading-relaxed text-muted">Sign in once to see the same projects, rules and agent handoffs on every computer.</p>
       <ErrorNote message={error?.message} retry={reload} />
       {!config && !error && <Loading what="sign-in" />}
-      {config?.github && <LinkButton href={`/api/auth/github?next=${encodeURIComponent(next)}`}>Continue with GitHub</LinkButton>}
-      {config && !config.github && (
-        <p className="text-sm leading-relaxed text-muted">GitHub sign-in is off until <Setting>GITHUB_CLIENT_ID</Setting> and <Setting>GITHUB_CLIENT_SECRET</Setting> are set.{!config.devLogin && " There's no other way to sign in on this site."}</p>
+      {(firebase || config?.github) && (
+        <div className="grid gap-3">
+          {firebase && (
+            <Button
+              size="large"
+              disabled={google.busy}
+              onClick={() =>
+                void google.run(async () => {
+                  const to = await signInWithGoogle(firebase, next);
+                  if (to) location.assign(to);
+                })
+              }
+            >
+              Continue with Google
+            </Button>
+          )}
+          {config?.github && <LinkButton kind={firebase ? "quiet" : undefined} href={`/api/auth/github?next=${encodeURIComponent(next)}`}>Continue with GitHub</LinkButton>}
+          <ErrorNote message={google.error} />
+        </div>
+      )}
+      {firebase && <EmailSignIn settings={firebase} next={next} />}
+      {none && (
+        <p className="text-sm leading-relaxed text-muted">Sign-in is off until <Setting>GITHUB_CLIENT_ID</Setting> and <Setting>GITHUB_CLIENT_SECRET</Setting>, or the <Setting>FIREBASE_*</Setting> settings, are set.{!config.devLogin && " There's no other way to sign in on this site."}</p>
       )}
       {config?.devLogin && (
         <form
@@ -47,7 +73,7 @@ export function SignInScreen() {
             });
           }}
         >
-          <p className="text-sm text-muted">Signing in without GitHub is only for development on this computer.</p>
+          <p className="text-sm text-muted">Signing in without an account is only for development on this computer.</p>
           <Field label="Name"><Input name="name" defaultValue="Local developer" /></Field>
           <Field label="Email"><Input name="email" type="email" defaultValue="dev@relay.local" /></Field>
           <ErrorNote message={local.error} />
@@ -55,6 +81,106 @@ export function SignInScreen() {
         </form>
       )}
     </Card>
+  );
+}
+
+type Mode = "sign-in" | "create" | "reset";
+
+function EmailSignIn({ settings, next }: { settings: FirebaseSettings; next: string }) {
+  const [mode, setMode] = useState<Mode>("sign-in");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [name, setName] = useState("");
+  const [sent, setSent] = useState<string | null>(null);
+  const [unverified, setUnverified] = useState(false);
+  const action = useAction();
+  const switchTo = (to: Mode) => {
+    setMode(to);
+    setSent(null);
+    setUnverified(false);
+    action.setError(null);
+  };
+  const submit = () =>
+    action.run(async () => {
+      setSent(null);
+      setUnverified(false);
+      if (mode === "reset") {
+        await resetPassword(settings, email);
+        setSent(`If ${email} has an account, a link to set a new password is on its way.`);
+        return;
+      }
+      if (mode === "create") {
+        await createAccount(settings, name, email, password);
+        setMode("sign-in");
+        setSent(`We sent a link to ${email}. Open it to confirm your address, then sign in here.`);
+        return;
+      }
+      try {
+        location.assign(await signInWithPassword(settings, email, password, next));
+      } catch (error) {
+        if (error instanceof NeedsVerification) setUnverified(true);
+        throw error;
+      }
+    });
+  const label = { "sign-in": "Sign in with email", create: "Create account", reset: "Send reset link" }[mode];
+  const quietLink = "text-sm text-muted underline-offset-4 hover:text-fg hover:underline";
+  return (
+    <form
+      className="grid gap-4 border-t border-line pt-6"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      {mode === "create" && (
+        <Field label="Name"><Input name="name" autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} /></Field>
+      )}
+      <Field label="Email">
+        <Input name="email" type="email" required autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} />
+      </Field>
+      {mode !== "reset" && (
+        <Field label="Password">
+          <Input
+            name="password"
+            type="password"
+            required
+            minLength={mode === "create" ? 8 : undefined}
+            autoComplete={mode === "create" ? "new-password" : "current-password"}
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+          />
+        </Field>
+      )}
+      {sent && <p role="status" className="text-sm leading-relaxed break-words text-muted">{sent}</p>}
+      <ErrorNote message={action.error} />
+      {unverified && (
+        <button
+          type="button"
+          className={`justify-self-start ${quietLink}`}
+          disabled={action.busy}
+          onClick={() =>
+            void action.run(async () => {
+              await resendVerification(settings, email, password);
+              setUnverified(false);
+              setSent(`We sent a new link to ${email}.`);
+            })
+          }
+        >
+          Send the link again
+        </button>
+      )}
+      <Button type="submit" size="large" kind="quiet" disabled={action.busy}>{label}</Button>
+      <div className="flex flex-wrap justify-between gap-3">
+        {mode === "sign-in" ? (
+          <>
+            <button type="button" className={quietLink} onClick={() => switchTo("create")}>Create an account</button>
+            <button type="button" className={quietLink} onClick={() => switchTo("reset")}>Forgot password?</button>
+          </>
+        ) : (
+          <button type="button" className={quietLink} onClick={() => switchTo("sign-in")}>Back to sign in</button>
+        )}
+      </div>
+    </form>
   );
 }
 

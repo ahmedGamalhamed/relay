@@ -32,6 +32,10 @@ jobs:
       RELAY_D1_ID: ${{ vars.RELAY_D1_ID }}
       PUBLIC_APP_URL: ${{ vars.PUBLIC_APP_URL }}
       EMAIL_FROM: ${{ vars.EMAIL_FROM }}
+      FIREBASE_API_KEY: ${{ vars.FIREBASE_API_KEY }}
+      FIREBASE_AUTH_DOMAIN: ${{ vars.FIREBASE_AUTH_DOMAIN }}
+      FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+      FIREBASE_APP_ID: ${{ vars.FIREBASE_APP_ID }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

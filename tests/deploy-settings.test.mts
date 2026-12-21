@@ -74,6 +74,13 @@ test("the email sender reaches the deploy", () => {
   assert.equal(deployed({ EMAIL_FROM: "relay@example.com" }).EMAIL_FROM.value, "relay@example.com");
 });
 
+test("the Firebase sign-in settings reach the deploy as plain text, and .dev.vars can set them locally", () => {
+  const env = deployed({ RELAY_SECRETS: "SESSION_SECRET", FIREBASE_PROJECT_ID: "versolle-test" });
+  assert.deepEqual(env.FIREBASE_PROJECT_ID, { type: "text", value: "versolle-test" });
+  assert.equal(env.FIREBASE_API_KEY.type, "text");
+  assert.equal(deployed().FIREBASE_PROJECT_ID.type, "secret");
+});
+
 // Cloudflare keeps a Worker's secrets across deploys, so the ones set in its dashboard survive only if a deploy leaves them out.
 const paidPlanSettings = ["PADDLE_API_KEY", "PADDLE_WEBHOOK_SECRET", "PADDLE_PRICE_ID", "PADDLE_YEARLY_PRICE_ID", "PADDLE_ENV", "PUBLIC_PADDLE_CLIENT_TOKEN", "RELAY_HOSTED"];
 

@@ -10,6 +10,11 @@ const secrets = (...names: string[]) =>
 // so it never overwrites them. Local development declares them, so .dev.vars can set them.
 const inCloudflare = (...names: string[]) => (given ? {} : Object.fromEntries(names.map((name) => [name, bindings.secret()])));
 
+// Public settings, such as Firebase's web app values for Google and email sign-in. A deploy takes them from GitHub
+// variables as plain text. Local development declares them as secrets, so .dev.vars can set them.
+const publicSettings = (...names: string[]) =>
+  Object.fromEntries(names.map((name) => [name, given ? bindings.text(process.env[name] || "") : bindings.secret()]));
+
 // Your own domain is connected by the deploy, which also makes its DNS record and certificate.
 // A workers.dev address needs nothing, and local development has no domain.
 const { protocol, hostname } = new URL(process.env.PUBLIC_APP_URL || "http://localhost:4321");
@@ -45,6 +50,7 @@ export default defineConfig({
         "RELAY_HOSTED",
       ),
       EMAIL_FROM: bindings.text(process.env.EMAIL_FROM || ""),
+      ...publicSettings("FIREBASE_API_KEY", "FIREBASE_AUTH_DOMAIN", "FIREBASE_PROJECT_ID", "FIREBASE_APP_ID"),
       PUBLIC_APP_URL: bindings.text(process.env.PUBLIC_APP_URL || "http://localhost:4321"),
     },
   },
