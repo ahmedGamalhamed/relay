@@ -1,29 +1,24 @@
 ---
 name: relay
-description: Use Versolle as the source of truth for project context, rules, issues, tasks, and handoffs.
+description: Use Versolle as the shared memory and progress tracker for this repo. Start every session with open_project.
 ---
 
 # Versolle agent skill
 
-Versolle's tools come from the MCP server named `relay`. Read once at the start, write once at the end. A normal session is two or three Versolle calls.
+Only needed for clients that don't read MCP server instructions. Claude Code and Codex get the same routine from the server when they connect. The tools come from the MCP server named `relay`. The person connects once per computer; you set up everything else.
 
-## Start
+## Every session
 
-1. If you were not given a work item, call `list_work` with the project and pick one.
-2. Call `claim_work` with your agent name and this computer's hostname as the machine. It works for new and handed-over items. The reply holds the task, the rules, the context and the latest handoff, so don't also call `get_workspace_brief` or `get_work`.
-3. If the claim is refused, another session holds the item. Do what the message says: it tells you whether to ask the user or to claim again with `takeover: true`.
-4. Follow the rules, and start from the handoff's next action. If the handoff was recovered from git, read those commits first.
+1. Call `open_project` first, with this repo's git remote (`git remote get-url origin`), the folder name, your agent name and this computer's hostname. It finds the project, or creates it the first time, and returns the rules, notes, context, open work and latest handoff. No remote: pick a project from the list it returns, or ask the person.
+2. Follow the rules and notes, and start from the handoff's next action. If the handoff was recovered from git, read those commits first.
+3. Save what a later session would need with `save_note`: one fact it couldn't get from the code or git (how to run or test, a gotcha, a decision and why, a person's preference). Update an existing note instead of adding a near-duplicate. No progress in notes.
+4. Before changing code, `claim_work` the item that covers it, or `create_work` a task for what the user asked and claim it. Questions and read-only requests get no task. Never invent tasks. If the claim is refused, do what the message says.
+5. Before stopping, call `leave_handoff` once: what changed, what remains, the next action. If the code exists but isn't shipped, call `mark_built` after it.
 
-## While you work
+## Also
 
-Commit as you go. The Versolle git hook saves each commit, so don't report progress yourself. Call Versolle only when:
-
-- you need a human: `block_work`, with what they must do
-- a decision changes the plan: `update_progress`, in one or two sentences
-
-## Stop
-
-1. Call `leave_handoff` once: what changed, what remains, the next action. Leave out fields with nothing to add. The branch, commit and files are filled in from your commits. Nobody can claim the item until this is saved.
-2. If the code exists but is not shipped, call `mark_built` after the handoff.
-
-If you are about to run out of context or usage, leave the handoff first.
+- A new project: fill its context with `write_context` from the README and the stack.
+- Need a human: `block_work`, with what they must do.
+- Change rules (`add_rule`, `update_rule`) only when a person asked for that rule in this session.
+- Every change to notes, context, rules and projects is versioned and can be restored in the app.
+- Out of context or usage soon? Leave the handoff first.

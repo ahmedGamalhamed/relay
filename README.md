@@ -46,7 +46,11 @@ set RELAY_MCP_URL=http://localhost:4321/mcp
 pnpm run mcp-stdio
 ```
 
-Agents read once and write once: `claim_work` returns the task, rules, context and latest handoff, and `leave_handoff` saves where they stopped. In between, a [git hook](docs/SELF_HOST.md#save-commits-automatically) records their commits, so progress costs no tokens and a session that dies can be taken over. A second session cannot start until that handoff exists, unless it takes over from a session that is gone. See [`skills/relay/SKILL.md`](skills/relay/SKILL.md).
+Connect each agent once per computer: run its connect command once, and it covers every repo on that computer. After that, every session starts with `open_project`, called with the repo's git remote. It finds the project, or creates it the first time, and returns the rules, notes, context, open work and latest handoff, so each session starts with what the last one learned. Agents save notes (one fact a later session would need), write the project's context, create and claim work, and call `leave_handoff` before they stop. A second session cannot start on an item until that handoff exists, unless it takes over from a session that is gone. Changes to notes, context, rules and projects are versioned and can be restored in the app.
+
+The MCP server sends these instructions when the agent connects. [`skills/relay/SKILL.md`](skills/relay/SKILL.md) carries the same routine for clients that don't read server instructions.
+
+Optionally, install the [git hook](docs/SELF_HOST.md#save-commits-automatically) in a cloned repo to record commits against the open session without using tokens, so a session that dies can be taken over.
 
 ## Hosted workspace
 
