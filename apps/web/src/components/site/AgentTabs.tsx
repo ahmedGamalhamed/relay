@@ -1,0 +1,28 @@
+import { useState } from "react";
+import { connectCommands } from "../../lib/commands";
+import { Code, CopyButton } from "../ui/CodeBox";
+
+export default function AgentTabs({ mcpUrl }: { mcpUrl: string }) {
+  const commands = connectCommands(mcpUrl);
+  const agents = [
+    { name: "Claude Code", command: commands.claude, note: "Put your token in place of rly_..." },
+    { name: "Codex", command: commands.codex, note: "Set RELAY_TOKEN to your token wherever Codex runs." },
+  ];
+  const [active, setActive] = useState(0);
+  const agent = agents[active];
+  return (
+    <div className="overflow-hidden rounded-xl border border-line bg-surface shadow-window">
+      <div className="flex items-center justify-between border-b border-line px-2">
+        <div role="group" aria-label="Choose your agent" className="flex">
+          {agents.map((item, index) => (
+            <button key={item.name} type="button" aria-pressed={index === active} onClick={() => setActive(index)}
+              className={`-mb-px min-h-12 cursor-pointer border-b px-3 text-sm transition-colors ${index === active ? "border-fg text-fg" : "border-transparent text-muted hover:text-fg"}`}>{item.name}</button>
+          ))}
+        </div>
+        <CopyButton key={agent.name} text={agent.command} />
+      </div>
+      <Code>{agent.command}</Code>
+      <p className="border-t border-line px-5 py-3 text-sm text-muted">{agent.note}</p>
+    </div>
+  );
+}

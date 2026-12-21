@@ -1,0 +1,67 @@
+@import "tailwindcss";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+@theme inline {
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-primary: var(--primary);
+  --color-on-primary: var(--on-primary);
+  --color-handoff: var(--handoff);
+  --color-mark: var(--mark);
+  --color-handoff-line: var(--handoff-line);
+  --color-handoff-surface: var(--handoff-surface);
+  --color-ok: var(--ok);
+  --color-bad: var(--bad);
+  --shadow-window: var(--window-shadow);
+  --shadow-lift: var(--lift-shadow);
+  --animate-handover: handover 900ms cubic-bezier(0.2, 0.8, 0.2, 1) 250ms both;
+  --animate-caret: caret 1.1s steps(1) infinite;
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #0a0a0b;
+  --surface: #111113;
+  --raised: #19191c;
+  --line: rgb(255 255 255 / 0.09);
+  --fg: #f4f4f5;
+  --muted: #a0a0a9;
+  --faint: #81818b;
+  --primary: #f4f4f5;
+  --on-primary: #0a0a0b;
+  --handoff: #f0b040;
+  --mark: #f0b040;
+  --handoff-line: rgb(240 176 64 / 0.38);
+  --handoff-surface: #1b1710;
+  --ok: #6cc08b;
+  --bad: #ee8172;
+  --window-shadow: 0 1px 0 rgb(255 255 255 / 0.05) inset, 0 24px 60px rgb(0 0 0 / 0.45);
+  --lift-shadow: 0 1px 0 rgb(255 255 255 / 0.07) inset, 0 30px 80px rgb(0 0 0 / 0.75);
+}
+
+@keyframes handover {
+  from { opacity: 0; transform: translateX(-36px); }
+}
+@keyframes caret {
+  50% { opacity: 0; }
+}
+
+@layer base {
+  html { scroll-behavior: smooth; }
+  body { background: var(--bg); color: var(--fg); font-family: "Geist Variable", ui-sans-serif, system-ui, sans-serif; }
+  :focus-visible { outline: 2px solid var(--handoff); outline-offset: 3px; }
+  ::selection { background: var(--handoff-line); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

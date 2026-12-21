@@ -3,7 +3,7 @@ export const repoUrl = "https://github.com/ahmedGamalhamed/relay";
 
 export const shareImage = {
   // Share sites keep a picture by its address, so a new picture needs a new file name.
-  path: "/share-1.png",
+  path: "/share-2.png",
   width: 1200,
   height: 630,
   alt: "Versolle: switch coding agents without explaining your project again",

@@ -1,33 +1,18 @@
 ---
 import { env } from "cloudflare:workers";
-import SiteNav from "../components/SiteNav.astro";
+import DocsPage from "../components/site/DocsPage";
+import CodeBox from "../components/ui/CodeBox";
 import Base from "../layouts/Base.astro";
-import { publicPages, repoUrl, siteUrl } from "../lib/site";
-const mcpUrl = siteUrl("/mcp", env.PUBLIC_APP_URL, Astro.url);
-const origin = new URL(mcpUrl).origin;
+import { connectCommands } from "../lib/commands";
+import { publicPages, siteUrl } from "../lib/site";
+import "../styles/theme.css";
+const commands = connectCommands(siteUrl("/mcp", env.PUBLIC_APP_URL, Astro.url));
 ---
 <Base {...publicPages.docs}>
-  <div class="site-shell">
-    <SiteNav />
-    <section class="hero">
-      <h1>Connect Claude Code, Codex or another agent</h1>
-      <p>Once connected, an agent starts with your project's rules, context and latest handoff, and leaves a new handoff before it stops.</p>
-      <p>Create a token in <a href="/app/settings">Settings</a>, put it in place of <code>rly_...</code>, and run the command for your agent.</p>
-      <h2>Claude Code</h2>
-      <pre class="card mono">claude mcp add --transport http relay {mcpUrl} --header "Authorization: Bearer rly_..."</pre>
-      <h2>Codex</h2>
-      <p>Set <code>RELAY_TOKEN</code> to your token wherever Codex runs, then:</p>
-      <pre class="card mono">codex mcp add relay --url {mcpUrl} --bearer-token-env-var RELAY_TOKEN</pre>
-      <h2>Clients that only run local servers</h2>
-      <p>Clone <a href={repoUrl}>the repository</a>, run <code>pnpm install</code> in it, then start the bridge there:</p>
-      <pre class="card mono">RELAY_TOKEN=rly_... RELAY_MCP_URL={mcpUrl} pnpm run mcp-stdio</pre>
-      <h2>Save commits automatically</h2>
-      <p>If an agent stops without a handoff, the next one can take over from its last commit. Install the git hook in each repo, and Versolle records every commit against the open session without using tokens.</p>
-      <pre class="card mono">{`git config --global relay.url ${origin}
-git config --global relay.token rly_...
-node <path-to-the-cloned-repository>/packages/git-hook/src/relay-hook.mjs install`}</pre>
-      <h2>Host it yourself</h2>
-      <p>To keep everything in your own Cloudflare account, follow the <a href={`${repoUrl}/blob/main/docs/SELF_HOST.md`}>self-hosting guide</a>.</p>
-    </section>
-  </div>
+  <DocsPage>
+    <CodeBox client:visible slot="claude" label="Terminal" code={commands.claude} />
+    <CodeBox client:visible slot="codex" label="Terminal" code={commands.codex} />
+    <CodeBox client:visible slot="bridge" label="Terminal, in the repository" code={commands.bridge} />
+    <CodeBox client:visible slot="hook" label="Terminal, in each repo" code={commands.hook} />
+  </DocsPage>
 </Base>
