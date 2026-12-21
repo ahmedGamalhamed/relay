@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, LinkButton } from "../../components/ui/Button";
 import { Code, CopyButton } from "../../components/ui/CodeBox";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
-import { connectCommands } from "../../lib/commands";
+import { connectCommands, connectPrompts } from "../../lib/commands";
 import { api, useAction, useWorkspace } from "../api";
 import { PageHead } from "../parts";
 
@@ -85,8 +85,12 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
 
   const mcpUrl = `${window.location.origin}/mcp`;
   const commands = token ? connectCommands(mcpUrl, token.value) : null;
-  const agents = commands
-    ? [{ name: "Claude Code", command: commands.claude, where: "Run this in a terminal." }, { name: "Codex", command: commands.codex, where: "Paste this into ~/.codex/config.toml." }]
+  const prompts = token ? connectPrompts(mcpUrl, token.value) : null;
+  const agents = commands && prompts
+    ? [
+        { name: "Claude Code", prompt: prompts.claude, command: commands.claude, by: "Or run this in a terminal yourself:" },
+        { name: "Codex", prompt: prompts.codex, command: commands.codex, by: "Or paste this into ~/.codex/config.toml yourself:" },
+      ]
     : [];
   const agent = agents[active];
   const who = connection?.clientName || "Your agent";
@@ -94,7 +98,7 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
 
   return (
     <div className="max-w-[720px]">
-      <PageHead title="Connect your coding agent" note="Run this once on each computer. Every repo on it will use Versolle." />
+      <PageHead title="Connect your coding agent" note="Paste this into your agent once on each computer, in any repo. It installs Versolle for every repo and creates the project for the one you're in." />
       <ErrorNote message={error} retry={() => void create()} className="mb-6" />
       {!token && !error && <Loading what="your command" />}
       {agent && (
@@ -106,13 +110,21 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
                   className={`-mb-px min-h-12 cursor-pointer border-b px-3 text-sm transition-colors ${index === active ? "border-fg text-fg" : "border-transparent text-muted hover:text-fg"}`}>{item.name}</button>
               ))}
             </div>
-            <CopyButton key={agent.name} text={agent.command} />
+            <CopyButton key={agent.name} text={agent.prompt} label="Copy prompt" />
           </div>
-          <Code>{agent.command}</Code>
-          <p className="border-t border-line px-5 py-3 text-sm text-muted">{agent.where}</p>
+          <div className="max-h-72 overflow-y-auto"><Code>{agent.prompt}</Code></div>
+          <details className="border-t border-line px-5 py-3 text-sm text-muted">
+            <summary className="cursor-pointer hover:text-fg">Install it without the agent</summary>
+            <p className="mt-3">{agent.by}</p>
+            <div className="mt-2 flex items-start gap-2 rounded-lg border border-line">
+              <div className="min-w-0 flex-1"><Code>{agent.command}</Code></div>
+              <div className="p-1"><CopyButton key={agent.name} text={agent.command} /></div>
+            </div>
+            <p className="mt-2">Then start a session in any repo. Your agent creates its project the first time.</p>
+          </details>
         </div>
       )}
-      <p className="mt-4 text-sm leading-relaxed text-muted">Then open any repo and start a session. Your agent sets up the project.</p>
+      <p className="mt-4 text-sm leading-relaxed text-muted">After this, every session in every repo finds its project, reads what earlier sessions learned and records its progress. You don't set anything up.</p>
       {token && (
         <p role="status" className={`mt-6 flex items-center gap-2.5 text-sm ${connected ? "text-fg" : "text-muted"}`}>
           <span aria-hidden className={`size-2 rounded-full ${connected ? "bg-ok" : "animate-pulse bg-faint"}`} />

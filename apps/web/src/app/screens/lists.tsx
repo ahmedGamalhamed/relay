@@ -1,7 +1,7 @@
 // Home and the screens that are one list.
 import { useState } from "react";
 import { Link } from "react-router";
-import { Button } from "../../components/ui/Button";
+import { Button, buttonClass } from "../../components/ui/Button";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useApi, useWorkspace } from "../api";
 import { ago } from "../logic";
@@ -57,9 +57,11 @@ function Dashboard() {
       <ErrorNote message={error?.message} retry={reload} className="mb-6" />
       {!data && !error && <Loading what="your work" />}
       {data && !me.projects.length && (
-        <Empty title="Create your first project">
-          <p>A project holds the rules, context, tasks and handoffs your agents share.</p>
-          <Button className="mt-5" onClick={() => setCreating(true)}>New project</Button>
+        <Empty title="Your projects appear here">
+          {me.agentConnected
+            ? <p>Start a session with your agent in any repo. It creates that repo's project, with its rules, context, notes and tasks, the first time it opens it.</p>
+            : <p>Connect your coding agent and it creates a project for each repo it works in, with the rules, context, notes and tasks your agents share.</p>}
+          {!me.agentConnected && <Link to="/app/connect" className={`mt-5 ${buttonClass("main", "small")}`}>Connect your coding agent</Link>}
         </Empty>
       )}
       {data && !!me.projects.length && (

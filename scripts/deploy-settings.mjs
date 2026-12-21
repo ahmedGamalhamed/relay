@@ -10,7 +10,8 @@ const NAME_ON_GITHUB = {
   GITHUB_TOKEN: "RELAY_GITHUB_TOKEN",
 };
 const REQUIRED = ["SESSION_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET"];
-const OPTIONAL = ["GITHUB_TOKEN", "RESEND_API_KEY", "PADDLE_API_KEY", "PADDLE_WEBHOOK_SECRET", "PADDLE_PRICE_ID"];
+// Paid-plan settings are not here: they are kept in Cloudflare (see apps/web/cloudflare.config.ts).
+const OPTIONAL = ["GITHUB_TOKEN", "RESEND_API_KEY"];
 
 const { env } = process;
 const problems = REQUIRED.filter((name) => !env[name]).map((name) => `The secret ${NAME_ON_GITHUB[name] || name} is missing.`);

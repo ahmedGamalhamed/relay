@@ -33,7 +33,7 @@ export function CaptureDialog({ projectId: first, onClose }: { projectId?: strin
   if (!me.projects.length) {
     return (
       <Dialog title="Capture work" onClose={onClose}>
-        <p className="text-sm text-muted">Create a project on Home first, so there's somewhere to save it.</p>
+        <p className="text-sm text-muted">There's no project to save it in yet. Your agent creates one the first time it opens a repo, or you can make one with New project on Home.</p>
       </Dialog>
     );
   }
