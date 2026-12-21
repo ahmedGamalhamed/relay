@@ -37,6 +37,7 @@ const runtimeSettings = [
   "PADDLE_ENV",
   "PUBLIC_PADDLE_CLIENT_TOKEN",
   "RELAY_HOSTED",
+  "PUBLIC_GA_ID",
   "RELAY_DEV_LOGIN",
 ];
 

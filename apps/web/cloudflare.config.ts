@@ -42,6 +42,7 @@ export default defineConfig({
         "PADDLE_ENV",
         "PUBLIC_PADDLE_CLIENT_TOKEN",
         "RELAY_HOSTED",
+        "PUBLIC_GA_ID",
         // Signs in anyone, as anyone. Only .dev.vars may set it: never add it as a secret in the Cloudflare dashboard.
         "RELAY_DEV_LOGIN",
       ),

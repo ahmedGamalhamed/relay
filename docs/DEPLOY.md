@@ -107,6 +107,12 @@ Paid plans are Worker secrets too.
 
 For local development, put the same names in `apps/web/.dev.vars`.
 
+## Google Analytics (set in Cloudflare)
+
+Add `PUBLIC_GA_ID`, your GA4 measurement id (`G-...`), the same way: in Cloudflare, with the type **Secret**. Without it, Versolle loads nothing from Google. Invite pages never load it, and invite tokens are removed from any address sent to Google. Versolle shows no cookie banner, so check whether the places your visitors come from require one.
+
+Besides page views, the app sends `sign_up` and `login` (with `method`: `github`, `google` or `email`), `agent_connected` (with `agent`), `begin_checkout` and `purchase` (with the plan, price and Paddle's transaction id). Mark `sign_up` and `purchase` as key events in GA.
+
 ## The developer login
 
 Local development has a login that accepts any email without a password. It's off unless `RELAY_DEV_LOGIN=true` is in `apps/web/.dev.vars` on your computer. A deploy never includes it. Never add it as a Worker secret in the Cloudflare dashboard: the deployed site would then let anyone sign in as anyone.

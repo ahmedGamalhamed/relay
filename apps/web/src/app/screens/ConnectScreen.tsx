@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, LinkButton } from "../../components/ui/Button";
 import { Code, CopyButton } from "../../components/ui/CodeBox";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
+import { track } from "../../lib/analytics";
 import { connectCommands, connectPrompts, signInCommands } from "../../lib/commands";
 import { api, useAction, useWorkspace } from "../api";
 import { PageHead } from "../parts";
@@ -75,6 +76,12 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
   }, []);
 
   const connected = Boolean(connection?.clientName || connection?.lastUsedAt);
+  const reported = useRef(false);
+  useEffect(() => {
+    if (!connected || reported.current) return;
+    reported.current = true;
+    track("agent_connected", { agent: connection?.clientName || "unknown" });
+  }, [connected, connection?.clientName]);
   useEffect(() => {
     if (!token) return;
     let stopped = false;
