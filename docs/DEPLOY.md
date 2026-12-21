@@ -88,8 +88,20 @@ All of these are Worker secrets, added like the ones in step 4.
 | Name | What it adds |
 | --- | --- |
 | `GITHUB_TOKEN` | Fallback for syncing public or shared repos |
-| `RESEND_API_KEY` and `EMAIL_FROM` | Invite and notification email. Without them, Versolle still creates the invite link |
+| `EMAIL_FROM` | Invite and notification email, sent through Cloudflare Email Service, from this address (`support@example.com` or `Versolle <support@example.com>`). Its domain must be set up to send first: see below. Without it, Versolle still creates the invite link |
 | `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID` and `FIREBASE_APP_ID` | Sign-in with Google and with email and password, through Firebase Authentication. Set all four, from the web app's `firebaseConfig` in the Firebase console |
+
+### Email
+
+Versolle sends invites and notifications through Cloudflare Email Service, with the Worker's `EMAIL` binding, so there's no email provider to sign up for. Before setting `EMAIL_FROM`, set up its domain to send:
+
+1. In the Cloudflare dashboard, go to **Compute > Email Service > Email Sending** and choose **Onboard Domain**.
+2. Pick the domain of `EMAIL_FROM`. The domain must use Cloudflare DNS. Cloudflare adds the DNS records that let it send for the domain and prove the mail is genuine (SPF, DKIM, and DMARC if the domain has none yet).
+3. Add the `EMAIL_FROM` secret, such as `support@your-domain` or `Versolle <support@your-domain>`.
+
+Sending to anyone needs the **Workers Paid** plan. On the Workers Free plan, Cloudflare delivers only to addresses verified under **Email Routing > Destination Addresses**, so invites to anyone else aren't emailed (the invite link still works). New accounts also start with a daily sending limit that rises over time. When a send fails, the reason is in the Worker's logs, starting with a code such as `E_SENDER_DOMAIN_NOT_AVAILABLE` (the domain isn't set up to send) or `E_DAILY_LIMIT_EXCEEDED`.
+
+### Google and email sign-in
 
 For Google and email sign-in, open the Firebase console, go to **Authentication > Sign-in method** and turn on **Google** and **Email/Password**. Under **Authentication > Settings > Authorized domains**, add the host from `PUBLIC_APP_URL`. People who sign up with a password must open the link Firebase emails them before they can sign in, because Versolle matches accounts by email.
 

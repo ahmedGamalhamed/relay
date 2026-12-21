@@ -29,7 +29,6 @@ export default defineConfig({
         "GITHUB_CLIENT_ID",
         "GITHUB_CLIENT_SECRET",
         "GITHUB_TOKEN",
-        "RESEND_API_KEY",
         "EMAIL_FROM",
         "FIREBASE_API_KEY",
         "FIREBASE_AUTH_DOMAIN",
@@ -46,6 +45,8 @@ export default defineConfig({
         // Signs in anyone, as anyone. Only .dev.vars may set it: never add it as a secret in the Cloudflare dashboard.
         "RELAY_DEV_LOGIN",
       ),
+      // Invite and notification email, sent through Cloudflare Email Service from the EMAIL_FROM secret's address.
+      EMAIL: bindings.sendEmail(),
       // Read by the build as well as at runtime, so it's a build variable in Cloudflare.
       PUBLIC_APP_URL: bindings.text(process.env.PUBLIC_APP_URL || "http://localhost:4321"),
     },

@@ -26,7 +26,7 @@ Open [http://localhost:4321](http://localhost:4321) and continue locally. GitHub
 
 Create a GitHub OAuth app with callback `http://localhost:4321/api/auth/github/callback` for local use, or `https://<your-domain>/api/auth/github/callback` when hosted. Request the `repo` scope so project pages can sync branches, pull requests, and issues. Put the client id and secret in `apps/web/.dev.vars`. For Google and email-and-password sign-in, set the four `FIREBASE_*` values in `apps/web/.dev.vars` from your Firebase web app's config, turn on the Google and Email/Password providers in the Firebase console, and keep `localhost` in its authorized domains. Local continue signs in any email without a password. It's off by default, and `RELAY_DEV_LOGIN=true` in `apps/web/.dev.vars` turns it on for your computer. Never set it on a hosted deployment.
 
-Invite a teammate from Settings. They sign in with the invited email, then accept the link. If Resend is configured, Versolle emails the invite and assignment notifications.
+Invite a teammate from Settings. They sign in with the invited email, then accept the link. If `EMAIL_FROM` is set, Versolle emails the invite and assignment notifications through Cloudflare Email Service (see [docs/DEPLOY.md](docs/DEPLOY.md#email)).
 
 Local secrets go in `apps/web/.dev.vars`. Secrets must also be declared in `apps/web/cloudflare.config.ts`.
 
