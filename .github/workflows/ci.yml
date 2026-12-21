@@ -31,10 +31,7 @@ jobs:
       CF_SEND_TELEMETRY: "false"
       RELAY_D1_ID: ${{ vars.RELAY_D1_ID }}
       PUBLIC_APP_URL: ${{ vars.PUBLIC_APP_URL }}
-      RELAY_HOSTED: ${{ vars.RELAY_HOSTED }}
       EMAIL_FROM: ${{ vars.EMAIL_FROM }}
-      PADDLE_ENV: ${{ vars.PADDLE_ENV }}
-      PUBLIC_PADDLE_CLIENT_TOKEN: ${{ vars.PUBLIC_PADDLE_CLIENT_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -51,9 +48,6 @@ jobs:
           GITHUB_CLIENT_SECRET: ${{ secrets.RELAY_GITHUB_CLIENT_SECRET }}
           GITHUB_TOKEN: ${{ secrets.RELAY_GITHUB_TOKEN }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
-          PADDLE_API_KEY: ${{ secrets.PADDLE_API_KEY }}
-          PADDLE_WEBHOOK_SECRET: ${{ secrets.PADDLE_WEBHOOK_SECRET }}
-          PADDLE_PRICE_ID: ${{ secrets.PADDLE_PRICE_ID }}
       - run: pnpm run build
       # IndexNow: the public pages are read before and after the deploy, and the ones that changed are submitted.
       - name: Read the live public pages

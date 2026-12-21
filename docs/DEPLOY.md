@@ -72,9 +72,21 @@ Open the address, sign in with GitHub, and invite teammates from Settings. Agent
 | --- | --- | --- |
 | `RELAY_GITHUB_TOKEN` | Secret | Fallback for syncing public or shared repos |
 | `RESEND_API_KEY` and `EMAIL_FROM` | Secret, variable | Invite and notification email. Without them, Versolle still creates the invite link |
-| `RELAY_HOSTED` | Variable | Set to `true` only on Versolle's own hosted site |
-| `PADDLE_API_KEY`, `PADDLE_WEBHOOK_SECRET`, `PADDLE_PRICE_ID` | Secrets | Paid plans. Point the Paddle webhook at `https://<your-host>/api/billing/webhook` |
-| `PADDLE_ENV` and `PUBLIC_PADDLE_CLIENT_TOKEN` | Variables | Paid plans. `PADDLE_ENV` is `sandbox` or `production` |
+
+## Paid plans (set in Cloudflare)
+
+Paid plans are the one thing set in Cloudflare instead of GitHub. In the Cloudflare dashboard, open **Workers & Pages > relay > Settings > Variables and Secrets** and add each one with the type **Secret**, even the values that aren't secret. Deploys keep a Worker's secrets but replace its plain-text variables, so a value added as **Text** is erased by the next merge. A deploy never sets or changes these.
+
+| Name | What it does |
+| --- | --- |
+| `PADDLE_ENV` | `production` for real payments. Without it, Versolle talks to Paddle's sandbox |
+| `PUBLIC_PADDLE_CLIENT_TOKEN` | Paddle's client-side token. Paid plans go on sale when this and `PADDLE_PRICE_ID` are set |
+| `PADDLE_PRICE_ID` | The monthly price (`pri_...`). Keep it equal to `teamPrice` in `apps/web/src/lib/site.ts` |
+| `PADDLE_API_KEY` | Lets the Manage subscription button open Paddle's customer portal |
+| `PADDLE_WEBHOOK_SECRET` | From the Paddle notification destination at `https://<your-host>/api/billing/webhook`, sent `subscription.created`, `subscription.updated`, `subscription.canceled` and `subscription.past_due` |
+| `RELAY_HOSTED` | `true` only on Versolle's own hosted site: inviting teammates then needs the paid plan. Add it last |
+
+For local development, put the same names in `apps/web/.dev.vars`.
 
 ## The developer login
 

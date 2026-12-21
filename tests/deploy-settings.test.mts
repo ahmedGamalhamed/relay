@@ -70,10 +70,27 @@ test("local development still declares every secret", () => {
   assert.equal(env.PADDLE_API_KEY.type, "secret");
 });
 
-test("the email sender and Paddle client token reach the deploy", () => {
-  const env = deployed({ EMAIL_FROM: "relay@example.com", PUBLIC_PADDLE_CLIENT_TOKEN: "live_x" });
-  assert.equal(env.EMAIL_FROM.value, "relay@example.com");
-  assert.equal(env.PUBLIC_PADDLE_CLIENT_TOKEN.value, "live_x");
+test("the email sender reaches the deploy", () => {
+  assert.equal(deployed({ EMAIL_FROM: "relay@example.com" }).EMAIL_FROM.value, "relay@example.com");
+});
+
+// Cloudflare keeps a Worker's secrets across deploys, so the ones set in its dashboard survive only if a deploy leaves them out.
+const paidPlanSettings = ["PADDLE_API_KEY", "PADDLE_WEBHOOK_SECRET", "PADDLE_PRICE_ID", "PADDLE_ENV", "PUBLIC_PADDLE_CLIENT_TOKEN", "RELAY_HOSTED"];
+
+test("a deploy leaves the paid-plan settings kept in Cloudflare alone", () => {
+  const env = deployed({ RELAY_SECRETS: "SESSION_SECRET", PADDLE_ENV: "sandbox", PUBLIC_PADDLE_CLIENT_TOKEN: "live_x", RELAY_HOSTED: "false" });
+  for (const name of paidPlanSettings) assert.equal(env[name], undefined, name);
+});
+
+test("local development reads the paid-plan settings from .dev.vars", () => {
+  const env = deployed();
+  for (const name of paidPlanSettings) assert.equal(env[name]?.type, "secret", name);
+});
+
+test("settings never sends paid-plan settings from GitHub", () => {
+  const result = settings({ ...required, PADDLE_API_KEY: "pdl", PADDLE_PRICE_ID: "pri_x" });
+  assert.equal(result.status, 0, result.output);
+  assert.doesNotMatch(result.secrets + result.exported, /PADDLE|pdl/);
 });
 
 test("a deploy to your own domain connects it", () => {
@@ -87,16 +104,16 @@ test("a workers.dev address and local development connect no domain", () => {
 });
 
 test("settings saves the given secrets and names them for the build", () => {
-  const result = settings({ ...required, RESEND_API_KEY: "", PADDLE_API_KEY: "pdl" });
+  const result = settings({ ...required, GITHUB_TOKEN: "", RESEND_API_KEY: "re_key" });
   assert.equal(result.status, 0, result.output);
   assert.deepEqual(JSON.parse(result.secrets), {
     SESSION_SECRET: required.SESSION_SECRET,
     GITHUB_CLIENT_ID: "client",
     GITHUB_CLIENT_SECRET: "client-secret",
-    PADDLE_API_KEY: "pdl",
+    RESEND_API_KEY: "re_key",
   });
-  assert.equal(result.exported, "RELAY_SECRETS=SESSION_SECRET,GITHUB_CLIENT_ID,GITHUB_CLIENT_SECRET,PADDLE_API_KEY\n");
-  assert.doesNotMatch(result.output, /client-secret|pdl/);
+  assert.equal(result.exported, "RELAY_SECRETS=SESSION_SECRET,GITHUB_CLIENT_ID,GITHUB_CLIENT_SECRET,RESEND_API_KEY\n");
+  assert.doesNotMatch(result.output, /client-secret|re_key/);
 });
 
 test("settings stops the deploy and names everything missing", () => {

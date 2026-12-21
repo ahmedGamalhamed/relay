@@ -6,6 +6,10 @@ const given = process.env.RELAY_SECRETS?.split(",");
 const secrets = (...names: string[]) =>
   Object.fromEntries(names.filter((name) => !given || given.includes(name)).map((name) => [name, bindings.secret()]));
 
+// Paid-plan settings live in the Cloudflare dashboard as secrets, which every deploy keeps. A deploy leaves them out,
+// so it never overwrites them. Local development declares them, so .dev.vars can set them.
+const inCloudflare = (...names: string[]) => (given ? {} : Object.fromEntries(names.map((name) => [name, bindings.secret()])));
+
 // Your own domain is connected by the deploy, which also makes its DNS record and certificate.
 // A workers.dev address needs nothing, and local development has no domain.
 const { protocol, hostname } = new URL(process.env.PUBLIC_APP_URL || "http://localhost:4321");
@@ -28,17 +32,19 @@ export default defineConfig({
         "GITHUB_CLIENT_SECRET",
         "GITHUB_TOKEN",
         "RESEND_API_KEY",
-        "PADDLE_API_KEY",
-        "PADDLE_WEBHOOK_SECRET",
-        "PADDLE_PRICE_ID",
         // Signs in anyone, as anyone. Only .dev.vars can turn it on, and a deploy never includes it.
         "RELAY_DEV_LOGIN",
       ),
+      ...inCloudflare(
+        "PADDLE_API_KEY",
+        "PADDLE_WEBHOOK_SECRET",
+        "PADDLE_PRICE_ID",
+        "PADDLE_ENV",
+        "PUBLIC_PADDLE_CLIENT_TOKEN",
+        "RELAY_HOSTED",
+      ),
       EMAIL_FROM: bindings.text(process.env.EMAIL_FROM || ""),
-      PADDLE_ENV: bindings.text(process.env.PADDLE_ENV || "sandbox"),
       PUBLIC_APP_URL: bindings.text(process.env.PUBLIC_APP_URL || "http://localhost:4321"),
-      PUBLIC_PADDLE_CLIENT_TOKEN: bindings.text(process.env.PUBLIC_PADDLE_CLIENT_TOKEN || ""),
-      RELAY_HOSTED: bindings.text(process.env.RELAY_HOSTED || "false"),
     },
   },
 });
