@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { startRelay } from "./support/relay.mts";
 
-const { authorizationServerMetadata, protectedResourceMetadata, redirectMatches, validRedirectUri } = await import(
+const { REFRESH_TTL_MS, REGISTER_LIMIT, addressBucket, authorizationServerMetadata, protectedResourceMetadata, redirectMatches, validRedirectUri } = await import(
   "../apps/web/src/lib/oauth.ts"
 );
 
@@ -294,4 +294,107 @@ test("a member removed after approving gets no token", async () => {
   const code = (await approve(relay, clientId)).searchParams.get("code")!;
   relay.sqlite.prepare("DELETE FROM members").run();
   assert.equal((await exchange(relay, clientId, code)).body.error, "invalid_grant");
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+
+function registerFrom(relay: Relay, ip: string) {
+  return relay.oauth("register", {
+    method: "POST",
+    json: { client_name: "Claude Code", redirect_uris: [REDIRECT] },
+    headers: { "cf-connecting-ip": ip },
+  });
+}
+
+test("an address bucket is the IPv4 address, or the IPv6 /64", () => {
+  assert.equal(addressBucket("203.0.113.9"), "203.0.113.9");
+  assert.equal(addressBucket("::ffff:203.0.113.9"), "203.0.113.9");
+  assert.equal(addressBucket("2001:db8:a:b:1:2:3:4"), "2001:db8:a:b::/64");
+  assert.equal(addressBucket("2001:DB8:A:B::1"), "2001:db8:a:b::/64");
+  assert.equal(addressBucket("2001:db8::1"), "2001:db8:0:0::/64");
+  assert.equal(addressBucket("2001:0db8:0000:0000::5"), addressBucket("2001:db8::9"));
+});
+
+test("registration is limited per address, and the limit lifts after an hour", async () => {
+  const relay = startRelay();
+  for (let i = 0; i < REGISTER_LIMIT; i++) assert.equal((await registerFrom(relay, "203.0.113.9")).status, 201);
+  const refused = await registerFrom(relay, "203.0.113.9");
+  assert.equal(refused.status, 429);
+  assert.equal(((await refused.json()) as any).error, "temporarily_unavailable");
+  const wait = Number(refused.headers.get("retry-after"));
+  assert.ok(wait > 3500 && wait <= 3600, `retry-after ${wait}`);
+  // Another address isn't held up.
+  assert.equal((await registerFrom(relay, "198.51.100.7")).status, 201);
+  // The address is never stored as such.
+  const stored = relay.sqlite.prepare("SELECT registered_from FROM oauth_clients").all() as any[];
+  assert.ok(stored.every((row) => row.registered_from && !String(row.registered_from).includes("203.0.113")));
+
+  relay.sqlite.prepare("UPDATE oauth_clients SET created_at = created_at - 3600001").run();
+  assert.equal((await registerFrom(relay, "203.0.113.9")).status, 201);
+  // The sweep forgot the hashes from the hour that's over.
+  const kept = relay.sqlite.prepare("SELECT count(*) AS n FROM oauth_clients WHERE registered_from IS NOT NULL").get() as any;
+  assert.equal(kept.n, 1);
+});
+
+test("addresses in one IPv6 /64 share a limit", async () => {
+  const relay = startRelay();
+  for (let i = 0; i < REGISTER_LIMIT; i++) assert.equal((await registerFrom(relay, `2001:db8:1:2::${i + 1}`)).status, 201);
+  assert.equal((await registerFrom(relay, "2001:db8:1:2:ffff::1")).status, 429);
+  assert.equal((await registerFrom(relay, "2001:db8:1:3::1")).status, 201);
+});
+
+test("a refresh token stops working after 30 days unused, and the connection leaves Settings", async () => {
+  const { relay, clientId, tokens } = await connect();
+  const before = relay.sqlite.prepare("SELECT refresh_expires_at AS at FROM api_tokens").get() as any;
+  assert.ok(Math.abs(before.at - (Date.now() + REFRESH_TTL_MS)) < 60_000);
+
+  // Each refresh starts the 30 days again.
+  relay.sqlite.prepare(`UPDATE api_tokens SET refresh_expires_at = ${Date.now() + DAY}`).run();
+  const next = await refresh(relay, clientId, tokens.refresh_token);
+  assert.equal(next.status, 200);
+  const after = relay.sqlite.prepare("SELECT refresh_expires_at AS at FROM api_tokens").get() as any;
+  assert.ok(after.at > Date.now() + REFRESH_TTL_MS - 60_000);
+
+  relay.sqlite.prepare(`UPDATE api_tokens SET refresh_expires_at = ${Date.now() - 1}`).run();
+  const expired = await refresh(relay, clientId, next.body.refresh_token);
+  assert.equal(expired.status, 400);
+  assert.equal(expired.body.error, "invalid_grant");
+  assert.deepEqual((await (await relay.api("tokens")).json()) as any[], []);
+});
+
+test("registration sweeps expired codes, dead connections and clients nobody uses", async () => {
+  const { relay, clientId: used } = await connect();
+  const { body: fresh } = await register(relay);
+  const { body: abandoned } = await register(relay);
+  const { body: pending } = await register(relay);
+  await approve(relay, pending.client_id); // A code it hasn't redeemed yet.
+  relay.sqlite.prepare(`UPDATE oauth_clients SET created_at = ${Date.now() - 2 * DAY} WHERE id IN (?, ?, ?)`).run(used, abandoned.client_id, pending.client_id);
+  await register(relay);
+  const ids = () => (relay.sqlite.prepare("SELECT id FROM oauth_clients").all() as any[]).map((row) => row.id);
+  // The client with a connection, the new one and the one with a live code stay; the abandoned one goes.
+  assert.ok(ids().includes(used) && ids().includes(fresh.client_id) && ids().includes(pending.client_id));
+  assert.ok(!ids().includes(abandoned.client_id));
+
+  // An expired code goes, and with it the last reason to keep its client.
+  relay.sqlite.prepare("UPDATE oauth_codes SET expires_at = 1").run();
+  // A connection whose refresh token ran out goes; its client stays for 30 days after its last token.
+  relay.sqlite.prepare("UPDATE api_tokens SET refresh_expires_at = 1").run();
+  await register(relay);
+  assert.equal((relay.sqlite.prepare("SELECT count(*) AS n FROM oauth_codes").get() as any).n, 0);
+  assert.equal((relay.sqlite.prepare("SELECT count(*) AS n FROM api_tokens WHERE oauth_client_id IS NOT NULL").get() as any).n, 0);
+  assert.ok(ids().includes(used));
+  assert.ok(!ids().includes(pending.client_id));
+
+  relay.sqlite.prepare(`UPDATE oauth_clients SET last_token_at = ${Date.now() - 31 * DAY} WHERE id = ?`).run(used);
+  await register(relay);
+  assert.ok(!ids().includes(used));
+});
+
+test("a pasted token is never swept", async () => {
+  const { relay } = await connect();
+  const made = await relay.api("tokens", { method: "POST", body: { name: "laptop" } });
+  assert.ok(made.ok);
+  relay.sqlite.prepare("UPDATE api_tokens SET created_at = 1").run();
+  await register(relay);
+  assert.equal((relay.sqlite.prepare("SELECT count(*) AS n FROM api_tokens WHERE oauth_client_id IS NULL").get() as any).n, 1);
 });

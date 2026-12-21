@@ -957,7 +957,9 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
   if (route === "tokens" && method === "GET") {
     const rows = await db.select().from(apiTokens).where(eq(apiTokens.workspaceId, user.workspaceId));
-    return json(rows.map(({ tokenHash, refreshHash, ...rest }) => rest));
+    // An OAuth connection whose refresh token ran out is gone for the client; the next registration sweeps it.
+    const live = rows.filter((row) => !row.oauthClientId || (row.refreshExpiresAt ?? 0) > now());
+    return json(live.map(({ tokenHash, refreshHash, ...rest }) => rest));
   }
 
   if (route.startsWith("tokens/") && method === "GET") {

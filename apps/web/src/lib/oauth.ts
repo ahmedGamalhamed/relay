@@ -2,7 +2,7 @@
 // /mcp, registers itself, sends the person here to sign in and approve, and gets a token it refreshes by itself.
 // A token issued here is a row in api_tokens like a pasted one, so revoking it and "agent connected" work the same.
 import { env } from "cloudflare:workers";
-import { and, eq, lt } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull, lt, min, or, sql } from "drizzle-orm";
 import { getDb, type Db } from "../db";
 import { apiTokens, members, oauthClients, oauthCodes, workspaces } from "../db/schema";
 import { getSessionUser } from "./auth";
@@ -11,8 +11,18 @@ import { id, now, parseJsonArray } from "./ids";
 import { siteName } from "./site";
 
 export const SCOPE = "mcp";
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 const CODE_TTL_MS = 10 * 60 * 1000;
 const ACCESS_TTL_S = 60 * 60;
+// A refresh token left unused this long stops working; each refresh starts the period again.
+export const REFRESH_TTL_MS = 30 * DAY_MS;
+// Registration is open to anyone, so each address (an IPv6 /64 counts as one) gets this many an hour.
+export const REGISTER_LIMIT = 20;
+const REGISTER_WINDOW_MS = HOUR_MS;
+// A client that never got a token is removed after a day; one that did, after 30 days with none.
+const UNUSED_CLIENT_MS = DAY_MS;
+const IDLE_CLIENT_MS = 30 * DAY_MS;
 
 // Discovery, registration and the token endpoint are called from MCP clients that run in a browser too.
 const CORS = {
@@ -124,7 +134,61 @@ export async function pkceChallenge(verifier: string) {
 
 // ---------- Registration (RFC 7591) ----------
 
+/** The address a request came from, with IPv6 cut to its /64: one network usually holds all of them. */
+export function addressBucket(ip: string) {
+  const v4 = ip.match(/(?:^|:)(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (v4) return v4[1];
+  if (!ip.includes(":")) return ip;
+  const [head, tail] = ip.toLowerCase().split("::");
+  const front = head ? head.split(":") : [];
+  const back = tail === undefined ? [] : tail ? tail.split(":") : [];
+  const groups = tail === undefined ? front : [...front, ...Array(Math.max(0, 8 - front.length - back.length)).fill("0"), ...back];
+  return `${groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
+/** A keyed hash of the address, so the table never holds it in the clear. */
+async function registrationSource(request: Request) {
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  return sha256(`${env.SESSION_SECRET || ""}:oauth-register:${addressBucket(ip)}`);
+}
+
+/**
+ * Removes what nobody can use any more. Runs on registration, which is where rows pile up, so no schedule is needed:
+ * expired codes, OAuth connections whose refresh token ran out, clients left without tokens (see UNUSED_CLIENT_MS and
+ * IDLE_CLIENT_MS), and the address hashes once their hour is over.
+ */
+export async function sweep(db: Db) {
+  const at = now();
+  await db.delete(oauthCodes).where(lt(oauthCodes.expiresAt, at));
+  await db
+    .delete(apiTokens)
+    .where(and(isNotNull(apiTokens.oauthClientId), or(isNull(apiTokens.refreshExpiresAt), lt(apiTokens.refreshExpiresAt, at))));
+  await db
+    .update(oauthClients)
+    .set({ registeredFrom: null })
+    .where(and(isNotNull(oauthClients.registeredFrom), lt(oauthClients.createdAt, at - REGISTER_WINDOW_MS)));
+  await db.run(sql`DELETE FROM oauth_clients
+    WHERE NOT EXISTS (SELECT 1 FROM api_tokens WHERE api_tokens.oauth_client_id = oauth_clients.id)
+      AND NOT EXISTS (SELECT 1 FROM oauth_codes WHERE oauth_codes.client_id = oauth_clients.id)
+      AND ((last_token_at IS NULL AND created_at < ${at - UNUSED_CLIENT_MS}) OR last_token_at < ${at - IDLE_CLIENT_MS})`);
+}
+
 async function register(db: Db, request: Request) {
+  const from = await registrationSource(request);
+  await sweep(db);
+  const recent = await db
+    .select({ count: sql<number>`count(*)`, oldest: min(oauthClients.createdAt) })
+    .from(oauthClients)
+    .where(and(eq(oauthClients.registeredFrom, from), gt(oauthClients.createdAt, now() - REGISTER_WINDOW_MS)))
+    .get();
+  if (recent && recent.count >= REGISTER_LIMIT) {
+    const wait = Math.max(1, Math.ceil(((recent.oldest ?? now()) + REGISTER_WINDOW_MS - now()) / 1000));
+    return json(
+      { error: "temporarily_unavailable", error_description: `Too many apps registered from this address. Try again in ${Math.ceil(wait / 60)} minutes.` },
+      429,
+      { "cache-control": "no-store", "retry-after": String(wait) },
+    );
+  }
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body || typeof body !== "object") return oauthError("invalid_client_metadata", "Send the client's metadata as JSON.");
   const uris = body.redirect_uris;
@@ -136,7 +200,7 @@ async function register(db: Db, request: Request) {
   const grants = Array.isArray(body.grant_types) ? body.grant_types : ["authorization_code"];
   if (!grants.includes("authorization_code")) return oauthError("invalid_client_metadata", "Only the authorization_code grant is offered.");
   const name = typeof body.client_name === "string" && body.client_name.trim() ? body.client_name.trim().slice(0, 80) : "MCP client";
-  const client = { id: id("mcp"), name, redirectUris: JSON.stringify(uris), createdAt: now() };
+  const client = { id: id("mcp"), name, redirectUris: JSON.stringify(uris), createdAt: now(), registeredFrom: from };
   await db.insert(oauthClients).values(client);
   return json(
     {
@@ -290,6 +354,7 @@ async function issue() {
       prefix: access.slice(0, 10),
       refreshHash: await sha256(refresh),
       expiresAt: now() + ACCESS_TTL_S * 1000,
+      refreshExpiresAt: now() + REFRESH_TTL_MS,
     },
   };
 }
@@ -337,6 +402,7 @@ async function token(db: Db, request: Request) {
       oauthClientId: client.id,
       ...made.columns,
     });
+    await db.update(oauthClients).set({ lastTokenAt: now() }).where(eq(oauthClients.id, client.id));
     return tokenReply(made.access, made.refresh);
   }
 
@@ -349,10 +415,11 @@ async function token(db: Db, request: Request) {
       ? await db
           .update(apiTokens)
           .set(made.columns)
-          .where(and(eq(apiTokens.refreshHash, oldHash), eq(apiTokens.oauthClientId, client.id)))
+          .where(and(eq(apiTokens.refreshHash, oldHash), eq(apiTokens.oauthClientId, client.id), gt(apiTokens.refreshExpiresAt, now())))
           .returning({ id: apiTokens.id })
       : [];
-    if (!row) return oauthError("invalid_grant", "The refresh token is unknown, used or revoked. Sign in again.");
+    if (!row) return oauthError("invalid_grant", "The refresh token is unknown, used, expired or revoked. Sign in again.");
+    await db.update(oauthClients).set({ lastTokenAt: now() }).where(eq(oauthClients.id, client.id));
     return tokenReply(made.access, made.refresh);
   }
 
