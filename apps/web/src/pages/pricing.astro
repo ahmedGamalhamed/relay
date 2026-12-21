@@ -1,11 +1,29 @@
 ---
+import { env } from "cloudflare:workers";
 import PricingPage from "../components/site/PricingPage";
 import Base from "../layouts/Base.astro";
 import { hostedBillingEnabled, paddlePublicConfig } from "../lib/paddle";
-import { publicPages } from "../lib/site";
+import { pricingOnSale, publicPages, siteName, siteUrl, teamPrice } from "../lib/site";
 import "../styles/theme.css";
 const billing = { onSale: paddlePublicConfig().enabled, invitesNeedPlan: hostedBillingEnabled() };
+const url = siteUrl(publicPages.pricing.path, env.PUBLIC_APP_URL, Astro.url);
+// Offers are listed only while the plan can be bought, so search engines never show a price nobody can pay.
+const jsonLd = billing.onSale
+  ? {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      name: siteName,
+      applicationCategory: "DeveloperApplication",
+      operatingSystem: "Web",
+      url,
+      offers: [
+        { "@type": "Offer", name: "Hosted team plan", price: String(teamPrice.amount), priceCurrency: teamPrice.currency, url,
+          priceSpecification: { "@type": "UnitPriceSpecification", price: String(teamPrice.amount), priceCurrency: teamPrice.currency, unitCode: "MON", referenceQuantity: { "@type": "QuantitativeValue", value: 1, unitCode: "MON" } } },
+        { "@type": "Offer", name: "Self-hosted", price: "0", priceCurrency: teamPrice.currency, url },
+      ],
+    }
+  : undefined;
 ---
-<Base {...publicPages.pricing}>
+<Base {...(billing.onSale ? pricingOnSale : publicPages.pricing)} jsonLd={jsonLd}>
   <PricingPage billing={billing} />
 </Base>

@@ -5,6 +5,7 @@ import { CopyButton } from "../../components/ui/CodeBox";
 import Dialog from "../../components/ui/Dialog";
 import { Input, Select } from "../../components/ui/controls";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
+import { teamPrice } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
 import { capitalize } from "../logic";
 import { PageHead, Panel } from "../parts";
@@ -197,8 +198,8 @@ function Billing() {
     });
   let text = "There's no paid plan on this site, so there's nothing to pay.";
   if (paid) text = `This workspace has the ${me.workspace.plan} plan (${me.workspace.subscriptionStatus}).`;
-  else if (enabled) text = "Subscribe to invite teammates to this workspace.";
-  else if (hosted) text = "Inviting teammates opens with the paid plan, which isn't on sale yet.";
+  else if (enabled) text = `Subscribe for ${teamPrice.text} to invite teammates to this workspace.`;
+  else if (hosted) text = `Inviting teammates opens with the paid plan, ${teamPrice.text}, which isn't on sale yet.`;
   return (
     <Panel title="Billing">
       <p className="text-sm leading-relaxed text-muted">{text}</p>

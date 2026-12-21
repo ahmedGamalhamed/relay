@@ -11,6 +11,9 @@ export const shareImage = {
 
 export type PublicPage = { path: string; title: string; description: string };
 
+// The hosted team plan. Keep it equal to the Paddle price that PADDLE_PRICE_ID names.
+export const teamPrice = { amount: 19, currency: "USD", text: "$19 a month per workspace" };
+
 // The pages search engines may list. Every other page is noindex and stays out of the sitemap.
 export const publicPages = {
   home: {
@@ -32,6 +35,14 @@ export const publicPages = {
       "Connect Claude Code, Codex or another MCP client to Versolle with a token and one command. Each session then starts from your rules, context and latest handoff.",
   },
 } satisfies Record<string, PublicPage>;
+
+// The pricing page's title and description while the team plan is on sale, so search results show the price.
+export const pricingOnSale = {
+  ...publicPages.pricing,
+  title: "Pricing: $19 a Month for Teams, Free to Self-Host | Versolle",
+  description:
+    "Versolle is $19 a month per workspace, so your whole team and its agents share one context, rules and handoffs. Use it alone or self-host it for free.",
+} satisfies PublicPage;
 
 export function siteUrl(path: string, appUrl: string | undefined, requestUrl: URL) {
   return new URL(path, appUrl || requestUrl.origin).href;
