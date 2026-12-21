@@ -54,6 +54,7 @@ import { randomToken, sha256 } from "./crypto";
 import { parseGithubRepo, repoKey } from "./github-url";
 import { json, readJson, redirect } from "./http";
 import { id, now, slugify } from "./ids";
+import { createProject, updateProject } from "./projects";
 import { sendEmail } from "./email";
 import { getGithubOverview } from "./github";
 import { githubTokenColumns, requestGithubToken, withGithubToken } from "./github-token";
@@ -133,22 +134,6 @@ async function requireUser(db: Awaited<ReturnType<typeof getDb>>, request: Reque
   const user = await getSessionUser(db, request);
   if (!user) return { error: json({ error: "Unauthorized" }, 401) };
   return { user };
-}
-
-async function uniqueSlug(db: Awaited<ReturnType<typeof getDb>>, workspaceId: string, name: string) {
-  const base = slugify(name);
-  let slug = base;
-  let i = 2;
-  while (true) {
-    const existing = await db
-      .select()
-      .from(projects)
-      .where(and(eq(projects.workspaceId, workspaceId), eq(projects.slug, slug)))
-      .get();
-    if (!existing) return slug;
-    slug = `${base}-${i}`;
-    i += 1;
-  }
 }
 
 async function ensureWorkspaceForUser(
@@ -517,26 +502,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "projects" && method === "POST") {
     const body = await readJson<{ name: string; description?: string; repoUrl?: string }>(request);
     if (!body.name?.trim()) return json({ error: "Name is required" }, 400);
-    const created = now();
-    const project = {
-      id: id("prj"),
-      workspaceId: user.workspaceId,
-      name: body.name.trim(),
-      slug: await uniqueSlug(db, user.workspaceId, body.name),
-      description: body.description || "",
-      repoUrl: body.repoUrl || null,
-      createdAt: created,
-    };
-    await db.insert(projects).values(project);
-    await db.insert(contextPages).values({
-      id: id("ctx"),
-      workspaceId: user.workspaceId,
-      projectId: project.id,
-      title: `${project.name} context`,
-      body: project.description || "Add product intent, stack, environments, and current goals.",
-      updatedAt: created,
-    });
-    return json(project, 201);
+    return writeAs(async () => json(await createProject(db, user.workspaceId, body, who(user)), 201));
   }
 
   const projectMatch = route.match(/^projects\/([^/]+)(?:\/(.*))?$/);
@@ -557,16 +523,11 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     }
 
     if (!rest && method === "PATCH") {
-      const body = await readJson<{ name?: string; description?: string; repoUrl?: string }>(request);
-      await db
-        .update(projects)
-        .set({
-          name: body.name ?? project.name,
-          description: body.description ?? project.description,
-          repoUrl: body.repoUrl ?? project.repoUrl,
-        })
-        .where(eq(projects.id, project.id));
-      return json({ ok: true });
+      const body = await readJson<{ name?: string; description?: string; repoUrl?: string | null }>(request);
+      return writeAs(async () => {
+        await updateProject(db, user.workspaceId, project.id, body, who(user));
+        return json({ ok: true });
+      });
     }
 
     if (rest === "brief" && method === "GET") {

@@ -50,6 +50,9 @@ export type WorkspaceBrief = {
 };
 
 export const MCP_TOOLS = [
+  "open_project",
+  "create_project",
+  "update_project",
   "get_workspace_brief",
   "get_now",
   "list_projects",

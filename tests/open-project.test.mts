@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { startRelay } from "./support/relay.mts";
+
+async function setup() {
+  const relay = startRelay();
+  await relay.devSignIn();
+  const { token } = await relay.token();
+  const json = async (res: Response) => (await res.json()) as any;
+  const open = async (args: Record<string, unknown>) => {
+    const res = await relay.call(token, "open_project", args);
+    assert.equal(res.error, undefined);
+    return res.data;
+  };
+  return { relay, token, json, open };
+}
+
+test("the first session in a repo creates its project, the second finds it", async () => {
+  const { relay, json, open } = await setup();
+  const first = await open({ repoUrl: "https://github.com/acme/shop" });
+  assert.equal(first.created, true);
+  assert.equal(first.project.slug, "shop");
+  assert.ok(first.next);
+  const second = await open({ repoUrl: "https://github.com/acme/shop" });
+  assert.equal(second.created, false);
+  assert.equal(second.project.slug, "shop");
+  assert.equal((await json(await relay.api("projects"))).length, 1);
+});
+
+test("every form of the same remote opens the same project", async () => {
+  const { open } = await setup();
+  const first = await open({ repoUrl: "https://github.com/acme/app/" });
+  for (const repoUrl of ["git@github.com:Acme/App.git", "ssh://git@github.com/acme/app"]) {
+    const again = await open({ repoUrl });
+    assert.equal(again.created, false);
+    assert.equal(again.project.slug, first.project.slug);
+  }
+});
+
+test("a project made in the app is adopted, not duplicated", async () => {
+  const { relay, json, open } = await setup();
+  await relay.api("projects", { method: "POST", body: { name: "Shop" } });
+  const opened = await open({ repoUrl: "git@github.com:acme/shop.git" });
+  assert.equal(opened.created, false);
+  assert.equal(opened.project.slug, "shop");
+  const read = await json(await relay.api("projects/shop"));
+  assert.equal(read.project.repoUrl, "git@github.com:acme/shop.git");
+  assert.equal((await json(await relay.api("projects"))).length, 1);
+});
+
+test("a folder with no remote isn't guessed", async () => {
+  const { relay, json, open } = await setup();
+  await relay.api("projects", { method: "POST", body: { name: "web" } });
+  const asked = await open({ folder: "web" });
+  assert.ok(asked.choose.some((p: any) => p.slug === "web"));
+  assert.ok(asked.next);
+  assert.equal((await json(await relay.api("projects"))).length, 1);
+  const made = await open({ folder: "web", create: true });
+  assert.equal(made.created, true);
+  assert.equal((await json(await relay.api("projects"))).length, 2);
+});
+
+test("an older duplicate keeps the repo", async () => {
+  const { relay, open } = await setup();
+  await relay.api("projects", { method: "POST", body: { name: "Seed" } });
+  const ws = relay.sqlite.prepare("SELECT workspace_id FROM projects").get() as any;
+  const insert = relay.sqlite.prepare(
+    "INSERT INTO projects (id, workspace_id, name, slug, repo_url, repo_key, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?)",
+  );
+  insert.run("prj_old", ws.workspace_id, "Old", "old", "https://github.com/acme/dup", 1000);
+  insert.run("prj_new", ws.workspace_id, "New", "new", "https://github.com/acme/dup.git", 2000);
+  const opened = await open({ repoUrl: "https://github.com/acme/dup" });
+  assert.equal(opened.created, false);
+  assert.equal(opened.project.slug, "old");
+});
+
+test("two people can't point projects at the same repo", async () => {
+  const { relay } = await setup();
+  await relay.api("projects", { method: "POST", body: { name: "One", repoUrl: "https://github.com/acme/one" } });
+  await relay.api("projects", { method: "POST", body: { name: "Two" } });
+  const res = await relay.api("projects/two", { method: "PATCH", body: { repoUrl: "git@github.com:acme/one.git" } });
+  assert.equal(res.status, 409);
+});
+
+test("the reply carries rules, notes and open work", async () => {
+  const { relay, token, json, open } = await setup();
+  const first = await open({ repoUrl: "https://github.com/acme/shop" });
+  const projectId = (await json(await relay.api("projects/shop"))).project.id;
+  await relay.api("rules", { method: "POST", body: { title: "No force push", body: "Never", projectId } });
+  await relay.call(token, "save_note", { title: "Run tests", body: "pnpm test", scope: "project", project: "shop" });
+  const made = await relay.call(token, "create_task", { project: "shop", title: "Build cart" });
+  relay.sqlite.prepare("UPDATE work_items SET status = 'active' WHERE id = ?").run(made.data.id);
+  const again = await open({ repoUrl: "https://github.com/acme/shop", machine: "laptop" });
+  assert.equal(first.project.slug, again.project.slug);
+  assert.ok(again.rules.some((r: any) => r.title === "No force push"));
+  assert.ok(JSON.stringify(again.notes).includes("Run tests"));
+  assert.ok(again.work.some((w: any) => w.title === "Build cart"));
+  const row = relay.sqlite.prepare("SELECT machine FROM api_tokens").get() as any;
+  assert.equal(row.machine, "laptop");
+});

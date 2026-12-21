@@ -99,3 +99,26 @@ export function workReply(item: Item, comments: Comment[], handoff: Handoff | nu
     ...(session ? { lastSession: { actorName: session.actorName, machine: session.machine, status: session.status } } : {}),
   };
 }
+
+export function openReply(input: {
+  project: { slug: string; name: string; repoUrl: string | null };
+  created: boolean;
+  brief: WorkspaceBrief;
+  notes: unknown;
+  work: Item[];
+  inFlight: Array<{ workItemId: string | null; actorName: string; machine: string | null }>;
+  handoffs: Record<string, Handoff>;
+}) {
+  const { project, created, brief, notes, work, inFlight, handoffs } = input;
+  const resumes = Object.fromEntries(Object.entries(handoffs).map(([itemId, handoff]) => [itemId, resume(handoff)]));
+  return {
+    project: { slug: project.slug, name: project.name, repoUrl: project.repoUrl },
+    created,
+    ...briefReply(brief),
+    notes,
+    ...listReply(work, []),
+    ...(inFlight.length ? { inFlight } : {}),
+    ...(Object.keys(resumes).length ? { handoffs: resumes } : {}),
+    ...(created ? { next: "New project: fill its context with write_context from the README and the stack." } : {}),
+  };
+}

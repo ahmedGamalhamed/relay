@@ -1,5 +1,39 @@
 export const TOOL_DEFS = [
   {
+    name: "open_project",
+    description:
+      "Call first in every repo. Finds this repo's project from its git remote, or creates it, and returns its rules, context, notes, open work and in-flight sessions. No remote: pass folder, then project or create: true.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        repoUrl: { type: "string", description: "Output of git remote get-url origin" },
+        folder: { type: "string", description: "Folder name, used to name a new project" },
+        project: { type: "string", description: "Project slug or id, to open it directly" },
+        create: { type: "boolean", description: "Create a project for this folder when there is no remote" },
+        agent: { type: "string" },
+        machine: { type: "string", description: "This computer's hostname" },
+      },
+    },
+  },
+  {
+    name: "create_project",
+    description: "Create a project when the person asks for one. open_project already creates a repo's project.",
+    inputSchema: {
+      type: "object",
+      properties: { name: { type: "string" }, description: { type: "string" }, repoUrl: { type: "string" }, agent: { type: "string" }, machine: { type: "string" } },
+      required: ["name"],
+    },
+  },
+  {
+    name: "update_project",
+    description: "Rename a project, change its description or repo. A repo belongs to one project.",
+    inputSchema: {
+      type: "object",
+      properties: { project: { type: "string" }, name: { type: "string" }, description: { type: "string" }, repoUrl: { type: "string" }, agent: { type: "string" }, machine: { type: "string" } },
+      required: ["project"],
+    },
+  },
+  {
     name: "get_workspace_brief",
     description: "Load the rules and context without starting work. Skip it if you are about to claim or resume: those return the same.",
     inputSchema: {

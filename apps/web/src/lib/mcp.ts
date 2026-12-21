@@ -14,10 +14,11 @@ import {
   startSession,
 } from "./handoff";
 import { id, now } from "./ids";
-import { removeNote, saveNote, searchNotes } from "./notes";
+import { listNotes, notesForBrief, removeNote, saveNote, searchNotes } from "./notes";
 import { TOOL_DEFS, SERVER_INSTRUCTIONS } from "./mcp-tools";
 import type { Who } from "./revisions";
-import { briefReply, listReply, replyText, startReply, workReply } from "./mcp-replies";
+import { briefReply, listReply, openReply, replyText, startReply, workReply } from "./mcp-replies";
+import { createProject, openProject, updateProject } from "./projects";
 import { siteName } from "./site";
 
 type JsonRpc = {
@@ -96,6 +97,69 @@ async function callTool(
   name: string,
   args: Record<string, unknown>,
 ) {
+  if (name === "open_project") {
+    const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+    const machine = text(args.machine);
+    if (machine && machine !== token.machine) {
+      await db.update(apiTokens).set({ machine }).where(eq(apiTokens.id, token.id));
+    }
+    const who = whoFor(token, args);
+    const opened = await openProject(
+      db,
+      workspaceId,
+      { repoUrl: text(args.repoUrl), folder: text(args.folder), project: text(args.project), create: args.create === true },
+      who,
+    );
+    if ("choose" in opened) {
+      return { choose: opened.choose, next: "Call open_project again with project set to one of these, or create: true to make a new one. If you can't tell, ask the person." };
+    }
+    const { project, created } = opened;
+    const items = await db.select().from(workItems).where(eq(workItems.projectId, project.id));
+    const open = items.filter((item) => ["active", "next", "blocked"].includes(item.status));
+    const activeSessions = await db
+      .select()
+      .from(sessions)
+      .where(and(eq(sessions.projectId, project.id), eq(sessions.status, "active")));
+    const handoffs: Record<string, NonNullable<Awaited<ReturnType<typeof getLatestHandoff>>>> = {};
+    for (const item of open.filter((entry) => entry.status === "active")) {
+      const latest = await getLatestHandoff(db, item.id);
+      if (latest) handoffs[item.id] = latest;
+    }
+    return openReply({
+      project,
+      created,
+      brief: await getWorkspaceBrief(db, workspaceId, project.id),
+      notes: notesForBrief(await listNotes(db, workspaceId, project.id)),
+      work: open,
+      inFlight: activeSessions.map(({ workItemId, actorName, machine }) => ({ workItemId, actorName, machine })),
+      handoffs,
+    });
+  }
+  if (name === "create_project") {
+    const project = await createProject(
+      db,
+      workspaceId,
+      { name: String(args.name || ""), description: args.description ? String(args.description) : undefined, repoUrl: args.repoUrl ? String(args.repoUrl) : null },
+      whoFor(token, args),
+    );
+    return { slug: project.slug, name: project.name, repoUrl: project.repoUrl };
+  }
+  if (name === "update_project") {
+    const project = await findProject(db, workspaceId, String(args.project || ""));
+    if (!project) throw new Error("Project not found");
+    const changed = await updateProject(
+      db,
+      workspaceId,
+      project.id,
+      {
+        name: args.name ? String(args.name) : undefined,
+        description: typeof args.description === "string" ? args.description : undefined,
+        repoUrl: args.repoUrl === undefined ? undefined : args.repoUrl ? String(args.repoUrl) : null,
+      },
+      whoFor(token, args),
+    );
+    return { slug: changed.slug, name: changed.name, repoUrl: changed.repoUrl };
+  }
   if (name === "save_note") {
     const scope = args.scope === "workspace" ? "workspace" : "project";
     let projectId: string | null = null;

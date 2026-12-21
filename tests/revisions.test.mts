@@ -46,7 +46,7 @@ test("recent changes lists a project's edits, newest first", async () => {
   const global = await json(await relay.api("rules", { method: "POST", body: { title: "Global rule", body: "x" } }));
   await relay.api(`rules/${global.id}`, { method: "PATCH", body: { body: "y" } });
   const changes = await json(await relay.api(`changes?projectId=${project.id}`));
-  assert.deepEqual(changes.map((r: any) => r.title), ["Test first", "Stack", "Stack"]);
+  assert.deepEqual(changes.map((r: any) => r.title), ["Test first", "Stack", "Stack", "App"]);
   assert.ok(!changes.some((r: any) => r.title === "Global rule"));
 });
 
