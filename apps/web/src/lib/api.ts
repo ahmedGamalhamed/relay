@@ -65,6 +65,7 @@ import {
   workspaceHasHostedPlan,
 } from "./paddle";
 import { siteName } from "./site";
+import { getNote, listNotes, removeNote, saveNote } from "./notes";
 import { writeContext, writeRule } from "./pages";
 import { listRevisions, recentChanges, restoreRevision, type EntityType, type Who } from "./revisions";
 
@@ -636,6 +637,48 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const body = await readJson<{ title?: string; body?: string; enforcement?: string }>(request);
     return writeAs(async () => {
       await writeRule(db, user.workspaceId, { id: ruleMatch[1], ...body }, who(user));
+      return json({ ok: true });
+    });
+  }
+
+  if (route === "notes" && method === "GET") {
+    const removed = url.searchParams.get("removed") === "1";
+    return json(await listNotes(db, user.workspaceId, url.searchParams.get("projectId") || null, { removed }));
+  }
+
+  if (route === "notes" && method === "POST") {
+    const body = await readJson<{ title: string; body: string; projectId?: string | null }>(request);
+    return writeAs(async () =>
+      json(
+        await saveNote(db, user.workspaceId, user.id, who(user), {
+          title: String(body.title || "").trim(),
+          body: String(body.body ?? ""),
+          projectId: body.projectId || null,
+        }),
+        201,
+      ),
+    );
+  }
+
+  const noteMatch = route.match(/^notes\/([^/]+)$/);
+  if (noteMatch && method === "PATCH") {
+    const body = await readJson<{ title?: string; body?: string }>(request);
+    return writeAs(async () => {
+      const note = await getNote(db, user.workspaceId, noteMatch[1]);
+      if (!note) throw new Error("Note not found");
+      await saveNote(db, user.workspaceId, user.id, who(user), {
+        id: note.id,
+        title: body.title ?? note.title,
+        body: body.body ?? note.body,
+        projectId: note.projectId,
+      });
+      return json({ ok: true });
+    });
+  }
+  if (noteMatch && method === "DELETE") {
+    const body = await readJson<{ reason?: string }>(request).catch(() => ({}) as { reason?: string });
+    return writeAs(async () => {
+      await removeNote(db, user.workspaceId, noteMatch[1], who(user), body.reason?.trim() || "Removed in the app");
       return json({ ok: true });
     });
   }

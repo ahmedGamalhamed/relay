@@ -65,4 +65,7 @@ export const MCP_TOOLS = [
   "leave_handoff",
   "block_work",
   "mark_built",
+  "save_note",
+  "remove_note",
+  "search_notes",
 ] as const;

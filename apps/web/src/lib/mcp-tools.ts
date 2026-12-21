@@ -181,6 +181,42 @@ export const TOOL_DEFS = [
       required: ["id"],
     },
   },
+  {
+    name: "save_note",
+    description:
+      "One fact a later session would need. Pass id to correct a note instead of adding a near-duplicate.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        title: { type: "string" },
+        body: { type: "string" },
+        scope: { type: "string", enum: ["project", "workspace"] },
+        project: { type: "string", description: "Project slug; required when scope is project." },
+        agent: { type: "string" },
+        machine: { type: "string" },
+      },
+      required: ["title", "body", "scope"],
+    },
+  },
+  {
+    name: "remove_note",
+    description: "Remove a note that is wrong or stale. It can be restored.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" }, reason: { type: "string" }, agent: { type: "string" }, machine: { type: "string" } },
+      required: ["id", "reason"],
+    },
+  },
+  {
+    name: "search_notes",
+    description: "Find notes by text in the title or body.",
+    inputSchema: {
+      type: "object",
+      properties: { query: { type: "string" }, project: { type: "string" } },
+      required: ["query"],
+    },
+  },
 ];
 
 export const SERVER_INSTRUCTIONS = [

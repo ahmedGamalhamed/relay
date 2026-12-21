@@ -14,6 +14,7 @@ import {
   startSession,
 } from "./handoff";
 import { id, now } from "./ids";
+import { removeNote, saveNote, searchNotes } from "./notes";
 import { TOOL_DEFS, SERVER_INSTRUCTIONS } from "./mcp-tools";
 import type { Who } from "./revisions";
 import { briefReply, listReply, replyText, startReply, workReply } from "./mcp-replies";
@@ -91,9 +92,38 @@ async function callTool(
   db: Awaited<ReturnType<typeof getDb>>,
   workspaceId: string,
   userId: string,
+  token: typeof apiTokens.$inferSelect,
   name: string,
   args: Record<string, unknown>,
 ) {
+  if (name === "save_note") {
+    const scope = args.scope === "workspace" ? "workspace" : "project";
+    let projectId: string | null = null;
+    if (scope === "project") {
+      if (!args.project) throw new Error("project is required for a project note");
+      const project = await findProject(db, workspaceId, String(args.project));
+      if (!project) throw new Error("Project not found");
+      projectId = project.id;
+    }
+    const note = await saveNote(db, workspaceId, userId, whoFor(token, args), {
+      id: args.id ? String(args.id) : undefined,
+      title: String(args.title || "").trim(),
+      body: String(args.body ?? ""),
+      projectId,
+      byAgent: true,
+    });
+    return { id: note.id, title: note.title, scope: note.projectId ? "project" : "workspace" };
+  }
+  if (name === "remove_note") {
+    await removeNote(db, workspaceId, String(args.id || ""), whoFor(token, args), String(args.reason || "").trim() || "Removed by an agent");
+    return { ok: true };
+  }
+  if (name === "search_notes") {
+    const project = args.project ? await findProject(db, workspaceId, String(args.project)) : null;
+    if (args.project && !project) throw new Error("Project not found");
+    const found = await searchNotes(db, workspaceId, project?.id ?? null, String(args.query || ""));
+    return found.map((n) => ({ id: n.id, title: n.title, body: n.body, scope: n.projectId ? "project" : "workspace" }));
+  }
   if (name === "get_workspace_brief") {
     const project = args.project ? await findProject(db, workspaceId, String(args.project)) : null;
     return briefReply(await getWorkspaceBrief(db, workspaceId, project?.id));
@@ -267,7 +297,7 @@ async function handleRpc(
     const name = String(message.params?.name || "");
     const args = (message.params?.arguments || {}) as Record<string, unknown>;
     try {
-      const result = await callTool(db, workspaceId, userId, name, args);
+      const result = await callTool(db, workspaceId, userId, token, name, args);
       return rpcResult(message.id, textResult(result));
     } catch (error) {
       return rpcResult(message.id, {
