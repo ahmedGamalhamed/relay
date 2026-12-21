@@ -54,9 +54,10 @@ export async function handlePaddleWebhook(db: Db, request: Request) {
 
 export function paddlePublicConfig() {
   return {
-    enabled: Boolean(env.PUBLIC_PADDLE_CLIENT_TOKEN && env.PADDLE_PRICE_ID),
+    // Both plans go on sale together, so the site never offers a plan it can't sell.
+    enabled: Boolean(env.PUBLIC_PADDLE_CLIENT_TOKEN && env.PADDLE_PRICE_ID && env.PADDLE_YEARLY_PRICE_ID),
     clientToken: env.PUBLIC_PADDLE_CLIENT_TOKEN || null,
-    priceId: env.PADDLE_PRICE_ID || null,
+    prices: { monthly: env.PADDLE_PRICE_ID || null, yearly: env.PADDLE_YEARLY_PRICE_ID || null },
   };
 }
 

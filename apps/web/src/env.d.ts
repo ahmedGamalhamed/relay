@@ -13,6 +13,7 @@ type RelayEnv = {
   PADDLE_API_KEY?: string;
   PADDLE_WEBHOOK_SECRET?: string;
   PADDLE_PRICE_ID?: string;
+  PADDLE_YEARLY_PRICE_ID?: string;
   PUBLIC_PADDLE_CLIENT_TOKEN?: string;
   PUBLIC_APP_URL?: string;
   RELAY_HOSTED?: string;
