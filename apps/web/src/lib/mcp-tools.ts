@@ -55,10 +55,11 @@ export const TOOL_DEFS = [
   },
   {
     name: "list_work",
-    description: "List open work, newest first: id, title, type, status, priority. Set status to see released or dropped work.",
+    description: "List or search open work, newest first: id, title, type, status, priority. Search before creating work, so you don't add a duplicate. Set status to see released or dropped work.",
     inputSchema: {
       type: "object",
       properties: {
+        query: { type: "string", description: "Words to find in the title or description, in any order" },
         project: { type: "string" },
         status: { type: "string", enum: [...WORK_STATUSES] },
         type: { type: "string", enum: [...WORK_TYPES] },

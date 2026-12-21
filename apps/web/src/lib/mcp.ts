@@ -224,6 +224,7 @@ async function callTool(
       project: project?.id,
       status: args.status ? String(args.status) : undefined,
       type: args.type ? String(args.type) : undefined,
+      query: typeof args.query === "string" ? args.query : undefined,
       offset: count(args.offset),
     });
   }

@@ -185,3 +185,17 @@ test("get_work reads older comments", async () => {
   assert.deepEqual(older.data.comments.map((c: any) => c.body), ["c0", "c1"]);
   assert.equal(older.data.olderComments, undefined);
 });
+
+test("list_work finds open work by words in its title or description", async () => {
+  const { relay, token } = await setup();
+  await relay.addProject();
+  const title = await relay.call(token, "create_task", { project: "app", title: "Retry failed webhooks" });
+  const body = await relay.call(token, "create_task", { project: "app", title: "Billing", body: "Webhooks fail, so retry them" });
+  const closed = await relay.call(token, "create_task", { project: "app", title: "Retry webhooks once" });
+  await relay.call(token, "update_work", { id: closed.data.id, status: "released" });
+  await relay.call(token, "create_task", { project: "app", title: "Retry uploads" });
+  const found = await relay.call(token, "list_work", { query: "webhooks retry" });
+  assert.deepEqual(found.data.work.map((item: any) => item.id).sort(), [title.data.id, body.data.id].sort());
+  const released = await relay.call(token, "list_work", { query: "webhooks retry", status: "released" });
+  assert.deepEqual(released.data.work.map((item: any) => item.id), [closed.data.id]);
+});
