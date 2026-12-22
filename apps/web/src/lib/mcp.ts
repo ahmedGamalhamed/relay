@@ -18,7 +18,7 @@ import { listNotes, notesForBrief, removeNote, saveNote, searchNotes } from "./n
 import { TOOL_DEFS, SERVER_INSTRUCTIONS } from "./mcp-tools";
 import type { Who } from "./revisions";
 import { briefReply, listReply, openReply, replyText, startReply, workReply } from "./mcp-replies";
-import { writeContext, writeRule } from "./pages";
+import { parseEdits, writeContext, writeRule } from "./pages";
 import { createProject, openProject, updateProject } from "./projects";
 import { assertAllowed, createWorkItem, updateWorkItem } from "./work";
 import { siteName } from "./site";
@@ -271,11 +271,20 @@ async function callTool(
     return { id: item.id, status: item.status };
   }
   if (name === "write_context") {
+    const edits = args.edits === undefined ? undefined : parseEdits(args.edits);
+    if (edits && !args.id) throw new Error("edits needs the id of an existing page");
+    if (edits && args.body !== undefined) throw new Error("Pass body or edits, not both");
     const projectId = args.id ? null : await scopeProject(db, workspaceId, args, "page");
     const page = await writeContext(
       db,
       workspaceId,
-      { id: args.id ? String(args.id) : undefined, title: String(args.title || "").trim() || undefined, body: String(args.body ?? ""), projectId },
+      {
+        id: args.id ? String(args.id) : undefined,
+        title: String(args.title || "").trim() || undefined,
+        body: args.body === undefined ? undefined : String(args.body ?? ""),
+        edits,
+        projectId,
+      },
       whoFor(token, args),
     );
     return { id: page.id, title: page.title, scope: page.projectId ? "project" : "workspace" };
