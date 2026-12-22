@@ -21,7 +21,7 @@
 - Runs with no task are deleted 30 days after their last report.
 - The script works on Windows, macOS and Linux, and with spaces and non-English letters in paths.
 - The hooks match tools from both `mcp__relay__*` and `mcp__plugin_versolle_relay__*`, including names no longer listed (`resume_work`).
-- Schema changes go in three places: `apps/web/src/db/schema.ts`, `apps/web/src/db/migrate.ts` (`INIT_SQL`, `ADDED_COLUMNS`, `AFTER_ALTER_SQL`; no `;` inside a statement) and a new `apps/web/drizzle/0009_agent_runs.sql`.
+- Schema changes go in three places: `apps/web/src/db/schema.ts`, `apps/web/src/db/migrate.ts` (`INIT_SQL`, `ADDED_COLUMNS`, `AFTER_ALTER_SQL`; no `;` inside a statement) and a new `apps/web/drizzle/0010_agent_runs.sql` (0009 is taken by the `agent-access-design` branch).
 - D1 allows 100 bound values per query: insert checks one at a time.
 - Each new test file is added to the `test` script in the root `package.json`.
 - Commit messages end with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`.
@@ -33,6 +33,16 @@
 
 1. *When a pass clears an earlier failure.* The spec compares full command text through an id made with a key that stays on the computer. Alone, that would leave a failure from the laptop standing forever after the work moves to the desktop. So: a command with nothing trimmed gets the same id on every computer, and a later **full** pass of the same check in the same subfolder clears its narrowed failures.
 2. *Subagents.* A subagent that claimed a task ends its run at `SubagentStop`, an extra hook the spec's table doesn't list. `UserPromptSubmit` is also added, to deliver the "someone took over" message.
+
+**Changes after Task 1** (evidence in `2026-12-22-agent-plugin-findings.md`):
+
+- The script repeats the default `url`, because Claude Code only gives it a setting the person set. Never write `${user_config.…}` in a hook's `args`: it stops every hook.
+- Any reply with `backgroundTaskId` has no result, even in `PostToolUse`. That is also how a timed-out command arrives.
+- A check's folder is the `cwd` from `PreToolUse` plus any `cd` in the command. `cwd` in `PostToolUse` is already the folder after the `cd`.
+- `SubagentStop` ends a run only if that `agent_id` has one. Claude Code sends it for its own helpers too.
+- `SessionEnd` starts the background sender first, then exits: no git and no file reads before it. Over 1.5 s, Claude Code cancels it and prints a message we can't hide.
+- PowerShell's `ParserError` means the command never ran, so it has no result.
+- In `claude -p`, a limit is followed at once by `SessionEnd`. The end wins and the task is freed.
 
 ## Review Focus
 
@@ -87,8 +97,9 @@ A throwaway plugin. Its recorded inputs become the fixtures for later tasks. **I
 - Test: `tests/plugin-checks.test.mts`
 
 **Interfaces:**
-- Produces: `parseChecks(command: string, options?: { shell?: "bash" | "powershell"; listed?: string[]; exists?: (path: string) => boolean }): Check[]`
+- Produces: `parseChecks(command: string, options?: { shell?: "bash" | "powershell"; cwd?: string; root?: string; listed?: string[]; exists?: (path: string) => boolean }): Check[]`
   - `Check = { kind: "test" | "types" | "lint" | "build" | "listed"; core: string; subdir: string; shown: string; exact: string; trimmed: boolean; full: boolean; certain: boolean; why: null | "piped" | "hidden"; listed: string | null }`
+  - `cwd` is the folder the command starts in and `root` the repo's folder, both absolute. `subdir` is where the check ran, relative to `root`, with `/`. With neither given, the command starts at the root.
   - `core` is runner plus script (`pnpm test`). `exact` never leaves the computer. `trimmed` is true when `shown` differs from `exact`.
 
 - [ ] **Step 1: Write the failing tests**, table-driven on `[command, expected fields]`:
@@ -114,6 +125,7 @@ A throwaway plugin. Its recorded inputs become the fixtures for later tasks. **I
 ```
 
   Also: `echo "pnpm test"`, `git commit -m "pnpm test"` and `cat test.log` give `[]`; `pnpm build && pnpm test` gives two checks; with `listed: ["./ci.sh --all"]`, that command gives `kind: "listed"`, `full: true`, `listed: "./ci.sh --all"`; in PowerShell, `cd web; pnpm test` is certain with `subdir: "web"`, and in Bash it isn't certain.
+  Folders, with `root: "D:\\code\\app"`: `pnpm test` with `cwd` in its `web` folder gives `subdir: "web"`; from there, `cd .. && pnpm test` gives `""`; `cd /d/code/app/web && pnpm test` and `cd "D:/code/app/web" && pnpm test` give `web`; the same with `root: "/home/sam/app"`; `cd /tmp && pnpm test` gives `[]`, since it isn't this repo; `cd "$DIR" && pnpm test` isn't certain (`hidden`).
 - [ ] **Step 2: Run** `node --experimental-strip-types --test tests/plugin-checks.test.mts`. Expected: FAIL, module not found.
 - [ ] **Step 3: Implement** with a small tokenizer that understands quotes. Rules:
   - Only `&&` chains are certain. A pipe is `piped`; `;`, `||`, `&`, a newline, `$(`, a backtick or a heredoc is `hidden`. Redirects are fine.
@@ -214,7 +226,7 @@ export function decideProof(input: { checks: CheckRow[]; contentId: string | nul
 
 **Files:**
 - Modify: `apps/web/src/db/schema.ts`, `apps/web/src/db/migrate.ts`
-- Create: `apps/web/drizzle/0009_agent_runs.sql`
+- Create: `apps/web/drizzle/0010_agent_runs.sql`
 - Test: `tests/schema-upgrade.test.mts`
 
 **Interfaces:**
@@ -373,6 +385,11 @@ type Report = {
   - a failing `pnpm build && pnpm test` reports both as failed;
   - a pass during which a file changed is unknown (`changed`); a failure stays failed;
   - a command that isn't a check sends nothing, and no request in any test contains command output, an environment value or an unrecognised command;
+  - after `cd web` in an earlier call, a plain `pnpm test` is reported with subfolder `web`;
+  - a PowerShell `ParserError` is reported as nothing; with `powershell-parser-error.json`, no check is sent;
+  - `subagent-stop-compaction.json` ends nothing;
+  - with only the token set, requests go to `https://versolle.com`, checked through the exported default, not a real request;
+  - `SessionEnd` starts the sender before any git process or file read;
   - `git commit` sends the state; two `Stop`s with nothing changed send one report;
   - before `mark_built`, or a status of built or released, unsent checks and fresh state arrive **before** the script exits;
   - a claim sends the claim id from the tool's reply; a refused claim sends nothing;
@@ -399,9 +416,9 @@ type Report = {
 - Produces: `connectCommands().claudePlugin`, and a new Claude Code prompt from `connectPrompts`.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `hooks.json` has exactly: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `StopFailure`, `Interrupt`, `PreCompact`, `SubagentStop`, `SessionEnd`; every command is `node` with the script path in `args`, with a timeout from Global Constraints;
+  - `hooks.json` has exactly: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `StopFailure`, `Interrupt`, `PreCompact`, `SubagentStop`, `SessionEnd`; every command is `node` with the script path in `args`, no `${user_config` anywhere in the file, with a timeout from Global Constraints;
   - the tool matchers match both server names for `claim_work`, `resume_work`, `open_project`, `mark_built`, `leave_handoff`, `update_work`, and not `mcp__other__claim_work`;
-  - `plugin.json` has `url` with default `https://versolle.com`, `token` with `sensitive: true`, and no `version`, so each merge to main is a new version;
+  - `plugin.json` has `url` with the same default as the script, `https://versolle.com`, `token` with `sensitive: true`, and no `version`, so each merge to main is a new version;
   - the prompt checks `node --version`, installs the plugin, removes the old server with `claude mcp remove --scope user relay` only after the install worked, tells the person which `mcp__relay__` permission rules to change without editing them, and keeps today's command for a computer without Node.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement**, using the install form Task 1 confirmed. Keep the "Sign in" way to connect, with a line saying it has no automatic handoffs or proof.

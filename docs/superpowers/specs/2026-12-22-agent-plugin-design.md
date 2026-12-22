@@ -1,7 +1,8 @@
 # Claude Code plugin: automatic handoffs and proof of "done"
 
 Date: 2026-12-22
-Status: approved 2026-12-22
+Status: approved 2026-12-22. Tested against Claude Code 2.1.332 the same day: see
+`docs/superpowers/plans/2026-12-22-agent-plugin-findings.md`. Where the two differ, the findings are right.
 
 Lines marked *(my call)* were decided while writing, not by Ahmed. Correct any of them.
 
