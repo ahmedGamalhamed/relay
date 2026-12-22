@@ -7,21 +7,56 @@ import { recordRevision, type Who } from "./revisions";
 export type ContextRow = typeof contextPages.$inferSelect;
 export type RuleRow = typeof rules.$inferSelect;
 
+export type Edit = { oldText: string; newText: string };
+
+/** Reads the edits an agent sent, or says what is wrong with them. */
+export function parseEdits(value: unknown): Edit[] {
+  if (!Array.isArray(value) || !value.length) throw new Error("edits needs at least one { oldText, newText }");
+  return value.map((edit, i) => {
+    if (typeof edit?.oldText !== "string" || !edit.oldText || typeof edit.newText !== "string") {
+      throw new Error(`Edit ${i + 1}: oldText and newText are required`);
+    }
+    return { oldText: edit.oldText, newText: edit.newText };
+  });
+}
+
+function applyEdits(body: string, edits: Edit[]): string {
+  return edits.reduce((text, { oldText, newText }, i) => {
+    const at = text.indexOf(oldText);
+    if (at === -1) {
+      throw new Error(`Edit ${i + 1}: that text isn't in the page. It may have changed: read it again with get_workspace_brief. Nothing was saved.`);
+    }
+    if (text.indexOf(oldText, at + 1) !== -1) {
+      throw new Error(`Edit ${i + 1}: that text is in the page more than once. Include more of the text around it. Nothing was saved.`);
+    }
+    return text.slice(0, at) + newText + text.slice(at + oldText.length);
+  }, body);
+}
+
 // With an id, fields left out keep their current value (the app saves one field at a time).
 export async function writeContext(
   db: Db,
   workspaceId: string,
-  input: { id?: string; title?: string; body?: string; projectId?: string | null },
+  input: { id?: string; title?: string; body?: string; edits?: Edit[]; projectId?: string | null },
   who: Who,
 ): Promise<ContextRow> {
-  if (input.id) {
+  // Saves only over the text it read. If another agent saved in between, it starts again from the new text.
+  for (let tries = 0; input.id; tries++) {
+    if (tries === 5) throw new Error("The page keeps changing. Nothing was saved. Try again.");
     const old = await db
       .select()
       .from(contextPages)
       .where(and(eq(contextPages.id, input.id), eq(contextPages.workspaceId, workspaceId)))
       .get();
     if (!old) throw new Error("Context page not found");
-    const next = { title: input.title ?? old.title, body: input.body ?? old.body, updatedAt: now() };
+    const body = input.edits ? applyEdits(old.body, input.edits) : input.body ?? old.body;
+    const next = { title: input.title ?? old.title, body, updatedAt: now() };
+    const [saved] = await db
+      .update(contextPages)
+      .set(next)
+      .where(and(eq(contextPages.id, old.id), eq(contextPages.title, old.title), eq(contextPages.body, old.body)))
+      .returning();
+    if (!saved) continue;
     await recordRevision(db, {
       workspaceId,
       projectId: old.projectId,
@@ -32,8 +67,7 @@ export async function writeContext(
       before: old,
       who,
     });
-    await db.update(contextPages).set(next).where(eq(contextPages.id, old.id));
-    return { ...old, ...next };
+    return saved;
   }
   if (!input.title) throw new Error("Title is required");
   const page: ContextRow = {

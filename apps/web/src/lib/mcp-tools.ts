@@ -193,19 +193,30 @@ export const TOOL_DEFS = [
   },
   {
     name: "write_context",
-    description: "Write a context page (stack, structure, how things work). Pass id to replace an existing page's body; the old text is kept in history.",
+    description: "Write a context page (stack, structure, how things work). A new page needs title, body and scope. To change a page, pass its id with edits; pass body only to replace all of it. The old text is kept in history.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string" },
         title: { type: "string" },
-        body: { type: "string" },
+        body: { type: "string", description: "The whole page" },
+        edits: {
+          type: "array",
+          description: "Changes to parts of the page, in order. All are saved or none.",
+          items: {
+            type: "object",
+            properties: {
+              oldText: { type: "string", description: "Text to replace, exactly as it is in the page. Must be there once." },
+              newText: { type: "string" },
+            },
+            required: ["oldText", "newText"],
+          },
+        },
         scope: { type: "string", enum: ["project", "workspace"] },
         project: { type: "string", description: "Project slug; required when scope is project." },
         agent: { type: "string" },
         machine: { type: "string" },
       },
-      required: ["title", "body", "scope"],
     },
   },
   {
