@@ -116,7 +116,7 @@ export const TOOL_DEFS = [
         id: { type: "string" },
         summary: { type: "string" },
         done: { type: "array", items: { type: "string" } },
-        remaining: { type: "array", items: { type: "string" } },
+        remaining: { type: "array", items: { type: "string" }, description: "With nothing listed, a merged pull request can mark the item finished." },
         filesTouched: { type: "array", items: { type: "string" } },
         decisions: { type: "array", items: { type: "string" } },
         blockers: { type: "array", items: { type: "string" } },

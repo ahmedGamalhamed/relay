@@ -4,7 +4,7 @@ import { DrizzleQueryError, and, asc, eq, inArray, isNotNull, isNull, lte, or, s
 import type { Db } from "../db";
 import { checkpoints, handoffs, members, projects, sessions, users, workItems } from "../db/schema";
 import { GithubError } from "./github";
-import { findMerges, type Candidate, type Merge } from "./github-merges";
+import { findMerges, isSpent, type Budget, type Candidate, type Merge } from "./github-merges";
 import { withGithubToken } from "./github-token";
 import { parseGithubRepo } from "./github-url";
 import { inBatches, now, parseJsonArray } from "./ids";
@@ -14,12 +14,13 @@ import { WorkChanged, updateWorkItem, type WorkRow } from "./work";
 const TURN = 2 * 60_000;
 // For one page view, all projects together. Free Workers allow 50, and renewing access tokens takes some too.
 const REQUESTS = 40;
+// Also for all of them. Workers stop 30 seconds after the reply, and the last request and saving take time too.
+const TIME = 15_000;
 const OTHER_MEMBERS = 2;
 // Someone else's access may still work after these.
 const REFUSED = [401, 403, 404];
 
 type Move = "built" | "released";
-type Budget = { left: number };
 type Ticket = Candidate & {
   row: WorkRow;
   /** Null when no handoff was ever left. */
@@ -50,17 +51,17 @@ export function mergeMove(input: {
 
 /** Finds merges for these projects and moves their tickets, at most every 2 minutes per project. Never throws. */
 export async function checkMerges(db: Db, workspaceId: string, userId: string, projectIds: string[], when?: "at once"): Promise<void> {
+  const budget = { left: REQUESTS, until: now() + TIME };
   try {
     const due = (await db.select().from(projects).where(eq(projects.workspaceId, workspaceId)))
       .filter((project) => projectIds.includes(project.id) && parseGithubRepo(project.repoUrl))
       .filter((project) => when === "at once" || (project.mergesCheckedAt ?? 0) <= now() - TURN)
       .sort((a, b) => (a.mergesCheckedAt ?? 0) - (b.mergesCheckedAt ?? 0));
     const tickets = await readTickets(db, workspaceId, due.map((project) => project.id));
-    const budget = { left: REQUESTS };
     for (const project of due) {
       const asked = tickets.filter((ticket) => ticket.row.projectId === project.id);
       if (!asked.length) continue;
-      if (budget.left <= 0) return;
+      if (isSpent(budget)) return;
       await checkProject(db, project, asked, userId, budget, when).catch((error) => logFailure(project.id, error));
     }
   } catch (error) {
@@ -164,7 +165,7 @@ async function checkProject(db: Db, before: ProjectRow, tickets: Ticket[], userI
     const refused = stopped !== null && REFUSED.includes(stopped);
     if (answered.length) end.mergesProblem = null;
     else if (refused) end.mergesProblem = "no_access";
-    // With no answer and no refusal, the requests ran out before this project's first ticket.
+    // With no answer and no refusal, the budget ran out before this project's first ticket.
     if (refused || (stopped === null && answered.length)) end.mergesCheckedAt = project.mergesCheckedAt;
     if (stopped !== null && !refused) throw new GithubError(stopped);
   } finally {
@@ -187,6 +188,11 @@ async function askGithub(db: Db, project: ProjectRow, tickets: Ticket[], userId:
   let left = tickets;
   let stopped: number | null = null;
   for (const accessOf of [...(await linkedMembers(db, project.workspaceId, userId)), null]) {
+    if (isSpent(budget)) {
+      // Not refused: the ones not tried may have worked.
+      stopped = null;
+      break;
+    }
     const reply = await askAs(db, accessOf, (token) => findMerges(project.repoUrl!, left, token, budget));
     for (const [id, merge] of reply.merges) merges.set(id, merge);
     answered.push(...left.filter((ticket) => reply.checked.includes(ticket.id)));
@@ -260,7 +266,14 @@ function mergeFields(row: WorkRow, merge: Merge | undefined) {
   // A merge that moved the ticket stays recorded. Forgotten, it would look new and move the ticket again.
   if (!merge && mergeActed) return { mergedAt, mergedPr, mergedUrl, mergeActed, mergeCheckedAt };
   if (!merge) return { mergedAt: null, mergedPr: null, mergedUrl: null, mergeActed: null, mergeCheckedAt };
-  return { mergedAt: merge.at, mergedPr: merge.pr, mergedUrl: merge.url, mergeActed: merge.url === mergedUrl ? mergeActed : null, mergeCheckedAt };
+  return { mergedAt: merge.at, mergedPr: merge.pr, mergedUrl: merge.url, mergeActed: isSame(row, merge) ? mergeActed : null, mergeCheckedAt };
+}
+
+/** Not by the whole URL, which changes when the repo is renamed. */
+function isSame(row: WorkRow, merge: Merge) {
+  if (merge.pr !== null) return merge.pr === row.mergedPr && merge.at === row.mergedAt;
+  const commit = (url: string | null) => url?.split("/").pop();
+  return commit(merge.url) === commit(row.mergedUrl);
 }
 
 /**
@@ -278,6 +291,7 @@ function unchanged(ticket: Ticket, project: ProjectRow) {
   return and(
     eq(workItems.status, ticket.status),
     sql`${workItems.mergeActed} is ${ticket.row.mergeActed}`,
+    sql`${workItems.mergedUrl} is ${ticket.row.mergedUrl}`,
     sql`${holder} is ${ticket.holder}`,
     sql`${handoff} is ${ticket.handoffId}`,
     sql`${checkpoint} is ${ticket.checkpoint?.at ?? null}`,

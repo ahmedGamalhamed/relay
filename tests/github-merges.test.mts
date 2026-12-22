@@ -23,7 +23,7 @@ const merged: Merge = { at: at(12), pr: 5, url: "https://github.com/acme/app/pul
 async function ask(candidates: Candidate[], github: Partial<Pick<FakeGithub, "pulls" | "commits" | "refs" | "defaultBranch">> = {}, left = 40) {
   const relay = startRelay();
   Object.assign(relay.github, github);
-  const budget = { left };
+  const budget = { left, until: Infinity };
   const { merges, checked, stopped } = await findMerges(REPO, candidates, null, budget);
   return { merges: Object.fromEntries(merges), checked, stopped, budget, requests: relay.github.requests };
 }
@@ -71,7 +71,7 @@ test("what GitHub's filters should have left out is still no merge", async () =>
     url.searchParams.delete("base");
     return relay.github.fetch(url, init);
   }) as typeof fetch;
-  const { merges, checked } = await findMerges(REPO, [ticket()], null, { left: 40 });
+  const { merges, checked } = await findMerges(REPO, [ticket()], null, { left: 40, until: Infinity });
   assert.equal(merges.size, 0);
   assert.deepEqual(checked, ["a"]);
 });
@@ -220,7 +220,7 @@ test("a repo whose owner was renamed is asked for by its new name", async () => 
   // GitHub redirects the old name for the repo itself. Its head filter only knows the new one.
   globalThis.fetch = ((input: string, init?: RequestInit) =>
     relay.github.fetch(input.replace(/\/repos\/old\/name$/, "/repos/acme/app"), init)) as typeof fetch;
-  const { merges } = await findMerges("https://github.com/old/name", [ticket()], null, { left: 40 });
+  const { merges } = await findMerges("https://github.com/old/name", [ticket()], null, { left: 40, until: Infinity });
   assert.deepEqual(Object.fromEntries(merges), { a: merged });
 });
 
@@ -229,7 +229,7 @@ test("the token given is sent on every request", async () => {
   relay.github.access.add("gho_viewer");
   relay.github.pulls = [pull()];
   relay.github.commits = onMain;
-  await findMerges(REPO, [ticket({ handoffAt: at(14), commit: "ccccccc" }), built({ id: "b" })], "gho_viewer", { left: 40 });
+  await findMerges(REPO, [ticket({ handoffAt: at(14), commit: "ccccccc" }), built({ id: "b" })], "gho_viewer", { left: 40, until: Infinity });
   assert.ok(relay.github.requests.length > 3);
   assert.deepEqual(relay.github.synced, relay.github.requests.map(() => "gho_viewer"));
 });
@@ -273,6 +273,23 @@ test("with no requests left, nothing is asked or answered", async () => {
   assert.equal(budget.left, 0);
 });
 
+test("a budget whose time has passed behaves like one with no requests left", async () => {
+  const relay = startRelay();
+  const past = { left: 40, until: Date.now() - 1 };
+  const { merges, checked, stopped } = await findMerges(REPO, [ticket()], null, past);
+  assert.deepEqual([merges.size, checked, stopped, past.left], [0, [], null, 40]);
+  assert.deepEqual(relay.github.requests, []);
+
+  // Time that runs out partway keeps the answers so far.
+  relay.github.pulls = [pull({ branch: "one" })];
+  const budget = { left: 40, until: Infinity };
+  relay.github.onSync = () => {
+    if (relay.github.requests.length === 2) budget.until = 0;
+  };
+  const partly = await findMerges(REPO, ["one", "two"].map((branch) => ticket({ id: branch, branch })), null, budget);
+  assert.deepEqual([Object.fromEntries(partly.merges), partly.checked, partly.stopped], [{ one: merged }, ["one"], null]);
+});
+
 // A GitHub that fails on the paths holding `part`, with a status or a dropped connection.
 function failing(part: string, status: number | "network") {
   const relay = startRelay();
@@ -289,7 +306,7 @@ function failing(part: string, status: number | "network") {
 test("a repo that can't be read throws GithubError", async () => {
   for (const status of [401, 403, 404, 422, 500, "network"] as const) {
     failing("/repos/acme/app", status);
-    await assert.rejects(findMerges(REPO, [ticket()], null, { left: 40 }), (error) => {
+    await assert.rejects(findMerges(REPO, [ticket()], null, { left: 40, until: Infinity }), (error) => {
       assert.ok(error instanceof GithubError);
       assert.equal(error.status, status === "network" ? 0 : status);
       return true;
@@ -302,7 +319,7 @@ test("when GitHub stops answering, the answers so far are kept and nothing more 
     const { github, asked } = failing("acme%3Atwo", status);
     github.pulls = [pull({ branch: "one" })];
     const candidates = ["one", "two", "three"].map((branch) => ticket({ id: branch, branch }));
-    const { merges, checked, stopped } = await findMerges(REPO, [...candidates, ticket({ id: "none", branch: null })], null, { left: 40 });
+    const { merges, checked, stopped } = await findMerges(REPO, [...candidates, ticket({ id: "none", branch: null })], null, { left: 40, until: Infinity });
     assert.equal(stopped, status === "network" ? 0 : status);
     assert.deepEqual(Object.fromEntries(merges), { one: merged });
     assert.deepEqual(checked, ["one", "none"]);
@@ -314,7 +331,7 @@ test("404 and 422 after the repo request are an answer", async () => {
   for (const status of [404, 422]) {
     failing("acme%3Atwo", status);
     const candidates = ["two", "three"].map((branch) => ticket({ id: branch, branch }));
-    const { merges, checked, stopped } = await findMerges(REPO, candidates, null, { left: 40 });
+    const { merges, checked, stopped } = await findMerges(REPO, candidates, null, { left: 40, until: Infinity });
     assert.equal(stopped, null);
     assert.equal(merges.size, 0);
     assert.deepEqual(checked, ["two", "three"]);

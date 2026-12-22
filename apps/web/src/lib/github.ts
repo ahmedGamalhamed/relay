@@ -1,6 +1,8 @@
 import { env } from "cloudflare:workers";
 import { parseGithubRepo } from "./github-url";
 
+export const GITHUB_TIMEOUT = 10_000;
+
 export class GithubError extends Error {
   status: number;
   constructor(status: number) {
@@ -16,7 +18,7 @@ export async function githubGet<T>(path: string, token?: string | null) {
   };
   const auth = token || env.GITHUB_TOKEN;
   if (auth) headers.authorization = `Bearer ${auth}`;
-  const res = await fetch(`https://api.github.com${path}`, { headers });
+  const res = await fetch(`https://api.github.com${path}`, { headers, signal: AbortSignal.timeout(GITHUB_TIMEOUT) });
   if (!res.ok) {
     throw new GithubError(res.status);
   }

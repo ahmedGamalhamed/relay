@@ -1,4 +1,4 @@
-import { and, eq, type SQL } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import { PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import type { Db } from "../db";
 import { members, projects, users, workItems } from "../db/schema";
@@ -25,6 +25,18 @@ export class WorkChanged extends Error {}
 
 /** For the app: without what only the merge check needs, which would make every check look like a change. */
 export const publicWork = <T extends WorkRow>({ mergeActed, mergeCheckedAt, ...item }: T) => item;
+
+/**
+ * What to write when someone gives an item a status. Taking a merged item out of built or released is a decision that
+ * its merge mustn't undo, so the merge counts as used. Worked out in the UPDATE, which sees a merge recorded just before.
+ */
+export function givenStatus(status: string) {
+  const mergeActed = sql<string | null>`case
+    when ${workItems.mergedAt} is null or ${workItems.status} = ${status} or ${workItems.mergeActed} is 'released' then ${workItems.mergeActed}
+    when ${workItems.status} in ('built', 'released') then ${workItems.status}
+    else ${workItems.mergeActed} end`;
+  return { status, mergeActed, updatedAt: now() };
+}
 
 export function assertAllowed(field: string, value: unknown, allowed: readonly string[]) {
   if (value === undefined || value === null || value === "") return;
@@ -137,20 +149,19 @@ export async function updateWorkItem(
   const next = {
     title: change.title?.trim() || item.title,
     body: change.body ?? item.body,
-    status: change.status || item.status,
     priority: change.priority || item.priority,
     severity: change.severity || item.severity,
     assigneeId: change.assigneeId === undefined ? item.assigneeId : change.assigneeId,
     parentId: change.parentId === undefined ? item.parentId : change.parentId || null,
     type: change.type || item.type,
-    updatedAt: now(),
+    ...givenStatus(change.status || item.status),
     ...merge?.fields,
   };
   const written = await db
     .update(workItems)
     .set(next)
     .where(and(eq(workItems.id, item.id), merge?.onlyIf))
-    .returning({ id: workItems.id })
+    .returning()
     .get();
   if (!written) throw new WorkChanged("Work item changed");
   if (change.status && change.status !== item.status) {
@@ -190,5 +201,5 @@ export async function updateWorkItem(
       href: `/app/work/${item.id}`,
     });
   }
-  return { ...item, ...next };
+  return written;
 }

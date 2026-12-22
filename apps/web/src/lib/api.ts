@@ -56,7 +56,7 @@ import { json, readJson, redirect } from "./http";
 import { id, inBatches, now, slugify } from "./ids";
 import { checkMerges } from "./merges";
 import { createProject, publicProject, updateProject } from "./projects";
-import { createWorkItem, publicWork, updateWorkItem } from "./work";
+import { createWorkItem, givenStatus, publicWork, updateWorkItem } from "./work";
 import { sendEmail } from "./email";
 import { getGithubOverview } from "./github";
 import { githubTokenColumns, requestGithubToken, withGithubToken } from "./github-token";
@@ -890,7 +890,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
           : body.blockers?.length
             ? "blocked"
             : item.status;
-      await db.update(workItems).set({ status: nextStatus, updatedAt: now() }).where(eq(workItems.id, item.id));
+      await db.update(workItems).set(givenStatus(nextStatus)).where(eq(workItems.id, item.id));
       await notifyUser(db, {
         workspaceId: user.workspaceId,
         userId: item.assigneeId,

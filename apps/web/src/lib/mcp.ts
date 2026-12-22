@@ -22,7 +22,7 @@ import type { Who } from "./revisions";
 import { briefReply, listReply, openReply, replyText, startReply, workReply } from "./mcp-replies";
 import { parseEdits, writeContext, writeRule } from "./pages";
 import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
-import { assertAllowed, createWorkItem, updateWorkItem } from "./work";
+import { assertAllowed, createWorkItem, givenStatus, updateWorkItem } from "./work";
 import { siteName } from "./site";
 import { resourceMetadataUrl } from "./oauth";
 
@@ -402,7 +402,7 @@ async function callTool(
       agent: text(args.agent),
     });
     const nextStatus = text(args.status) || ((args.blockers as string[])?.length ? "blocked" : item.status);
-    await db.update(workItems).set({ status: nextStatus, updatedAt: now() }).where(eq(workItems.id, item.id));
+    await db.update(workItems).set(givenStatus(nextStatus)).where(eq(workItems.id, item.id));
     const finished = args.status === "built" || args.status === "released";
     return { ok: true, status: nextStatus, ...(finished ? await unfiled(db, item.id, remaining) : {}) };
   }
@@ -416,13 +416,13 @@ async function callTool(
       body: `Blocked: ${String(args.reason || "")}`,
       createdAt: now(),
     });
-    await db.update(workItems).set({ status: "blocked", updatedAt: now() }).where(eq(workItems.id, item.id));
+    await db.update(workItems).set(givenStatus("blocked")).where(eq(workItems.id, item.id));
     return { ok: true, status: "blocked" };
   }
   if (name === "mark_built") {
     if (!item) throw new Error("Work item not found");
     const latest = await assertHandoffExists(db, item.id);
-    await db.update(workItems).set({ status: "built", updatedAt: now() }).where(eq(workItems.id, item.id));
+    await db.update(workItems).set(givenStatus("built")).where(eq(workItems.id, item.id));
     return { ok: true, status: "built", ...(await unfiled(db, item.id, latest.remaining)) };
   }
   throw new Error(`Unknown tool: ${name}`);

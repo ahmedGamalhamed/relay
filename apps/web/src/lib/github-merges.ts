@@ -1,5 +1,6 @@
 import { GithubError, githubGet } from "./github";
 import { parseGithubRepo } from "./github-url";
+import { now } from "./ids";
 
 export type Candidate = {
   id: string;
@@ -12,6 +13,10 @@ export type Candidate = {
   shared: boolean;
 };
 export type Merge = { at: number; pr: number | null; url: string };
+
+/** Requests left, and the time after which no new one starts. */
+export type Budget = { left: number; until: number };
+export const isSpent = (budget: Budget) => budget.left <= 0 || now() >= budget.until;
 
 type Repo = { full_name: string; default_branch: string };
 type Pull = {
@@ -39,13 +44,13 @@ export async function findMerges(
   repoUrl: string,
   candidates: Candidate[],
   token: string | null,
-  budget: { left: number },
+  budget: Budget,
 ): Promise<{ merges: Map<string, Merge>; checked: string[]; stopped: number | null }> {
   const merges = new Map<string, Merge>();
   const checked: string[] = [];
   const repo = parseGithubRepo(repoUrl);
   let stopped: number | null = null;
-  if (!repo || budget.left <= 0) return { merges, checked, stopped };
+  if (!repo || isSpent(budget)) return { merges, checked, stopped };
   const tickets = candidates.map((ticket) => ({ ...ticket, commit: commitHash(ticket.commit) }));
   if (tickets.every((ticket) => !ticket.branch && !ticket.commit)) {
     return { merges, checked: tickets.map((ticket) => ticket.id), stopped };
@@ -67,7 +72,7 @@ export async function findMerges(
   // null means GitHub has no such thing, which is an answer too.
   async function ask<T>(path: string): Promise<T | null> {
     if (answers.has(path)) return answers.get(path) as T | null;
-    if (stopped !== null || budget.left <= 0) throw new Unsure();
+    if (stopped !== null || isSpent(budget)) throw new Unsure();
     budget.left--;
     let answer: T | null = null;
     try {
