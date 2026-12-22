@@ -1,14 +1,14 @@
 // Stores what the Claude Code plugin reports as an agent works: the folder's git state and the results of checks.
 // Reports come from background processes, so they can be late, repeated or out of order. Nothing in one is trusted.
-import { and, eq, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
-import { agentRuns, runChecks, sessions, workItems } from "../db/schema";
+import { agentRuns, apiTokens, runChecks, sessions, workItems } from "../db/schema";
 import { claimsOf, fingerprint, sawFirst, type Claim, type Run } from "./facts";
 import { canonicalRepoUrl } from "./github-url";
 import { addCommits, openSession, recoverClaim } from "./handoff";
 import { id, now } from "./ids";
-import { matchProject } from "./projects";
+import { matchProject, projectsByAge, type ProjectRow } from "./projects";
 import type { CheckRow } from "./proof";
 
 /** A folder's git facts, as packages/agent-plugin/src/git.mjs reads them, without the folder's path. */
@@ -24,6 +24,9 @@ export type Report = {
   stopped?: "limit" | "error" | "ended";
   open?: boolean; // with "ended": the last turn was still open, or its report wasn't confirmed
 };
+
+/** What the plugin sends when a session starts. `source` is Claude Code's word for how. */
+export type Start = Pick<Report, "v" | "agent" | "session" | "machine" | "folder" | "project" | "sentAt"> & { source: string; repo?: string };
 
 const MOST = 50; // Commits or files in a list. Checks are all kept: a dropped failure could leave a false Verified.
 const LONGEST = 1000; // A check's command, folder and id.
@@ -110,24 +113,42 @@ function parseCheck(value: unknown): CheckRow & { toolUseId: string } {
   return cut && row.result === "passed" ? { ...row, result: "unknown" } : row;
 }
 
-/** Reads a report's body. Fields it doesn't know are ignored, because the plugin can be newer than the server. */
-export function parseReport(body: string): Report {
+/** Reads a body. Fields it doesn't know are ignored, because the plugin can be newer than the server. */
+function parseBody(body: string) {
   let json: unknown;
   try {
     json = JSON.parse(body);
   } catch {
     invalid("not JSON");
   }
-  const report = object(json, "not an object");
+  return object(json, "not an object");
+}
+
+/** What every body says: which session of which agent it is, and where. */
+const parseSender = (body: Record<string, unknown>) => ({
+  v: filled(body.v, 50, "v"),
+  agent: filled(body.agent, 100, "agent"),
+  session: filled(body.session, 200, "session"),
+  machine: optional(body.machine, (v) => text(v, 100, "machine")),
+  folder: optional(body.folder, (v) => text(v, 128, "folder")),
+  project: optional(body.project, (v) => text(v, 100, "project")),
+  sentAt: number(body.sentAt, "sentAt"),
+});
+
+export function parseStart(body: string): Start {
+  const start = parseBody(body);
   return {
-    v: filled(report.v, 50, "v"),
-    agent: filled(report.agent, 100, "agent"),
-    session: filled(report.session, 200, "session"),
+    ...parseSender(start),
+    source: text(start.source, 40, "source"),
+    repo: optional(start.repo, address) ?? undefined,
+  };
+}
+
+export function parseReport(body: string): Report {
+  const report = parseBody(body);
+  return {
+    ...parseSender(report),
     agentId: optional(report.agentId, (v) => text(v, 200, "agentId")),
-    machine: optional(report.machine, (v) => text(v, 100, "machine")),
-    folder: optional(report.folder, (v) => text(v, 128, "folder")),
-    project: optional(report.project, (v) => text(v, 100, "project")),
-    sentAt: number(report.sentAt, "sentAt"),
     state: optional(report.state, parseState),
     checks: optional(report.checks, (v) => array(v, "checks").map(parseCheck)),
     claimed: optional(report.claimed, (v) => {
@@ -364,6 +385,115 @@ export async function resumeRun(db: Db, run: Run): Promise<{ held?: string }> {
   return claimed ? {} : (await look()).held;
 }
 
+/** A run's newest details win. Decided inside the write, so that two reports arriving together can't undo each other. */
+function newestWins(sentAt: number) {
+  const latest = sql`coalesce(${agentRuns.stateAt}, 0) <= ${sentAt}`;
+  const ifLatest = (column: SQLWrapper, value: unknown, otherwise: SQLWrapper = column) =>
+    sql`CASE WHEN ${latest} THEN ${value} ELSE ${otherwise} END`;
+  // A late report still fills in what no other has said.
+  const known = (column: SQLWrapper, value: string | undefined) =>
+    ifLatest(column, sql`coalesce(${value || null}, ${column})`, sql`coalesce(${column}, ${value || null})`);
+  return { latest, ifLatest, known };
+}
+
+const smallestOffset = (offset: number) => sql`min(coalesce(${agentRuns.clockOffset}, ${offset}), ${offset})`;
+
+/** "status_check_at" moves with the checks. */
+const movedCheck = (offset: number) => sql`CASE WHEN ${agentRuns.clockOffset} > ${offset}
+  THEN ${agentRuns.statusCheckAt} - ${agentRuns.clockOffset} + ${offset} ELSE ${agentRuns.statusCheckAt} END`;
+
+/**
+ * Every check of a run is moved onto our clock by the same amount, so they keep the computer's own order however late a
+ * report arrives. When that amount gets smaller, the stored checks move with it. Runs before the run's own update.
+ */
+function moveChecks(db: Db, runId: string | SQL, offset: number) {
+  const runOffset = sql`(SELECT ${agentRuns.clockOffset} FROM ${agentRuns} WHERE ${agentRuns.id} = ${runId})`;
+  return db
+    .update(runChecks)
+    .set({ ranAt: sql`${runChecks.ranAt} - ${runOffset} + ${offset}` })
+    .where(and(sql`${runChecks.runId} = ${runId}`, sql`${runOffset} > ${offset}`));
+}
+
+/**
+ * Saves that a session started, and unless it only went on after a compaction, claims its task again. Also returns the
+ * workspace's projects, read on the way.
+ */
+export async function startRun(
+  db: Db,
+  workspaceId: string,
+  start: Start,
+  token: { id: string; machine: string | null },
+): Promise<{ run: Run; projects: ProjectRow[]; notice?: string }> {
+  const received = now();
+  const { sentAt, machine } = start;
+  const offset = received - sentAt;
+  const { ifLatest, known } = newestWins(sentAt);
+  const main = runOf({ workspaceId, agentSessionId: start.session, agentId: "" }, "");
+  const goesOn = start.source === "compact";
+  const [projects, , , [run]] = await db.batch([
+    projectsByAge(db, workspaceId),
+    moveChecks(db, sql`(SELECT ${agentRuns.id} FROM ${agentRuns} WHERE ${main})`, offset),
+    db
+      .insert(agentRuns)
+      .values({
+        id: id("run"),
+        workspaceId,
+        agent: start.agent,
+        agentSessionId: start.session,
+        clockOffset: offset,
+        scriptVersion: start.v,
+        startedAt: received,
+        lastSeenAt: received,
+      })
+      .onConflictDoNothing(),
+    db
+      .update(agentRuns)
+      .set({
+        lastSeenAt: received,
+        machine: known(agentRuns.machine, machine),
+        folderHash: known(agentRuns.folderHash, start.folder),
+        scriptVersion: ifLatest(agentRuns.scriptVersion, start.v),
+        clockOffset: smallestOffset(offset),
+        statusCheckAt: movedCheck(offset),
+        ...(!goesOn && {
+          stopped: ifLatest(agentRuns.stopped, null),
+          resumedAt: sql`max(coalesce(${agentRuns.resumedAt}, 0), ${sentAt})`,
+          stateAt: sql`max(coalesce(${agentRuns.stateAt}, 0), ${sentAt})`,
+        }),
+      })
+      .where(main)
+      .returning(),
+    // As open_project does: later calls don't always name the computer.
+    ...(machine && machine !== token.machine ? [db.update(apiTokens).set({ machine }).where(eq(apiTokens.id, token.id))] : []),
+  ]);
+  // One that arrives after a newer report of its session says nothing about now.
+  if (goesOn || run.stateAt! > run.resumedAt!) return { run, projects };
+  return { run, projects, notice: (await resumeRun(db, run)).held };
+}
+
+const FORGET_AFTER = 30 * 24 * 60 * 60 * 1000;
+
+/** What a start writes besides its run: the run's project, and the end of old runs that never had a task. */
+export function startWrites(db: Db, run: Run, projectId: string | undefined) {
+  const old = and(
+    eq(agentRuns.workspaceId, run.workspaceId),
+    isNull(agentRuns.workItemId),
+    isNull(agentRuns.claims),
+    lt(agentRuns.lastSeenAt, now() - FORGET_AFTER),
+    // A subagent with a task still needs its main run.
+    sql`NOT EXISTS (SELECT 1 FROM agent_runs other WHERE other.workspace_id = ${agentRuns.workspaceId}
+      AND other.agent_session_id = ${agentRuns.agentSessionId} AND other.work_item_id IS NOT NULL)`,
+  );
+  return [
+    db
+      .update(agentRuns)
+      .set({ projectId: sql`coalesce(${agentRuns.projectId}, ${projectId ?? null})` })
+      .where(eq(agentRuns.id, run.id)),
+    db.delete(runChecks).where(inArray(runChecks.runId, db.select({ id: agentRuns.id }).from(agentRuns).where(old))),
+    db.delete(agentRuns).where(old),
+  ] as const;
+}
+
 export async function reportRun(db: Db, workspaceId: string, report: Report): Promise<{ ok: true; notice?: string }> {
   const received = now();
   const { runs, run, main, claim } = await findRun(db, workspaceId, report, received);
@@ -433,13 +563,7 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
     }
   }
 
-  // Decided inside the write, so that two reports arriving together can't undo each other.
-  const latest = sql`coalesce(${agentRuns.stateAt}, 0) <= ${sentAt}`;
-  const ifLatest = (column: SQLWrapper, value: unknown, otherwise: SQLWrapper = column) =>
-    sql`CASE WHEN ${latest} THEN ${value} ELSE ${otherwise} END`;
-  // A late report still fills in what no other has said.
-  const known = (column: SQLWrapper, value: string | undefined) =>
-    ifLatest(column, sql`coalesce(${value || null}, ${column})`, sql`coalesce(${column}, ${value || null})`);
+  const { latest, ifLatest, known } = newestWins(sentAt);
   const factsAt = sql`coalesce(json_extract(${agentRuns.state}, '$.at'), 0)`;
   const idAt = sql`coalesce(json_extract(${agentRuns.state}, '$.idAt'), 0)`;
   const stored = state && JSON.stringify({ ...state, at: partial ? 0 : sentAt, idAt: sentAt });
@@ -459,12 +583,9 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
         SELECT key, value FROM json_each(${agentRuns.commitsSeen})
         UNION ALL SELECT key, value FROM json_each(${JSON.stringify(Object.fromEntries(state.commits.map((commit) => [commit.id, sentAt])))}))
       GROUP BY key))`;
-  // "status_check_at" is when the stored state was read for a status change. It moves with the checks, and a "before"
-  // that brought no state clears it, so that an earlier one can't stand in. It does so even when a newer report without
-  // a "before" got here first.
-  const movedCheck = sql`CASE WHEN ${agentRuns.clockOffset} > ${offset}
-    THEN ${agentRuns.statusCheckAt} - ${agentRuns.clockOffset} + ${offset} ELSE ${agentRuns.statusCheckAt} END`;
-  const readAt = state ? sql`${sentAt} + min(coalesce(${agentRuns.clockOffset}, ${offset}), ${offset})` : null;
+  // "status_check_at" is when the stored state was read for a status change. A "before" that brought no state clears it,
+  // so that an earlier one can't stand in. It does so even when a newer report without a "before" got here first.
+  const readAt = state ? sql`${sentAt} + ${smallestOffset(offset)}` : null;
   const update = db
     .update(agentRuns)
     .set({
@@ -486,21 +607,13 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
           stopped: sql`CASE WHEN ${agentRuns.stopped} = 'ended' OR NOT ${latest} THEN ${agentRuns.stopped} ELSE ${report.stopped ?? null} END`,
         }),
       }),
-      clockOffset: sql`min(coalesce(${agentRuns.clockOffset}, ${offset}), ${offset})`,
+      clockOffset: smallestOffset(offset),
       statusCheckAt: report.before
         ? sql`CASE WHEN ${state ? latest : sql`1`} AND ${idAt} <= ${sentAt} AND ${agentRuns.workItemId} = ${report.before}
-            THEN ${readAt} ELSE ${movedCheck} END`
-        : movedCheck,
+            THEN ${readAt} ELSE ${movedCheck(offset)} END`
+        : movedCheck(offset),
     })
     .where(eq(agentRuns.id, run.id));
-
-  // Every check of a run is moved onto our clock by the same amount, so they keep the computer's own order however
-  // late a report arrives. When that amount gets smaller, the stored checks move with it. Runs before the update.
-  const runOffset = sql`(SELECT ${agentRuns.clockOffset} FROM ${agentRuns} WHERE ${agentRuns.id} = ${run.id})`;
-  const move = db
-    .update(runChecks)
-    .set({ ranAt: sql`${runChecks.ranAt} - ${runOffset} + ${offset}` })
-    .where(and(eq(runChecks.runId, run.id), sql`${runOffset} > ${offset}`));
 
   // A subagent's checks count for its own run from its first claim on, and before that for the main one.
   const homeAt = (ranAt: number) =>
@@ -540,7 +653,7 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
       .set({ workItemId: taskAt(run.id, sql`(${runChecks.ranAt} - agent_runs.clock_offset)`) })
       .where(eq(runChecks.runId, run.id)),
   ];
-  const before = [move, update, ...(link ?? []), ...(unsure ? [cannotTell(db, run.id, sentAt)] : [])] as const;
+  const before = [moveChecks(db, run.id, offset), update, ...(link ?? []), ...(unsure ? [cannotTell(db, run.id, sentAt)] : [])] as const;
   const results: unknown[] = await db.batch([
     ...before,
     ...inserts,

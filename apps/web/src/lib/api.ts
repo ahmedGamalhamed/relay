@@ -55,7 +55,8 @@ import { json, readJson, readText, redirect } from "./http";
 import { id, now, slugify } from "./ids";
 import { createProject, updateProject } from "./projects";
 import { createWorkItem, updateWorkItem } from "./work";
-import { parseReport, reportRun } from "./runs";
+import { sessionBrief } from "./brief-text";
+import { parseReport, parseStart, reportRun } from "./runs";
 import { sendEmail } from "./email";
 import { getGithubOverview } from "./github";
 import { githubTokenColumns, requestGithubToken, withGithubToken } from "./github-token";
@@ -234,6 +235,14 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const body = await readText(request, 64 * 1024);
     if (body === null) return json({ error: "A report can be at most 64 KB" }, 413);
     return writeAs(async () => json(await reportRun(db, auth.workspace.id, parseReport(body))));
+  }
+
+  if (route === "agent/start" && method === "POST") {
+    const auth = await getTokenWorkspace(db, request);
+    if (!auth) return json({ error: "Unauthorized" }, 401);
+    const body = await readText(request, 64 * 1024);
+    if (body === null) return json({ error: "A start can be at most 64 KB" }, 413);
+    return writeAs(async () => json(await sessionBrief(db, auth.workspace.id, parseStart(body), auth.token)));
   }
 
   if (route === "auth/config" && method === "GET") {

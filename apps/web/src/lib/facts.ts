@@ -52,6 +52,14 @@ const seenByOthers = sql<string>`(SELECT json_group_object(id, at) FROM (
 export const sawFirst = (agentId: string, at: number, others: number | undefined) =>
   others === undefined || at < others || (at === others && !agentId);
 
+const findRuns = (db: Db, which: SQL | undefined) =>
+  db
+    .select({ run: agentRuns, shared, seenByOthers, stoppedNow: stoppedNow.as("stopped_now") })
+    .from(agentRuns)
+    .where(which)
+    .orderBy(desc(agentRuns.lastSeenAt))
+    .limit(1);
+
 /**
  * The reads readFacts needs, to send in one batch with others. A run that has claimed another task since is only
  * found by its id.
@@ -61,18 +69,28 @@ export function factReads(db: Db, workItemId: string, claim: { sessionId?: strin
     ? eq(agentRuns.id, claim.runId)
     : and(eq(agentRuns.workItemId, workItemId), claim.sessionId ? eq(agentRuns.sessionId, claim.sessionId) : undefined);
   return [
-    db.select({ run: agentRuns, shared, seenByOthers, stoppedNow: stoppedNow.as("stopped_now") }).from(agentRuns).where(which).orderBy(desc(agentRuns.lastSeenAt)).limit(1),
+    findRuns(db, which),
     db.select().from(runChecks).where(eq(runChecks.workItemId, workItemId)),
   ] as const;
 }
 
+/** The same reads for the last session of a project that ended without ever having a task. `except` is a run's id. */
+export function tasklessReads(db: Db, workspaceId: string, projectId: string, except: string) {
+  const last = sql`(SELECT id FROM agent_runs WHERE workspace_id = ${workspaceId} AND project_id = ${projectId} AND agent_id = ''
+    AND work_item_id IS NULL AND stopped = 'ended' AND state IS NOT NULL AND id <> ${except} ORDER BY last_seen_at DESC LIMIT 1)`;
+  return [findRuns(db, eq(agentRuns.id, last)), db.select().from(runChecks).where(eq(runChecks.runId, last))] as const;
+}
+
 export type FoundRun = { run: Run; shared: number; seenByOthers: string; stoppedNow: Run["stopped"] };
 
-/** One claim of a run, with how long it was held on the computer's clock and the commits first seen in that time. */
+/**
+ * One claim of a run, with how long it was held on the computer's clock and the commits first seen in that time. For a
+ * run that never had one, that is all its time.
+ */
 function held({ run, seenByOthers }: FoundRun, sessionId: string | null) {
   const claims = claimsOf(run);
   const index = claims.findIndex((claim) => claim.session === sessionId);
-  const [from, to] = [claims[index]?.at ?? Infinity, claims[index + 1]?.at ?? Infinity];
+  const [from, to] = [claims.length ? (claims[index]?.at ?? Infinity) : 0, claims[index + 1]?.at ?? Infinity];
   const others: Record<string, number> = JSON.parse(seenByOthers);
   const seen = Object.entries<number>(JSON.parse(run.commitsSeen ?? "{}"));
   const commits = new Set(seen.filter(([id, at]) => at > from && at <= to && sawFirst(run.agentId, at, others[id])).map(([id]) => id));

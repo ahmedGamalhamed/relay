@@ -78,13 +78,13 @@ export function briefReply(brief: WorkspaceBrief, withIds = false) {
   };
 }
 
-function short(entries: string[]) {
+export function short(entries: string[]) {
   const more = entries.length - FACT_LIMIT;
   return more > 0 ? [...entries.slice(0, FACT_LIMIT), `and ${more} more`] : entries;
 }
 
 /** What was recorded, without what the handoff itself already says. */
-function factsReply(facts: Facts, handoff: Handoff) {
+export function factsReply(facts: Facts, handoff: Pick<Handoff, "filesTouched" | "gitBranch" | "gitCommit">) {
   const listed = new Set([...handoff.filesTouched, ...facts.uncommitted]);
   // Failures first, so that a long list can't cut one off.
   const checks = [...facts.checks].sort((a, b) => Number(b.result === "failed") - Number(a.result === "failed"));

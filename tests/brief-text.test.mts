@@ -1,0 +1,489 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { startRelay } from "./support/relay.mts";
+
+const { handleApi } = await import("../apps/web/src/lib/api.ts");
+
+type Relay = ReturnType<typeof startRelay>;
+const REPO = "https://github.com/acme/app.git";
+const [A, B] = ["a", "b"].map((letter) => letter.repeat(40));
+const DAY = 86_400_000;
+const NO_PROJECT = "No Versolle project for this repo. If the person wants work tracked, call open_project.";
+
+// The script's times never repeat or go back within a session.
+let last = 0;
+const tick = () => (last = Math.max(Date.now(), last + 1));
+// A new claim's time is the server's clock, which can be a little behind tick().
+const settle = () => new Promise((done) => setTimeout(done, 5));
+
+async function setup() {
+  const relay = startRelay();
+  await relay.devSignIn();
+  await relay.addProject();
+  const { token } = await relay.token();
+  relay.sqlite.exec("DELETE FROM rules; DELETE FROM context_pages;");
+  return { relay, token };
+}
+
+async function post(token: string | null, route: string, body: unknown) {
+  const res = await handleApi(
+    new Request(`https://relay.test/api/agent/${route}`, {
+      method: "POST",
+      headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    }),
+    `agent/${route}`,
+  );
+  return { status: res.status, body: (await res.json()) as any };
+}
+const base = (over: Record<string, unknown>) => ({ v: "1.0.0", agent: "claude-code", session: "s1", folder: "f1", machine: "studio", sentAt: tick(), ...over });
+const input = (over: Record<string, unknown> = {}) => base({ source: "startup", repo: REPO, ...over });
+async function start(token: string, over: Record<string, unknown> = {}) {
+  const { status, body } = await post(token, "start", input(over));
+  assert.equal(status, 200);
+  assert.ok(body.text.length <= 8000, `${body.text.length} characters: ${body.text.slice(0, 1500)}`);
+  return body as { text: string; project: string | null; checks: string[]; notice?: string };
+}
+async function send(token: string, over: Record<string, unknown> = {}) {
+  assert.equal((await post(token, "report", base(over))).status, 200);
+}
+
+const state = (over: Record<string, unknown> = {}) => ({
+  repo: REPO, branch: "main", commit: A, commits: [], files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
+});
+const check = (toolUseId: string, over: Record<string, unknown> = {}) => ({
+  toolUseId, checkId: toolUseId, shown: "pnpm test", core: "pnpm test", subdir: "", kind: "test", full: true, whole: true,
+  result: "passed", why: null, contentId: "content-1", listed: null, ranAt: tick(), ...over,
+});
+
+const all = (relay: Relay, sql: string, ...params: any[]) =>
+  relay.sqlite.prepare(sql).all(...params).map((row) => ({ ...(row as Record<string, any>) }));
+const run = (relay: Relay, session = "s1") => all(relay, "SELECT * FROM agent_runs WHERE agent_id = '' AND agent_session_id = ?", session)[0];
+const active = (relay: Relay, work: string) => all(relay, "SELECT id FROM sessions WHERE work_item_id = ? AND status = 'active'", work).map((row) => row.id);
+/** Everything stored, except when the connection was last used. */
+const contents = (relay: Relay) =>
+  Object.fromEntries(
+    all(relay, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").map(({ name }) => [
+      name,
+      all(relay, `SELECT * FROM ${name}`).map((row) => ({ ...row, last_used_at: null })),
+    ]),
+  );
+
+async function must(relay: Relay, token: string, name: string, args: Record<string, unknown>) {
+  const { data, error } = await relay.call(token, name, args);
+  assert.equal(error, undefined);
+  return data;
+}
+const rule = (relay: Relay, token: string, title: string, body: string) => must(relay, token, "add_rule", { project: "app", title, body });
+const note = (relay: Relay, token: string, title: string, body: string) => must(relay, token, "save_note", { project: "app", title, body });
+const page = (relay: Relay, token: string, title: string, body: string) => must(relay, token, "write_context", { project: "app", title, body });
+const task = async (relay: Relay, token: string, title = "Search", over: Record<string, unknown> = {}) =>
+  (await must(relay, token, "create_work", { project: "app", type: "task", title, status: "next", ...over })).id as string;
+async function take(relay: Relay, token: string, work: string, args: Record<string, unknown> = {}) {
+  const { session } = await must(relay, token, "claim_work", { id: work, agent: "Claude Code", machine: "studio", ...args });
+  return { work, session: session as string };
+}
+async function claim(relay: Relay, token: string, title = "Search", over: Record<string, unknown> = {}) {
+  const claimed = await take(relay, token, await task(relay, token, title));
+  await send(token, { claimed, ...over });
+  return claimed;
+}
+
+/** The parts of the text must come in this order, and all be there. */
+function inOrder(text: string, parts: string[]) {
+  let from = 0;
+  for (const part of parts) {
+    const at = text.indexOf(part, from);
+    assert.notEqual(at, -1, `missing, or too early: ${part}\n\n${text}`);
+    from = at + part.length;
+  }
+}
+
+test("the brief says open_project has run, names the project, and asks for checks without pipes", async () => {
+  const { relay, token } = await setup();
+  const reply = await start(token);
+  assert.ok(reply.text.startsWith("Versolle brief for App. open_project has already run: don't call it again."), reply.text);
+  assert.match(reply.text, /slug.*"app"/);
+  assert.match(reply.text, /without pipes/);
+  assert.deepEqual({ ...reply, text: "" }, { text: "", project: "app", checks: [] });
+  assert.equal(all(relay, "SELECT id FROM projects").length, 1);
+});
+
+test("rules come first, then the latest handoff with its facts, open work, notes and context", async () => {
+  const { relay, token } = await setup();
+  const ids = [
+    (await rule(relay, token, "Use pnpm", "Never npm.")).id,
+    (await note(relay, token, "Seed first", "Run pnpm seed.")).id,
+    (await page(relay, token, "Stack", "Astro on Workers.")).id,
+  ];
+  const { work } = await claim(relay, token, "Add PDF export");
+  await task(relay, token, "Speed up search");
+  const commits = [{ id: B, subject: "Draw the table" }];
+  await send(token, {
+    state: state({ branch: "pdf", commit: B, commits, files: ["pdf.ts"], uncommitted: ["menu.ts"], unpushed: 2 }),
+    checks: [check("t1"), check("t2", { shown: "pnpm typecheck", core: "pnpm typecheck", kind: "types", result: "failed" })],
+  });
+  await must(relay, token, "leave_handoff", {
+    id: work, summary: "Tables print", nextAction: "Add the menu", resumeInstructions: "Open menu.ts", remaining: ["Menu", "Docs"], decisions: ["No new library"],
+  });
+  const { text } = await start(token, { session: "s2" });
+  inOrder(text, [
+    "Rules", "Use pnpm", "Never npm.",
+    "Latest handoff", "Add PDF export", "Claude Code on studio", "Tables print", "Add the menu", "- Menu", "Open menu.ts", "No new library", "pnpm typecheck: failed",
+    "Open work", "Speed up search",
+    "Notes", "Seed first", "Run pnpm seed.",
+    "Context", "Stack", "Astro on Workers.",
+  ]);
+  for (const id of [...ids, work]) assert.ok(text.includes(id), id);
+  for (const fact of ["pdf", B.slice(0, 7), "2 commits not pushed", "Draw the table", "menu.ts", "pnpm test: passed"]) assert.ok(text.includes(fact), fact);
+  assert.match(text, /Recorded \d{4}-\d\d-\d\d \d\d:\d\d UTC/);
+  assert.doesNotMatch(text, /Not shown|utomatic/);
+});
+
+test("an automatic handoff says so, and how the session stopped", async () => {
+  const { relay, token } = await setup();
+  await claim(relay, token, "Search", { state: state() });
+  await send(token, { stopped: "ended" });
+  const { text } = await start(token, { session: "s2" });
+  assert.match(text, /Written automatically/);
+  assert.match(text, /The session ended without a handoff/);
+  assert.match(text, /No next step was recorded/);
+  assert.match(text, /Search \(wrk_\S+\): active, free/);
+});
+
+const many = async (relay: Relay, token: string, body: string, count = 40) => {
+  for (let i = 1; i <= count; i++) {
+    await rule(relay, token, `Rule ${i}.`, body);
+    await note(relay, token, `Note ${i}.`, body);
+    await page(relay, token, `Page ${i}.`, body);
+  }
+};
+
+test("40 long rules, notes and pages fit, and what is left out is listed by title with the tool that reads it", async () => {
+  const { relay, token } = await setup();
+  await many(relay, token, `${"Long words. ".repeat(60)}END`);
+  const { work } = await claim(relay, token, "Add PDF export");
+  await must(relay, token, "leave_handoff", { id: work, summary: "Tables print", nextAction: "Add the menu" });
+  const { text } = await start(token, { session: "s2" });
+  assert.ok(text.length > 7000, "the room is used");
+  // What is shown is whole.
+  assert.equal(text.split("Long words. ".repeat(60)).length, text.split("END").length);
+  assert.equal(text.split("Long words. ").length - 1, 60 * (text.split("END").length - 1));
+  inOrder(text, ["Rule 1.", "Not shown here:", "get_workspace_brief", "Add PDF export", "Tables print", "Add the menu", "Open work", "Add PDF export", "Note 40.", "search_notes", "Page 1.", "get_workspace_brief"]);
+  assert.match(text, /Not shown here: Rule \d+\.; Rule \d+\./);
+  // Every rule, note and page is there in full, by title, or counted.
+  for (const kind of ["Rule", "Note", "Page"]) {
+    const named = new Set(text.match(new RegExp(`${kind} \\d+\\.`, "g"))).size;
+    const counted = Number(text.match(new RegExp(`${kind} \\d+\\.; and (\\d+) more`))?.[1] ?? 0);
+    assert.equal(named + counted, 40, kind);
+  }
+});
+
+test("whatever the sizes, the text stays under 8,000 characters and nothing is cut", async () => {
+  const huge = `${"x".repeat(9000)}END`;
+  const wide = "é漢🙂".repeat(100);
+  const cases: Array<[string, (relay: Relay, token: string) => Promise<unknown>, RegExp]> = [
+    ["one huge rule", (relay, token) => rule(relay, token, "Huge", huge), /Not shown here: Huge\. get_workspace_brief/],
+    ["a rule that just fits nowhere", (relay, token) => rule(relay, token, "Huge", "y".repeat(7990)), /Not shown here: Huge\./],
+    ["one title too long to list", (relay, token) => rule(relay, token, "T".repeat(9000), "Short"), /Not shown here: 1 rule\./],
+    ["long titles", async (relay, token) => {
+      for (let i = 0; i < 30; i++) for (const add of [rule, note, page]) await add(relay, token, `${i} ${"title ".repeat(30)}`, huge);
+    }, /and \d+ more\. search_notes/],
+    ["characters outside ASCII", (relay, token) => many(relay, token, wide), /漢/],
+    ["a huge handoff", async (relay, token) => {
+      const { work } = await claim(relay, token, "W".repeat(9000), { machine: "m".repeat(100) });
+      const files = Array.from({ length: 50 }, (_, i) => `${i}-${"f".repeat(290)}.ts`);
+      const commits = Array.from({ length: 50 }, (_, i) => ({ id: `${i + 10}`.repeat(20), subject: "s".repeat(200) }));
+      await send(token, { state: state({ files, uncommitted: files, commits }) });
+      await must(relay, token, "leave_handoff", { id: work, summary: huge, nextAction: "Add the menu", remaining: [huge], agent: "g".repeat(9000), machine: "h".repeat(9000) });
+    }, /Add the menu[^]*Not shown here: Summary; .*get_work/],
+    ["many tasks", async (relay, token) => {
+      for (let i = 0; i < 120; i++) await task(relay, token, `Task ${i} ${"long ".repeat(20)}`);
+    }, /and \d+ more\. list_work/],
+  ];
+  for (const [name, fill, expected] of cases) {
+    const { relay, token } = await setup();
+    await fill(relay, token);
+    const { text } = await start(token, { session: "s2" });
+    assert.match(text, expected, name);
+    assert.ok(!text.includes("END") && !text.includes("yyy"), name);
+    // Half of a pair is what a cut in the middle of 🙂 leaves.
+    assert.ok((text as any).isWellFormed(), name);
+    if (name.startsWith("char")) assert.equal(text.split("é漢🙂").length - 1, 100 * text.split(wide).length - 100, name);
+  }
+  const { relay, token } = await setup();
+  relay.sqlite.prepare("UPDATE projects SET name = ?").run("🙂".repeat(5000));
+  assert.match((await start(token)).text, /^Versolle brief for .*\. open_project has already run/);
+});
+
+test("after a compaction there are the rules, the claimed task and its facts, and no notes or context", async () => {
+  const { relay, token } = await setup();
+  await rule(relay, token, "Use pnpm", "Never npm.");
+  await note(relay, token, "Seed first", "Run pnpm seed.");
+  await page(relay, token, "Stack", "Astro on Workers.");
+  await task(relay, token, "Speed up search");
+  const { work } = await claim(relay, token, "Add PDF export", { state: state({ branch: "pdf", uncommitted: ["menu.ts"] }), checks: [check("t1")] });
+  relay.sqlite.prepare("UPDATE work_items SET body = 'One page per invoice.' WHERE id = ?").run(work);
+  const { text } = await start(token, { source: "compact" });
+  assert.ok(text.startsWith("Versolle brief for App. open_project has already run: don't call it again."));
+  inOrder(text, ["without pipes", "Never npm.", "Add PDF export", work, "claimed by this session", "One page per invoice.", "pdf", "pnpm test: passed", "menu.ts"]);
+  assert.doesNotMatch(text, /Seed first|Stack|Speed up search/);
+
+  // The same with a task somebody took over, and with none.
+  await take(relay, token, work, { takeover: true, agent: "Codex", machine: "laptop" });
+  assert.match((await start(token, { source: "compact" })).text, /Add PDF export \(\S+\): active, claimed by Codex on laptop/);
+  assert.match((await start(token, { source: "compact", session: "s2" })).text, /Never npm\.[^]*This session has no task\./);
+});
+
+test("a compaction leaves the stop and the claim alone, and any other start undoes the stop", async () => {
+  for (const source of ["compact", "startup", "resume", "clear", "something-new"]) {
+    const { relay, token } = await setup();
+    const { work } = await claim(relay, token, "Search", { state: state() });
+    await send(token, { stopped: "ended" });
+    const sentAt = tick();
+    await start(token, { source, sentAt });
+    const { stopped, resumed_at } = run(relay);
+    const same = source === "compact";
+    assert.deepEqual([stopped, resumed_at, active(relay, work).length], same ? ["ended", null, 0] : [null, sentAt, 1], source);
+  }
+});
+
+test("an unknown repo gets one line, a run, and no project", async () => {
+  const { relay, token } = await setup();
+  const before = all(relay, "SELECT * FROM projects");
+  for (const source of ["startup", "compact"]) {
+    assert.deepEqual(await start(token, { source, repo: "https://github.com/acme/other" }), { text: NO_PROJECT, project: null, checks: [] });
+  }
+  assert.deepEqual(await start(token, { repo: undefined, session: "s2" }), { text: NO_PROJECT, project: null, checks: [] });
+  assert.deepEqual(all(relay, "SELECT * FROM projects"), before);
+  assert.deepEqual([run(relay).project_id, run(relay).folder_hash, run(relay).machine], [null, "f1", "studio"]);
+});
+
+test("a start saves the run's folder, computer and project, and never changes the project", async () => {
+  const { relay, token } = await setup();
+  relay.sqlite.exec("UPDATE projects SET repo_key = NULL"); // As in a project from before repo keys.
+  const before = all(relay, "SELECT * FROM projects");
+  await start(token, { repo: "https://user:secret@github.com/acme/app" });
+  const row = run(relay);
+  assert.deepEqual(
+    [row.project_id, row.folder_hash, row.machine, row.agent, row.script_version, row.stopped],
+    [before[0].id, "f1", "studio", "claude-code", "1.0.0", null],
+  );
+  assert.deepEqual(all(relay, "SELECT * FROM projects"), before);
+  assert.ok(!JSON.stringify(contents(relay)).includes("secret"));
+  // A folder with no remote sends the project it used before.
+  assert.equal((await start(token, { session: "s2", repo: undefined, project: "app" })).project, "app");
+  assert.equal(run(relay, "s2").project_id, before[0].id);
+});
+
+test("later calls that don't name the computer still know it, as after open_project", async () => {
+  const { relay, token } = await setup();
+  await start(token);
+  const work = await task(relay, token);
+  await must(relay, token, "claim_work", { id: work });
+  assert.equal(all(relay, "SELECT machine FROM sessions")[0].machine, "studio");
+});
+
+test("a session with no task that ended after the latest handoff is shown with its facts", async () => {
+  const { relay, token } = await setup();
+  const { work } = await claim(relay, token, "Search", { session: "s0", state: state() });
+  await must(relay, token, "leave_handoff", { id: work, summary: "Search works" });
+  await settle();
+  await send(token, {
+    state: state({ branch: "spike", commits: [{ id: B, subject: "Try it" }], uncommitted: ["idea.ts"] }), checks: [check("t1", { result: "failed" })],
+  });
+  const shown = async () => (await start(token, { session: "s2" })).text;
+  assert.doesNotMatch(await shown(), /no task claimed/, "it is still running");
+  await send(token, { stopped: "ended" });
+  const text = await shown();
+  inOrder(text, ["Latest handoff", "Search works", "Last session, no task claimed", "claude-code on studio", "spike", "pnpm test: failed", "idea.ts", "Try it", "Open work"]);
+
+  // Not this session itself, and not once there is a newer handoff.
+  assert.doesNotMatch((await start(token)).text, /no task claimed/);
+  await send(token, { stopped: "ended" });
+  assert.match(await shown(), /no task claimed/);
+  await settle();
+  await must(relay, token, "leave_handoff", { id: work, summary: "Newer" });
+  assert.doesNotMatch(await shown(), /no task claimed/);
+});
+
+test("a resumed session claims its task again and sees it first, or hears who has it", async () => {
+  const { relay, token } = await setup();
+  const { work } = await claim(relay, token, "Add PDF export", { state: state() });
+  await send(token, { stopped: "ended" });
+  const newer = await task(relay, token, "Newer task");
+  const theirs = await take(relay, token, await task(relay, token, "Their task"), { agent: "Codex", machine: "laptop" });
+  const mine = await start(token, { source: "resume" });
+  assert.equal(mine.notice, undefined);
+  assert.equal(active(relay, work).length, 1);
+  inOrder(mine.text.slice(mine.text.indexOf("Open work")), [
+    `Add PDF export (${work}): active, claimed by this session`, `Their task (${theirs.work}): active, claimed by Codex on laptop`,
+  ]);
+  assert.match(mine.text, new RegExp(`Newer task \\(${newer}\\): next`));
+
+  await settle();
+  await send(token, { stopped: "ended" });
+  await take(relay, token, work, { agent: "Codex", machine: "laptop" });
+  const { text, notice } = await start(token, { source: "resume" });
+  assert.equal(notice, 'Codex on laptop now has "Add PDF export".');
+  inOrder(text, ["open_project has already run", notice!, "Open work"]);
+  assert.ok(text.indexOf(notice!) < 300);
+  assert.doesNotMatch(text, /claimed by this session/);
+});
+
+test("two starts of the same session at once make one run and one claim, with no notice", async () => {
+  const { relay, token } = await setup();
+  await Promise.all([start(token), start(token)]);
+  assert.equal(all(relay, "SELECT id FROM agent_runs").length, 1);
+  const { work } = await claim(relay, token, "Search", { state: state() });
+  await send(token, { stopped: "ended" });
+  const replies = await Promise.all([start(token, { source: "resume" }), start(token, { source: "resume" })]);
+  assert.equal(active(relay, work).length, 1);
+  for (const { text, notice } of replies) assert.deepEqual([notice, text.includes("claimed by this session")], [undefined, true]);
+
+  // When someone else has the task, both hear so, whichever is handled first.
+  await settle();
+  await send(token, { stopped: "ended" });
+  await take(relay, token, work, { agent: "Codex", machine: "laptop" });
+  const early = tick();
+  for (const over of [{}, { sentAt: early }]) assert.match((await start(token, { source: "resume", ...over })).notice!, /^Codex on laptop now has/);
+});
+
+test("a start that arrives after newer reports of its session undoes nothing", async () => {
+  const { relay, token } = await setup();
+  const early = tick();
+  const { work } = await claim(relay, token, "Search", { state: state() });
+  await send(token, { stopped: "ended" });
+  await start(token, { sentAt: early });
+  assert.deepEqual([run(relay).stopped, active(relay, work)], ["ended", []]);
+});
+
+test("a quicker start moves the run's checks with its clock", async () => {
+  const { relay, token } = await setup();
+  const ranAt = tick();
+  await send(token, { sentAt: ranAt, checks: [check("t1", { ranAt })] });
+  relay.sqlite.exec("UPDATE agent_runs SET clock_offset = clock_offset + 60000, status_check_at = 100000; UPDATE run_checks SET ran_at = ran_at + 60000;");
+  const [before] = all(relay, "SELECT ran_at FROM run_checks");
+  const offset = run(relay).clock_offset;
+  await start(token, { source: "compact" });
+  const moved = offset - run(relay).clock_offset;
+  assert.ok(moved > 50_000);
+  assert.deepEqual([all(relay, "SELECT ran_at FROM run_checks")[0].ran_at, run(relay).status_check_at], [before.ran_at - moved, 100_000 - moved]);
+});
+
+test("a read-only token gets the brief and stores nothing", async () => {
+  const { relay, token } = await setup();
+  await rule(relay, token, "Use pnpm", "Never npm.");
+  const { work } = await claim(relay, token, "Search", { state: state() });
+  await send(token, { stopped: "ended" });
+  await send(token, { session: "old" });
+  relay.sqlite.prepare("UPDATE agent_runs SET last_seen_at = ? WHERE agent_session_id = 'old'").run(Date.now() - 40 * DAY);
+  const reader = (await relay.token("reader", "read")).token;
+  const before = contents(relay);
+  const reply = await start(reader, { source: "resume" });
+  assert.deepEqual([reply.project, reply.notice], ["app", undefined]);
+  inOrder(reply.text, ["open_project has already run", "read-only", "Never npm.", "Latest handoff", `Search (${work}): active, free`]);
+  assert.doesNotMatch(reply.text, /claim_work|leave_handoff|save_note|create_work|without pipes|this session/);
+  const short = await start(reader, { source: "compact" });
+  assert.match(short.text, /read-only[^]*Never npm\./);
+  assert.doesNotMatch(short.text, /this session/i);
+  const none = await start(reader, { repo: "https://github.com/acme/other" });
+  assert.equal(none.text, "No Versolle project for this repo, and this connection is read-only, so it can't create one.");
+  assert.deepEqual(contents(relay), before);
+  // Its fields are checked all the same.
+  assert.equal((await post(reader, "start", input({ sentAt: "now" }))).status, 400);
+});
+
+test("no token gives 401, a body over 64 KB 413 and a bad field 400, and none stores anything", async () => {
+  const { relay, token } = await setup();
+  assert.equal((await post(null, "start", input())).status, 401);
+  assert.equal((await post(token, "start", input({ extra: "x".repeat(65 * 1024) }))).status, 413);
+  const bad: unknown[] = [
+    "not json", "null", "[]", input({ v: 1 }), input({ v: undefined }), input({ agent: "" }), input({ session: undefined }), input({ session: "  " }),
+    input({ source: 7 }), input({ source: undefined }), input({ repo: 7 }), input({ project: [] }), input({ folder: 1 }), input({ machine: {} }),
+    input({ sentAt: "now" }), input({ sentAt: undefined }),
+  ];
+  for (const body of bad) assert.equal((await post(token, "start", body)).status, 400, JSON.stringify(body));
+  assert.equal(all(relay, "SELECT id FROM agent_runs").length, 0);
+  await start(token, { session: "s".repeat(500), machine: "m".repeat(500), folder: "f".repeat(500), extra: 1 });
+  const [row] = all(relay, "SELECT * FROM agent_runs");
+  assert.deepEqual([row.agent_session_id.length, row.machine.length, row.folder_hash.length], [200, 100, 128]);
+});
+
+test("checks are the project's own list, and a broken one counts as none", async () => {
+  const { relay, token } = await setup();
+  const lists: Array<[string, string[]]> = [['["pnpm test","pnpm typecheck"]', ["pnpm test", "pnpm typecheck"]], ["[", []], ['{"a":1}', []], ['["pnpm test",{"a":1}]', []], ["", []]];
+  for (const [saved, expected] of lists) {
+    relay.sqlite.prepare("UPDATE projects SET required_checks = ?").run(saved);
+    assert.deepEqual((await start(token)).checks, expected, saved);
+  }
+});
+
+test("runs with no task and no report for 30 days go, with their checks, and only in this workspace", async () => {
+  const { relay, token } = await setup();
+  await relay.devSignIn("other@example.com", "Other");
+  const theirs = (await relay.token()).token;
+  await send(theirs, { session: "old", checks: [check("theirs")] });
+  await send(token, { session: "old", checks: [check("old")] });
+  await send(token, { session: "recent", checks: [check("recent")] });
+  await claim(relay, token, "Search", { session: "with-task", checks: [check("task")] });
+  // The main run of a subagent that has a task.
+  await send(token, { session: "main", checks: [check("main")] });
+  await claim(relay, token, "Other", { session: "main", agentId: "sub" });
+  const age = (days: number, which: string) => relay.sqlite.exec(`UPDATE agent_runs SET last_seen_at = ${Date.now() - days * DAY} WHERE ${which}`);
+  age(31, "agent_session_id <> 'recent'");
+  age(29, "agent_session_id = 'recent'");
+  const left = () => all(relay, "SELECT tool_use_id FROM run_checks ORDER BY tool_use_id").map((row) => row.tool_use_id);
+  await start(token, { repo: "https://github.com/acme/other" });
+  assert.deepEqual(left(), ["main", "recent", "task", "theirs"]);
+  assert.deepEqual(
+    all(relay, "SELECT agent_session_id AS id FROM agent_runs ORDER BY id").map((row) => row.id),
+    ["main", "main", "old", "recent", "s1", "with-task"],
+  );
+  // One that starts again after a long time is kept.
+  age(31, "agent_session_id = 'recent'");
+  await start(token, { session: "recent" });
+  assert.deepEqual(left(), ["main", "recent", "task", "theirs"]);
+});
+
+test("another workspace's work, notes and runs never show", async () => {
+  const { relay, token } = await setup();
+  await note(relay, token, "Ours", "Private");
+  await claim(relay, token, "Our task", { state: state() });
+  await relay.devSignIn("other@example.com", "Other");
+  await relay.addProject();
+  const theirs = (await relay.token()).token;
+  const { text, notice } = await start(theirs, { source: "resume" });
+  assert.doesNotMatch(text, /Ours|Our task|Private/);
+  assert.equal(notice, undefined);
+  assert.equal(run(relay).work_item_id === null, false);
+});
+
+test("both instruction texts skip open_project when the brief is already there", async () => {
+  const { relay, token } = await setup();
+  for (const one of [token, (await relay.token("reader", "read")).token]) {
+    const { instructions } = (await relay.mcp(one, "initialize", {})).body.result;
+    assert.match(instructions, /First, unless a Versolle brief is already in this session, call open_project/);
+    // Some clients only show the first 512 characters, so they hold the whole routine.
+    if (one === token) assert.ok(instructions.indexOf("\n") <= 512, String(instructions.indexOf("\n")));
+  }
+});
+
+test("a start takes few round trips, because the hook gives up after 5 seconds", async () => {
+  const { relay, token } = await setup();
+  const { work } = await claim(relay, token, "Search", { state: state() });
+  await send(token, { stopped: "ended" });
+  const count = async (over: Record<string, unknown>, by = token) => {
+    const from = relay.trips();
+    await start(by, over);
+    return relay.trips() - from;
+  };
+  // The schema takes 2, the token 4, then one to save the run and one for the brief.
+  assert.equal(await count({ session: "new" }), 8);
+  assert.equal(await count({ source: "compact" }), 8);
+  // Claiming again adds a look and a write.
+  assert.equal(await count({ source: "resume" }), 10);
+  assert.equal(active(relay, work).length, 1);
+  assert.equal(await count({ source: "resume" }), 9);
+  assert.equal(await count({}, (await relay.token("reader", "read")).token), 8);
+});

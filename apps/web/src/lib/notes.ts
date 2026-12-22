@@ -98,12 +98,8 @@ export async function removeNote(db: Db, workspaceId: string, id: string, who: W
   await db.update(notes).set({ removedAt: now(), updatedAt: now(), updatedBy: who.name }).where(eq(notes.id, old.id));
 }
 
-export async function listNotes(
-  db: Db,
-  workspaceId: string,
-  projectId: string | null,
-  opts: { removed?: boolean } = {},
-): Promise<NoteRow[]> {
+/** Not sent until it is awaited, so it can also go in a batch. */
+export function listNotes(db: Db, workspaceId: string, projectId: string | null, opts: { removed?: boolean } = {}) {
   const scope = projectId ? or(eq(notes.projectId, projectId), isNull(notes.projectId)) : isNull(notes.projectId);
   const state = opts.removed ? isNotNull(notes.removedAt) : isNull(notes.removedAt);
   return db

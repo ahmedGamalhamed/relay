@@ -155,7 +155,7 @@ async function byKey(db: Db, workspaceId: string, key: string) {
   );
 }
 
-const projectsByAge = (db: Db, workspaceId: string) =>
+export const projectsByAge = (db: Db, workspaceId: string) =>
   db.select().from(projects).where(eq(projects.workspaceId, workspaceId)).orderBy(asc(projects.createdAt));
 
 /** A project made by hand, with no repo yet, that is named after this repo. */
@@ -172,7 +172,10 @@ export async function matchProject(
   workspaceId: string,
   input: { repoUrl?: string; project?: string },
 ): Promise<ProjectRow | null> {
-  const rows = await projectsByAge(db, workspaceId);
+  return pickProject(await projectsByAge(db, workspaceId), input);
+}
+
+export function pickProject(rows: ProjectRow[], input: { repoUrl?: string; project?: string }): ProjectRow | null {
   const named = input.project ? rows.find((row) => row.id === input.project || row.slug === input.project) : undefined;
   if (named) return named;
   const key = repoKey(input.repoUrl);

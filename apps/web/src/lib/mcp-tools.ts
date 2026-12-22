@@ -351,7 +351,7 @@ export function describeTool({ name, title, effect, description, inputSchema }: 
 }
 
 export const SERVER_INSTRUCTIONS = [
-  "Versolle is this user's shared memory and progress tracker for coding agents. Every session: 1) First call open_project with this repo's git remote (git remote get-url origin), the folder name, your agent name and this computer's hostname. 2) Follow its rules, notes and handoff. 3) Save what a later session would need with save_note. 4) Before changing code, claim_work on the item that covers it, or create_work a task for what the user asked and claim it. 5) Before stopping, leave_handoff.",
+  "Versolle is this user's shared memory and progress tracker for coding agents. Every session: 1) First, unless a Versolle brief is already in this session, call open_project with this repo's git remote (git remote get-url origin), folder name, agent name and hostname. 2) Follow its rules, notes and handoff. 3) Save what later sessions need with save_note. 4) Before changing code, claim_work on the item that covers it, or create_work a task for the request and claim it. 5) Before stopping, leave_handoff.",
   "",
   "A note is one fact a later session on another computer would need and couldn't get from the code or git: how to run or test, a gotcha, a decision and why, a person's preference.",
   "Update an existing note instead of adding a near-duplicate. No progress in notes.",
@@ -363,8 +363,11 @@ export const SERVER_INSTRUCTIONS = [
 ].join("\n");
 
 // The instructions above and a workspace's own rules ask for claims, notes and handoffs, which this connection can't make.
+export const READ_ONLY_RULES =
+  "Skip any rule that asks you to write to Versolle, such as leaving a handoff. If something there should change, tell the person.";
+
 export const READ_ONLY_INSTRUCTIONS = [
-  "Versolle is this user's shared memory and progress tracker for coding agents. This connection is read-only: you can look at everything and change nothing. First call open_project with this repo's git remote (git remote get-url origin), the folder name, your agent name and this computer's hostname. Follow its rules, notes and handoffs.",
+  "Versolle is this user's shared memory and progress tracker for coding agents. This connection is read-only: you can look at everything and change nothing. First, unless a Versolle brief is already in this session, call open_project with this repo's git remote (git remote get-url origin), the folder name, your agent name and this computer's hostname. Follow its rules, notes and handoffs.",
   "",
-  "Skip any rule that asks you to write to Versolle, such as leaving a handoff. If something there should change, tell the person.",
+  READ_ONLY_RULES,
 ].join("\n");
