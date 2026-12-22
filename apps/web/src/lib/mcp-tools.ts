@@ -301,3 +301,10 @@ export const SERVER_INSTRUCTIONS = [
   "Change rules only when a person asked for that rule in this session.",
   "Need a human: block_work.",
 ].join("\n");
+
+// The instructions above and a workspace's own rules ask for claims, notes and handoffs, which this connection can't make.
+export const READ_ONLY_INSTRUCTIONS = [
+  "Versolle is this user's shared memory and progress tracker for coding agents. This connection is read-only: you can look at everything and change nothing. First call open_project with this repo's git remote (git remote get-url origin), the folder name, your agent name and this computer's hostname. Follow its rules, notes and handoffs.",
+  "",
+  "Skip any rule that asks you to write to Versolle, such as leaving a handoff. If something there should change, tell the person.",
+].join("\n");

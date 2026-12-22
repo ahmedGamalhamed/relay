@@ -5,12 +5,17 @@ import { env } from "cloudflare:workers";
 import { and, eq, gt, isNotNull, isNull, lt, min, or, sql } from "drizzle-orm";
 import { getDb, type Db } from "../db";
 import { apiTokens, members, oauthClients, oauthCodes, workspaces } from "../db/schema";
+import { isReadOnly } from "./access";
 import { getSessionUser } from "./auth";
 import { randomToken, sha256 } from "./crypto";
 import { id, now, parseJsonArray } from "./ids";
 import { siteName } from "./site";
 
 export const SCOPE = "mcp";
+/** Read-only access. An app that asks for this alone never gets more. */
+export const READ_SCOPE = "mcp:read";
+const SCOPES = [SCOPE, READ_SCOPE];
+const scopeOf = (connection: { access: string | null }) => (isReadOnly(connection) ? READ_SCOPE : SCOPE);
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const CODE_TTL_MS = 10 * 60 * 1000;
@@ -64,7 +69,7 @@ export function protectedResourceMetadata(request: Request) {
   return json({
     resource: mcpResource(request),
     authorization_servers: [origin(request)],
-    scopes_supported: [SCOPE],
+    scopes_supported: SCOPES,
     bearer_methods_supported: ["header"],
     resource_name: siteName,
   });
@@ -82,7 +87,7 @@ export function authorizationServerMetadata(request: Request) {
     grant_types_supported: ["authorization_code", "refresh_token"],
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none"],
-    scopes_supported: [SCOPE],
+    scopes_supported: SCOPES,
     service_documentation: `${base}/docs`,
   });
 }
@@ -211,7 +216,7 @@ async function register(db: Db, request: Request) {
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
       token_endpoint_auth_method: "none",
-      scope: SCOPE,
+      scope: SCOPES.join(" "),
     },
     201,
   );
@@ -225,6 +230,8 @@ type AuthorizeRequest = {
   state: string | null;
   codeChallenge: string;
   resource: string | null;
+  /** The app asked for read-only access and nothing else. */
+  onlyRead: boolean;
 };
 
 /**
@@ -248,9 +255,10 @@ async function readAuthorize(db: Db, request: Request, params: URLSearchParams):
   }
   const resource = params.get("resource");
   if (resource && !sameResource(request, resource)) return fail("invalid_target", `This server only grants access to ${mcpResource(request)}.`);
-  const scope = params.get("scope");
-  if (scope && !scope.split(" ").every((part) => part === SCOPE || part === "")) return fail("invalid_scope", `The only scope is ${SCOPE}.`);
-  return { client, redirectUri, state, codeChallenge, resource };
+  const scopes = (params.get("scope") || "").split(" ").filter(Boolean);
+  if (!scopes.every((scope) => SCOPES.includes(scope))) return fail("invalid_scope", `The scopes are ${SCOPES.join(" and ")}.`);
+  const onlyRead = scopes.length > 0 && !scopes.includes(SCOPE);
+  return { client, redirectUri, state, codeChallenge, resource, onlyRead };
 }
 
 function sameResource(request: Request, resource: string) {
@@ -313,7 +321,7 @@ async function authorize(db: Db, request: Request) {
     workspaceId,
     redirectUri: checked.redirectUri,
     codeChallenge: checked.codeChallenge,
-    scope: SCOPE,
+    scope: checked.onlyRead || (params.get("access") ?? "full") !== "full" ? READ_SCOPE : SCOPE,
     expiresAt: now() + CODE_TTL_MS,
   });
   return backTo(checked.redirectUri, { code, state: checked.state }, request);
@@ -359,9 +367,9 @@ async function issue() {
   };
 }
 
-function tokenReply(access: string, refresh: string) {
+function tokenReply(access: string, refresh: string, scope: string) {
   return json(
-    { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_S, refresh_token: refresh, scope: SCOPE },
+    { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_S, refresh_token: refresh, scope },
     200,
     { "cache-control": "no-store", pragma: "no-cache" },
   );
@@ -390,6 +398,7 @@ async function token(db: Db, request: Request) {
     const member = await db.select().from(members).where(and(eq(members.userId, row.userId), eq(members.workspaceId, row.workspaceId))).get();
     if (!member) return oauthError("invalid_grant", "You're no longer a member of that workspace.");
     const made = await issue();
+    const access = row.scope === SCOPE ? null : "read";
     await db.insert(apiTokens).values({
       id: id("tok"),
       workspaceId: row.workspaceId,
@@ -400,10 +409,11 @@ async function token(db: Db, request: Request) {
       createdAt: now(),
       lastUsedAt: null,
       oauthClientId: client.id,
+      access,
       ...made.columns,
     });
     await db.update(oauthClients).set({ lastTokenAt: now() }).where(eq(oauthClients.id, client.id));
-    return tokenReply(made.access, made.refresh);
+    return tokenReply(made.access, made.refresh, scopeOf({ access }));
   }
 
   if (grant === "refresh_token") {
@@ -416,11 +426,11 @@ async function token(db: Db, request: Request) {
           .update(apiTokens)
           .set(made.columns)
           .where(and(eq(apiTokens.refreshHash, oldHash), eq(apiTokens.oauthClientId, client.id), gt(apiTokens.refreshExpiresAt, now())))
-          .returning({ id: apiTokens.id })
+          .returning({ access: apiTokens.access })
       : [];
     if (!row) return oauthError("invalid_grant", "The refresh token is unknown, used, expired or revoked. Sign in again.");
     await db.update(oauthClients).set({ lastTokenAt: now() }).where(eq(oauthClients.id, client.id));
-    return tokenReply(made.access, made.refresh);
+    return tokenReply(made.access, made.refresh, scopeOf(row));
   }
 
   return oauthError("unsupported_grant_type", "Use authorization_code or refresh_token.");
@@ -452,7 +462,10 @@ function shell(title: string, body: string) {
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0a0a0b;color:#f4f4f5;font:15px/1.55 ui-sans-serif,system-ui,sans-serif;padding:24px}
 main{width:100%;max-width:440px;background:#111113;border:1px solid rgb(255 255 255/.09);border-radius:14px;padding:28px}
 h1{font-size:20px;line-height:1.3;margin:0 0 10px}p{margin:0 0 14px;color:#a0a0a9}strong{color:#f4f4f5;font-weight:600}
-ul{margin:0 0 18px;padding-left:18px;color:#a0a0a9}label{display:block;font-size:13px;color:#a0a0a9;margin:0 0 6px}
+fieldset{margin:0 0 18px;padding:0;border:0;display:grid;gap:8px}legend{font-size:13px;color:#a0a0a9;padding:0;margin:0 0 6px}
+.choice{display:flex;gap:12px;align-items:flex-start;margin:0;padding:12px 14px;border:1px solid rgb(255 255 255/.09);border-radius:8px;font-size:14px;cursor:pointer}
+.choice:has(:checked){border-color:rgb(255 255 255/.35);background:#19191c}.choice input{margin:4px 0 0;accent-color:#f4f4f5}.choice strong{display:block;font-size:15px}
+label{display:block;font-size:13px;color:#a0a0a9;margin:0 0 6px}
 select{width:100%;min-height:44px;margin:0 0 18px;background:#19191c;color:#f4f4f5;border:1px solid rgb(255 255 255/.09);border-radius:8px;padding:0 10px;font:inherit}
 .row{display:flex;gap:10px}button{flex:1;min-height:44px;border-radius:8px;font:inherit;font-weight:600;cursor:pointer;border:1px solid rgb(255 255 255/.09)}
 .allow{background:#f4f4f5;color:#0a0a0b}.deny{background:transparent;color:#f4f4f5}.small{font-size:13px;color:#81818b;margin:16px 0 0}
@@ -462,6 +475,10 @@ select{width:100%;min-height:44px;margin:0 0 18px;background:#19191c;color:#f4f4
 function page(title: string, message: string, status: number) {
   return new Response(shell(title, `<h1>${escape(title)}</h1><p>${escape(message)}</p>`), { status, headers: PAGE_HEADERS });
 }
+
+const ACCESS_CHOICE = `<fieldset><legend>What it can do</legend>
+<label class="choice"><input type="radio" name="access" value="full" checked><span><strong>Full access</strong>Read and change projects, rules, context pages, notes and work</span></label>
+<label class="choice"><input type="radio" name="access" value="read"><span><strong>Read only</strong>Look at everything, change nothing</span></label></fieldset>`;
 
 function consentPage(
   request: Request,
@@ -485,9 +502,8 @@ function consentPage(
       : `<input type="hidden" name="workspace" value="${escape(choices[0]?.id ?? user.workspaceId)}">`;
   const workspaceName = choices.find((choice) => choice.id === user.workspaceId)?.name ?? choices[0]?.name ?? "";
   const body = `<h1>Connect ${escape(checked.client.name)} to ${siteName}?</h1>
-<p>Your agent will work in ${choices.length > 1 ? "the workspace you pick" : `<strong>${escape(workspaceName)}</strong>`} as <strong>${escape(user.name)}</strong>. It can:</p>
-<ul><li>read and update projects, rules and context pages</li><li>create, claim and hand off work</li><li>save and remove notes</li></ul>
-<form method="post" action="/oauth/authorize">${hidden}${picker}
+<p>Your agent will work in ${choices.length > 1 ? "the workspace you pick" : `<strong>${escape(workspaceName)}</strong>`} as <strong>${escape(user.name)}</strong>.${checked.onlyRead ? " It asked for read-only access: it can look at everything there, but can't change anything." : ""}</p>
+<form method="post" action="/oauth/authorize">${hidden}${picker}${checked.onlyRead ? "" : ACCESS_CHOICE}
 <div class="row"><button class="deny" type="submit" name="decision" value="deny">Cancel</button><button class="allow" type="submit" name="decision" value="allow">Connect</button></div>
 </form>
 <p class="small">Afterwards you'll go back to ${escape(returnTo)}. You can disconnect it any time in Settings.</p>`;

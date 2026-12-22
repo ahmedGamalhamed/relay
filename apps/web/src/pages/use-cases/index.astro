@@ -1,0 +1,54 @@
+---
+import { env } from "cloudflare:workers";
+import SiteFrame, { shell } from "../../components/site/SiteFrame";
+import Base from "../../layouts/Base.astro";
+import { guidePath, guides } from "../../lib/guides";
+import { siteName, siteUrl } from "../../lib/site";
+import { useCasePath, useCases, useCasesHub } from "../../lib/use-cases";
+import "../../styles/theme.css";
+
+const absolute = (to: string) => siteUrl(to, env.PUBLIC_APP_URL, Astro.url);
+// Jobs someone does alone. Each has a guide that also helps without Versolle.
+const jobs = [
+  { slug: "claude-code-and-codex", title: "Use Claude Code and Codex on one project", text: "Both agents read the same rules and notes, and each picks up the other's handoff." },
+  { slug: "claude-code-usage-limit", title: "Keep going when you hit a usage limit", text: "Open the same task in another agent, and it starts from what the first one finished." },
+  { slug: "claude-code-multiple-computers", title: "Move between a laptop and a desktop", text: "Either computer opens the same project, with the last handoff from the other." },
+  { slug: "claude-code-multiple-agents", title: "Run several agents without duplicate work", text: "Each agent claims a task first, so a second one can't start the same job." },
+].filter((job) => guides.some((guide) => guide.slug === job.slug));
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@type": "CollectionPage",
+  name: "Versolle use cases",
+  url: absolute(useCasesHub.path),
+  publisher: { "@type": "Organization", name: siteName, url: absolute("/") },
+  mainEntity: { "@type": "ItemList", itemListElement: useCases.map((item, index) => ({ "@type": "ListItem", position: index + 1, url: absolute(useCasePath(item.slug)), name: item.h1 })) },
+};
+const groups = [
+  { title: "For the way you work", text: "What changes, how to set it up, and what Versolle doesn't do.", items: useCases.map((item) => ({ path: useCasePath(item.slug), title: item.h1, text: item.summary })) },
+  { title: "Working on your own", text: "Free on the hosted workspace. Each guide also shows how to do it without Versolle.", items: jobs.map((job) => ({ path: guidePath(job.slug), title: job.title, text: job.text })) },
+];
+---
+<Base {...useCasesHub} jsonLd={jsonLd}>
+  <SiteFrame path={useCasesHub.path}>
+    <div class={`${shell} pt-16 pb-32 sm:pt-24`}>
+      <h1 class="max-w-[820px] text-[40px] leading-[1.06] font-medium tracking-[-0.035em] text-balance sm:text-[56px]">Keep work moving between agents, computers and people</h1>
+      <p class="mt-6 max-w-[640px] text-lg leading-relaxed text-pretty text-muted">Versolle holds the rules, notes, tasks and last handoff for each project, so whoever picks it up next doesn't need a briefing. Find the setup closest to yours.</p>
+      {groups.map((group) => (
+        <section class="mt-20">
+          <h2 class="text-2xl font-medium tracking-[-0.025em]">{group.title}</h2>
+          <p class="mt-2 text-muted">{group.text}</p>
+          <ul class={`mt-6 grid gap-4 ${group.items.length === 3 ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
+            {group.items.map((item) => (
+              <li>
+                <a href={item.path} class="flex h-full flex-col rounded-xl border border-line bg-surface p-6 transition-colors hover:bg-raised">
+                  <span class="text-lg leading-snug font-medium">{item.title}</span>
+                  <span class="mt-2 leading-relaxed text-muted">{item.text}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  </SiteFrame>
+</Base>

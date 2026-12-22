@@ -398,3 +398,54 @@ test("a pasted token is never swept", async () => {
   await register(relay);
   assert.equal((relay.sqlite.prepare("SELECT count(*) AS n FROM api_tokens WHERE oauth_client_id IS NULL").get() as any).n, 1);
 });
+
+const consentHtml = async (relay: Relay, clientId: string, extra: Record<string, string> = {}) =>
+  (await relay.oauth(`authorize?${authorizeQuery(clientId, extra)}`)).text();
+
+const canWrite = async (relay: Relay, token: string) =>
+  !(await relay.call(token, "save_note", { title: "a", body: "b", scope: "workspace" })).error;
+
+test("the consent page offers full or read-only access, with full selected", async () => {
+  const { relay, clientId } = await signedInClient();
+  for (const extra of [{}, { scope: "mcp" }, { scope: "mcp mcp:read" }]) {
+    const html = await consentHtml(relay, clientId, extra);
+    assert.match(html, /<input type="radio" name="access" value="full" checked>/, JSON.stringify(extra));
+    assert.match(html, /<input type="radio" name="access" value="read">/, JSON.stringify(extra));
+  }
+});
+
+test("read-only chosen at sign-in holds for the token and after a refresh", async () => {
+  const { relay, clientId } = await signedInClient();
+  const back = await approve(relay, clientId, { access: "read" });
+  const { body } = await exchange(relay, clientId, back.searchParams.get("code")!);
+  assert.equal(body.scope, "mcp:read");
+  assert.equal(await canWrite(relay, body.access_token), false);
+  const next = await refresh(relay, clientId, body.refresh_token);
+  assert.equal(next.body.scope, "mcp:read");
+  assert.equal(await canWrite(relay, next.body.access_token), false);
+});
+
+test("full access is still what a plain approval gives", async () => {
+  const { relay, clientId, tokens } = await connect();
+  assert.equal(tokens.scope, "mcp");
+  assert.equal(await canWrite(relay, tokens.access_token), true);
+  assert.equal((await refresh(relay, clientId, tokens.refresh_token)).body.scope, "mcp");
+});
+
+test("an app that asks only to read can't be given more", async () => {
+  const { relay, clientId } = await signedInClient();
+  const html = await consentHtml(relay, clientId, { scope: "mcp:read" });
+  assert.doesNotMatch(html, /type="radio"/);
+  assert.match(html, /can't change anything/);
+  const back = await approve(relay, clientId, { scope: "mcp:read", access: "full" });
+  const { body } = await exchange(relay, clientId, back.searchParams.get("code")!);
+  assert.equal(body.scope, "mcp:read");
+  assert.equal(await canWrite(relay, body.access_token), false);
+});
+
+test("both scopes are advertised", async () => {
+  const at = new Request("https://relay.test/.well-known/oauth-authorization-server");
+  for (const metadata of [authorizationServerMetadata(at), protectedResourceMetadata(at)]) {
+    assert.deepEqual(((await metadata.json()) as any).scopes_supported, ["mcp", "mcp:read"]);
+  }
+});

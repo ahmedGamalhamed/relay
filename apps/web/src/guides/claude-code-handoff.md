@@ -13,12 +13,14 @@ Both free up context. They differ in what survives.
 | Continues the same session | Yes | No, it starts clean |
 | Can reach another agent or computer | No | Yes, if the note is somewhere both can read |
 
-Use `/compact` when you're in the middle of one task and only need room. Claude Code also compacts on its own as the context fills. Write a handoff when:
+Use `/compact` when you're in the middle of one task and only need room. Claude Code also compacts on its own as the context fills; [Claude Code compact vs clear](/guides/claude-code-compact-vs-clear) covers why, and how to change it. Write a handoff when:
 
 - the task is changing, and the old conversation would only distract;
 - the session has started repeating itself or forgetting decisions, which a summary of that same conversation tends to carry along;
 - the work is moving to a later session, to Codex, to another account or to another computer;
 - you're close to a usage limit (see [what to do when you hit the Claude Code usage limit](/guides/claude-code-usage-limit)).
+
+There's early evidence that a handoff saves work. [One study](https://arxiv.org/abs/2606.02875) had agents take over 75 half-finished coding tasks. With a handoff that carried context, the successor took 20 to 59% fewer steps and used 42 to 63% fewer prompt tokens than one given only the repo. It didn't solve many more tasks: the gain was mostly in effort, and depended on the model.
 
 Anthropic's own rule of thumb is a new session for a new task ([session management and 1M context](https://claude.com/blog/using-claude-code-session-management-and-1m-context)). After `/clear`, the old conversation is still saved, and `/resume` brings it back if you need it.
 

@@ -3,12 +3,17 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { guideImage, guidePath, guides, guidesHub } from "../apps/web/src/lib/guides.ts";
+import { guideImage, guidePath, guides, guidesHub, relatedGuides } from "../apps/web/src/lib/guides.ts";
+import { httpsRedirect } from "../apps/web/src/lib/https.ts";
 import { pricingOnSale, publicPages, shareImage, siteUrl, teamPrice } from "../apps/web/src/lib/site.ts";
+import { useCaseImage, useCasePath, useCases, useCasesHub } from "../apps/web/src/lib/use-cases.ts";
 
 const web = fileURLToPath(new URL("../apps/web", import.meta.url));
-const pages = [...Object.values(publicPages), guidesHub, ...guides.map((guide) => ({ ...guide, path: guidePath(guide.slug) }))];
+const pages = [...Object.values(publicPages), guidesHub, ...guides.map((guide) => ({ ...guide, path: guidePath(guide.slug) })), useCasesHub, ...useCases.map((item) => ({ ...item, path: useCasePath(item.slug) }))];
 const guideBody = (slug: string) => readFileSync(join(web, "src/guides", `${slug}.md`), "utf8");
+const useCaseBody = (slug: string) => readFileSync(join(web, "src/use-cases", `${slug}.md`), "utf8");
+const known = new Set(["/", "/login", ...pages.map((page) => page.path)]);
+const siteLinks = (body: string) => [...body.matchAll(/\]\((\/[^)\s#]*)(#[^)\s]*)?\)/g)].map((match) => match[1]);
 
 test("while the plan is on sale, the pricing page's title and description name the price and fit search results", () => {
   const { title, description } = pricingOnSale;
@@ -36,11 +41,11 @@ test("every public page has its own title and description, short enough for sear
 test("only the listed pages can be indexed", () => {
   const files = readdirSync(join(web, "src/pages"), { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".astro"));
   const indexed = files
-    .filter((file) => /<(Base|LegalPage)[^>]*(publicPages|guidesHub|\bpath=)/.test(readFileSync(join(web, "src/pages", file), "utf8")))
+    .filter((file) => /<(Base|LegalPage|Article)[^>]*(publicPages|guidesHub|useCasesHub|\bpath=)/.test(readFileSync(join(web, "src/pages", file), "utf8")))
     .map((file) => file.replaceAll("\\", "/"));
   const listed = Object.values(publicPages).map((page) => (page.path === "/" ? "index.astro" : `${page.path.slice(1)}.astro`));
-  // The guides page, and one route for every guide in the list.
-  assert.deepEqual(indexed.sort(), [...listed, "guides/index.astro", "guides/[slug].astro"].sort());
+  // The guides and use cases pages, and one route for every page in each list.
+  assert.deepEqual(indexed.sort(), [...listed, "guides/index.astro", "guides/[slug].astro", "use-cases/index.astro", "use-cases/[slug].astro"].sort());
 });
 
 test("every guide has a body, and every body is a listed guide", () => {
@@ -56,13 +61,52 @@ test("every guide has a body, and every body is a listed guide", () => {
 });
 
 test("guides link only to pages that exist, and each links to at least two other guides", () => {
-  const known = new Set(["/", "/login", ...pages.map((page) => page.path)]);
   for (const guide of guides) {
-    const links = [...guideBody(guide.slug).matchAll(/\]\((\/[^)\s#]*)(#[^)\s]*)?\)/g)].map((match) => match[1]);
+    const links = siteLinks(guideBody(guide.slug));
     for (const link of links) assert.ok(known.has(link), `${guide.slug} links to ${link}, which isn't a page`);
     const others = new Set(links.filter((link) => link.startsWith("/guides/") && link !== guidePath(guide.slug)));
     assert.ok(others.size >= 2, `${guide.slug} links to ${others.size} other guides`);
   }
+});
+
+test("related guides are three others of the same kind, and every guide is one of them somewhere", () => {
+  const linked = new Set<string>();
+  for (const guide of guides) {
+    const related = relatedGuides(guide.slug);
+    assert.equal(related.length, 3, guide.slug);
+    for (const item of related) {
+      assert.equal(item.kind, guide.kind, guide.slug);
+      assert.notEqual(item.slug, guide.slug);
+      linked.add(item.slug);
+    }
+  }
+  assert.equal(linked.size, guides.length);
+});
+
+test("every use case has a body, a share image and links that exist", () => {
+  const files = readdirSync(join(web, "src/use-cases")).filter((file) => file.endsWith(".md"));
+  assert.deepEqual(files.map((file) => file.slice(0, -3)).sort(), useCases.map((item) => item.slug).sort());
+  for (const item of useCases) {
+    const body = useCaseBody(item.slug);
+    assert.ok(!/^#\s/m.test(body.replace(/```[\s\S]*?```/g, "")), `${item.slug}: the page gives the H1, so the body starts at H2`);
+    assert.ok(item.checked >= item.published, `${item.slug}: checked before it was published`);
+    for (const link of siteLinks(body)) assert.ok(known.has(link), `${item.slug} links to ${link}, which isn't a page`);
+    assert.ok(item.guides.length && item.guides.every((slug) => known.has(guidePath(slug))), `${item.slug}: its guides exist`);
+    const image = useCaseImage(item.slug);
+    const file = join(web, "public", image.path);
+    assert.ok(existsSync(file), `${item.slug}: run node --experimental-strip-types scripts/guide-images.mjs`);
+    const png = readFileSync(file);
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [image.width, image.height], item.slug);
+  }
+});
+
+test("plain http goes to https on the site's own host, and nowhere else", () => {
+  const site = "https://example.com";
+  assert.equal(httpsRedirect("http://example.com/docs?a=1", site), "https://example.com/docs?a=1");
+  assert.equal(httpsRedirect("https://example.com/docs", site), undefined);
+  assert.equal(httpsRedirect("http://preview.workers.dev/docs", site), undefined);
+  assert.equal(httpsRedirect("http://localhost:4321/docs", "http://localhost:4321"), undefined);
+  assert.equal(httpsRedirect("http://localhost:4321/docs", undefined), undefined);
 });
 
 test("the share image exists at the size the tags give", () => {

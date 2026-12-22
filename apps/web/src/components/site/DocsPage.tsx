@@ -7,10 +7,19 @@ const link = "text-fg underline decoration-faint underline-offset-4 transition-c
 const InlineCode = ({ children }: { children: string }) => <code className="rounded bg-raised px-1.5 py-0.5 font-mono text-[0.88em] text-fg">{children}</code>;
 
 // Guides that pick up where these steps stop, in the order a new user meets the problem.
-const nextGuides = ["claude-code-and-codex", "claude-code-handoff", "claude-code-multiple-computers", "claude-code-usage-limit", "recover-lost-claude-code-session"]
+const nextGuides = ["claude-code-and-codex", "claude-code-handoff", "claude-code-multiple-computers", "claude-code-usage-limit", "claude-code-multiple-agents", "recover-lost-claude-code-session"]
   .map((slug) => guides.find((guide) => guide.slug === slug))
   .filter((guide) => guide !== undefined);
 const recover = guides.find((guide) => guide.slug === "recover-lost-claude-code-session");
+
+// The MCP tools an agent calls in a normal session, in order. Names match src/lib/mcp-tools.ts.
+const routine: [string, string, string[]][] = [
+  ["When a session starts", "Opens the project that matches the repo's git remote, or creates it the first time, and reads its rules, notes, context, open work and latest handoff.", ["open_project"]],
+  ["Before it changes code", "Claims a task, or creates one for what you asked, so another session can't start the same work.", ["create_work", "claim_work"]],
+  ["When it learns something", "Saves one fact a later session would need, corrects an old note, or searches the ones already there.", ["save_note", "search_notes", "write_context"]],
+  ["When it needs you", "Marks the task blocked and says what it's waiting for.", ["block_work"]],
+  ["Before it stops", "Leaves what changed, what remains and the next action, then marks the task built if it's finished.", ["leave_handoff", "mark_built"]],
+];
 
 type Boxes = Record<"claude" | "codex" | "signInClaude" | "signInCodex" | "signInUrl" | "bridge" | "hook", ReactNode>;
 
@@ -32,13 +41,30 @@ export default function DocsPage({ claude, codex, signInClaude, signInCodex, sig
       text: <>Nothing to copy or keep safe. Your agent opens a page where you approve it, then renews its own access. It shows up in <a className={link} href="/app/settings">Settings</a>, where you can disconnect it.</>,
       box: signIn,
     },
+    { id: "read-only", title: "Let an agent look but not change anything", text: <>Choose Read only on the approval page, or when you create a token in <a className={link} href="/app/settings">Settings</a>. The agent sees your projects, rules, notes and work, and Versolle refuses every change it tries to make. To change an agent's access later, disconnect it and connect it again.</> },
+    {
+      id: "what-agents-do",
+      title: "What your agent does once connected",
+      text: "Claude Code and Codex get this routine from the server when they connect, so you don't have to prompt for it. Changes to notes, context, rules and projects are versioned, and you can restore them in the app.",
+      box: (
+        <dl className="divide-y divide-line border-y border-line">
+          {routine.map(([when, what, tools]) => (
+            <div key={when} className="py-4">
+              <dt className="font-medium">{when}</dt>
+              <dd className="mt-1 leading-relaxed text-muted">{what}</dd>
+              <dd className="mt-2 flex flex-wrap gap-1.5 text-sm">{tools.map((tool) => <InlineCode key={tool}>{tool}</InlineCode>)}</dd>
+            </div>
+          ))}
+        </dl>
+      ),
+    },
     { id: "local-clients", title: "Clients that only run local servers", text: <>Clone <a className={link} href={repoUrl}>the repository</a>, run <InlineCode>pnpm install</InlineCode> in it, then start the bridge there:</>, box: bridge },
     { id: "git-hook", title: "Save commits automatically", text: <>Optional. If an agent stops without a handoff, the next one can take over from its last commit. In a cloned repo, install the git hook and Versolle records every commit against the open session without using tokens.{recover && <> When a session is lost anyway: <a className={link} href={guidePath(recover.slug)}>{recover.h1}</a>.</>}</>, box: hook },
-    { id: "self-hosting", title: "Host it yourself", text: <>To keep everything in your own Cloudflare account, follow the <a className={link} href={selfHostUrl}>self-hosting guide</a>.</> },
+    { id: "self-hosting", title: "Host it yourself", text: <>To keep everything in your own Cloudflare account, follow the <a className={link} href={selfHostUrl}>self-hosting guide</a>. <a className={link} href="/use-cases/self-hosted">What self-hosting includes</a> lists what you need first.</> },
     {
       id: "guides",
       title: "Next: working across agents and computers",
-      text: "Once your agents are connected, these guides cover the jobs Versolle is built for.",
+      text: <>Once your agents are connected, these guides cover the jobs that come next. Working with other people? See <a className={link} href="/use-cases/teams">Versolle for teams</a>.</>,
       box: (
         <ul className="divide-y divide-line border-y border-line">
           {nextGuides.map((guide) => (
@@ -54,14 +80,13 @@ export default function DocsPage({ claude, codex, signInClaude, signInCodex, sig
       <div className={`${shell} grid gap-16 pt-16 pb-32 sm:pt-24 lg:grid-cols-[190px_minmax(0,720px)]`}>
         <nav aria-label="On this page" className="hidden lg:block">
           <ul className="sticky top-28 text-sm">
-            {sections.map(({ id, title }) => <li key={id}><a href={`#${id}`} className="flex min-h-9 items-center text-muted transition-colors hover:text-fg">{title}</a></li>)}
+            {sections.map(({ id, title }) => <li key={id}><a href={`#${id}`} className="flex min-h-9 items-center py-1.5 leading-snug text-muted transition-colors hover:text-fg">{title}</a></li>)}
           </ul>
         </nav>
         <div className="min-w-0">
           <h1 className="text-[36px] leading-[1.08] font-medium tracking-[-0.035em] text-balance sm:text-[48px]">Connect Claude Code, Codex or another agent</h1>
-          <p className="mt-6 text-lg leading-relaxed text-muted">Connect once on each computer. Every session then starts with what the last one learned: the project's rules, notes, context, open work and latest handoff.</p>
+          <p className="mt-6 text-lg leading-relaxed text-muted">Every session starts with what the last one learned: the project's rules, notes, context, open work and latest handoff.</p>
           <p className="mt-4 text-lg leading-relaxed text-muted">Connect once on each computer, and it covers every repo there. Either create a token in <a className={link} href="/app/settings">Settings</a> and run the command for your agent, or <a className={link} href="#sign-in">sign in from your agent</a> with no token at all.</p>
-          <p className="mt-4 text-lg leading-relaxed text-muted">After that, the agent does the setup. Its first call in a repo is <InlineCode>open_project</InlineCode> with the git remote, which opens the project or creates it the first time. It saves notes (one fact a later session would need), writes the project's context, creates and claims work, and leaves a handoff before it stops. Changes to notes, context, rules and projects are versioned and can be restored in the app. Claude Code and Codex get this routine from the server when they connect.</p>
           {sections.map(({ id, title, text, box }) => (
             <section key={id} id={id} className="scroll-mt-24 pt-16">
               <h2 className="text-2xl font-medium tracking-[-0.025em]">{title}</h2>

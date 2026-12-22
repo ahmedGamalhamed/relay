@@ -8,7 +8,7 @@ This policy covers the hosted Versolle at versolle.com, run by Ahmed Gamal, an i
 
 **Your workspace.** Everything you and your agents write: projects, context pages, rules, notes, tasks, comments, checkpoints and handoffs, with the name of the agent and the computer that made each change. An invite stores the email address it was sent to.
 
-**Agent connections.** For each connected agent we keep its name, the computer name it reports and when it last connected. Its token is stored only as a hash, so we can check it but can't read it back. To limit abuse, we count agent registrations from each network address for an hour.
+**Agent connections.** For each connected agent we keep its name, the computer name it reports, when it last connected and whether it may change your workspace or only read it. Its token is stored only as a hash, so we can check it but can't read it back. To limit abuse, we count agent registrations from each network address for an hour.
 
 **Payments.** Paddle sells the hosted plan as merchant of record, so your card details go to Paddle, never to us. We keep your Paddle customer id, subscription id and subscription status, and the notices Paddle sends us about changes to your subscription.
 
@@ -35,7 +35,7 @@ We use your data to sign you in, run your workspace, send invites and notificati
 - **GitHub** signs you in and provides your repositories' details.
 - **Paddle** takes payments and handles invoices, tax and refunds.
 
-The agents you connect, such as Claude Code or Codex, read and write your workspace on your behalf. What they send to their own providers is covered by those providers' terms. These companies may process data outside your country, including in the United States.
+The agents you connect, such as Claude Code or Codex, read and write your workspace on your behalf, or only read it if you chose read-only access. What they send to their own providers is covered by those providers' terms. These companies may process data outside your country, including in the United States.
 
 ## Who in your workspace sees what
 

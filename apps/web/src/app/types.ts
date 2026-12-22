@@ -79,7 +79,7 @@ export type GithubData =
 
 export type Notification = { id: string; title: string; body: string; href: string; readAt: number | null; createdAt: number };
 export type Invite = { id: string; email: string; url: string };
-export type Token = { id: string; name: string; prefix: string; userId: string | null };
+export type Token = { id: string; name: string; prefix: string; userId: string | null; access: string | null };
 
 export type Me = {
   user: { id: string; name: string; email: string; role: string };

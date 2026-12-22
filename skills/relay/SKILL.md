@@ -22,4 +22,5 @@ Only needed for clients that don't read MCP server instructions. Claude Code and
 - Need a human: `block_work`, with what they must do.
 - Change rules (`add_rule`, `update_rule`) only when a person asked for that rule in this session.
 - Every change to notes, context, rules and projects is versioned and can be restored in the app.
+- Only reading tools listed, or a call refused as read-only? The person chose that. Skip claims, notes and handoffs, and tell them what should change.
 - Out of context or usage soon? Leave the handoff first.

@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
-  A guide's share image, drawn at 1200x630 from the address's ?title=...&kind=... values.
-  scripts/guide-images.mjs renders one per guide into public/share/guides/. Run it after adding a guide or changing a
+  A guide's or use case's share image, drawn at 1200x630 from the address's ?title=...&kind=... values.
+  scripts/guide-images.mjs renders one per page into public/share/. Run it after adding a guide or changing a
   guide's heading, and bump guideImageVersion in src/lib/guides.ts when an existing picture changes: share sites keep
   a picture by its address.
 -->
@@ -24,13 +24,15 @@
 <p class="kind" id="kind"></p>
 <h1 id="title"></h1>
 <div class="foot">
-  <span>versolle.com/guides</span>
+  <span id="address"></span>
   <span class="agents"><span>Claude Code</span><span>Codex</span></span>
 </div>
 <script>
   const params = new URLSearchParams(location.search);
   document.getElementById("title").textContent = params.get("title") || "";
-  document.getElementById("kind").textContent = params.get("kind") === "compare" ? "Compare" : "Guide";
+  const useCase = params.get("kind") === "use-case";
+  document.getElementById("kind").textContent = useCase ? "Use case" : params.get("kind") === "compare" ? "Compare" : "Guide";
+  document.getElementById("address").textContent = useCase ? "versolle.com/use-cases" : "versolle.com/guides";
   // Long headings step down a size so they never run past three lines.
   const h1 = document.getElementById("title");
   for (const size of [68, 62, 56, 50]) {

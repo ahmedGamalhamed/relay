@@ -2,8 +2,8 @@
 // Google doesn't use IndexNow: it reads the sitemap.
 // scripts/deploy.mjs runs it twice, around the deploy in Cloudflare's build:
 //   node scripts/indexnow.mjs before <file>   reads the live pages in the sitemap and saves what they say
-//   node scripts/indexnow.mjs after <file>    reads them again once deployed and submits the ones that changed,
-//                                             appeared or went away
+//   node scripts/indexnow.mjs after <file>    reads them again once deployed and submits the ones whose words
+//                                             changed, and those that appeared or went away
 // It needs PUBLIC_APP_URL, and does nothing without a key file in apps/web/public: a .txt file whose name is the key
 // and which holds only the key. A failed submission warns but doesn't fail the build, because the deploy already happened.
 import { createHash } from "node:crypto";
@@ -30,6 +30,18 @@ export function changedUrls(before, after) {
   return urls.sort();
 }
 
+// What a page says to a reader: its title, description and main text. The rest of the HTML is shared by every page, so
+// comparing all of it would submit the whole site each time a build renames the stylesheet or the menu changes.
+export function pageWords(html) {
+  const plain = html.replace(/<!--.*?-->/gs, " ").replace(/<(script|style|template)\b.*?<\/\1\s*>/gis, " ");
+  const title = /<title[^>]*>(.*?)<\/title>/is.exec(plain)?.[1] ?? "";
+  const description = /<meta\s+name="description"\s+content="([^"]*)"/i.exec(plain)?.[1] ?? "";
+  const main = /<main\b[^>]*>(.*)<\/main>/is.exec(plain)?.[1] ?? plain;
+  // An attribute can hold a ">", so a tag ends at the first one outside quotes.
+  const text = main.replace(/<(?:"[^"]*"|'[^']*'|[^"'>])*>/g, " ");
+  return [title, description, text].map((part) => part.replace(/\s+/g, " ").trim()).join("\n");
+}
+
 async function read(url) {
   const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(15_000) });
   return { ok: res.ok, status: res.status, body: await res.text() };
@@ -43,7 +55,7 @@ async function snapshot(appUrl) {
   const pages = {};
   for (const url of urls) {
     const page = await read(url).catch((error) => ({ ok: false, status: String(error), body: "" }));
-    pages[url] = page.ok ? createHash("sha256").update(page.body).digest("hex") : `status ${page.status}`;
+    pages[url] = page.ok ? createHash("sha256").update(pageWords(page.body)).digest("hex") : `status ${page.status}`;
   }
   return pages;
 }

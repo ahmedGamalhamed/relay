@@ -1,6 +1,7 @@
 import { GitCommitHorizontal } from "lucide-react";
 import type { ReactNode } from "react";
-import { guidePath, guides } from "../../lib/guides";
+import { featuredGuides, guidePath } from "../../lib/guides";
+import { useCasePath, useCases } from "../../lib/use-cases";
 import { LinkButton } from "../ui/Button";
 import HeroFlow from "./HeroFlow";
 import Hosting, { teamAnswer, type Billing } from "./Hosting";
@@ -139,6 +140,23 @@ export default function HomePage({ billing, children }: { billing: Billing; chil
       <Board />
       <Split title="Write the brief once and every agent starts from it" body="Keep your project's context and rules in Versolle. An agent gets them with its task when it claims work, so you don't paste them into each new chat."><Brief /></Split>
       <Split flip title="Keep the work when a session dies" body="An agent that crashes can't leave a handoff. With the git hook installed, Versolle already has its commits, and the next agent can take over from the last one."><Recovery /></Split>
+      <section className={`${shell} pt-32 sm:pt-40`}>
+        <div className="grid gap-5 lg:grid-cols-2 lg:items-end lg:gap-16">
+          <h2 className="text-3xl leading-tight font-medium tracking-[-0.03em] text-balance sm:text-[42px]">Pick up any project without a briefing</h2>
+          <p className="max-w-[520px] text-[17px] leading-relaxed text-muted">For work that moves between teammates, between clients, or has to stay in your own account.</p>
+        </div>
+        <ul className="mt-12 grid gap-4 md:grid-cols-3">
+          {useCases.map((item) => (
+            <li key={item.slug}>
+              <a href={useCasePath(item.slug)} className="flex h-full flex-col rounded-xl border border-line bg-surface p-6 transition-colors hover:bg-raised">
+                <span className="text-lg leading-snug font-medium">{item.short}</span>
+                <span className="mt-2 leading-relaxed text-muted">{item.summary}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+        <a href="/use-cases" className="mt-6 inline-flex min-h-11 items-center font-medium">All use cases</a>
+      </section>
       <Split title="Connect your agent with one command" body="Create a token in Settings and run the command for your agent. It can then claim tasks, read your rules and leave handoffs.">{children}</Split>
       <section className={`${shell} pt-32 sm:pt-40`}>
         <h2 className="mb-12 max-w-[640px] text-3xl leading-tight font-medium tracking-[-0.03em] text-balance sm:text-[42px]">Sign in and start, or keep it on your own account</h2>
@@ -146,11 +164,11 @@ export default function HomePage({ billing, children }: { billing: Billing; chil
       </section>
       <section className={`${shell} pt-32 sm:pt-40`}>
         <div className="grid gap-5 lg:grid-cols-2 lg:items-end lg:gap-16">
-          <h2 className="text-3xl leading-tight font-medium tracking-[-0.03em] text-balance sm:text-4xl">Guides for switching agents, sessions and computers</h2>
-          <p className="max-w-[520px] text-[17px] leading-relaxed text-muted">What Claude Code and Codex remember on their own, and how to carry the rest across.</p>
+          <h2 className="text-3xl leading-tight font-medium tracking-[-0.03em] text-balance sm:text-4xl">Guides for Claude Code and Codex, with or without Versolle</h2>
+          <p className="max-w-[520px] text-[17px] leading-relaxed text-muted">Carry work between agents and computers, make your rules stick, and check that done means done.</p>
         </div>
         <ul className="mt-10 grid divide-y divide-line border-y border-line md:grid-cols-2 md:divide-y-0">
-          {guides.filter((guide) => guide.kind === "use-case").map((guide) => (
+          {featuredGuides.slice(0, 6).map((guide) => (
             <li key={guide.slug} className="md:border-b md:border-line md:odd:pr-10 md:even:pl-10 md:[&:nth-last-child(-n+2)]:border-b-0">
               <a href={guidePath(guide.slug)} className="block py-6">
                 <span className="text-lg leading-snug font-medium">{guide.h1}</span>

@@ -1,0 +1,81 @@
+---
+// The page around a guide or a use case: heading, body, the way in to Versolle, what to read next, and the
+// structured data. The two routes differ only in what they pass.
+import { env } from "cloudflare:workers";
+import { siteName, siteUrl } from "../../lib/site";
+import Base from "../../layouts/Base.astro";
+import { LinkButton } from "../ui/Button";
+import SiteFrame, { shell } from "./SiteFrame";
+import "../../styles/theme.css";
+
+type Link = { path: string; title: string; text: string };
+interface Props {
+  page: { title: string; description: string; h1: string; short: string; lead?: string; published: string; checked: string };
+  path: string;
+  image: { path: string; width: number; height: number; alt: string };
+  /** The list this page belongs to. */
+  hub: { name: string; path: string };
+  next: { title: string; links: Link[] };
+}
+const { page, path, image, hub, next } = Astro.props;
+const absolute = (to: string) => siteUrl(to, env.PUBLIC_APP_URL, Astro.url);
+const date = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+const organization = { "@type": "Organization", name: siteName, url: absolute("/") };
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Article",
+      headline: page.h1,
+      description: page.description,
+      datePublished: page.published,
+      dateModified: page.checked,
+      url: absolute(path),
+      mainEntityOfPage: absolute(path),
+      image: { "@type": "ImageObject", url: absolute(image.path), width: image.width, height: image.height },
+      author: organization,
+      publisher: organization,
+    },
+    {
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        { "@type": "ListItem", position: 1, name: hub.name, item: absolute(hub.path) },
+        { "@type": "ListItem", position: 2, name: page.short, item: absolute(path) },
+      ],
+    },
+  ],
+};
+---
+<Base title={page.title} description={page.description} path={path} jsonLd={jsonLd} image={image} article={{ published: page.published, modified: page.checked }}>
+  <SiteFrame path={path}>
+    <article class={`${shell} pt-12 pb-24 sm:pt-16`}>
+      <div class="mx-auto max-w-[720px]">
+        <nav aria-label="Breadcrumb" class="text-sm text-faint">
+          <a href={hub.path} class="inline-flex min-h-9 items-center transition-colors hover:text-fg">{hub.name}</a>
+        </nav>
+        <h1 class="mt-2 text-[34px] leading-[1.1] font-medium tracking-[-0.035em] text-balance sm:text-[46px]">{page.h1}</h1>
+        {page.lead && <p class="mt-5 text-lg leading-relaxed text-pretty text-muted">{page.lead}</p>}
+        <p class="mt-5 text-sm text-faint">Updated <time datetime={page.checked}>{date(page.checked)}</time></p>
+        <div class="guide mt-10">
+          <slot />
+        </div>
+        <aside class="mt-16 rounded-xl border border-handoff-line bg-handoff-surface p-6 sm:p-8">
+          <p class="text-xl font-medium tracking-[-0.02em]">Let the next agent start where the last one stopped</p>
+          <p class="mt-3 leading-relaxed text-muted">Versolle gives Claude Code, Codex and other MCP clients the same rules, notes, tasks and latest handoff, on every computer. Free to use alone, free to host yourself.</p>
+          <div class="mt-6 flex flex-wrap gap-3">
+            <LinkButton href="/login">Start your workspace</LinkButton>
+            <LinkButton href="/docs" kind="quiet">See the connect commands</LinkButton>
+          </div>
+        </aside>
+        <section class="mt-16">
+          <h2 class="text-xl font-medium tracking-[-0.02em]">{next.title}</h2>
+          <ul class="mt-4 divide-y divide-line border-y border-line">
+            {next.links.map((item) => (
+              <li><a href={item.path} class="block py-4 transition-colors hover:text-fg"><span class="font-medium">{item.title}</span><span class="mt-1 block text-sm leading-relaxed text-muted">{item.text}</span></a></li>
+            ))}
+          </ul>
+        </section>
+      </div>
+    </article>
+  </SiteFrame>
+</Base>
