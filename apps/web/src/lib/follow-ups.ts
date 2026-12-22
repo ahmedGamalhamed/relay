@@ -27,7 +27,7 @@ export async function fileFollowUp(
     .orderBy(asc(workItems.createdAt));
   const found = open.find((row) => sameAs(row.title) === sameAs(input.title));
   if (found) return { item: found, existing: true };
-  if ((await followUpsOf(db, source.id)).length >= LIMIT) {
+  if ((await followUpsOf(db, workspaceId, source.id)).length >= LIMIT) {
     throw new Error(`This ticket already has ${LIMIT} follow-ups. Put the rest in the handoff's remaining list.`);
   }
   return { item: await createWorkItem(db, workspaceId, actor, { ...input, status: "inbox" }, source.id), existing: false };
@@ -42,10 +42,10 @@ export function leftovers(remaining: string[], filed: Array<{ title: string }>, 
   return { left, next };
 }
 
-export async function followUpsOf(db: Db, workItemId: string): Promise<Array<{ id: string; title: string; status: string }>> {
+export async function followUpsOf(db: Db, workspaceId: string, workItemId: string): Promise<Array<{ id: string; title: string; status: string }>> {
   return db
     .select({ id: workItems.id, title: workItems.title, status: workItems.status })
     .from(workItems)
-    .where(eq(workItems.followsId, workItemId))
+    .where(and(eq(workItems.workspaceId, workspaceId), eq(workItems.followsId, workItemId)))
     .orderBy(asc(workItems.createdAt));
 }

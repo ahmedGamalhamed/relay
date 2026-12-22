@@ -30,7 +30,7 @@ test("a follow-up always starts in Inbox, linked to its ticket", async () => {
   assert.equal(res.data.existing, undefined);
   assert.equal(row(res.data.id).follows_id, first);
   const db = await getDb(relay.env.DB as D1Database);
-  assert.deepEqual(await followUpsOf(db, first), [{ id: res.data.id, title: "Fix the typecheck", status: "inbox" }]);
+  assert.deepEqual(await followUpsOf(db, String(row(first).workspace_id), first), [{ id: res.data.id, title: "Fix the typecheck", status: "inbox" }]);
 });
 
 test("the same title in the project returns the open ticket", async () => {

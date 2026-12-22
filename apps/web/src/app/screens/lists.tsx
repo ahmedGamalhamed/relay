@@ -33,8 +33,11 @@ function Sessions({ sessions }: { sessions: HomeData["inFlight"] }) {
   );
 }
 
-/** When a row goes while focus is in it, moves focus on instead of letting it fall to the top of the page. */
-function passFocusOn(box: HTMLElement) {
+/**
+ * When a row goes while focus is in it, moves focus on instead of letting it fall to the top of the page.
+ * A row this person didn't decide goes to the heading, so their next press of Enter can't accept another ticket.
+ */
+function passFocusOn(box: HTMLElement, decided: boolean) {
   const row = box.closest("li")!;
   const focused = document.activeElement;
   if (!row.contains(focused)) return;
@@ -42,7 +45,8 @@ function passFocusOn(box: HTMLElement) {
   const buttons = Array.from(row.parentElement!.querySelectorAll<HTMLElement>(same));
   const at = buttons.findIndex((button) => row.contains(button));
   const heading = row.closest("section")?.querySelector("h2") ?? document.querySelector("h1");
-  const targets = [...buttons.slice(at + 1), ...buttons.slice(0, at).reverse(), heading];
+  const neighbours = decided ? [...buttons.slice(at + 1), ...buttons.slice(0, at).reverse()] : [];
+  const targets = [...neighbours, heading];
   // Once React has finished removing what it's removing. Leaving the screen disconnects them all.
   queueMicrotask(() => {
     const target = targets.find((element) => element?.isConnected);
@@ -59,11 +63,13 @@ function Decide({ item }: { item: WorkItem }) {
   // Stays set: the row is on screen until the list has loaded again, and mustn't be decided twice.
   const [sent, setSent] = useState<"next" | "dropped" | null>(null);
   const box = useRef<HTMLDivElement>(null);
+  // The same, for the cleanup below, which only sees what the first render saw.
+  const decided = useRef(false);
   // A layout effect's cleanup runs while the row is still in the page.
   useLayoutEffect(() => {
     const element = box.current;
     return () => {
-      if (element) passFocusOn(element);
+      if (element) passFocusOn(element, decided.current);
     };
   }, []);
   if (!item.follows) return null;
@@ -72,6 +78,7 @@ function Decide({ item }: { item: WorkItem }) {
     if (off) return;
     void change.run(async () => {
       await api(`work/${item.id}`, { method: "PATCH", body: { status } });
+      decided.current = true;
       setSent(status);
       await refresh();
     });
@@ -108,7 +115,7 @@ function Dashboard() {
   const { me } = useWorkspace();
   const { data, error, reload } = useApi<HomeData>("home");
   const [creating, setCreating] = useState(false);
-  const groups: [string, WorkItem[]][] = data ? [["Needs you", data.needsYou], ["Active", data.active], ["Next", data.next], ["Inbox", data.inbox]] : [];
+  const groups: [string, WorkItem[], typeof followUpActions?][] = data ? [["Needs you", data.needsYou], ["Active", data.active], ["Next", data.next], ["Inbox", data.inbox, followUpActions]] : [];
   return (
     <>
       <PageHead title="What needs attention" note="Projects, blocked work, and sessions on every computer.">
@@ -127,10 +134,10 @@ function Dashboard() {
       {data && !!me.projects.length && (
         <div className="grid items-start gap-8 xl:grid-cols-[minmax(0,1fr)_320px]">
           <div className="grid min-w-0 gap-8">
-            {groups.map(([title, items]) => (
+            {groups.map(([title, items, actions]) => (
               <section key={title}>
                 <h2 className="mb-3 text-sm font-medium">{title} <span className="ml-1 font-normal text-faint">{items.length}</span></h2>
-                <WorkList items={items} actions={title === "Inbox" ? followUpActions : undefined} />
+                <WorkList items={items} actions={actions} />
               </section>
             ))}
           </div>

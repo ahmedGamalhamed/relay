@@ -75,11 +75,13 @@ import { listRevisions, recentChanges, restoreRevision, type EntityType, type Wh
 type WorkRow = typeof workItems.$inferSelect;
 
 // Looked up apart from the items: an origin can be dropped, released or in another project.
-async function withFollows(db: Awaited<ReturnType<typeof getDb>>, items: WorkRow[]) {
+async function withFollows(db: Awaited<ReturnType<typeof getDb>>, workspaceId: string, items: WorkRow[]) {
   const ids = [...new Set(items.flatMap((item) => item.followsId || []))];
   const found = (
     await Promise.all(
-      inBatches(ids).map((batch) => db.select({ id: workItems.id, title: workItems.title }).from(workItems).where(inArray(workItems.id, batch))),
+      inBatches(ids).map((batch) =>
+        db.select({ id: workItems.id, title: workItems.title }).from(workItems).where(and(eq(workItems.workspaceId, workspaceId), inArray(workItems.id, batch))),
+      ),
     )
   ).flat();
   const origins = new Map(found.map((origin) => [origin.id, origin]));
@@ -88,6 +90,7 @@ async function withFollows(db: Awaited<ReturnType<typeof getDb>>, items: WorkRow
 
 async function withDetails(
   db: Awaited<ReturnType<typeof getDb>>,
+  workspaceId: string,
   items: WorkRow[],
 ) {
   const batches = inBatches(items.map((item) => item.id));
@@ -109,7 +112,7 @@ async function withDetails(
   for (const row of sessionRows) {
     if (row.workItemId && !lastSessions.has(row.workItemId)) lastSessions.set(row.workItemId, row);
   }
-  return (await withFollows(db, items)).map((item) => ({
+  return (await withFollows(db, workspaceId, items)).map((item) => ({
     ...item,
     latestHandoff: latest.get(item.id) || null,
     lastSession: lastSessions.get(item.id) || null,
@@ -533,6 +536,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "home" && method === "GET") {
     const items = await withDetails(
       db,
+      user.workspaceId,
       await db.select().from(workItems).where(eq(workItems.workspaceId, user.workspaceId)),
     );
     const byId = new Map(items.map((item) => [item.id, item]));
@@ -580,7 +584,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!rest && method === "GET") {
       const items = await db.select().from(workItems).where(eq(workItems.projectId, project.id));
       const brief = await getWorkspaceBrief(db, user.workspaceId, project.id);
-      const reply = json({ project: publicProject(project), items: await withDetails(db, items), brief });
+      const reply = json({ project: publicProject(project), items: await withDetails(db, user.workspaceId, items), brief });
       waitUntil(checkMerges(db, user.workspaceId, user.id, [project.id]));
       return reply;
     }
@@ -743,7 +747,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (assigneeId) rows = rows.filter((item) => item.assigneeId === assigneeId);
     if (query) rows = rows.filter((item) => matchesQuery(item, query));
     rows.sort((a, b) => b.updatedAt - a.updatedAt);
-    return json(await withDetails(db, rows));
+    return json(await withDetails(db, user.workspaceId, rows));
   }
 
   if (route === "search" && method === "GET") {
@@ -751,7 +755,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const rows = await db.select().from(workItems).where(eq(workItems.workspaceId, user.workspaceId));
     const matches = query ? rows.filter((item) => matchesQuery(item, query)) : rows.slice(0, 20);
     matches.sort((a, b) => b.updatedAt - a.updatedAt);
-    return json(await withDetails(db, matches.slice(0, 30)));
+    return json(await withDetails(db, user.workspaceId, matches.slice(0, 30)));
   }
 
   if (route === "work" && method === "POST") {
@@ -790,8 +794,8 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       const brief = await getWorkspaceBrief(db, user.workspaceId, item.projectId);
       const latestHandoff = itemHandoffs[0] ? serializeHandoff(itemHandoffs[0]) : null;
       return json({
-        item: (await withFollows(db, [item]))[0],
-        followUps: await followUpsOf(db, item.id),
+        item: (await withFollows(db, user.workspaceId, [item]))[0],
+        followUps: await followUpsOf(db, user.workspaceId, item.id),
         comments: itemComments,
         handoffs: itemHandoffs.map(serializeHandoff),
         sessions: itemSessions,

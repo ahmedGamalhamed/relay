@@ -95,7 +95,7 @@ function WorkView({ id }: { id: string }) {
               <ul className="grid gap-1 text-sm">
                 {followUps.map((entry) => (
                   <li key={entry.id}>
-                    <Link to={`/app/work/${entry.id}`} className="-mx-2 flex min-h-9 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-lg px-2 py-1.5 hover:bg-raised">
+                    <Link to={`/app/work/${entry.id}`} className="-mx-2 flex min-h-9 items-center justify-between gap-4 rounded-lg px-2 py-1.5 hover:bg-raised">
                       <span className="min-w-0 break-words">{entry.title}</span>
                       <span className="text-muted"><Status status={entry.status} /></span>
                     </Link>

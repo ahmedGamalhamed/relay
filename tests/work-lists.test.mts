@@ -75,3 +75,19 @@ test("Inbox says which ticket a follow-up came from", async () => {
   await relay.api(`work/${origin}`, { method: "PATCH", body: { status: "dropped" } });
   await check();
 });
+
+test("a follow-up link never reaches into another workspace", async () => {
+  const { relay, add, get } = await workspace();
+  const ours = await add("Add sign-in", "active");
+  const theirs = await add("Their secret plan");
+  // The app can't make these links, so they go in through SQL.
+  const move = relay.sqlite.prepare("UPDATE work_items SET workspace_id = 'ws_other', follows_id = ? WHERE id = ?");
+  move.run(ours, theirs);
+  assert.deepEqual((await get(`work/${ours}`)).followUps, []);
+  const mine = await add("Fix the typecheck");
+  relay.sqlite.prepare("UPDATE work_items SET follows_id = ? WHERE id = ?").run(theirs, mine);
+  assert.equal((await get(`work/${mine}`)).item.follows, null);
+  for (const items of [await get("work?status=inbox"), (await get("home")).inbox]) {
+    assert.equal(items.find((item: any) => item.id === mine).follows, null);
+  }
+});

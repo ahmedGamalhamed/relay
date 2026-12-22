@@ -98,8 +98,8 @@ async function createWork(
 }
 
 // Added to the reply when a ticket is finished.
-async function unfiled(db: Db, workItemId: string, remaining: string[]) {
-  const found = leftovers(remaining, await followUpsOf(db, workItemId), workItemId);
+async function unfiled(db: Db, workspaceId: string, workItemId: string, remaining: string[]) {
+  const found = leftovers(remaining, await followUpsOf(db, workspaceId, workItemId), workItemId);
   return found ? { leftovers: found } : {};
 }
 
@@ -404,7 +404,7 @@ async function callTool(
     const nextStatus = text(args.status) || ((args.blockers as string[])?.length ? "blocked" : item.status);
     await db.update(workItems).set(givenStatus(nextStatus)).where(eq(workItems.id, item.id));
     const finished = args.status === "built" || args.status === "released";
-    return { ok: true, status: nextStatus, ...(finished ? await unfiled(db, item.id, remaining) : {}) };
+    return { ok: true, status: nextStatus, ...(finished ? await unfiled(db, workspaceId, item.id, remaining) : {}) };
   }
   if (name === "block_work") {
     if (!item) throw new Error("Work item not found");
@@ -423,7 +423,7 @@ async function callTool(
     if (!item) throw new Error("Work item not found");
     const latest = await assertHandoffExists(db, item.id);
     await db.update(workItems).set(givenStatus("built")).where(eq(workItems.id, item.id));
-    return { ok: true, status: "built", ...(await unfiled(db, item.id, latest.remaining)) };
+    return { ok: true, status: "built", ...(await unfiled(db, workspaceId, item.id, latest.remaining)) };
   }
   throw new Error(`Unknown tool: ${name}`);
 }
