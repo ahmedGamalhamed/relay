@@ -173,10 +173,13 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
   };
 
   const all = command.trim();
-  const isListed = own.has(all);
+  const chain = segments.length > 1;
+  // A listed chain is written from the repo root. From anywhere else it couldn't be run again as listed.
+  const atRoot = folders.start !== null && folders.inRepo(folders.start) === "";
+  const isListed = own.has(all) && (!chain || atRoot);
   if (isListed) addListed(all);
   // A listed chain also gives the checks inside it, so that its pass clears their failures.
-  if (!isListed || segments.length > 1) segments.forEach(readSegment);
+  if (!isListed || chain) segments.forEach(readSegment);
 
   return found.map(({ doubtful, ...check }, index) => {
     // The project's own command is judged as a whole, not by what the commands inside it hide.

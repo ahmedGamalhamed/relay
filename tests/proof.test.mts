@@ -309,6 +309,7 @@ const failures: [string, string[]?, string?][] = [
   ["cd web && pnpm test --filter=a", ["cd web && pnpm test"]],
   ["cd web && ./ci.sh", ["cd web && ./ci.sh", "./ci.sh"]],
   ["pnpm lint && pnpm test", ["pnpm lint && pnpm test"]],
+  ["cd api && pnpm test", ["cd api && pnpm test"], "web"],
 ];
 
 for (const [command, listed = [], folder = ""] of failures) {

@@ -708,3 +708,16 @@ test("a listed chain also gives the checks inside it", () => {
   one("./ci.sh --all 2>&1", { kind: "listed" }, { listed: ["./ci.sh --all 2>&1"] });
   one("pnpm test", { kind: "listed" }, { listed: ["pnpm test"] });
 });
+
+test("a listed chain is the project's own check only from the repo root", () => {
+  const chain = "cd api && pnpm test";
+  const picked = (cwd?: string, listed = [chain]) =>
+    parseChecks(chain, { root: "/repo", cwd, listed }).map(({ kind, subdir }) => [kind, subdir]);
+  assert.deepEqual(picked("/repo"), [["listed", ""], ["test", "api"]]);
+  assert.deepEqual(picked(), [["listed", ""], ["test", "api"]]);
+  assert.deepEqual(picked("/repo/web"), [["test", "web/api"]]);
+  // A folder that can't be known isn't taken for the root.
+  assert.deepEqual(picked("$HERE"), picked("$HERE", []));
+  // A single command is the project's own check wherever it runs.
+  one("./ci.sh", { kind: "listed", subdir: "web" }, { root: "/repo", cwd: "/repo/web", listed: ["./ci.sh"] });
+});
