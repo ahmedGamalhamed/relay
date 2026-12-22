@@ -163,3 +163,9 @@ test("sign-in commands add the server with no token, and the docs say both ways"
   assert.match(publicPages.docs.description, /signing in/);
   assert.match(readFileSync(join(web, "src/components/site/DocsPage.tsx"), "utf8"), /id: "sign-in"/);
 });
+
+test("the privacy page says GitHub access is used to see merges, and that the workspace shares the result", () => {
+  const access = readFileSync(join(web, "src/legal/privacy.md"), "utf8").split(/\r?\n\r?\n/).find((part) => part.startsWith("**Your GitHub access.**")) ?? "";
+  assert.match(access, /whether[^.]*pull requests?[^.]*\bmerged\b/i);
+  assert.match(access, /(everyone|members)[^.]*workspace[^.]*\b(see|sees|share)\b|shared[^.]*(everyone|members)[^.]*workspace/i);
+});
