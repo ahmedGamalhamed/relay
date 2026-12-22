@@ -166,7 +166,18 @@ const madeByHand = (rows: ProjectRow[], canonical: string) => {
 
 const withoutRepo = (rows: ProjectRow[]) => rows.filter((row) => !row.repoUrl).map(({ slug, name }) => ({ slug, name }));
 
-/** The project a folder belongs to: the one named, or the one with its repo. Finds, never creates or changes. */
+/** The project that has this repo, or else one made by hand for it. */
+function forRepo(rows: ProjectRow[], repoUrl: string | undefined) {
+  const key = repoKey(repoUrl);
+  if (!key) return undefined;
+  return (
+    rows.find((row) => row.repoKey === key) ??
+    rows.find((row) => !row.repoKey && repoKey(row.repoUrl) === key) ??
+    madeByHand(rows, canonicalRepoUrl(repoUrl)!)
+  );
+}
+
+/** The project a folder belongs to: the one named, or the one for its repo. Finds, never creates or changes. */
 export async function matchProject(
   db: Db,
   workspaceId: string,
@@ -177,10 +188,7 @@ export async function matchProject(
 
 export function pickProject(rows: ProjectRow[], input: { repoUrl?: string; project?: string }): ProjectRow | null {
   const named = input.project ? rows.find((row) => row.id === input.project || row.slug === input.project) : undefined;
-  if (named) return named;
-  const key = repoKey(input.repoUrl);
-  if (!key) return null;
-  return rows.find((row) => row.repoKey === key) ?? rows.find((row) => !row.repoKey && repoKey(row.repoUrl) === key) ?? null;
+  return named ?? forRepo(rows, input.repoUrl) ?? null;
 }
 
 /** Opens what openProject would, but never creates a project or saves anything on one. For read-only connections. */
@@ -195,14 +203,9 @@ export async function findProjectToOpen(
     if (!found) throw new Error("Project not found");
     return { project: found, created: false };
   }
-  const key = repoKey(input.repoUrl);
-  const match =
-    key &&
-    (rows.find((row) => row.repoKey === key) ??
-      rows.find((row) => !row.repoKey && repoKey(row.repoUrl) === key) ??
-      madeByHand(rows, canonicalRepoUrl(input.repoUrl)!));
+  const match = forRepo(rows, input.repoUrl);
   if (match) return { project: match, created: false };
-  if (key || input.create) throw new Error("No project for this repo yet, and this connection is read-only so it can't create one.");
+  if (repoKey(input.repoUrl) || input.create) throw new Error("No project for this repo yet, and this connection is read-only so it can't create one.");
   return { choose: withoutRepo(rows) };
 }
 

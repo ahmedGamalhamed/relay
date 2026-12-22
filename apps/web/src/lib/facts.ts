@@ -74,10 +74,15 @@ export function factReads(db: Db, workItemId: string, claim: { sessionId?: strin
   ] as const;
 }
 
-/** The same reads for the last session of a project that ended without ever having a task. `except` is a run's id. */
+/**
+ * The same reads for the last session of a project that ended without ever having a task, but did record something.
+ * `except` is a run's id.
+ */
 export function tasklessReads(db: Db, workspaceId: string, projectId: string, except: string) {
   const last = sql`(SELECT id FROM agent_runs WHERE workspace_id = ${workspaceId} AND project_id = ${projectId} AND agent_id = ''
-    AND work_item_id IS NULL AND stopped = 'ended' AND state IS NOT NULL AND id <> ${except} ORDER BY last_seen_at DESC LIMIT 1)`;
+    AND work_item_id IS NULL AND stopped = 'ended' AND json_extract(state, '$.at') > 0 AND id <> ${except}
+    AND (json_array_length(state, '$.commits') OR json_array_length(state, '$.uncommitted')
+      OR EXISTS (SELECT 1 FROM run_checks WHERE run_id = agent_runs.id)) ORDER BY last_seen_at DESC LIMIT 1)`;
   return [findRuns(db, eq(agentRuns.id, last)), db.select().from(runChecks).where(eq(runChecks.runId, last))] as const;
 }
 

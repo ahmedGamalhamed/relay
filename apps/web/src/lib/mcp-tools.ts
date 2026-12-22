@@ -15,7 +15,7 @@ export const TOOL_DEFS: ToolDef[] = [
     title: "Open project",
     effect: "adds",
     description:
-      "Call first in every repo. Finds this repo's project from its git remote, or creates it, and returns its rules, context, notes, open work and in-flight sessions. No remote: pass folder, then project or create: true.",
+      "Call first in every repo, unless a Versolle brief is already in this session. Finds this repo's project from its git remote, or creates it, and returns its rules, context, notes, open work and in-flight sessions. No remote: pass folder, then project or create: true.",
     inputSchema: {
       type: "object",
       properties: {

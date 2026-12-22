@@ -140,6 +140,24 @@ test("rules come first, then the latest handoff with its facts, open work, notes
   assert.doesNotMatch(text, /Not shown|utomatic/);
 });
 
+test("a handoff's files are listed once", async () => {
+  const files = async (filesTouched: string[], facts?: Record<string, unknown>) => {
+    const { relay, token } = await setup();
+    const { work } = await claim(relay, token, "Search", facts && { state: state() });
+    if (facts) await send(token, { state: state({ commit: B, commits: [{ id: B, subject: "One" }], ...facts }) });
+    await must(relay, token, "leave_handoff", { id: work, summary: "Works", filesTouched });
+    const { text } = await start(token, { session: "s2" });
+    return text.split("\n").filter((line) => /^(Uncommitted|Changed|Other changed|Files)/.test(line));
+  };
+  const facts = { files: ["a.ts", "b.ts", "c.ts"], uncommitted: ["b.ts"] };
+  assert.deepEqual(await files(["a.ts", "b.ts"], facts), ["Uncommitted files: b.ts", "Other changed files: a.ts, c.ts"]);
+  assert.deepEqual(await files(["a.ts", "d.ts"], facts), ["Uncommitted files: b.ts", "Other changed files: a.ts, c.ts", "Files touched: d.ts"]);
+  assert.deepEqual(await files(["a.ts"]), ["Files touched: a.ts"]);
+  // One that a long list only counts isn't listed yet.
+  const long = Array.from({ length: 25 }, (_, i) => `f${i}.ts`);
+  assert.equal((await files(["f1.ts", "f24.ts"], { files: long, uncommitted: long })).at(-1), "Files touched: f24.ts");
+});
+
 test("an automatic handoff says so, and how the session stopped", async () => {
   const { relay, token } = await setup();
   await claim(relay, token, "Search", { state: state() });
@@ -276,6 +294,26 @@ test("a start saves the run's folder, computer and project, and never changes th
   assert.equal(run(relay, "s2").project_id, before[0].id);
 });
 
+test("a project made by hand with the repo's name is found, and nothing on it changes", async () => {
+  const { relay, token } = await setup();
+  await relay.api("projects", { method: "POST", body: { name: "Shop" } });
+  await relay.api("projects", { method: "POST", body: { name: "Named" } });
+  const before = all(relay, "SELECT * FROM projects");
+  const repo = "https://github.com/acme/shop.git";
+  assert.equal((await start(token, { repo })).project, "shop");
+  await send(token, { session: "s2", state: state({ repo }) });
+  const shop = before.find((row) => row.slug === "shop")!.id;
+  assert.deepEqual([run(relay).project_id, run(relay, "s2").project_id], [shop, shop]);
+  assert.equal((await start(token, { repo, project: "named" })).project, "named");
+  assert.equal((await start((await relay.token("reader", "read")).token, { repo })).project, "shop");
+  assert.deepEqual(all(relay, "SELECT * FROM projects"), before);
+  // One that has the repo wins, also when it is newer or from before repo keys.
+  await relay.api("projects", { method: "POST", body: { name: "Webshop", repoUrl: repo } });
+  assert.equal((await start(token, { repo, session: "s3" })).project, "webshop");
+  relay.sqlite.exec("UPDATE projects SET repo_key = NULL");
+  assert.equal((await start(token, { repo, session: "s4" })).project, "webshop");
+});
+
 test("later calls that don't name the computer still know it, as after open_project", async () => {
   const { relay, token } = await setup();
   await start(token);
@@ -305,6 +343,28 @@ test("a session with no task that ended after the latest handoff is shown with i
   await settle();
   await must(relay, token, "leave_handoff", { id: work, summary: "Newer" });
   assert.doesNotMatch(await shown(), /no task claimed/);
+});
+
+test("a session with no task is shown only if it recorded a commit, uncommitted files or a check", async () => {
+  const commits = [{ id: B, subject: "One" }];
+  const cases: Array<[string, Record<string, unknown>, boolean]> = [
+    ["nothing", { state: state() }, false],
+    ["files of earlier commits", { state: state({ files: ["a.ts"], unpushed: 2 }) }, false],
+    ["a commit", { state: state({ commit: B, commits }) }, true],
+    ["uncommitted files", { state: state({ uncommitted: ["a.ts"] }) }, true],
+    ["a check", { state: state(), checks: [check("t1")] }, true],
+  ];
+  for (const [name, report, shown] of cases) {
+    const { relay, token } = await setup();
+    await send(token, report);
+    await send(token, { stopped: "ended" });
+    assert.equal((await start(token, { session: "s2" })).text.includes("no task claimed"), shown, name);
+    // One that only answered a question doesn't hide it.
+    await settle();
+    await send(token, { session: "s3", state: state() });
+    await send(token, { session: "s3", stopped: "ended" });
+    assert.equal((await start(token, { session: "s2" })).text.includes("no task claimed"), shown, name);
+  }
 });
 
 test("a resumed session claims its task again and sees it first, or hears who has it", async () => {
@@ -466,6 +526,9 @@ test("both instruction texts skip open_project when the brief is already there",
     assert.match(instructions, /First, unless a Versolle brief is already in this session, call open_project/);
     // Some clients only show the first 512 characters, so they hold the whole routine.
     if (one === token) assert.ok(instructions.indexOf("\n") <= 512, String(instructions.indexOf("\n")));
+    const { tools } = (await relay.mcp(one, "tools/list")).body.result;
+    const { description } = tools.find((tool: any) => tool.name === "open_project");
+    assert.ok(description.startsWith("Call first in every repo, unless a Versolle brief is already in this session."), description);
   }
 });
 

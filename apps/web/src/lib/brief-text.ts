@@ -96,13 +96,11 @@ const bullets = (entries: string[]) => entries.map((entry) => `\n- ${entry}`).jo
 // The rest of the text already says when a session has ended.
 const STOPPED = { limit: "It stopped at a usage limit.", error: "Its last turn ended with an error.", ended: "" };
 
-/** What was recorded, a part for each kind. `filesTouched` are already said. */
-function factParts(facts: Facts, filesTouched: string[] = []): Part[] {
-  const { branch, commit, unpushed, shared, stopped, commits, files, uncommitted, checks } = factsReply(facts, {
-    filesTouched,
-    gitBranch: null,
-    gitCommit: null,
-  });
+const recorded = (facts: Facts) => factsReply(facts, { filesTouched: [], gitBranch: null, gitCommit: null });
+
+/** What was recorded, a part for each kind. */
+function factParts(facts: Facts): Part[] {
+  const { branch, commit, unpushed, shared, stopped, commits, files, uncommitted, checks } = recorded(facts);
   const git = [`branch ${branch || "detached HEAD"}`, commit && `commit ${commit}`, unpushed && `${unpushed} commit${unpushed === 1 ? "" : "s"} not pushed`];
   const notes = [shared && `${shared}.`, stopped && STOPPED[stopped]].filter(Boolean);
   const kinds: Array<[string, string | undefined]> = [
@@ -110,7 +108,7 @@ function factParts(facts: Facts, filesTouched: string[] = []): Part[] {
     ["Recorded checks", checks && `Recorded checks: ${checks.join("; ")}`],
     ["Uncommitted files", uncommitted && `Uncommitted files: ${uncommitted.join(", ")}`],
     ["Recorded commits", commits && `Recorded commits:${bullets(commits)}`],
-    ["Changed files", files && `${uncommitted || filesTouched.length ? "Other changed files" : "Changed files"}: ${files.join(", ")}`],
+    ["Changed files", files && `${uncommitted ? "Other changed files" : "Changed files"}: ${files.join(", ")}`],
   ];
   return kinds.flatMap(([title, text]) => (text ? { title, text } : []));
 }
@@ -139,6 +137,8 @@ function handoffSection(item: Item, handoff: Handoff): Section {
   const { summary, nextAction, resumeInstructions, blockers, remaining, decisions, filesTouched, facts, gitBranch, gitCommit } = handoff;
   const same = facts && gitBranch === (facts.branch || "detached HEAD") && (!gitCommit || facts.commit?.startsWith(gitCommit));
   const git = [gitBranch && `branch ${gitBranch}`, gitCommit && `commit ${/^[0-9a-f]{40,}$/i.test(gitCommit) ? gitCommit.slice(0, 7) : gitCommit}`];
+  const { uncommitted = [], files = [] } = facts ? recorded(facts) : {};
+  const listed = new Set([...uncommitted, ...files]);
   const list = (title: string, entries: string[]) => ({ title, text: entries.length ? `${title}:${bullets(entries)}` : "" });
   const said = (title: string, text: string | false) => ({ title, text: text ? `${title}: ${text}` : "" });
   const parts = [
@@ -149,8 +149,8 @@ function handoffSection(item: Item, handoff: Handoff): Section {
     said("How to resume", resumeInstructions),
     list("Decisions", decisions),
     said("Git", !same && git.filter(Boolean).join(", ")),
-    ...(facts ? factParts(facts, filesTouched) : []),
-    said("Files touched", short(filesTouched).join(", ")),
+    ...(facts ? factParts(facts) : []),
+    said("Files touched", short(filesTouched.filter((file) => !listed.has(file))).join(", ")),
   ].filter((part) => part.text);
   const by = `${handoff.automatic ? "Written automatically for" : "Written by"} ${person(handoff.agent, handoff.machine)}`;
   return {
@@ -235,7 +235,8 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
   const taskless = runs[0]?.run;
   const endedAt = taskless ? (taskless.endedAt ?? 0) + (taskless.clockOffset ?? 0) : 0;
   const facts = endedAt > (latest?.handoff.createdAt ?? 0) && readFacts(runs[0], checks);
-  if (facts) {
+  // Its commits can turn out to be a subagent's, for that one's task.
+  if (facts && (facts.commits.length || facts.uncommitted.length || facts.checks.length)) {
     const heading = `## Last session, no task claimed\n${person(taskless.agent, taskless.machine)}, ended ${time(endedAt)}.`;
     sections.push({ heading, parts: factParts(facts), gap: "\n", what: "part", where: "", first: 800 });
   }
