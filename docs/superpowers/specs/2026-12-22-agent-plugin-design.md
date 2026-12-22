@@ -107,6 +107,8 @@ Tasks built without the plugin, including every task built before it, show **No 
 | A commit is made (`PostToolUse`) | Sends the current state | No |
 | Each turn ends (`Stop`) or is interrupted (`Interrupt`, Claude Code 2.1.335 and later), and before compaction (`PreCompact`) | Sends the current state, if it changed | No |
 | A turn ends on an API error (`StopFailure`) | Sends the state and the error type | No |
+| A subagent with its own task finishes (`SubagentStop`) | Ends that subagent's run | No |
+| The person sends a message (`UserPromptSubmit`) | Shows a waiting "someone took over" message, read from this computer | Yes, no request made |
 | Session ends (`SessionEnd`) | Sends "ended" only. These hooks share 1.5 s, and the state was sent at the last turn | Best effort |
 
 **State** means: branch, latest commit, commits since the session started, changed and uncommitted files, number of
@@ -200,7 +202,9 @@ Older passes are shown as outdated and don't count either way.
   list its checks, since Versolle can't know that `api` needed testing too.
 - **The same check or a different one?** Two commands are the same only if their full text and subfolder match. The
   script compares them on the computer and sends an id made with a key that stays there. The trimmed text we show
-  can look the same for two different commands, and a pass must never hide the other's failure.
+  can look the same for two different commands, and a pass must never hide the other's failure. Two additions, so work
+  can move between computers: a command with nothing trimmed gets the same id everywhere, and a later full pass of the
+  same check in the same subfolder clears its narrowed failures.
 
 The verdict is decided when the task is marked built and kept when it moves on to released, whatever happens in the
 folder later. Moving the task to any other status clears it.
