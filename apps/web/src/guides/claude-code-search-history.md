@@ -64,7 +64,7 @@ Name sessions you expect to come back to, with `claude -n billing-refactor` or `
 - **You're in another folder.** Press `Ctrl+A` in the picker.
 - **It's over 30 days old**, and was cleaned up.
 - **It ran on another computer.** History is local and doesn't sync. See [what syncs between computers](/guides/claude-code-multiple-computers).
-- **It was a Codex session.** Codex keeps its own, reopened with `codex resume`.
+- **It was a Codex session.** Codex keeps its own, reopened with [`codex resume`](/guides/resume-codex-session).
 - **It ran with `claude -p`.** Those are left out of the picker, but open with their session ID.
 
 [How to recover a lost Claude Code session](/guides/recover-lost-claude-code-session) covers getting the work back when the conversation is gone.

@@ -66,7 +66,7 @@ It doesn't copy your chats or sync `config.toml`, and your code still travels th
 
 ### Can I sync Codex chats across devices?
 
-Local chats, no. You can control the computer that holds them through the ChatGPT desktop or mobile app. Cloud chats in ChatGPT are available on any device where you're signed in to the same account.
+Local chats, no. [`codex resume`](/guides/resume-codex-session) only opens chats saved on the same computer. You can control the computer that holds them through the ChatGPT desktop or mobile app. Cloud chats in ChatGPT are available on any device where you're signed in to the same account.
 
 ### Do Codex memories sync between computers?
 
