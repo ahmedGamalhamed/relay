@@ -44,7 +44,9 @@ CREATE TABLE IF NOT EXISTS projects (
   description TEXT,
   repo_url TEXT,
   repo_key TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  required_checks TEXT NOT NULL DEFAULT '[]',
+  require_proof INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS context_pages (
   id TEXT PRIMARY KEY,
@@ -77,7 +79,9 @@ CREATE TABLE IF NOT EXISTS work_items (
   assignee_id TEXT,
   created_by TEXT,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  proof TEXT,
+  built_by TEXT
 );
 CREATE TABLE IF NOT EXISTS comments (
   id TEXT PRIMARY KEY,
@@ -116,7 +120,9 @@ CREATE TABLE IF NOT EXISTS handoffs (
   git_commit TEXT,
   machine TEXT,
   agent TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  facts TEXT,
+  automatic INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS api_tokens (
   id TEXT PRIMARY KEY,
@@ -215,6 +221,44 @@ CREATE TABLE IF NOT EXISTS revisions (
   machine TEXT,
   changed_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS agent_runs (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  project_id TEXT,
+  agent TEXT NOT NULL,
+  agent_session_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL DEFAULT '',
+  machine TEXT,
+  folder_hash TEXT,
+  work_item_id TEXT,
+  session_id TEXT,
+  state TEXT,
+  state_at INTEGER,
+  status_check_at INTEGER,
+  stopped TEXT,
+  script_version TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS run_checks (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  work_item_id TEXT,
+  tool_use_id TEXT NOT NULL,
+  check_id TEXT NOT NULL,
+  shown TEXT NOT NULL,
+  core TEXT NOT NULL,
+  subdir TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  full INTEGER NOT NULL,
+  whole INTEGER NOT NULL,
+  result TEXT NOT NULL,
+  why TEXT,
+  content_id TEXT,
+  listed TEXT,
+  ran_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_members_workspace ON members(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_projects_workspace ON projects(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_work_project ON work_items(project_id);
@@ -228,6 +272,11 @@ CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, crea
 CREATE INDEX IF NOT EXISTS idx_notes_workspace ON notes(workspace_id, project_id);
 CREATE INDEX IF NOT EXISTS idx_revisions_entity ON revisions(entity_type, entity_id, changed_at);
 CREATE INDEX IF NOT EXISTS idx_revisions_workspace ON revisions(workspace_id, changed_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_session ON agent_runs(workspace_id, agent_session_id, agent_id);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_project ON agent_runs(workspace_id, project_id, last_seen_at);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_work ON agent_runs(work_item_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_run_checks_once ON run_checks(run_id, tool_use_id, check_id);
+CREATE INDEX IF NOT EXISTS idx_run_checks_work ON run_checks(work_item_id, ran_at);
 `;
 
 // Columns that databases created by an earlier version are missing, per table.
@@ -239,7 +288,9 @@ const ADDED_COLUMNS: Record<string, string[]> = {
     "github_refresh_token_expires_at INTEGER",
     "github_refresh_lock_until INTEGER",
   ],
-  projects: ["repo_key TEXT"],
+  projects: ["repo_key TEXT", "required_checks TEXT NOT NULL DEFAULT '[]'", "require_proof INTEGER NOT NULL DEFAULT 0"],
+  work_items: ["proof TEXT", "built_by TEXT"],
+  handoffs: ["facts TEXT", "automatic INTEGER NOT NULL DEFAULT 0"],
   api_tokens: ["client_name TEXT", "machine TEXT", "oauth_client_id TEXT", "refresh_hash TEXT", "expires_at INTEGER", "refresh_expires_at INTEGER", "access TEXT"],
   oauth_clients: ["registered_from TEXT", "last_token_at INTEGER"],
 };

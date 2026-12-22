@@ -45,6 +45,8 @@ export async function createProject(
     repoUrl,
     repoKey: repoKey(repoUrl),
     createdAt: now(),
+    requiredChecks: "[]",
+    requireProof: 0,
   };
   try {
     await db.insert(projects).values(project);

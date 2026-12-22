@@ -118,6 +118,8 @@ export async function saveHandoff(db: Db, item: { id: string; workspaceId: strin
     machine: written.machine || open?.machine || null,
     agent: written.agent || open?.actorName || null,
     createdAt: now(),
+    facts: null,
+    automatic: 0,
   };
   await db.insert(handoffs).values(row);
   await db

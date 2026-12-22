@@ -86,6 +86,8 @@ export async function createWorkItem(
     createdBy: actor.userId,
     createdAt: created,
     updatedAt: created,
+    proof: null,
+    builtBy: null,
   };
   await db.insert(workItems).values(item);
   await recordActivity(db, {

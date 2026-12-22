@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { startRelay } from "./support/relay.mts";
 
@@ -6,6 +7,7 @@ const columns = (sqlite: any, table: string) =>
   (sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
 const objects = (sqlite: any, type: string) =>
   (sqlite.prepare("SELECT name FROM sqlite_master WHERE type = ?").all(type) as Array<{ name: string }>).map((r) => r.name);
+const rows = (sqlite: any, sql: string) => sqlite.prepare(sql).all().map((row: object) => ({ ...row }));
 
 test("a database from the previous version gains the new columns and tables", async () => {
   const relay = startRelay((sqlite) => {
@@ -19,6 +21,44 @@ test("a database from the previous version gains the new columns and tables", as
         repo_url TEXT,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE work_items (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        parent_id TEXT,
+        type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'inbox',
+        priority TEXT,
+        severity TEXT,
+        assignee_id TEXT,
+        created_by TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE handoffs (
+        id TEXT PRIMARY KEY,
+        work_item_id TEXT NOT NULL,
+        session_id TEXT,
+        summary TEXT NOT NULL,
+        done TEXT NOT NULL DEFAULT '[]',
+        remaining TEXT NOT NULL DEFAULT '[]',
+        files_touched TEXT NOT NULL DEFAULT '[]',
+        decisions TEXT NOT NULL DEFAULT '[]',
+        blockers TEXT NOT NULL DEFAULT '[]',
+        next_action TEXT NOT NULL DEFAULT '',
+        resume_instructions TEXT NOT NULL DEFAULT '',
+        git_branch TEXT,
+        git_commit TEXT,
+        machine TEXT,
+        agent TEXT,
+        created_at INTEGER NOT NULL
+      );
+      INSERT INTO projects (id, workspace_id, name, slug, created_at) VALUES ('p1', 'w1', 'App', 'app', 1);
+      INSERT INTO work_items (id, workspace_id, project_id, type, title, status, created_at, updated_at)
+        VALUES ('i1', 'w1', 'p1', 'task', 'Old task', 'built', 1, 1);
+      INSERT INTO handoffs (id, work_item_id, summary, created_at) VALUES ('h1', 'i1', 'Old handoff', 1);
       CREATE TABLE api_tokens (
         id TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL,
@@ -50,6 +90,63 @@ test("a database from the previous version gains the new columns and tables", as
   assert.ok(tables.includes("oauth_clients"));
   assert.ok(tables.includes("oauth_codes"));
   for (const index of ["idx_projects_repo_key", "idx_api_tokens_client", "idx_oauth_clients_from"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
+  // Rows from before keep what they had: no proof, nothing required, written by an agent.
+  assert.deepEqual(rows(relay.sqlite, "SELECT title, status, proof, built_by FROM work_items WHERE id = 'i1'"), [
+    { title: "Old task", status: "built", proof: null, built_by: null },
+  ]);
+  assert.deepEqual(rows(relay.sqlite, "SELECT name, required_checks, require_proof FROM projects WHERE id = 'p1'"), [
+    { name: "App", required_checks: "[]", require_proof: 0 },
+  ]);
+  assert.deepEqual(rows(relay.sqlite, "SELECT summary, facts, automatic FROM handoffs WHERE id = 'h1'"), [
+    { summary: "Old handoff", facts: null, automatic: 0 },
+  ]);
+  for (const table of ["agent_runs", "run_checks"]) assert.ok(tables.includes(table), table);
+  const run = relay.sqlite.prepare(
+    `INSERT INTO agent_runs (id, workspace_id, agent, agent_session_id, script_version, started_at, last_seen_at)
+     VALUES (?, 'w1', 'claude-code', 's1', '1', 1, 1)`,
+  );
+  run.run("r1");
+  assert.throws(() => run.run("r2"), /UNIQUE/);
+  const check = relay.sqlite.prepare(
+    `INSERT INTO run_checks (id, run_id, workspace_id, tool_use_id, check_id, shown, core, subdir, kind, full, whole, result, ran_at)
+     VALUES (?, 'r1', 'w1', 't1', ?, 'pnpm test', 'pnpm test', '', 'test', 1, 1, 'passed', 1)`,
+  );
+  check.run("c1", "k1");
+  // One command can hold several checks.
+  check.run("c2", "k2");
+  assert.throws(() => check.run("c3", "k1"), /UNIQUE/);
+});
+
+const DRIZZLE = new URL("../apps/web/drizzle/", import.meta.url);
+const drizzle = (sqlite: any, upTo: string) => {
+  for (const file of readdirSync(DRIZZLE).sort()) {
+    if (file.endsWith(".sql") && file.slice(0, 4) <= upTo) sqlite.exec(readFileSync(new URL(file, DRIZZLE), "utf8"));
+  }
+};
+
+// Columns and indexes by name, since an upgrade adds columns at the end.
+const shape = (sqlite: any, table: string) => ({
+  columns: rows(sqlite, `SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info('${table}') ORDER BY name`),
+  indexes: rows(sqlite, `SELECT name, "unique", partial FROM pragma_index_list('${table}') WHERE origin = 'c' ORDER BY name`).map(
+    (index: { name: string }) => ({ ...index, on: rows(sqlite, `SELECT name FROM pragma_index_info('${index.name}')`).map((c: { name: string }) => c.name) }),
+  ),
+});
+
+test("new, upgraded and migration-file databases have the same tables", async () => {
+  const fresh = startRelay();
+  await fresh.devSignIn();
+  const upgraded = startRelay((sqlite) => drizzle(sqlite, "0009"));
+  await upgraded.devSignIn();
+  const migrated = startRelay((sqlite) => drizzle(sqlite, "0010"));
+  for (const table of ["agent_runs", "run_checks", "work_items", "projects", "handoffs"]) {
+    const expected = shape(fresh.sqlite, table);
+    assert.ok(expected.columns.length, table);
+    assert.deepEqual(shape(upgraded.sqlite, table), expected, `upgraded ${table}`);
+    assert.deepEqual(shape(migrated.sqlite, table), expected, `drizzle ${table}`);
+  }
+  const indexed = (table: string) => shape(fresh.sqlite, table).indexes.map((i: any) => `${i.unique ? "unique " : ""}${i.on.join(",")}`).sort();
+  assert.deepEqual(indexed("agent_runs"), ["unique workspace_id,agent_session_id,agent_id", "work_item_id", "workspace_id,project_id,last_seen_at"]);
+  assert.deepEqual(indexed("run_checks"), ["unique run_id,tool_use_id,check_id", "work_item_id,ran_at"]);
 });
 
 test("two projects can't share a repo key in one workspace", async () => {

@@ -51,6 +51,8 @@ export const projects = sqliteTable("projects", {
   repoUrl: text("repo_url"),
   repoKey: text("repo_key"),
   createdAt: integer("created_at").notNull(),
+  requiredChecks: text("required_checks").notNull().default("[]"), // JSON array of commands
+  requireProof: integer("require_proof").notNull().default(0),
 });
 
 export const contextPages = sqliteTable("context_pages", {
@@ -87,6 +89,8 @@ export const workItems = sqliteTable("work_items", {
   createdBy: text("created_by"),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
+  proof: text("proof"), // JSON, the verdict from when the item was marked built. Null means none recorded.
+  builtBy: text("built_by"),
 });
 
 export const comments = sqliteTable("comments", {
@@ -142,6 +146,8 @@ export const handoffs = sqliteTable("handoffs", {
   machine: text("machine"),
   agent: text("agent"),
   createdAt: integer("created_at").notNull(),
+  facts: text("facts"), // JSON, what was recorded rather than said by the agent
+  automatic: integer("automatic").notNull().default(0), // 1 when written from the facts alone
 });
 
 export const apiTokens = sqliteTable("api_tokens", {
@@ -244,4 +250,46 @@ export const activity = sqliteTable("activity", {
   kind: text("kind").notNull(),
   body: text("body").notNull(),
   createdAt: integer("created_at").notNull(),
+});
+
+// One row per agent session, and one per subagent that claims its own task.
+export const agentRuns = sqliteTable("agent_runs", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  projectId: text("project_id"), // null when no project matches the folder
+  agent: text("agent").notNull(),
+  agentSessionId: text("agent_session_id").notNull(), // the agent's own id for its session
+  agentId: text("agent_id").notNull().default(""), // empty for the main session
+  machine: text("machine"),
+  folderHash: text("folder_hash"),
+  workItemId: text("work_item_id"),
+  sessionId: text("session_id"), // the claim
+  state: text("state"), // JSON
+  stateAt: integer("state_at"),
+  statusCheckAt: integer("status_check_at"),
+  stopped: text("stopped"), // null | limit | error | ended
+  scriptVersion: text("script_version").notNull(),
+  startedAt: integer("started_at").notNull(),
+  lastSeenAt: integer("last_seen_at").notNull(),
+});
+
+// One row per check a run reported. The fields after toolUseId are CheckRow in lib/proof.ts.
+export const runChecks = sqliteTable("run_checks", {
+  id: text("id").primaryKey(),
+  runId: text("run_id").notNull(),
+  workspaceId: text("workspace_id").notNull(),
+  workItemId: text("work_item_id"),
+  toolUseId: text("tool_use_id").notNull(),
+  checkId: text("check_id").notNull(),
+  shown: text("shown").notNull(),
+  core: text("core").notNull(),
+  subdir: text("subdir").notNull(),
+  kind: text("kind").notNull(),
+  full: integer("full").notNull(),
+  whole: integer("whole").notNull(),
+  result: text("result").notNull(), // passed | failed | unknown
+  why: text("why"), // piped | hidden | background | changed
+  contentId: text("content_id"),
+  listed: text("listed"),
+  ranAt: integer("ran_at").notNull(),
 });
