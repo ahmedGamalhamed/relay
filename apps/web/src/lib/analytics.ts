@@ -36,6 +36,11 @@ export function track(event: string, params: Record<string, unknown> = {}) {
   if (gaId()) gtag("event", event, params);
 }
 
+/** For a ticket's page. Google adds the page's address, title and referrer to an event that lacks them, and they name the ticket. */
+export function trackOnTicket(event: string, params: Record<string, unknown> = {}) {
+  track(event, { ...params, page_location: `${location.origin}/app/work/_`, page_title: "Ticket", page_referrer: `${location.origin}/` });
+}
+
 /** The server marks a finished sign-in with a short-lived cookie, like `sign_up.github`. This sends it once. */
 export function trackSignIn() {
   const match = document.cookie.match(/(?:^|;\s*)relay_signed_in=(sign_up|login)\.(\w+)/);

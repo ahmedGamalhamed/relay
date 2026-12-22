@@ -163,3 +163,20 @@ test("sign-in commands add the server with no token, and the docs say both ways"
   assert.match(publicPages.docs.description, /signing in/);
   assert.match(readFileSync(join(web, "src/components/site/DocsPage.tsx"), "utf8"), /id: "sign-in"/);
 });
+
+test("the ticket page's setup link points at a section the docs have", () => {
+  const read = (path: string) => readFileSync(join(web, path), "utf8");
+  const section = read("src/app/screens/WorkScreen.tsx").match(/href="\/docs#([\w-]+)"/)?.[1];
+  assert.equal(section, "start-from-phone");
+  assert.ok(read("src/components/site/DocsPage.tsx").includes(`id: "${section}"`));
+});
+
+test("Google's outside-link tracking never sees the Start link, which holds the ticket's title", () => {
+  const link = readFileSync(join(web, "src/app/screens/WorkScreen.tsx"), "utf8").match(/<a href=\{claudeLink\(prompt\)\}[^\n]*/)?.[0] || "";
+  assert.match(link, /onClick=\{\(event\) => \{ event\.stopPropagation\(\);/);
+  assert.match(link, /onAuxClick=\{\(event\) => event\.stopPropagation\(\)\}/);
+});
+
+test("the privacy page lists every action the app records", () => {
+  assert.match(readFileSync(join(web, "src/legal/privacy.md"), "utf8"), /starting a ticket in Claude/);
+});
