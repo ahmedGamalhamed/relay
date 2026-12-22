@@ -884,3 +884,30 @@ test("a workspace with over 100 tickets and projects is checked", async () => {
   assert.equal(row(id).status, "built");
   assert.equal(relay.github.requests.filter((path) => path === "/repos/acme/app").length, 1);
 });
+
+test("what an open page repeats every 15 seconds never reads a whole table", async () => {
+  const { relay, run, ticket, merge, open, all } = await setup();
+  await ticket();
+  const id = await ticket({ status: "built", branch: "two" });
+  merge();
+  run("UPDATE projects SET merge_releases = 'yes'");
+  const db = relay.env.DB as { prepare: (sql: string) => unknown };
+  const { prepare } = db;
+  const statements = new Set<string>();
+  db.prepare = (sql) => {
+    statements.add(sql);
+    return prepare(sql);
+  };
+  for (const path of ["home", "projects/app", `work/${id}`]) {
+    run("UPDATE projects SET merges_checked_at = 1");
+    await open(path);
+  }
+  const plans = [...statements].map((sql) => {
+    const values = Array.from(sql.matchAll(/\?/g), () => "x");
+    return { sql, plan: all(`EXPLAIN QUERY PLAN ${sql}`, ...values).map((step) => step.detail as string) };
+  });
+  for (const table of ["sessions", "comments", "handoffs", "checkpoints", "work_items", "projects", "activity"]) {
+    assert.ok(plans.some(({ plan }) => plan.some((step) => step.startsWith(`SEARCH ${table}`))), table);
+  }
+  assert.deepEqual(plans.filter(({ plan }) => plan.some((step) => /^SCAN (?!CONSTANT)/.test(step))), []);
+});

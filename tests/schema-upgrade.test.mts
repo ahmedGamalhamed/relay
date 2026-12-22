@@ -51,6 +51,27 @@ test("a database from the previous version gains the new columns and tables", as
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
+      CREATE TABLE comments (
+        id TEXT PRIMARY KEY,
+        work_item_id TEXT NOT NULL,
+        author_type TEXT NOT NULL,
+        author_name TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT,
+        work_item_id TEXT,
+        actor_type TEXT NOT NULL,
+        actor_name TEXT NOT NULL,
+        machine TEXT,
+        account_hint TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER
+      );
     `);
   });
   await relay.devSignIn();
@@ -67,7 +88,7 @@ test("a database from the previous version gains the new columns and tables", as
   assert.ok(tables.includes("revisions"));
   assert.ok(tables.includes("oauth_clients"));
   assert.ok(tables.includes("oauth_codes"));
-  for (const index of ["idx_projects_repo_key", "idx_api_tokens_client", "idx_oauth_clients_from", "idx_work_follows"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
+  for (const index of ["idx_projects_repo_key", "idx_api_tokens_client", "idx_oauth_clients_from", "idx_work_follows", "idx_sessions_work", "idx_comments_work"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
 });
 
 test("two projects can't share a repo key in one workspace", async () => {

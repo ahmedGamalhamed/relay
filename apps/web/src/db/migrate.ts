@@ -232,6 +232,8 @@ CREATE INDEX IF NOT EXISTS idx_context_workspace ON context_pages(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_rules_workspace ON rules(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_handoffs_work ON handoffs(work_item_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id, status);
+CREATE INDEX IF NOT EXISTS idx_sessions_work ON sessions(work_item_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_comments_work ON comments(work_item_id);
 CREATE INDEX IF NOT EXISTS idx_activity_work ON activity(work_item_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_notes_workspace ON notes(workspace_id, project_id);
