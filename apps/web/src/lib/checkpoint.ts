@@ -15,6 +15,7 @@ export type Checkpoint = {
   commits: number;
   filesTouched: string[];
 };
+type SavedCheckpoint = Checkpoint & { updatedAt?: number };
 type OpenSession = { id: string; workItemId: string | null; machine: string | null; branch: string | null };
 /** How a claim came to be left without a handoff. */
 export type Left = "ended" | "moved" | "taken";
@@ -63,6 +64,18 @@ export function gitDetails(
   };
 }
 
+/** Git details for an automatic handoff. A session that has ended gets no checkpoints, so its last commits are only in the facts. */
+function latestGit(saved: SavedCheckpoint | null, facts: Facts | null) {
+  const newest = facts?.commits[0];
+  const newer = !saved || facts?.commits.some((commit) => commit.id === saved.gitCommit) || (facts?.at ?? 0) > (saved.updatedAt ?? 0);
+  if (!facts || !newest || !newer) return { ...gitDetails({}, saved), gitBranch: saved?.gitBranch || facts?.branch || null };
+  return {
+    gitBranch: facts.branch || "detached HEAD",
+    gitCommit: newest.id,
+    filesTouched: [...new Set([...(saved?.filesTouched || []), ...facts.files])].slice(0, FILE_LIMIT),
+  };
+}
+
 const LEFT: Record<Left, string> = {
   ended: "The session ended without a handoff.",
   moved: "The agent moved on to another task without a handoff.",
@@ -72,7 +85,7 @@ const LEFT: Record<Left, string> = {
 /** The handoff for a session that left none: from the facts the plugin recorded, or else from the git hook's commits. */
 export function recoveredHandoff(
   session: SessionInfo,
-  saved: Checkpoint | null,
+  saved: SavedCheckpoint | null,
   previous: Plan | null,
   facts: Facts | null = null,
   left: Left = "taken",
@@ -91,19 +104,14 @@ export function recoveredHandoff(
     agent: session.actorName,
   };
   if (facts || left !== "taken") {
-    const known = [
-      "No next step was recorded.",
-      saved && `The last commit was “${saved.subject}”.`,
-      !facts && `Uncommitted changes may still be on ${where}.`,
-      facts?.uncommitted.length && `Uncommitted changes were left on ${where}.`,
-      facts?.unpushed && `${facts.unpushed} commit${facts.unpushed === 1 ? " wasn't" : "s weren't"} pushed from ${where}.`,
-    ].filter(Boolean);
+    // It doesn't repeat the facts, because a late report can still change those.
+    const unsure = facts ? "" : ` Uncommitted changes may still be on ${where}.`;
     return {
       ...kept,
+      ...latestGit(saved, facts),
       summary: `Recorded automatically. ${LEFT[left]}`,
       nextAction: "",
-      resumeInstructions: `${known.join(" ")}${before}`,
-      gitBranch: kept.gitBranch || facts?.branch || null,
+      resumeInstructions: `No next step was recorded.${unsure}${before}`,
     };
   }
   return {

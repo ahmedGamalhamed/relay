@@ -252,8 +252,25 @@ function openButOver(db: Db, run: Run) {
     );
 }
 
-const recoverAll = (db: Db, over: Awaited<ReturnType<typeof openButOver>>) =>
-  Promise.all(over.map(({ session, runId, current }) => recoverClaim(db, session, session.id === current ? "ended" : "moved", runId)));
+/** The run's own claim, if the run has ended since making it. */
+function endedClaim(db: Db, runId: string) {
+  return db
+    .select()
+    .from(sessions)
+    .where(
+      sql`${sessions.id} = (SELECT run.session_id FROM agent_runs run, json_each(run.claims) claim
+        WHERE run.id = ${runId} AND run.stopped = 'ended' AND json_extract(claim.value, '$.session') = run.session_id
+          AND json_extract(claim.value, '$.at') <= run.ended_at)`,
+    );
+}
+
+const recoverAll = (db: Db, over: Awaited<ReturnType<typeof openButOver>>, news = false) =>
+  Promise.all(
+    over.map(({ session, runId, current }) => {
+      const left = session.id === current ? "ended" : "moved";
+      return recoverClaim(db, session, left, runId, news && left === "ended");
+    }),
+  );
 
 /** Ends a run, and the claims it still holds with an automatic handoff each. `at` is on the computer's clock. */
 export async function endRun(db: Db, run: Run, at = now() - (run.clockOffset ?? 0)): Promise<void> {
@@ -321,7 +338,7 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   const partial = state?.branch === "" && state.commit === null;
   // The stored state carries the times it was read: "at" for its facts and "idAt" for its content id, which a partial
   // state renews alone. A later report without a state doesn't shut out an earlier one.
-  const previous: (State & { at: number }) | null = run.state ? JSON.parse(run.state) : null;
+  const previous: (State & { at: number; idAt: number }) | null = run.state ? JSON.parse(run.state) : null;
 
   const project =
     run.projectId || elsewhere
@@ -450,7 +467,8 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
         workItemId: taskAt(run.id, sql`${ranAt}`),
         ranAt: sql`${ranAt} + ${runOffset}`,
       })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ id: runChecks.id });
   });
   // The claim can be older than checks that got here first.
   const link = claimed && [
@@ -460,14 +478,22 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
       .set({ workItemId: taskAt(run.id, sql`(${runChecks.ranAt} - agent_runs.clock_offset)`) })
       .where(eq(runChecks.runId, run.id)),
   ];
+  const before = [move, update, ...(link ?? [])] as const;
   const results: unknown[] = await db.batch([
-    move,
-    update,
-    ...(link ?? []),
+    ...before,
     ...inserts,
     ...(ended ? [markEnded(db, run, sentAt)] : []),
     ...(claimed || ended ? [openButOver(db, run)] : []),
+    endedClaim(db, run.id),
   ]);
-  if (claimed || ended) await recoverAll(db, results.at(-1) as Awaited<ReturnType<typeof openButOver>>);
+  // The last turn's report can arrive after the end. Then the automatic handoff gets its facts too, or this writes it
+  // if the end hasn't yet. Nothing else is news: a repeated or older report would only move the times.
+  const newer = Boolean(state) && sentAt > ((partial ? previous?.idAt : previous?.at) ?? 0);
+  const added = (results.slice(before.length, before.length + inserts.length) as unknown[][]).some((rows) => rows.length);
+  const news = newer || added;
+  const over = claimed || ended ? (results.at(-2) as Awaited<ReturnType<typeof openButOver>>) : [];
+  await recoverAll(db, over, news);
+  const [late] = results.at(-1) as Awaited<ReturnType<typeof endedClaim>>;
+  if (late && news && !over.some(({ session }) => session.id === late.id)) await recoverClaim(db, late, "ended", run.id, true);
   return { ok: true };
 }

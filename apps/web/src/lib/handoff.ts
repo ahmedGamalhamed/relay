@@ -182,6 +182,8 @@ async function readClaim(db: Db, workItemId: string, sessionId: string, runId?: 
       .limit(1),
   ]);
   return {
+    run: runs[0]?.run,
+    ranChecks: checks.filter((check) => check.runId === runs[0]?.run.id).length,
     // A handoff this claim already has keeps the facts of a run that has moved on.
     facts: readFacts(runs[0], checks, sessionId) ?? (kept?.facts ? (JSON.parse(kept.facts) as Facts) : null),
     saved: saved ? { ...saved, filesTouched: parseJsonArray(saved.filesTouched) } : null,
@@ -221,19 +223,42 @@ export async function saveHandoff(db: Db, item: { id: string; workspaceId: strin
 
 /**
  * Ends one claim that was left without a handoff, and writes one from what was recorded. A claim that has a handoff
- * gets no other, however many requests try at once, and nobody else's claim on the task is touched.
+ * gets no other, however many requests try at once, and nobody else's claim on the task is touched. With `news`, from
+ * a report that came after the end, an automatic one it already has gets the facts as they are now.
  */
-export async function recoverClaim(db: Db, session: SessionRow, left: Left, runId?: string) {
+export async function recoverClaim(db: Db, session: SessionRow, left: Left, runId?: string, news = false) {
   const workItemId = session.workItemId!;
-  const { facts: known, saved, written } = await readClaim(db, workItemId, session.id, runId);
+  const { run, ranChecks, facts: known, saved, written } = await readClaim(db, workItemId, session.id, runId);
   const facts: Facts | null = known && left === "ended" ? { ...known, stopped: "ended" } : known;
   const handoff = recoveredHandoff(session, saved, written, facts, left);
   const automatic = facts || left !== "taken" ? 1 : 0;
   const none = sql`NOT EXISTS (SELECT 1 FROM handoffs WHERE work_item_id = ${workItemId} AND session_id = ${session.id})`;
+  const update =
+    news && run && facts
+      ? db
+          .update(handoffs)
+          .set({
+            facts: JSON.stringify(facts),
+            gitBranch: handoff.gitBranch,
+            gitCommit: handoff.gitCommit,
+            filesTouched: JSON.stringify(handoff.filesTouched),
+          })
+          .where(
+            and(
+              eq(handoffs.workItemId, workItemId),
+              eq(handoffs.sessionId, session.id),
+              eq(handoffs.automatic, 1),
+              // If another report has changed the run since it was read, that one writes the newer facts.
+              sql`EXISTS (SELECT 1 FROM agent_runs WHERE id = ${run.id} AND state = ${run.state})`,
+              sql`(SELECT count(*) FROM run_checks WHERE run_id = ${run.id} AND work_item_id = ${workItemId}) = ${ranChecks}`,
+            ),
+          )
+      : null;
   await db.batch([
     // Before the handoff, because it has the same condition.
     insertIf(db, activity, activityRow({ id: workItemId, workspaceId: session.workspaceId }, session.actorName, "handoff", handoff.summary), none),
     insertIf(db, handoffs, handoffRow(workItemId, session.id, handoff, facts, automatic), none),
+    ...(update ? [update] : []),
     db
       .update(sessions)
       .set({ status: "ended", endedAt: now() })
