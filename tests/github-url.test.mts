@@ -41,3 +41,15 @@ test("canonicalRepoUrl gives one https address and drops credentials", async () 
   assert.equal(canonicalRepoUrl(""), null);
   assert.equal(canonicalRepoUrl("https://tok:SECRET@host/odd"), "https://host/odd");
 });
+
+test("a password with an @ is all dropped, never partly kept", async () => {
+  const { canonicalRepoUrl, repoKey } = await import("../apps/web/src/lib/github-url.ts");
+  for (const input of ["https://user:p@ss@github.com/o/r.git", "ssh://user:p@@ss@github.com:22/o/r"]) {
+    assert.equal(repoKey(input), "github.com/o/r", input);
+    assert.equal(canonicalRepoUrl(input), "https://github.com/o/r", input);
+  }
+  // Nothing after the login to read as a repo, or an address that isn't one.
+  assert.equal(repoKey("https://u:p@s/s@github.com"), null);
+  assert.equal(canonicalRepoUrl("https://tok:p@SECRET@host/odd"), "https://host/odd");
+  assert.equal(canonicalRepoUrl("git+https://tok:p@SECRET@host/o/r"), "git+https://host/o/r");
+});
