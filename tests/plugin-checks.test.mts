@@ -338,10 +338,10 @@ test("the project's own checks", () => {
   const listed = [" ./ci.sh --all ", "pnpm test:e2e", "./ci.sh | tee log"];
   one("./ci.sh --all", { kind: "listed", core: "./ci.sh --all", shown: "./ci.sh --all", listed: "./ci.sh --all", full: true, certain: true, trimmed: false }, { listed });
   one("cd web && ./ci.sh --all 2>&1", { kind: "listed", subdir: "web", full: true }, { listed });
-  one("pnpm test:e2e", { kind: "listed", full: true }, { listed });
+  one("pnpm test:e2e", { kind: "test", full: false, whole: true, listed: "pnpm test:e2e" }, { listed });
   one("./ci.sh | tee log", { kind: "listed", certain: false, why: "piped" }, { listed });
   one("./ci.sh --all || true", { kind: "listed", why: "hidden" }, { listed });
-  one("export ONLY=a && ./ci.sh --all", { full: false, trimmed: true }, { listed });
+  one("export ONLY=a && ./ci.sh --all", { full: false, trimmed: true, listed: null }, { listed });
   none(["ONLY=a ./ci.sh --all", "./ci.sh --all --quick", "./ci.sh"], { listed });
 });
 
@@ -706,7 +706,7 @@ test("a listed chain also gives the checks inside it", () => {
     [["cd web && ./ci.sh", ""], ["./ci.sh", "web"]],
   );
   one("./ci.sh --all 2>&1", { kind: "listed" }, { listed: ["./ci.sh --all 2>&1"] });
-  one("pnpm test", { kind: "listed" }, { listed: ["pnpm test"] });
+  one("pnpm test", { kind: "test", listed: "pnpm test" }, { listed: ["pnpm test"] });
 });
 
 test("a listed chain is the project's own check only from the repo root", () => {
@@ -720,4 +720,26 @@ test("a listed chain is the project's own check only from the repo root", () => 
   assert.deepEqual(picked("$HERE"), picked("$HERE", []));
   // A single command is the project's own check wherever it runs.
   one("./ci.sh", { kind: "listed", subdir: "web" }, { root: "/repo", cwd: "/repo/web", listed: ["./ci.sh"] });
+});
+
+test("a listed command that is a check anyway stays that check", () => {
+  for (const command of ["pnpm test", "pnpm test:unit", "pnpm test --filter=a", "ONLY=a pnpm test", "timeout 60 pnpm test", "pnpm test 2>&1", "cargo test --all"]) {
+    const [natural] = parseChecks(command);
+    const { kind, core, subdir, full, whole, exact, certain } = natural;
+    one(command, { kind, core, subdir, full, whole, exact, certain, shown: command, listed: command }, { listed: [command] });
+  }
+  // Written inside a longer command, it is still the project's own.
+  assert.equal(parseChecks("pnpm lint && pnpm test", { listed: ["pnpm test"] })[1].listed, "pnpm test");
+  // Anything that narrows it from outside means the project's check didn't run.
+  one("export ONLY=a && pnpm test", { kind: "test", listed: null }, { listed: ["pnpm test"] });
+  // "!" turns the result round, so it isn't the plain check.
+  one("! pnpm test", { kind: "listed", core: "! pnpm test" }, { listed: ["! pnpm test"] });
+});
+
+test("a listed command that names a folder is also the check in that folder", () => {
+  const checks = parseChecks("pnpm -C web test", { listed: ["pnpm -C web test"] });
+  assert.deepEqual(
+    checks.map(({ kind, core, subdir, listed }) => [kind, core, subdir, listed]),
+    [["listed", "pnpm -C web test", "", "pnpm -C web test"], ["test", "pnpm test", "web", null]],
+  );
 });

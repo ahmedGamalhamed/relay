@@ -105,7 +105,9 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     const full = check.full && changes.length === 0;
     const whole = check.whole && changes.length === 0;
     const doubtful = unsure || at === null || lost || changes.length > 0;
-    found.push({ ...check, subdir, exact, trimmed: check.shown !== exact, full, whole, doubtful });
+    // Narrowed from outside, so the project's own check didn't run.
+    const listed = changes.length ? null : check.listed;
+    found.push({ ...check, subdir, exact, trimmed: check.shown !== exact, full, whole, listed, doubtful });
   };
   const addListed = (text, unsure) =>
     add({ kind: "listed", core: text, shown: text, exact: text, full: true, whole: true, listed: text }, folder, unsure);
@@ -118,7 +120,7 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     else folder = next;
   };
 
-  const addRecognised = (run, words, env, preserved) => {
+  const addRecognised = (run, words, env, preserved, listedAs = null) => {
     let at = run.folder === undefined ? folder : folders.join(folder, run.folder);
     // Don't report a folder that isn't there.
     if (run.folder !== undefined && missingInRepo(at)) {
@@ -132,15 +134,34 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     const check = {
       kind: run.kind,
       core: run.core,
-      shown: shownCommand(run.said, args, run.tool, isFile),
+      shown: listedAs ?? shownCommand(run.said, args, run.tool, isFile),
       exact: words.map((word) => word.raw).join(" "),
       // A script with a suffix, such as "test:e2e", is only part of the work even when it runs whole.
       full: whole && !run.suffix,
       whole,
-      listed: null,
+      listed: listedAs,
     };
     add(check, at, preserved);
   };
+
+  const recogniseWords = (words) => {
+    let first = 0;
+    while (first < words.length && ASSIGNMENT.test(words[first].raw)) first++;
+    return { run: recognise(words.slice(first).map((word) => word.value)), env: words.slice(0, first) };
+  };
+
+  // A listed command that is a check anyway stays that check, so that its failures outlive the list.
+  const addOwn = (text, words, preserved, unsure) => {
+    const { run, env } = recogniseWords(words);
+    if (!run) return addListed(text, unsure);
+    if (run.folder === undefined) return addRecognised(run, words, env, preserved, text);
+    // "pnpm -C web test" runs in another folder, but the project's check is the command as written, from this one.
+    addListed(text, unsure);
+    addRecognised(run, words, env, preserved);
+  };
+
+  const all = command.trim();
+  const chain = segments.length > 1;
 
   const readSegment = (segment) => {
     // What "&" runs could be anything.
@@ -148,15 +169,16 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     // "time" and "timeout" pass the exit code on. PowerShell's timeout only waits.
     const { words, timed, preserved } = powershell ? { words: segment } : unwrap(segment);
     if (!words.length) return;
-    const whole = command.slice(segment[0].start, segment.at(-1).end);
-    if (own.has(whole)) return addListed(whole);
+    // A single command may be listed with its redirects, which its words leave out.
+    const whole = !chain && own.has(all) ? all : command.slice(segment[0].start, segment.at(-1).end);
+    if (own.has(whole)) return addOwn(whole, words, preserved);
     if (words[0].value === "!") {
       masked = true;
       words.shift();
       if (!words.length) return;
     }
     const text = command.slice(words[0].start, words.at(-1).end);
-    if (own.has(text)) return addListed(text, preserved);
+    if (own.has(text)) return addOwn(text, words, preserved, preserved);
 
     const cd = powershell ? (isPowershellCd(words) ? { words, safe: true } : null) : bashCd(words);
     if (cd) return followCd(cd, timed);
@@ -165,21 +187,17 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     const script = powershell ? virtualenvScript(words.map((word) => word.value), true) : null;
     if (script !== null && folder !== null && missing(folders.join(folder, script))) lost = true;
 
-    let first = 0;
-    while (first < words.length && ASSIGNMENT.test(words[first].raw)) first++;
-    const run = recognise(words.slice(first).map((word) => word.value));
-    if (run) addRecognised(run, words, words.slice(0, first), preserved);
+    const { run, env } = recogniseWords(words);
+    if (run) addRecognised(run, words, env, preserved);
     else if (!keepsResult(words, powershell)) changes.push(text);
   };
 
-  const all = command.trim();
-  const chain = segments.length > 1;
   // A listed chain is written from the repo root. From anywhere else it couldn't be run again as listed.
   const atRoot = folders.start !== null && folders.inRepo(folders.start) === "";
   const isListed = own.has(all) && (!chain || atRoot);
-  if (isListed) addListed(all);
+  if (isListed && chain) addListed(all);
   // A listed chain also gives the checks inside it, so that its pass clears their failures.
-  if (!isListed || chain) segments.forEach(readSegment);
+  segments.forEach(readSegment);
 
   return found.map(({ doubtful, ...check }, index) => {
     // The project's own command is judged as a whole, not by what the commands inside it hide.

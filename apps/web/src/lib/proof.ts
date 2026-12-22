@@ -34,16 +34,22 @@ function standing(rows: CheckRow[]): CheckRow[] {
 }
 
 /**
- * The failure to report, or undefined. Besides those still standing, a check that passed and then failed on this code
- * stays failed here: a pass on other code doesn't bring the first pass back once the edit is undone.
+ * The failure to report and what to say of it, or undefined. Besides those still standing, a failure on this code
+ * stays until it passes on this code: a pass on other code says nothing once the edit is undone. A failure with no
+ * content id may have been on this code, and counts if it undid a pass here.
  */
-function blocking(rows: CheckRow[], contentId: string | null): CheckRow | undefined {
+function blocking(rows: CheckRow[], contentId: string | null): { failure: CheckRow; says: string } | undefined {
   const here = contentId === null ? [] : rows.filter((r) => r.contentId === contentId || (r.result === "failed" && r.contentId === null));
-  const undone = standing(here).filter((failure) =>
-    here.slice(0, here.indexOf(failure)).some((r) => r.result === "passed" && clears(r, failure)),
+  const undone = standing(here).filter(
+    (failure) => failure.contentId !== null || here.slice(0, here.indexOf(failure)).some((r) => r.result === "passed" && clears(r, failure)),
   );
-  return [...standing(rows), ...undone].sort((a, b) => a.ranAt - b.ranAt).at(-1);
+  const open = standing(rows);
+  const failure = [...open, ...undone].sort((a, b) => a.ranAt - b.ranAt).at(-1);
+  return failure && { failure, says: open.includes(failure) ? "failed and hasn't passed since" : "failed on the current code" };
 }
+
+// A script such as "test:e2e" never runs all the tests.
+const SUFFIX = /(\btest):[\w.:-]+$/;
 
 const inFolder = (text: string, subdir: string) => (subdir ? `${text} in ${subdir}` : text);
 
@@ -53,6 +59,13 @@ function again({ core, subdir }: CheckRow): string {
   // Quoted so that nothing in a folder's name is run.
   const folder = /^[\p{L}\p{N}._/-]+$/u.test(subdir) ? subdir : `'${subdir.replaceAll("'", `'\\''`)}'`;
   return `cd ${folder} && ${core}`;
+}
+
+/** The command to run all the tests: the latest test run without a suffix, or else the latest without its suffix. */
+function allTests(rows: CheckRow[]): string | null {
+  const tests = rows.filter((row) => row.kind === "test");
+  const row = tests.filter((test) => !SUFFIX.test(test.core)).at(-1) ?? tests.at(-1);
+  return row ? again({ ...row, core: row.core.replace(SUFFIX, "$1") }) : null;
 }
 
 /** Why the tests don't verify, going by the latest test run. */
@@ -88,20 +101,23 @@ export function decideProof(input: { checks: CheckRow[]; contentId: string | nul
 
   if (!fresh) return unverified("The latest facts didn't arrive.", null);
 
-  const failure = blocking(rows, contentId);
-  if (failure) return unverified(`${inFolder(failure.shown, failure.subdir)} failed and hasn't passed since.`, again(failure));
-
-  const lastTest = rows.filter((row) => row.kind === "test").at(-1);
-  if (contentId === null) {
-    return unverified("Couldn't confirm which code is here now.", required[0] ?? (lastTest ? again(lastTest) : null));
+  // A command only the project's list knows can't be asked for once it has left the list.
+  const gone = (row: CheckRow) => row.kind === "listed" && !required.includes(row.core);
+  const blocked = blocking(rows.filter((row) => !gone(row)), contentId);
+  if (blocked) {
+    const { failure, says } = blocked;
+    return unverified(`${inFolder(failure.shown, failure.subdir)} ${says}.`, again(failure));
   }
 
-  const passes = rows.filter((row) => row.result === "passed" && row.full && row.contentId === contentId);
+  if (contentId === null) return unverified("Couldn't confirm which code is here now.", required[0] ?? allTests(rows));
+
+  const passes = rows.filter((row) => row.result === "passed" && row.contentId === contentId);
   if (required.length) {
     // A required check counts only from the repo root. One for a subfolder is listed with its own "cd".
     const missing = required.find((text) => !passes.some((row) => row.listed === text && row.subdir === ""));
     return missing === undefined ? verified : unverified(`${missing} hasn't passed on the current code.`, missing);
   }
-  if (passes.some((row) => row.kind === "test")) return verified;
-  return unverified(testReason(lastTest, contentId), lastTest ? again(lastTest) : null);
+  if (passes.some((row) => row.kind === "test" && row.full)) return verified;
+  const lastTest = rows.filter((row) => row.kind === "test").at(-1);
+  return unverified(testReason(lastTest, contentId), allTests(rows));
 }

@@ -22,9 +22,10 @@ const part = (filter: string, result: CheckRow["result"], more: Run = {}) =>
 const e2e = (result: CheckRow["result"], more: Run = {}) => run("pnpm test:e2e", { full: false, whole: true, result, ...more });
 const types = (result: CheckRow["result"], more: Run = {}) => run("pnpm typecheck", { kind: "types", result, ...more });
 const lint = (result: CheckRow["result"], more: Run = {}) => run("pnpm lint", { kind: "lint", result, ...more });
-/** A check the project lists, as the plugin reports it. */
+/** A check the project lists, as the plugin reports it: a command it knows keeps its own kind. */
+const KINDS: Record<string, string> = { "pnpm test": "test", "pnpm typecheck": "types", "pnpm lint": "lint" };
 const listed = (command: string, result: CheckRow["result"], more: Run = {}) =>
-  run(command, { kind: "listed", listed: command, result, ...more });
+  run(command, { kind: KINDS[command] ?? "listed", listed: command, result, ...more });
 
 const rows = (runs: Run[]): CheckRow[] =>
   runs.map(
@@ -48,6 +49,8 @@ const PARTIAL = "Only part of the tests ran.";
 const NO_TEST = "No test ran.";
 const UNCONFIRMED = "Couldn't confirm which code was tested.";
 const failed = (name: string) => `${name} failed and hasn't passed since.`;
+/** For a failure that an undone edit brought back: it has passed since, on other code. */
+const failedHere = (name: string) => `${name} failed on the current code.`;
 const missing = (name: string) => `${name} hasn't passed on the current code.`;
 const BOTH = ["pnpm test", "pnpm typecheck"];
 
@@ -119,23 +122,36 @@ const cases: Case[] = [
     reason: failed("pnpm -r test"),
     rerun: "pnpm -r test",
   },
-  { name: "a pass with no content id clears a failure but can't verify", runs: [fail(), pass("pnpm test", { contentId: null })], reason: UNCONFIRMED, rerun: "pnpm test" },
+  { name: "a pass with no content id clears a failure but can't verify", runs: [fail("pnpm test", { contentId: "old" }), pass("pnpm test", { contentId: null })], reason: UNCONFIRMED, rerun: "pnpm test" },
+  { name: "a pass with no content id doesn't clear a failure on this code", runs: [fail(), pass("pnpm test", { contentId: null })], reason: failedHere("pnpm test"), rerun: "pnpm test" },
+  {
+    name: "a type-check that failed on this code, and passed only on other code",
+    runs: [types("failed"), pass(), types("passed", { contentId: "old" })],
+    reason: failedHere("pnpm typecheck"),
+    rerun: "pnpm typecheck",
+  },
+  {
+    name: "a failure brought back in a subfolder",
+    runs: [fail("pnpm test", { subdir: "web" }), pass(), pass("pnpm test", { subdir: "web", contentId: "old" })],
+    reason: failedHere("pnpm test in web"),
+    rerun: "cd web && pnpm test",
+  },
   {
     name: "a pass, then a failure on the same content, fixed only on other content and undone",
     runs: [pass(), fail(), pass("pnpm test", { contentId: "old" })],
-    reason: failed("pnpm test"),
+    reason: failedHere("pnpm test"),
     rerun: "pnpm test",
   },
   {
     name: "the same with a narrowed failure and a pass with no content id",
     runs: [pass(), part("a", "failed"), part("a", "passed", { contentId: null })],
-    reason: failed("pnpm test --filter"),
+    reason: failedHere("pnpm test --filter"),
     rerun: "pnpm test",
   },
   {
     name: "a failure with no content id after a pass, cleared on other content",
     runs: [pass(), fail("pnpm test", { contentId: null }), pass("pnpm test", { contentId: "old" })],
-    reason: failed("pnpm test"),
+    reason: failedHere("pnpm test"),
     rerun: "pnpm test",
   },
   { name: "a narrowed failure passing again on the same content", runs: [pass(), part("a", "failed"), part("a", "passed")], reason: OK },
@@ -153,7 +169,29 @@ const cases: Case[] = [
     reason: failed("pnpm test:e2e"),
     rerun: "pnpm test:e2e",
   },
-  { name: "a suffix script can't verify alone", runs: [e2e("passed")], reason: PARTIAL, rerun: "pnpm test:e2e" },
+  { name: "a suffix script can't verify alone", runs: [e2e("passed")], reason: PARTIAL, rerun: "pnpm test" },
+  { name: "after an edit, a suffix script suggests all the tests", runs: [pass("pnpm test", { contentId: "old" }), e2e("passed")], reason: PARTIAL, rerun: "pnpm test" },
+  { name: "the suffix is dropped in a subfolder too", runs: [e2e("passed", { subdir: "web" })], reason: PARTIAL, rerun: "cd web && pnpm test" },
+  {
+    name: "the latest test without a suffix is suggested",
+    runs: [pass("pnpm test", { subdir: "web", contentId: "old" }), e2e("passed")],
+    reason: PARTIAL,
+    rerun: "cd web && pnpm test",
+  },
+  {
+    name: "an unknown suffix run suggests all the tests",
+    runs: [e2e("unknown", { why: "piped" })],
+    reason: "The last pnpm test:e2e was piped, so its result is unknown.",
+    rerun: "pnpm test",
+  },
+  { name: "a suffix script with unknown current content", runs: [e2e("passed")], contentId: null, reason: "Couldn't confirm which code is here now.", rerun: "pnpm test" },
+
+  // The project's list changes.
+  { name: "a listed check that isn't listed any more doesn't stay stuck", runs: [listed("./ci.sh", "failed"), pass()], reason: OK },
+  { name: "a listed check that is still listed blocks", runs: [listed("./ci.sh", "failed")], required: ["./ci.sh"], reason: failed("./ci.sh"), rerun: "./ci.sh" },
+  { name: "a known check that isn't listed any more still blocks", runs: [listed("pnpm typecheck", "failed"), pass()], reason: failed("pnpm typecheck"), rerun: "pnpm typecheck" },
+  { name: "a required check needn't be a full run", runs: [listed("pnpm test:unit", "passed", { kind: "test", full: false, whole: true })], required: ["pnpm test:unit"], reason: OK },
+  { name: "once unlisted, it can't verify alone", runs: [listed("pnpm test:unit", "passed", { kind: "test", full: false, whole: true })], reason: PARTIAL, rerun: "pnpm test" },
 
   // Unknown current content.
   { name: "the current content is unknown", runs: [pass()], contentId: null, reason: "Couldn't confirm which code is here now.", rerun: "pnpm test" },
@@ -230,6 +268,21 @@ for (const c of cases) {
       { verdict: proof.verdict, reason: proof.reason, rerun: proof.rerun },
       { verdict: c.reason === OK ? "verified" : "unverified", reason: c.reason, rerun: c.rerun ?? null },
     );
+  });
+}
+
+// Running what is suggested, and seeing it pass, ends in Verified. Only a folder named with "$" can't be followed.
+for (const c of cases.filter((c) => c.rerun && !c.rerun.includes("$"))) {
+  test(`following the suggestions verifies: ${c.name}`, () => {
+    const required = c.required ?? [];
+    let checks = rows(c.runs);
+    let proof = decideProof({ checks, contentId: c.contentId === undefined ? "now" : c.contentId, required, fresh: true });
+    for (let ranAt = 1e6; proof.rerun && ranAt < 1e6 + 5; ranAt++) {
+      checks = [...checks, ...report(proof.rerun, "passed", ranAt, required, "")];
+      proof = decideProof({ checks, contentId: "now", required, fresh: true });
+    }
+    // With no test at all there is nothing to suggest.
+    if (proof.reason !== NO_TEST) assert.equal(proof.verdict, "verified", `${proof.reason} -> ${proof.rerun}`);
   });
 }
 
@@ -315,7 +368,7 @@ const failures: [string, string[]?, string?][] = [
 for (const [command, listed = [], folder = ""] of failures) {
   test(`the suggested command clears the failure of: ${command}${folder && ` (in ${folder})`}`, () => {
     const failed = report(command, "failed", 1, listed, folder);
-    const decide = (checks: CheckRow[]) => decideProof({ checks, contentId: "now", required: [], fresh: true });
+    const decide = (checks: CheckRow[]) => decideProof({ checks, contentId: "now", required: listed, fresh: true });
     const { reason, rerun } = decide(failed);
     assert.match(reason, /failed and hasn't passed since/);
     // Every check that failed has to go, so follow the suggestions until none is left.
@@ -340,4 +393,33 @@ test("a listed chain's pass clears a narrowed failure in its folder", () => {
     ...report("cd web && pnpm test", "passed", 2, listed, ""),
   ];
   assert.equal(decideProof({ checks, contentId: "now", required: listed, fresh: true }).verdict, "verified");
+});
+
+// [the list, the command, the list later, what is said then]
+const changes: [string[], string, string[], string][] = [
+  [["pnpm typecheck"], "pnpm typecheck", [], failed("pnpm typecheck")],
+  [["./ci.sh"], "./ci.sh", [], NO_TEST],
+  [["./ci.sh"], "./ci.sh", ["pnpm test"], missing("pnpm test")],
+  [["pnpm -C web test"], "pnpm -C web test", [], failed("pnpm test -C in web")],
+];
+
+for (const [before, command, after, reason] of changes) {
+  test(`${command} failed, then the list became [${after}]`, () => {
+    const failure = report(command, "failed", 1, before, "");
+    const proof = decideProof({ checks: failure, contentId: "now", required: after, fresh: true });
+    assert.equal(proof.reason, reason);
+  });
+}
+
+test("a required check that names a folder is satisfied from the root", () => {
+  const required = ["pnpm -C web test"];
+  const checks = report(required[0], "passed", 1, required, "");
+  assert.equal(decideProof({ checks, contentId: "now", required, fresh: true }).verdict, "verified");
+});
+
+test("a suffix script that was listed once can't verify by itself later", () => {
+  const checks = report("pnpm test:unit", "passed", 1, ["pnpm test:unit"], "");
+  const decide = (required: string[]) => decideProof({ checks, contentId: "now", required, fresh: true }).verdict;
+  assert.equal(decide(["pnpm test:unit"]), "verified");
+  assert.equal(decide([]), "unverified");
 });
