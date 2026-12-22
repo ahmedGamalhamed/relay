@@ -76,7 +76,9 @@ const DURATION = /^\d+(\.\d+)?[smhd]?$/;
 export function parseChecks(command, { shell = "bash", cwd, root, listed = [], exists } = {}) {
   const powershell = shell === "powershell";
   const isPowershellCd = (words) => POWERSHELL_CD.has(words[0].value.toLowerCase());
-  const { segments, piped, hidden } = split(command, powershell, powershell ? isPowershellCd : () => false);
+  // Moving to a folder and turning on a virtualenv are what may come before a ";".
+  const isSetup = (words) => isPowershellCd(words) || virtualenvScript(words.map((word) => word.value), true) !== null;
+  const { segments, piped, hidden } = split(command, powershell, isSetup);
   const folders = folderRules(root ?? cwd ?? "/unknown-repo", cwd);
   const own = new Set(listed.map((entry) => entry.trim()));
   const changes = []; // earlier commands that may change how a check runs, or whether it does
@@ -126,7 +128,7 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
 
   const readSegment = (segment) => {
     // What "&" runs could be anything.
-    if (segment.called && !activatesVirtualenv(segment.map((word) => word.value), powershell)) masked = true;
+    if (segment.called && virtualenvScript(segment.map((word) => word.value), powershell) === null) masked = true;
     // "time" and "timeout" pass the exit code on. PowerShell's timeout only waits.
     const { words, timed, preserved } = powershell ? { words: segment } : unwrap(segment);
     if (!words.length) return;
@@ -142,6 +144,10 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
 
     const cd = powershell ? (isPowershellCd(words) ? { words, safe: true } : null) : bashCd(words);
     if (cd) return followCd(cd, timed);
+
+    // PowerShell carries on after a script that isn't there, so the check would run outside the virtualenv.
+    const script = powershell ? virtualenvScript(words.map((word) => word.value), true) : null;
+    if (script !== null && folder !== null && missing(folders.join(folder, script))) lost = true;
 
     let first = 0;
     while (first < words.length && ASSIGNMENT.test(words[first].raw)) first++;
@@ -214,20 +220,21 @@ function bashCd(words) {
   return CD.has(words[i]?.value) ? { words: words.slice(i), safe } : null;
 }
 
-/** Turning on a Python virtualenv is how pytest is usually reached. */
-function activatesVirtualenv(values, powershell) {
+/** The script that turns on a Python virtualenv, the usual way to reach pytest, or null if this isn't that. */
+function virtualenvScript(values, powershell) {
   if (powershell) {
-    const script = values[0] === "." ? values.slice(1) : values;
-    return script.length === 1 && /(^|[/\\])(Scripts|bin)[/\\]Activate\.ps1$/i.test(script[0]);
+    const [script, ...rest] = values[0] === "." ? values.slice(1) : values;
+    return !rest.length && /(^|[/\\])(Scripts|bin)[/\\]Activate\.ps1$/i.test(script ?? "") ? script : null;
   }
-  return values.length === 2 && ["source", "."].includes(values[0]) && /\/(bin|Scripts)\/activate$/.test(values[1]);
+  const [how, script, ...rest] = values;
+  return !rest.length && ["source", "."].includes(how) && /\/(bin|Scripts)\/activate$/.test(script ?? "") ? script : null;
 }
 
 /** Whether a command that isn't a check leaves the checks after it as they look. */
 function keepsResult(words, powershell) {
   const harmlessSetting = (arg) => HARMLESS_ENV.has(arg.match(ASSIGNMENT)?.[1] ?? arg);
   const values = words.map((word) => word.value);
-  if (activatesVirtualenv(values, powershell)) return true;
+  if (virtualenvScript(values, powershell) !== null) return true;
   if (powershell) return POWERSHELL_KEEPS.has(values[0].toLowerCase());
   const first = words.findIndex((word) => !ASSIGNMENT.test(word.raw));
   if (first < 0) return values.every(harmlessSetting);

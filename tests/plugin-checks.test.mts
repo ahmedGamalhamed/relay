@@ -579,3 +579,27 @@ test("go's core is the full form, to run again", () => {
   ]);
   one("go test ./api", { shown: "go test ./api" }, { exists: () => true });
 });
+
+test('Windows PowerShell 5.1 turns on a virtualenv before a ";"', () => {
+  const shell = "powershell" as const;
+  for (const command of [
+    ".venv\\Scripts\\Activate.ps1; pytest",
+    "& .venv\\Scripts\\Activate.ps1; pytest",
+    ". .venv/bin/Activate.ps1; pytest",
+    "cd web; .venv\\Scripts\\Activate.ps1; pytest",
+    ".venv\\Scripts\\Activate.ps1; cd web; . ..\\env\\Scripts\\Activate.ps1; pytest",
+  ])
+    one(command, { certain: true, full: true }, { shell });
+  table(
+    ["pip list; .venv\\Scripts\\Activate.ps1; pytest", ".venv\\Scripts\\Activate.ps1; git pull; pytest", ".\\setup.ps1; pytest", "& pytest; cd web"].map((c) => [c, { certain: false, why: "hidden" }]),
+    { shell },
+  );
+  one("source .venv/bin/activate; pytest", { certain: false, why: "hidden" });
+
+  const root = "D:\\code\\app";
+  const exists = (path: string) => path === "D:/code/app/web" || path === "D:/code/app/web/.venv/Scripts/Activate.ps1";
+  one("cd web; .venv\\Scripts\\Activate.ps1; pytest", { certain: true, subdir: "web" }, { shell, root, exists });
+  one(".venv\\Scripts\\Activate.ps1; pytest", { certain: false, why: "hidden" }, { shell, root, exists });
+  one("& .venv\\Scripts\\Activate.ps1 && pytest", { certain: false, why: "hidden" }, { shell, root, exists });
+  one("source .venv/bin/activate && pytest", { certain: true }, { root, exists });
+});
