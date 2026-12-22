@@ -190,8 +190,8 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
         .run(`mem_${Math.random().toString(36).slice(2)}`, workspaceId, me.user.id, Date.now());
       keepCookies(await api("workspaces/switch", { method: "POST", body: { workspaceId } }));
     },
-    token: async (name?: string) => {
-      const res = await api("tokens", { method: "POST", body: { name } });
+    token: async (name?: string, access?: "full" | "read") => {
+      const res = await api("tokens", { method: "POST", body: { name, access } });
       return (await res.json()) as { id: string; token: string };
     },
     mcp,

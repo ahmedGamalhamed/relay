@@ -132,7 +132,8 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   oauth_client_id TEXT,
   refresh_hash TEXT,
   expires_at INTEGER,
-  refresh_expires_at INTEGER
+  refresh_expires_at INTEGER,
+  access TEXT
 );
 CREATE TABLE IF NOT EXISTS oauth_clients (
   id TEXT PRIMARY KEY,
@@ -239,7 +240,7 @@ const ADDED_COLUMNS: Record<string, string[]> = {
     "github_refresh_lock_until INTEGER",
   ],
   projects: ["repo_key TEXT"],
-  api_tokens: ["client_name TEXT", "machine TEXT", "oauth_client_id TEXT", "refresh_hash TEXT", "expires_at INTEGER", "refresh_expires_at INTEGER"],
+  api_tokens: ["client_name TEXT", "machine TEXT", "oauth_client_id TEXT", "refresh_hash TEXT", "expires_at INTEGER", "refresh_expires_at INTEGER", "access TEXT"],
   oauth_clients: ["registered_from TEXT", "last_token_at INTEGER"],
 };
 

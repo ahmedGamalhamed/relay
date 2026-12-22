@@ -32,6 +32,7 @@ export default function DocsPage({ claude, codex, signInClaude, signInCodex, sig
       text: <>Nothing to copy or keep safe. Your agent opens a page where you approve it, then renews its own access. It shows up in <a className={link} href="/app/settings">Settings</a>, where you can disconnect it.</>,
       box: signIn,
     },
+    { id: "read-only", title: "Let an agent look but not change anything", text: <>Choose Read only on the approval page, or when you create a token in <a className={link} href="/app/settings">Settings</a>. The agent sees your projects, rules, notes and work, and Versolle refuses every change it tries to make. To change an agent's access later, disconnect it and connect it again.</> },
     { id: "local-clients", title: "Clients that only run local servers", text: <>Clone <a className={link} href={repoUrl}>the repository</a>, run <InlineCode>pnpm install</InlineCode> in it, then start the bridge there:</>, box: bridge },
     { id: "git-hook", title: "Save commits automatically", text: <>Optional. If an agent stops without a handoff, the next one can take over from its last commit. In a cloned repo, install the git hook and Versolle records every commit against the open session without using tokens.{recover && <> When a session is lost anyway: <a className={link} href={guidePath(recover.slug)}>{recover.h1}</a>.</>}</>, box: hook },
     { id: "self-hosting", title: "Host it yourself", text: <>To keep everything in your own Cloudflare account, follow the <a className={link} href={selfHostUrl}>self-hosting guide</a>.</> },

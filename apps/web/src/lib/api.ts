@@ -35,6 +35,7 @@ import {
   safeNextPath,
   type SessionUser,
 } from "./auth";
+import { isReadOnly } from "./access";
 import { recordActivity } from "./activity";
 import { notifyUser } from "./notify";
 import { getWorkspaceBrief } from "./brief";
@@ -201,6 +202,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "checkpoint" && method === "POST") {
     const auth = await getTokenWorkspace(db, request);
     if (!auth) return json({ error: "Unauthorized" }, 401);
+    if (isReadOnly(auth.token)) return json({ error: "This token is read-only, so it can't record commits" }, 403);
     const body = await readJson<Record<string, unknown>>(request).catch(() => ({}) as Record<string, unknown>);
     const text = (value: unknown, max: number) => (typeof value === "string" ? value.trim().slice(0, max) : "");
     const commit = text(body.commit, 64);
@@ -979,7 +981,8 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "tokens" && method === "POST") {
-    const body = await readJson<{ name?: string }>(request);
+    const body = await readJson<{ name?: string; access?: string }>(request);
+    if (body.access && body.access !== "full" && body.access !== "read") return json({ error: "access must be full or read" }, 400);
     const raw = `rly_${randomToken(24)}`;
     const token = {
       id: id("tok"),
@@ -990,6 +993,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       prefix: raw.slice(0, 10),
       createdAt: now(),
       lastUsedAt: null,
+      access: body.access === "read" ? "read" : null,
     };
     await db.insert(apiTokens).values(token);
     return json({ ...token, token: raw, tokenHash: undefined }, 201);

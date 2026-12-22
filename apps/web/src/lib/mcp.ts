@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { MCP_TOOLS, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import { getDb, type Db } from "../db";
 import { apiTokens, comments, projects, sessions, workItems } from "../db/schema";
+import { READ_ONLY_REFUSAL, isReadOnly, mayCall } from "./access";
 import { getTokenWorkspace } from "./auth";
 import { recordActivity } from "./activity";
 import { getWorkspaceBrief } from "./brief";
@@ -15,11 +16,11 @@ import {
 } from "./handoff";
 import { id, now } from "./ids";
 import { listNotes, notesForBrief, removeNote, saveNote, searchNotes } from "./notes";
-import { TOOL_DEFS, SERVER_INSTRUCTIONS } from "./mcp-tools";
+import { READ_ONLY_INSTRUCTIONS, SERVER_INSTRUCTIONS, TOOL_DEFS } from "./mcp-tools";
 import type { Who } from "./revisions";
 import { briefReply, listReply, openReply, replyText, startReply, workReply } from "./mcp-replies";
 import { parseEdits, writeContext, writeRule } from "./pages";
-import { createProject, openProject, updateProject } from "./projects";
+import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
 import { assertAllowed, createWorkItem, updateWorkItem } from "./work";
 import { siteName } from "./site";
 import { resourceMetadataUrl } from "./oauth";
@@ -115,12 +116,12 @@ async function callTool(
       await db.update(apiTokens).set({ machine }).where(eq(apiTokens.id, token.id));
     }
     const who = whoFor(token, args);
-    const opened = await openProject(
-      db,
-      workspaceId,
-      { repoUrl: text(args.repoUrl), folder: text(args.folder), project: text(args.project), create: args.create === true },
-      who,
-    );
+    const wanted = { repoUrl: text(args.repoUrl), folder: text(args.folder), project: text(args.project), create: args.create === true };
+    const readOnly = isReadOnly(token);
+    const opened = readOnly ? await findProjectToOpen(db, workspaceId, wanted) : await openProject(db, workspaceId, wanted, who);
+    if ("choose" in opened && readOnly) {
+      return { choose: opened.choose, next: "Call open_project again with project set to one of these. If you can't tell, ask the person." };
+    }
     if ("choose" in opened) {
       return { choose: opened.choose, next: "Call open_project again with project set to one of these, or create: true to make a new one. If you can't tell, ask the person." };
     }
@@ -431,19 +432,20 @@ async function handleRpc(
       protocolVersion: "2025-03-26",
       capabilities: { tools: {} },
       serverInfo: { name: "relay", version: "0.1.0" },
-      instructions: SERVER_INSTRUCTIONS,
+      instructions: isReadOnly(token) ? READ_ONLY_INSTRUCTIONS : SERVER_INSTRUCTIONS,
     });
   }
   if (message.method === "notifications/initialized" || message.method === "ping") {
     return message.id === undefined ? null : rpcResult(message.id, {});
   }
   if (message.method === "tools/list") {
-    return rpcResult(message.id, { tools: TOOL_DEFS.filter((tool) => MCP_TOOLS.includes(tool.name as never)) });
+    return rpcResult(message.id, { tools: TOOL_DEFS.filter((tool) => MCP_TOOLS.includes(tool.name as never) && mayCall(token, tool.name)) });
   }
   if (message.method === "tools/call") {
     const name = String(message.params?.name || "");
     const args = idsFromLinks((message.params?.arguments || {}) as Record<string, unknown>);
     try {
+      if (!mayCall(token, name)) throw new Error(READ_ONLY_REFUSAL);
       const result = await callTool(db, workspaceId, userId, token, name, args);
       return rpcResult(message.id, textResult(result));
     } catch (error) {
