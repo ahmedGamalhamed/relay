@@ -1,7 +1,7 @@
 # Claude Code plugin: automatic handoffs and proof of "done"
 
 Date: 2026-12-22
-Status: draft for approval
+Status: approved 2026-12-22
 
 Lines marked *(my call)* were decided while writing, not by Ahmed. Correct any of them.
 
