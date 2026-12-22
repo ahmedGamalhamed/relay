@@ -25,10 +25,10 @@ const routine: [string, string, string[]][] = [
 // What moves or files tasks without anyone updating them. Matches src/lib/follow-ups.ts and src/lib/merges.ts.
 const upkeep: [string, ReactNode][] = [
   ["Leftover work waits for your yes", "Your agent is asked to file real work it leaves undone, or finds along the way, as a new task linked to the one it came from. In your Inbox, press Accept to move it to Next, or Drop. Steps only a person can do stay in the handoff."],
-  ["Merged work moves on", <>When a pull request from a task's branch merges into the default branch, the task shows <InlineCode>Merged · PR 34</InlineCode>. A finished task, one whose last handoff lists nothing left, moves to Built, or to Released if merging to main releases the project. Work pushed straight to main is noticed for Built tasks, which show <InlineCode>On main</InlineCode>.</>],
-  ["You decide what a merge releases", "Until you've answered, the page of a merged task in Built asks whether merging to main releases the project. You can change the answer in the project's Edit dialog, under When a pull request is merged."],
-  ["What stays where it is", "A task with work left, or one an agent still holds. If you move a task back, the same merge doesn't move it again. When Versolle can't tell that a merge was this task's work, the task doesn't move."],
-  ["What merges need", <>Add the project's GitHub repo. For a private repo, someone in the workspace also has to sign in with GitHub with an account that can open it. When self-hosting, a <InlineCode>GITHUB_TOKEN</InlineCode> works too. Versolle looks for merges while someone has Home or the project open, at most every 2 minutes per project.</>],
+  ["Merged work moves on", <>When a pull request from a task's branch merges into the default branch, the task shows <InlineCode>{"Merged\u00a0·\u00a0PR\u00a034"}</InlineCode>. A finished task, one whose last handoff lists nothing left, moves to Built, or to Released if merging to main releases the project. Work committed directly on main, without a pull request, is noticed for Built tasks, which show <InlineCode>On main</InlineCode>.</>],
+  ["You decide what a merge releases", "Until you've answered, the page of a merged task in Built asks whether merging to main releases the project. Say yes, and merged tasks in Built move to Released, even if their last handoff still lists work. You can change the answer in the project's Edit dialog, under When a pull request is merged."],
+  ["What stays where it is", "An active task with work left or no handoff, a blocked task, or one an agent still holds. If you move a task back, the same merge doesn't move it again. When Versolle can't tell that a merge was this task's work, the task doesn't move."],
+  ["What merges need", <>Add the project's GitHub repo. A task also needs its branch or commit in its handoff, which the <a className={link} href="#git-hook">git hook</a> can fill in. For a private repo, someone in the workspace also has to sign in with GitHub with an account that can open it. When self-hosting, a <InlineCode>GITHUB_TOKEN</InlineCode> works too. Versolle looks for merges while someone has Home or the project open, at most every 2 minutes per project.</>],
 ];
 
 type Boxes = Record<"claude" | "codex" | "signInClaude" | "signInCodex" | "signInUrl" | "bridge" | "hook", ReactNode>;
@@ -71,7 +71,7 @@ export default function DocsPage({ claude, codex, signInClaude, signInCodex, sig
     {
       id: "follow-ups-and-merges",
       title: "Keep tasks current without updating them",
-      text: "Leftover work becomes its own task, and a merged pull request moves finished work along for you. Home, project and task pages show changes within about 15 seconds, without a reload.",
+      text: "Leftover work becomes its own task, and a merged pull request moves finished work along for you. An open Home, project or task page updates about every 15 seconds, and a merge can take a couple of minutes to show.",
       box: (
         <dl className="divide-y divide-line border-y border-line">
           {upkeep.map(([what, how]) => (
