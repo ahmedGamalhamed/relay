@@ -1,0 +1,287 @@
+// When to ask GitHub about merges, whose access to use, and what a merge does to a ticket.
+// Whenever something is unclear nothing moves: a wrong move marks unfinished work as finished or released.
+import { DrizzleQueryError, and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import type { Db } from "../db";
+import { checkpoints, handoffs, members, projects, sessions, users, workItems } from "../db/schema";
+import { GithubError } from "./github";
+import { findMerges, type Candidate, type Merge } from "./github-merges";
+import { withGithubToken } from "./github-token";
+import { parseGithubRepo } from "./github-url";
+import { inBatches, now, parseJsonArray } from "./ids";
+import type { ProjectRow } from "./projects";
+import { WorkChanged, updateWorkItem, type WorkRow } from "./work";
+
+const TURN = 2 * 60_000;
+// For one page view, all projects together. Free Workers allow 50, and renewing access tokens takes some too.
+const REQUESTS = 40;
+const OTHER_MEMBERS = 2;
+// Someone else's access may still work after these.
+const REFUSED = [401, 403, 404];
+
+type Move = "built" | "released";
+type Budget = { left: number };
+type Ticket = Candidate & {
+  row: WorkRow;
+  /** Null when no handoff was ever left. */
+  remaining: string[] | null;
+  // What tells that someone touched the ticket while GitHub was being asked.
+  holder: string | null;
+  handoffId: string | null;
+  checkpoint: { sessionId: string; at: number } | null;
+};
+
+/** Where a merge moves a ticket, or null to leave it. `acted` is where this same merge moved it before. */
+export function mergeMove(input: {
+  status: string;
+  acted: Move | null;
+  held: boolean;
+  todosLeft: number;
+  remaining: string[] | null;
+  releases: "yes" | "no" | null;
+}): Move | null {
+  const { status, acted, held, todosLeft, remaining, releases } = input;
+  if (held || acted === "released") return null;
+  if (status === "built") return releases === "yes" ? "released" : null;
+  if (status !== "active" || acted) return null;
+  // No handoff means nobody said the work is done.
+  if (todosLeft > 0 || !remaining || remaining.length) return null;
+  return releases === "yes" ? "released" : "built";
+}
+
+/** Finds merges for these projects and moves their tickets, at most every 2 minutes per project. Never throws. */
+export async function checkMerges(db: Db, workspaceId: string, userId: string, projectIds: string[], when?: "at once"): Promise<void> {
+  try {
+    const due = (await db.select().from(projects).where(eq(projects.workspaceId, workspaceId)))
+      .filter((project) => projectIds.includes(project.id) && parseGithubRepo(project.repoUrl))
+      .filter((project) => when === "at once" || (project.mergesCheckedAt ?? 0) <= now() - TURN)
+      .sort((a, b) => (a.mergesCheckedAt ?? 0) - (b.mergesCheckedAt ?? 0));
+    const tickets = await readTickets(db, workspaceId, due.map((project) => project.id));
+    const budget = { left: REQUESTS };
+    for (const project of due) {
+      const asked = tickets.filter((ticket) => ticket.row.projectId === project.id);
+      if (!asked.length) continue;
+      if (budget.left <= 0) return;
+      await checkProject(db, project, asked, userId, budget, when).catch((error) => logFailure(project.id, error));
+    }
+  } catch (error) {
+    logFailure(workspaceId, error);
+  }
+}
+
+function logFailure(where: string, error: unknown) {
+  // A failed query's own message lists its values, and a GitHub token can be one of them.
+  const cause = error instanceof DrizzleQueryError ? error.cause : error;
+  console.error(`Merge check failed for ${where}: ${cause instanceof Error ? cause.message : "unknown error"}`);
+}
+
+/** The projects' active and built tickets that have a branch or commit, the longest unchecked first. */
+async function readTickets(db: Db, workspaceId: string, projectIds: string[]): Promise<Ticket[]> {
+  const batches = inBatches(projectIds);
+  const rows = (
+    await Promise.all(batches.map((ids) => db.select().from(workItems).where(inArray(workItems.projectId, ids))))
+  ).flat();
+  const candidates = rows.filter((row) => row.status === "active" || row.status === "built");
+  if (!candidates.length) return [];
+
+  const handedOff = Promise.all(
+    batches.map((ids) =>
+      db
+        .select({
+          id: handoffs.id,
+          workItemId: handoffs.workItemId,
+          projectId: workItems.projectId,
+          branch: handoffs.gitBranch,
+          commit: handoffs.gitCommit,
+          remaining: handoffs.remaining,
+          at: handoffs.createdAt,
+        })
+        .from(handoffs)
+        .innerJoin(workItems, eq(workItems.id, handoffs.workItemId))
+        .where(inArray(workItems.projectId, ids))
+        .orderBy(asc(handoffs.createdAt), sql`${handoffs}.rowid`),
+    ),
+  );
+  const committed = db
+    .select({
+      sessionId: checkpoints.sessionId,
+      workItemId: sessions.workItemId,
+      projectId: sessions.projectId,
+      branch: checkpoints.gitBranch,
+      commit: checkpoints.gitCommit,
+      at: checkpoints.updatedAt,
+    })
+    .from(sessions)
+    .innerJoin(checkpoints, eq(checkpoints.sessionId, sessions.id))
+    .where(eq(sessions.workspaceId, workspaceId))
+    .orderBy(asc(checkpoints.updatedAt));
+  const holding = db
+    .select({ id: sessions.id, workItemId: sessions.workItemId })
+    .from(sessions)
+    .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active")))
+    .orderBy(asc(sessions.startedAt), sql`${sessions}.rowid`);
+  const [handoffRows, checkpointRows, sessionRows] = await Promise.all([handedOff.then((found) => found.flat()), committed, holding]);
+
+  // Oldest first, so the latest one of each ticket stays.
+  const latestHandoffs = new Map(handoffRows.map((one) => [one.workItemId, one]));
+  const latestCheckpoints = new Map(checkpointRows.map((one) => [one.workItemId, one]));
+  const holders = new Map(sessionRows.map((one) => [one.workItemId, one.id]));
+  const work = [...handoffRows, ...checkpointRows];
+
+  return candidates
+    .map((row) => {
+      const handoff = latestHandoffs.get(row.id);
+      const checkpoint = latestCheckpoints.get(row.id);
+      // Commits after the handoff are later work, and an older merge mustn't cover them.
+      const latest = checkpoint && checkpoint.at > (handoff?.at ?? 0) ? checkpoint : handoff;
+      const branch = latest?.branch || null;
+      return {
+        id: row.id,
+        status: row.status as Candidate["status"],
+        branch,
+        commit: latest?.commit || null,
+        createdAt: row.createdAt,
+        handoffAt: latest?.at ?? null,
+        shared: work.some((one) => one.branch === branch && one.projectId === row.projectId && one.workItemId !== row.id),
+        row,
+        remaining: handoff ? parseJsonArray(handoff.remaining) : null,
+        holder: holders.get(row.id) ?? null,
+        handoffId: handoff?.id ?? null,
+        checkpoint: checkpoint ?? null,
+      };
+    })
+    .filter((ticket) => ticket.branch || ticket.commit)
+    .sort((a, b) => (a.row.mergeCheckedAt ?? 0) - (b.row.mergeCheckedAt ?? 0));
+}
+
+async function checkProject(db: Db, before: ProjectRow, tickets: Ticket[], userId: string, budget: Budget, when?: "at once") {
+  const project = await takeTurn(db, before.id, when);
+  if (!project) return;
+  // Unless the check gets further, the turn is given back.
+  const end = { mergesCheckedAt: before.mergesCheckedAt, mergesProblem: project.mergesProblem };
+  try {
+    const { merges, answered, stopped } = await askGithub(db, project, tickets, userId, budget);
+    await save(db, project, answered, merges, userId);
+    const refused = stopped !== null && REFUSED.includes(stopped);
+    if (answered.length) end.mergesProblem = null;
+    else if (refused) end.mergesProblem = "no_access";
+    // With no answer and no refusal, the requests ran out before this project's first ticket.
+    if (refused || (stopped === null && answered.length)) end.mergesCheckedAt = project.mergesCheckedAt;
+    if (stopped !== null && !refused) throw new GithubError(stopped);
+  } finally {
+    // Only while the turn is still this check's: another repo or a check at once starts a new one.
+    await db.update(projects).set(end).where(and(eq(projects.id, project.id), eq(projects.mergesCheckedAt, project.mergesCheckedAt!)));
+  }
+}
+
+/** One statement, so of two pages opened at the same moment only one gets the turn. */
+async function takeTurn(db: Db, projectId: string, when?: "at once") {
+  const at = now();
+  const free = when === "at once" ? undefined : or(isNull(projects.mergesCheckedAt), lte(projects.mergesCheckedAt, at - TURN));
+  return db.update(projects).set({ mergesCheckedAt: at }).where(and(eq(projects.id, projectId), free)).returning().get();
+}
+
+/** Tries one access after the other until every ticket is answered. `stopped` is the status that ended the last try. */
+async function askGithub(db: Db, project: ProjectRow, tickets: Ticket[], userId: string, budget: Budget) {
+  const merges = new Map<string, Merge>();
+  const answered: Ticket[] = [];
+  let left = tickets;
+  let stopped: number | null = null;
+  for (const accessOf of [...(await linkedMembers(db, project.workspaceId, userId)), null]) {
+    const reply = await askAs(db, accessOf, (token) => findMerges(project.repoUrl!, left, token, budget));
+    for (const [id, merge] of reply.merges) merges.set(id, merge);
+    answered.push(...left.filter((ticket) => reply.checked.includes(ticket.id)));
+    left = left.filter((ticket) => !reply.checked.includes(ticket.id));
+    stopped = reply.stopped;
+    if (stopped === null || !REFUSED.includes(stopped)) break;
+  }
+  return { merges, answered, stopped };
+}
+
+type Reply = Awaited<ReturnType<typeof findMerges>>;
+
+/** Asks with this member's access, or with none: public repos, and GITHUB_TOKEN when self-hosted. */
+async function askAs(db: Db, userId: string | null, ask: (token: string | null) => Promise<Reply>): Promise<Reply> {
+  const nothing = (stopped: number): Reply => ({ merges: new Map(), checked: [], stopped });
+  try {
+    const reply = userId ? await withGithubToken(db, userId, ask) : await ask(null);
+    return "signInRequired" in reply ? nothing(401) : reply;
+  } catch (error) {
+    if (error instanceof GithubError) return nothing(error.status);
+    throw error;
+  }
+}
+
+/** Who is in the workspace now and linked GitHub: the viewer first, then up to two others. */
+async function linkedMembers(db: Db, workspaceId: string, viewerId: string) {
+  const linked = await db
+    .select({ id: users.id })
+    .from(members)
+    .innerJoin(users, eq(users.id, members.userId))
+    .where(and(eq(members.workspaceId, workspaceId), isNotNull(users.githubAccessToken)))
+    .orderBy(asc(members.createdAt));
+  const ids = linked.map((member) => member.id);
+  return [...ids.filter((id) => id === viewerId), ...ids.filter((id) => id !== viewerId).slice(0, OTHER_MEMBERS)];
+}
+
+async function save(db: Db, project: ProjectRow, tickets: Ticket[], merges: Map<string, Merge>, userId: string) {
+  const staying = [];
+  for (const ticket of tickets) {
+    const merge = merges.get(ticket.id);
+    const fields = mergeFields(ticket.row, merge);
+    const to =
+      merge &&
+      mergeMove({
+        status: ticket.status,
+        acted: fields.mergeActed as Move | null,
+        held: ticket.holder !== null,
+        todosLeft: 0, // Tickets have no todo lists yet.
+        remaining: ticket.remaining,
+        releases: project.mergeReleases as "yes" | "no" | null,
+      });
+    const onlyIf = unchanged(ticket, project);
+    if (!to) {
+      staying.push(db.update(workItems).set(fields).where(and(eq(workItems.id, ticket.id), onlyIf)));
+      continue;
+    }
+    const actor = { userId, name: merge.pr ? `Merge of PR ${merge.pr}` : "Merge to main" };
+    try {
+      await updateWorkItem(db, project.workspaceId, ticket.id, actor, { status: to }, { fields: { ...fields, mergeActed: to }, onlyIf });
+    } catch (error) {
+      if (!(error instanceof WorkChanged)) throw error;
+    }
+  }
+  const [first, ...rest] = staying;
+  if (first) await db.batch([first, ...rest]);
+}
+
+function mergeFields(row: WorkRow, merge: Merge | undefined) {
+  const { mergedAt, mergedPr, mergedUrl, mergeActed } = row;
+  const mergeCheckedAt = now();
+  // A merge that moved the ticket stays recorded. Forgotten, it would look new and move the ticket again.
+  if (!merge && mergeActed) return { mergedAt, mergedPr, mergedUrl, mergeActed, mergeCheckedAt };
+  if (!merge) return { mergedAt: null, mergedPr: null, mergedUrl: null, mergeActed: null, mergeCheckedAt };
+  return { mergedAt: merge.at, mergedPr: merge.pr, mergedUrl: merge.url, mergeActed: merge.url === mergedUrl ? mergeActed : null, mergeCheckedAt };
+}
+
+/**
+ * GitHub takes seconds to answer, so this goes into the write itself: the ticket and what its project says about
+ * merges are still as they were read. Otherwise the ticket is left for the next check.
+ */
+function unchanged(ticket: Ticket, project: ProjectRow) {
+  const holder = sql`(select ${sessions.id} from ${sessions} where ${sessions.workspaceId} = ${workItems.workspaceId}
+    and ${sessions.status} = 'active' and ${sessions.workItemId} = ${workItems.id} order by ${sessions.startedAt} desc, ${sessions}.rowid desc limit 1)`;
+  const handoff = sql`(select ${handoffs.id} from ${handoffs} where ${handoffs.workItemId} = ${workItems.id}
+    order by ${handoffs.createdAt} desc, ${handoffs}.rowid desc limit 1)`;
+  // Commits in a session that has none yet show in the holder.
+  const checkpoint = sql`(select ${checkpoints.updatedAt} from ${checkpoints} where ${checkpoints.sessionId} = ${ticket.checkpoint?.sessionId ?? null})`;
+  const inProject = sql`from ${projects} where ${projects.id} = ${workItems.projectId}`;
+  return and(
+    eq(workItems.status, ticket.status),
+    sql`${workItems.mergeActed} is ${ticket.row.mergeActed}`,
+    sql`${holder} is ${ticket.holder}`,
+    sql`${handoff} is ${ticket.handoffId}`,
+    sql`${checkpoint} is ${ticket.checkpoint?.at ?? null}`,
+    sql`(select ${projects.repoUrl} ${inProject}) is ${project.repoUrl}`,
+    sql`(select ${projects.mergeReleases} ${inProject}) is ${project.mergeReleases}`,
+  );
+}

@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, type SQL } from "drizzle-orm";
 import { PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import type { Db } from "../db";
 import { members, projects, users, workItems } from "../db/schema";
@@ -7,6 +7,7 @@ import { id, now } from "./ids";
 import { notifyUser } from "./notify";
 
 export type WorkRow = typeof workItems.$inferSelect;
+type MergeFields = Pick<WorkRow, "mergedAt" | "mergedPr" | "mergedUrl" | "mergeActed" | "mergeCheckedAt">;
 type Actor = { userId: string; name: string };
 type Fields = {
   title?: string;
@@ -18,6 +19,12 @@ type Fields = {
   parentId?: string | null;
   assigneeId?: string | null;
 };
+
+/** The item is no longer as the caller read it, so nothing was written. */
+export class WorkChanged extends Error {}
+
+/** For the app: without what only the merge check needs, which would make every check look like a change. */
+export const publicWork = <T extends WorkRow>({ mergeActed, mergeCheckedAt, ...item }: T) => item;
 
 export function assertAllowed(field: string, value: unknown, allowed: readonly string[]) {
   if (value === undefined || value === null || value === "") return;
@@ -112,6 +119,8 @@ export async function updateWorkItem(
   itemId: string,
   actor: Actor,
   change: Fields,
+  // Apart from change, which the app's request body fills: only a merge moves an item on a condition.
+  merge?: { fields: MergeFields; onlyIf: SQL | undefined },
 ): Promise<WorkRow> {
   const item = await db
     .select()
@@ -135,8 +144,15 @@ export async function updateWorkItem(
     parentId: change.parentId === undefined ? item.parentId : change.parentId || null,
     type: change.type || item.type,
     updatedAt: now(),
+    ...merge?.fields,
   };
-  await db.update(workItems).set(next).where(eq(workItems.id, item.id));
+  const written = await db
+    .update(workItems)
+    .set(next)
+    .where(and(eq(workItems.id, item.id), merge?.onlyIf))
+    .returning({ id: workItems.id })
+    .get();
+  if (!written) throw new WorkChanged("Work item changed");
   if (change.status && change.status !== item.status) {
     await recordActivity(db, {
       workspaceId,

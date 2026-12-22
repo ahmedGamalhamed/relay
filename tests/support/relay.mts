@@ -3,7 +3,9 @@ import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 
 const env: Record<string, unknown> = {};
-Object.assign(globalThis, { relayTestEnv: env });
+// What the app is still doing after its replies.
+const background: Array<Promise<unknown>> = [];
+Object.assign(globalThis, { relayTestEnv: env, relayTestBackground: background });
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -22,7 +24,8 @@ registerHooks({
   },
   load(url, context, next) {
     if (url !== "cloudflare:workers") return next(url, context);
-    const source = "export const env = globalThis.relayTestEnv; export const waitUntil = () => {};";
+    const source =
+      "export const env = globalThis.relayTestEnv; export const waitUntil = (promise) => void globalThis.relayTestBackground.push(promise);";
     return { format: "module", source, shortCircuit: true };
   },
 });
@@ -70,6 +73,10 @@ export class FakeGithub {
   commits: Record<string, { date: string | null; onMain: boolean }> = {};
   refs: Record<string, string> = {}; // Tags and other branches, by name.
   requests: string[] = [];
+  // Who can see acme/app, by token; null is asking without one. Everyone when not set.
+  readers: Set<string | null> | null = null;
+  // Repo requests with `part` in their address get this status, or no reply for 0.
+  failing: { part: string; status: number } | null = null;
 
   // GitHub takes a short hash, or the name of a tag or branch for its newest commit.
   find(ref: string) {
@@ -164,9 +171,14 @@ export class FakeGithub {
       this.onSync?.();
       this.synced.push(token);
     }
+    if (this.failing && url.pathname.startsWith("/repos/") && String(url).includes(this.failing.part)) {
+      if (!this.failing.status) throw new TypeError("fetch failed");
+      return reply({ message: "Failed" }, this.failing.status);
+    }
     if (token && !this.access.has(token)) return reply({ message: "Bad credentials" }, 401);
     if (url.pathname === "/user") return reply(this.user, this.userStatus);
     if (url.pathname === "/user/emails") return reply(this.emails, this.emailsStatus);
+    if (url.pathname.startsWith("/repos/") && this.readers && !this.readers.has(token)) return reply({ message: "Not Found" }, 404);
     if (url.pathname === "/repos/acme/app") {
       return reply({ full_name: "acme/app", html_url: "https://github.com/acme/app", default_branch: this.defaultBranch, description: null, private: true });
     }
@@ -181,6 +193,7 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
   const github = new FakeGithub();
   globalThis.fetch = github.fetch as typeof fetch;
   for (const key of Object.keys(env)) delete env[key];
+  background.length = 0;
   Object.assign(env, {
     DB: d1(sqlite),
     SESSION_SECRET: "test-session-secret",
@@ -246,6 +259,10 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
     oauth,
     github,
     api,
+    // Waits for the work the app does after its replies, and for what that starts in turn.
+    settled: async () => {
+      while (background.length) await Promise.all(background.splice(0));
+    },
     signIn: async () => {
       const start = await api("auth/github");
       keepCookies(start);

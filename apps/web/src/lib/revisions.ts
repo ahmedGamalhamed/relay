@@ -9,6 +9,9 @@ export type Who = { name: string; machine: string | null };
 export type EntityType = "note" | "context" | "rule" | "project";
 export type Revision = Omit<typeof revisions.$inferSelect, "snapshot"> & { snapshot: Record<string, any> | null };
 
+/** For a project whose repo changed: the last merge check was about another one. */
+export const NEVER_CHECKED = { mergesCheckedAt: null, mergesProblem: null };
+
 const parse = (row: typeof revisions.$inferSelect): Revision => ({
   ...row,
   snapshot: row.snapshot ? JSON.parse(row.snapshot) : null,
@@ -39,7 +42,8 @@ export async function recordRevision(
     entityId: input.entityId,
     action: input.action,
     title: input.title,
-    snapshot: input.before ? JSON.stringify(input.before) : null,
+    // A project's last merge check is bookkeeping, not part of the version.
+    snapshot: input.before ? JSON.stringify({ ...input.before, mergesCheckedAt: undefined }) : null,
     reason: input.reason ?? null,
     changedBy: input.who.name,
     machine: input.who.machine,
@@ -154,14 +158,16 @@ export async function restoreRevision(
       .where(and(eq(projects.id, entityId), eq(projects.workspaceId, workspaceId)))
       .get();
     if (!current) throw new Error("Project not found");
+    const repoUrl = canonicalRepoUrl(snapshot.repoUrl);
     try {
       await db
         .update(projects)
         .set({
           name: snapshot.name,
           description: snapshot.description ?? null,
-          repoUrl: canonicalRepoUrl(snapshot.repoUrl),
-          repoKey: repoKey(canonicalRepoUrl(snapshot.repoUrl)),
+          repoUrl,
+          repoKey: repoKey(repoUrl),
+          ...(repoUrl !== current.repoUrl && NEVER_CHECKED),
         })
         .where(eq(projects.id, entityId));
     } catch (error) {

@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+import { env, waitUntil } from "cloudflare:workers";
 import { and, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import {
   MEMBER_ROLES,
@@ -53,9 +53,10 @@ import { googleKeys, verifyFirebaseToken } from "./firebase-token";
 import { followUpsOf } from "./follow-ups";
 import { parseGithubRepo, repoKey } from "./github-url";
 import { json, readJson, redirect } from "./http";
-import { id, now, slugify } from "./ids";
-import { createProject, updateProject } from "./projects";
-import { createWorkItem, updateWorkItem } from "./work";
+import { id, inBatches, now, slugify } from "./ids";
+import { checkMerges } from "./merges";
+import { createProject, publicProject, updateProject } from "./projects";
+import { createWorkItem, publicWork, updateWorkItem } from "./work";
 import { sendEmail } from "./email";
 import { getGithubOverview } from "./github";
 import { githubTokenColumns, requestGithubToken, withGithubToken } from "./github-token";
@@ -73,13 +74,6 @@ import { listRevisions, recentChanges, restoreRevision, type EntityType, type Wh
 
 type WorkRow = typeof workItems.$inferSelect;
 
-// D1 takes at most 100 values in a query.
-function inBatches(ids: string[]) {
-  const batches: string[][] = [];
-  for (let start = 0; start < ids.length; start += 90) batches.push(ids.slice(start, start + 90));
-  return batches;
-}
-
 // Looked up apart from the items: an origin can be dropped, released or in another project.
 async function withFollows(db: Awaited<ReturnType<typeof getDb>>, items: WorkRow[]) {
   const ids = [...new Set(items.flatMap((item) => item.followsId || []))];
@@ -89,7 +83,7 @@ async function withFollows(db: Awaited<ReturnType<typeof getDb>>, items: WorkRow
     )
   ).flat();
   const origins = new Map(found.map((origin) => [origin.id, origin]));
-  return items.map((item) => ({ ...item, follows: origins.get(item.followsId || "") || null }));
+  return items.map((item) => ({ ...publicWork(item), follows: origins.get(item.followsId || "") || null }));
 }
 
 async function withDetails(
@@ -474,7 +468,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         name: row.name,
         role: memberships.find((item) => item.workspaceId === row.id)?.role || "member",
       })),
-      projects: projectRows,
+      projects: projectRows.map(publicProject),
       members: memberRows.map((row) => ({
         ...row,
         user: memberUsers.find((item) => item.id === row.userId) || null,
@@ -547,7 +541,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       .from(sessions)
       .where(and(eq(sessions.workspaceId, user.workspaceId), eq(sessions.status, "active")))
       .orderBy(desc(sessions.startedAt));
-    return json({
+    const reply = json({
       needsYou: items.filter((item) => item.status === "blocked" || item.status === "built"),
       inFlight: activeSessions.map((session) => {
         const item = byId.get(session.workItemId || "");
@@ -557,16 +551,19 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       inbox: items.filter((item) => item.status === "inbox"),
       active: items.filter((item) => item.status === "active"),
     });
+    waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(items.map((item) => item.projectId))]));
+    return reply;
   }
 
   if (route === "projects" && method === "GET") {
-    return json(await db.select().from(projects).where(eq(projects.workspaceId, user.workspaceId)));
+    const rows = await db.select().from(projects).where(eq(projects.workspaceId, user.workspaceId));
+    return json(rows.map(publicProject));
   }
 
   if (route === "projects" && method === "POST") {
     const body = await readJson<{ name: string; description?: string; repoUrl?: string }>(request);
     if (!body.name?.trim()) return json({ error: "Name is required" }, 400);
-    return writeAs(async () => json(await createProject(db, user.workspaceId, body, who(user)), 201));
+    return writeAs(async () => json(publicProject(await createProject(db, user.workspaceId, body, who(user))), 201));
   }
 
   const projectMatch = route.match(/^projects\/([^/]+)(?:\/(.*))?$/);
@@ -583,14 +580,18 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!rest && method === "GET") {
       const items = await db.select().from(workItems).where(eq(workItems.projectId, project.id));
       const brief = await getWorkspaceBrief(db, user.workspaceId, project.id);
-      return json({ project, items: await withDetails(db, items), brief });
+      const reply = json({ project: publicProject(project), items: await withDetails(db, items), brief });
+      waitUntil(checkMerges(db, user.workspaceId, user.id, [project.id]));
+      return reply;
     }
 
     if (!rest && method === "PATCH") {
-      const body = await readJson<{ name?: string; description?: string; repoUrl?: string | null }>(request);
+      const body = await readJson<Parameters<typeof updateProject>[3]>(request);
       return writeAs(async () => {
         await updateProject(db, user.workspaceId, project.id, body, who(user));
-        return json({ ok: true });
+        const reply = json({ ok: true });
+        if (body.mergeReleases === "yes") waitUntil(checkMerges(db, user.workspaceId, user.id, [project.id], "at once"));
+        return reply;
       });
     }
 
@@ -756,7 +757,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "work" && method === "POST") {
     const body = await readJson<Parameters<typeof createWorkItem>[3]>(request);
     return writeAs(async () =>
-      json(await createWorkItem(db, user.workspaceId, { userId: user.id, name: user.name }, body), 201),
+      json(publicWork(await createWorkItem(db, user.workspaceId, { userId: user.id, name: user.name }, body)), 201),
     );
   }
 
@@ -811,7 +812,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       const lastSession = await getLastSession(db, item.id);
       const brief = await getWorkspaceBrief(db, user.workspaceId, item.projectId);
       return json({
-        item,
+        item: publicWork(item),
         latestHandoff,
         lastSession,
         resume: resumePacket(latestHandoff),

@@ -1,0 +1,720 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { startRelay } from "./support/relay.mts";
+import type { FakeGithub } from "./support/relay.mts";
+
+const { getDb } = await import("../apps/web/src/db/index.ts");
+const { checkMerges, mergeMove } = await import("../apps/web/src/lib/merges.ts");
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const ago = (hours: number) => Date.now() - hours * HOUR;
+const sha = (letter: string) => letter.repeat(40);
+
+type Pull = FakeGithub["pulls"][number];
+type Left = { branch?: string; commit?: string; remaining?: string[]; hours?: number };
+
+/** Sam is signed in with GitHub (token gho_1) and has the project App, whose repo is acme/app. */
+async function setup() {
+  const relay = startRelay();
+  await relay.signIn();
+  const { token } = await relay.token();
+  await relay.addProject();
+  const all = (sql: string, ...values: any[]) => relay.sqlite.prepare(sql).all(...values) as any[];
+  const run = (sql: string, ...values: any[]) => void relay.sqlite.prepare(sql).run(...values);
+  const row = (id: string) => all("SELECT * FROM work_items WHERE id = ?", id)[0];
+  const project = (slug = "app") => all("SELECT * FROM projects WHERE slug = ?", slug)[0];
+  const workspaceId = project().workspace_id as string;
+  const userId = relay.user().id as string;
+
+  // Every turn taken or given back, so one that was taken for nothing shows too.
+  relay.sqlite.exec(`CREATE TABLE turns (slug TEXT);
+    CREATE TRIGGER turn AFTER UPDATE OF merges_checked_at ON projects BEGIN INSERT INTO turns VALUES (NEW.slug); END`);
+  const turns = () => all("SELECT DISTINCT slug FROM turns").map((one) => one.slug);
+
+  // A ticket made 10 hours ago.
+  const make = async (status = "active", slug = "app") => {
+    const { data } = await relay.call(token, "create_work", { project: slug, type: "task", title: "Ticket", status });
+    run("UPDATE work_items SET created_at = ? WHERE id = ?", ago(10), data.id);
+    return data.id as string;
+  };
+  const handOff = async (id: string, { branch, commit, remaining = [], hours = 5 }: Left = {}) => {
+    await relay.call(token, "leave_handoff", { id, summary: "Stopped", remaining, gitBranch: branch, gitCommit: commit });
+    run("UPDATE handoffs SET created_at = ? WHERE rowid = (SELECT max(rowid) FROM handoffs WHERE work_item_id = ?)", ago(hours), id);
+  };
+  const ticket = async (left: Left & { status?: string; project?: string } = {}) => {
+    const id = await make(left.status, left.project);
+    await handOff(id, { branch: "feature", ...left });
+    return id;
+  };
+  const session = (id: string, workId: string, status = "active") =>
+    run(
+      `INSERT INTO sessions (id, workspace_id, project_id, work_item_id, actor_type, actor_name, status, started_at)
+       VALUES (?, ?, (SELECT project_id FROM work_items WHERE id = ?), ?, 'agent', 'Codex', ?, ?)`,
+      id, workspaceId, workId, workId, status, ago(8),
+    );
+  const checkpoint = (sessionId: string, branch: string, commit: string, hours: number) =>
+    run(
+      "INSERT INTO checkpoints (session_id, workspace_id, git_branch, git_commit, subject, updated_at) VALUES (?, ?, ?, ?, 'Work', ?)",
+      sessionId, workspaceId, branch, commit, ago(hours),
+    );
+  // Another person who linked GitHub, in this workspace unless told otherwise.
+  const member = (name: string, workspace = workspaceId) => {
+    run("INSERT INTO users (id, email, name, github_access_token, created_at) VALUES (?, ?, ?, ?, 1)", name, `${name}@example.com`, name, `gho_${name}`);
+    run("INSERT INTO members (id, workspace_id, user_id, role, created_at) VALUES (?, ?, ?, 'member', ?)", `mem_${name}`, workspace, name, Date.now());
+    relay.github.access.add(`gho_${name}`);
+  };
+  const merge = (values: Partial<Pull> = {}) =>
+    void relay.github.pulls.push({ number: 34, branch: "feature", base: "main", mergedAt: new Date(ago(2)).toISOString(), commits: [sha("a")], ...values });
+
+  const open = async (path = "projects/app") => {
+    const res = await relay.api(path);
+    await relay.settled();
+    assert.equal(res.status, 200);
+    return (await res.json()) as any;
+  };
+  const passTurn = () => run("UPDATE projects SET merges_checked_at = merges_checked_at - ?", 2 * MINUTE + 1);
+  const openLater = (path?: string) => {
+    passTurn();
+    return open(path);
+  };
+  const patch = async (body: unknown, slug = "app") => {
+    const res = await relay.api(`projects/${slug}`, { method: "PATCH", body });
+    await relay.settled();
+    return res.status;
+  };
+  const check = async (when?: "at once") => checkMerges(await getDb(relay.env.DB as D1Database), workspaceId, userId, [project().id], when);
+  const moves = (id: string) => all("SELECT actor_name, body FROM activity WHERE work_item_id = ? AND kind = 'status' ORDER BY rowid", id).map((one) => `${one.actor_name}: ${one.body}`);
+  // Tokens the repo itself was asked for with, one for each access tried.
+  const tried = () => relay.github.synced.filter((_, i) => relay.github.requests.filter((path) => path.startsWith("/repos/"))[i] === "/repos/acme/app");
+  return {
+    relay, github: relay.github, token, all, run, row, project, workspaceId, make, handOff, ticket, session, checkpoint, member, merge,
+    open, passTurn, openLater, patch, check, moves, tried, turns,
+  };
+}
+
+function hushErrors(t: TestContext) {
+  const logged: string[] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => void logged.push(args.map(String).join(" ")));
+  return logged;
+}
+
+test("what a merge does to a ticket", () => {
+  const free = { held: false, todosLeft: 0, remaining: [] as string[] | null, releases: null as "yes" | "no" | null, acted: null as "built" | "released" | null };
+  const yes = { ...free, releases: "yes" as const };
+  const no = { ...free, releases: "no" as const };
+  const cases: Array<[string, Partial<typeof free>, "built" | "released" | null]> = [
+    ["active", free, "built"],
+    ["active", no, "built"],
+    ["active", yes, "released"],
+    ["active", { ...yes, held: true }, null],
+    ["active", { ...yes, todosLeft: 2 }, null],
+    ["active", { ...yes, remaining: ["Deploy"] }, null],
+    ["active", { ...yes, remaining: null }, null],
+    ["active", { ...yes, acted: "built" }, null],
+    ["active", { ...yes, acted: "released" }, null],
+    ["built", { ...yes, remaining: ["Deploy"] }, "released"],
+    ["built", { ...yes, remaining: ["Deploy"], acted: "built" }, "released"],
+    ["built", { ...yes, held: true }, null],
+    ["built", { ...yes, acted: "released" }, null],
+    ["built", free, null],
+    ["built", no, null],
+    ["built", { ...no, acted: "built" }, null],
+    ["blocked", yes, null],
+    ["next", yes, null],
+    ["inbox", yes, null],
+  ];
+  for (const [status, values, expected] of cases) {
+    assert.equal(mergeMove({ ...free, ...values, status }), expected, `${status} ${JSON.stringify(values)}`);
+  }
+});
+
+test("the project page replies before GitHub answers, then the ticket moves", async () => {
+  const { relay, row, ticket, merge, moves, all } = await setup();
+  const id = await ticket();
+  merge();
+  let answer = () => {};
+  const held = new Promise<void>((done) => (answer = done));
+  globalThis.fetch = (async (input: string, init?: RequestInit) => {
+    await held;
+    return relay.github.fetch(input, init);
+  }) as typeof fetch;
+
+  const res = await relay.api("projects/app");
+  assert.equal(((await res.json()) as any).items[0].status, "active");
+  assert.equal(relay.github.requests.filter((path) => path.startsWith("/repos/")).length, 0);
+  answer();
+  await relay.settled();
+
+  const { status, merged_at, merged_pr, merged_url, merge_acted } = row(id);
+  assert.deepEqual({ status, merged_pr, merged_url, merge_acted }, {
+    status: "built", merged_pr: 34, merged_url: "https://github.com/acme/app/pull/34", merge_acted: "built",
+  });
+  assert.equal(merged_at, Date.parse(relay.github.pulls[0].mergedAt!));
+  assert.deepEqual(moves(id), ["Merge of PR 34: Moved to built"]);
+  assert.equal(all("SELECT * FROM comments").length + all("SELECT * FROM notifications").length, 0);
+});
+
+test("a commit on main without a pull request releases as Merge to main", async () => {
+  const { github, row, ticket, patch, open, moves } = await setup();
+  const id = await ticket({ status: "built", branch: "main", commit: sha("c") });
+  github.commits[sha("c")] = { date: new Date(ago(6)).toISOString(), onMain: true };
+  await open();
+  assert.equal(row(id).status, "built");
+  assert.equal(row(id).merged_pr, null);
+  assert.equal(row(id).merged_url, `https://github.com/acme/app/commit/${sha("c")}`);
+  await patch({ mergeReleases: "yes" });
+  assert.equal(row(id).status, "released");
+  assert.deepEqual(moves(id), ["Merge to main: Moved to released"]);
+});
+
+test("a held ticket shows its merge and stays active", async () => {
+  const { row, ticket, session, merge, open, moves } = await setup();
+  const id = await ticket();
+  session("ses_1", id);
+  merge();
+  await open();
+  assert.equal(row(id).status, "active");
+  assert.equal(row(id).merged_pr, 34);
+  assert.equal(row(id).merge_acted, null);
+  assert.deepEqual(moves(id), []);
+});
+
+test("a person can move a merged ticket back", async () => {
+  const { relay, row, ticket, merge, open, openLater, moves } = await setup();
+  const id = await ticket();
+  merge();
+  await open();
+  assert.equal(row(id).status, "built");
+  await relay.api(`work/${id}`, { method: "PATCH", body: { status: "active" } });
+  await openLater();
+  assert.equal(row(id).status, "active");
+  merge({ number: 35, mergedAt: new Date(ago(1)).toISOString() });
+  await openLater();
+  assert.equal(row(id).status, "built");
+  assert.equal(row(id).merged_pr, 35);
+  assert.deepEqual(moves(id), ["Merge of PR 34: Moved to built", "Sam: Moved to active", "Merge of PR 35: Moved to built"]);
+});
+
+test("a merge that stops counting is cleared, unless it moved the ticket", async () => {
+  const { relay, row, handOff, ticket, merge, open, openLater } = await setup();
+  const moved = await ticket();
+  const waiting = await ticket({ branch: "other", remaining: ["Deploy"] });
+  merge();
+  merge({ number: 36, branch: "other" });
+  await open();
+  assert.equal(row(waiting).merged_pr, 36);
+  await relay.api(`work/${moved}`, { method: "PATCH", body: { status: "active" } });
+  // Newer work that neither pull request holds.
+  await handOff(moved, { branch: "feature", commit: sha("d"), hours: 1 });
+  await handOff(waiting, { branch: "other", commit: sha("e"), hours: 1 });
+  await openLater();
+  assert.deepEqual([row(waiting).merged_at, row(waiting).merged_pr, row(waiting).merged_url], [null, null, null]);
+  assert.equal(row(moved).merged_pr, 34);
+  assert.equal(row(moved).merge_acted, "built");
+  // The first merge counts again, and is still the one that already moved it.
+  await handOff(moved, { branch: "feature", commit: sha("a"), hours: 0.5 });
+  await openLater();
+  assert.equal(row(moved).status, "active");
+});
+
+test("a page asks GitHub at most every 2 minutes", async () => {
+  const { github, ticket, open, openLater } = await setup();
+  await ticket();
+  await open();
+  const once = github.requests.length;
+  assert.ok(once > 0);
+  await open();
+  assert.equal(github.requests.length, once);
+  await openLater();
+  assert.ok(github.requests.length > once);
+});
+
+test("two pages opened at the same moment ask GitHub once", async () => {
+  const { tried, ticket, check } = await setup();
+  await ticket();
+  // Both read the project before either takes the turn.
+  await Promise.all([check(), check()]);
+  assert.equal(tried().length, 1);
+});
+
+test("a project with nothing to ask makes no request and keeps its turn", async () => {
+  const { relay, github, token, run, project, make, handOff, ticket, open, turns } = await setup();
+  const asked = github.requests.length;
+  await make("active");
+  await handOff(await make("built"));
+  for (const status of ["inbox", "next", "blocked", "released", "dropped"]) await ticket({ status });
+  await open();
+
+  await relay.call(token, "create_project", { name: "Docs", repoUrl: "https://gitlab.com/acme/docs" });
+  await ticket({ project: "docs" });
+  await open("projects/docs");
+  run("UPDATE projects SET repo_url = NULL WHERE slug = 'docs'");
+  await open("projects/docs");
+  assert.equal(github.requests.length, asked);
+  assert.deepEqual(turns(), []);
+
+  await ticket();
+  await open();
+  assert.ok(project().merges_checked_at);
+});
+
+test("another member's GitHub access is used", async () => {
+  const { relay, github, row, member, ticket, merge, open, tried } = await setup();
+  const id = await ticket();
+  merge();
+  relay.setUser({ github_access_token: null });
+  member("ann");
+  github.readers = new Set(["gho_ann"]);
+  await open();
+  assert.equal(row(id).status, "built");
+  assert.deepEqual(tried(), ["gho_ann"]);
+});
+
+test("without access nothing moves and the project says so, until access works", async () => {
+  const { github, row, project, ticket, merge, open, openLater } = await setup();
+  const id = await ticket();
+  merge();
+  github.readers = new Set();
+  await open();
+  assert.equal(row(id).status, "active");
+  assert.equal(row(id).merge_checked_at, null);
+  assert.equal(project().merges_problem, "no_access");
+  const asked = github.requests.length;
+  assert.equal((await open()).project.mergesProblem, "no_access");
+  assert.equal(github.requests.length, asked);
+  github.readers = null;
+  await openLater();
+  assert.equal(row(id).status, "built");
+  assert.equal(project().merges_problem, null);
+});
+
+test("the viewer is asked first, then two others, then nobody's token", async () => {
+  const { github, member, ticket, open, tried } = await setup();
+  await ticket();
+  for (const name of ["ann", "bob", "cid"]) member(name);
+  github.readers = new Set();
+  await open();
+  assert.deepEqual(tried(), ["gho_1", "gho_ann", "gho_bob", null]);
+});
+
+test("the token of someone who left, or never joined, isn't used", async () => {
+  const { github, run, member, ticket, open, tried } = await setup();
+  await ticket();
+  member("ann");
+  run("DELETE FROM members WHERE user_id = 'ann'");
+  member("eve", "ws_other");
+  github.readers = new Set(["gho_ann", "gho_eve"]);
+  await open();
+  assert.deepEqual(tried(), ["gho_1", null]);
+});
+
+test("a viewer who has to sign in to GitHub again is passed over", async () => {
+  const { relay, row, member, ticket, merge, open, tried } = await setup();
+  const id = await ticket();
+  merge();
+  relay.setUser({ github_token_expires_at: ago(1), github_refresh_token: null });
+  member("ann");
+  await open();
+  assert.equal(row(id).status, "built");
+  assert.deepEqual(tried(), ["gho_ann"]);
+});
+
+test("when an access is refused partway, the next one is asked only about the rest", async () => {
+  for (const status of [401, 403]) {
+    const { relay, github, row, member, ticket, merge, open } = await setup();
+    const one = await ticket({ branch: "one" });
+    const two = await ticket({ branch: "two" });
+    merge({ branch: "one" });
+    merge({ number: 35, branch: "two" });
+    member("ann");
+    globalThis.fetch = (async (input: string, init?: RequestInit) => {
+      const viewer = new Headers(init?.headers).get("authorization") === "Bearer gho_1";
+      github.failing = viewer ? { part: "acme%3Atwo", status } : null;
+      return relay.github.fetch(input, init);
+    }) as typeof fetch;
+    await open();
+    assert.deepEqual([row(one).status, row(two).status], ["built", "built"]);
+    assert.equal(github.requests.filter((path) => path.includes("acme%3Aone")).length, 1);
+  }
+});
+
+test("tickets answered before every access was refused are saved, and that isn't no access", async () => {
+  const { github, row, project, ticket, merge, open } = await setup();
+  const one = await ticket({ branch: "one" });
+  const two = await ticket({ branch: "two" });
+  merge({ branch: "one" });
+  github.failing = { part: "acme%3Atwo", status: 403 };
+  await open();
+  assert.equal(row(one).status, "built");
+  assert.equal(row(two).merge_checked_at, null);
+  assert.equal(project().merges_problem, null);
+  assert.ok(project().merges_checked_at);
+});
+
+test("Yes releases every built ticket whose merge still counts, in that project only", async () => {
+  const { relay, token, github, row, project, handOff, ticket, merge, patch, open, moves } = await setup();
+  await relay.call(token, "create_project", { name: "Docs", repoUrl: "https://github.com/acme/docs" });
+  const [one, two, stale] = [await ticket({ status: "built" }), await ticket({ status: "built", branch: "two", remaining: ["Deploy"] }), await ticket({ status: "built", branch: "three" })];
+  const elsewhere = await ticket({ status: "built", project: "docs" });
+  merge();
+  merge({ number: 35, branch: "two" });
+  merge({ number: 36, branch: "three" });
+  await open();
+  assert.equal(row(stale).merged_pr, 36);
+  assert.deepEqual(moves(one), []);
+  await handOff(stale, { branch: "three", commit: sha("d"), hours: 1 });
+
+  // Within the 2 minutes: Yes doesn't wait for them, and records its own turn.
+  const before = project().merges_checked_at - 1000;
+  relay.sqlite.prepare("UPDATE projects SET merges_checked_at = ? WHERE slug = 'app'").run(before);
+  const res = await relay.api("projects/app", { method: "PATCH", body: { mergeReleases: "yes" } });
+  assert.deepEqual([res.status, row(one).status], [200, "built"]);
+  await relay.settled();
+  assert.deepEqual([one, two, stale, elsewhere].map((id) => row(id).status), ["released", "released", "built", "built"]);
+  assert.deepEqual(moves(one), ["Merge of PR 34: Moved to released"]);
+  assert.ok(project().merges_checked_at > before);
+  assert.equal(project("docs").merges_checked_at, null);
+  assert.ok(github.requests.every((path) => !path.includes("acme/docs")));
+});
+
+test("No, or asking again later, moves nothing", async () => {
+  const { github, row, project, ticket, merge, patch, openLater } = await setup();
+  const id = await ticket({ status: "built" });
+  merge();
+  const asked = github.requests.length;
+  assert.equal(await patch({ mergeReleases: "no" }), 200);
+  assert.equal(project().merge_releases, "no");
+  assert.equal(github.requests.length, asked);
+  await openLater();
+  assert.equal(row(id).status, "built");
+  assert.equal(await patch({ mergeReleases: null }), 200);
+  assert.equal(project().merge_releases, null);
+});
+
+test("mergeReleases takes only yes, no and null, and a change without it leaves it alone", async () => {
+  const { relay, token, project, patch } = await setup();
+  await patch({ mergeReleases: "no" });
+  for (const value of ["maybe", "", true, 1, ["yes"]]) assert.equal(await patch({ mergeReleases: value, name: "Changed" }), 400);
+  assert.equal(project().name, "App");
+  assert.equal(await patch({ description: "New" }), 200);
+  assert.equal(project().merge_releases, "no");
+  const { error } = await relay.call(token, "update_project", { project: "app", description: "Newer", mergeReleases: "yes" });
+  assert.equal(error, undefined);
+  assert.equal(project().merge_releases, "no");
+});
+
+test("while GitHub is down or fails, the page loads, nothing moves and the next page asks again", async (t) => {
+  const logged = hushErrors(t);
+  for (const status of [500, 429, 0]) {
+    const { github, row, project, member, ticket, merge, open, tried } = await setup();
+    const id = await ticket();
+    merge();
+    member("ann");
+    github.failing = { part: "", status };
+    await open();
+    assert.deepEqual([row(id).status, row(id).merged_pr, row(id).merge_checked_at], ["active", null, null]);
+    assert.deepEqual([project().merges_checked_at, project().merges_problem], [null, null]);
+    assert.deepEqual(tried(), ["gho_1"]);
+    github.failing = null;
+    await open();
+    assert.equal(row(id).status, "built");
+  }
+  assert.equal(logged.length, 3);
+});
+
+test("when GitHub fails partway, only the answered tickets are written", async (t) => {
+  hushErrors(t);
+  const { github, run, row, project, ticket, merge, open } = await setup();
+  const one = await ticket({ branch: "one" });
+  const two = await ticket({ branch: "two" });
+  run("UPDATE work_items SET merged_at = 5, merged_pr = 9, merged_url = 'old', merge_checked_at = 7 WHERE id = ?", two);
+  merge({ branch: "one" });
+  github.failing = { part: "acme%3Atwo", status: 500 };
+  await open();
+  assert.equal(row(one).status, "built");
+  const { status, merged_at, merged_pr, merged_url, merge_checked_at } = row(two);
+  assert.deepEqual([status, merged_at, merged_pr, merged_url, merge_checked_at], ["active", 5, 9, "old", 7]);
+  assert.equal(project().merges_checked_at, null);
+});
+
+test("a failed check gives back only its own turn", async (t) => {
+  hushErrors(t);
+  const { github, run, project, ticket, open } = await setup();
+  await ticket();
+  github.failing = { part: "", status: 500 };
+  github.onSync = () => run("UPDATE projects SET merges_checked_at = 123");
+  await open();
+  assert.equal(project().merges_checked_at, 123);
+});
+
+test("a ticket that changed while GitHub was asked is left for the next check", async () => {
+  const changes: Record<string, (kit: Awaited<ReturnType<typeof setup>>, id: string) => void> = {
+    "a session claimed it": ({ session }, id) => session("ses_new", id),
+    "its status": ({ run }, id) => run("UPDATE work_items SET status = 'blocked' WHERE id = ?", id),
+    "a new handoff": ({ run }, id) =>
+      run("INSERT INTO handoffs (id, work_item_id, summary, remaining, git_branch, created_at) VALUES ('hnd_new', ?, 'More', '[]', 'feature', ?)", id, ago(4)),
+    "a new checkpoint": ({ run }) => run("UPDATE checkpoints SET git_commit = 'fffffff', updated_at = updated_at + 1"),
+    "another check moved it": ({ run }, id) => run("UPDATE work_items SET merge_acted = 'built' WHERE id = ?", id),
+    "the project's repo": ({ run }) => run("UPDATE projects SET repo_url = 'https://github.com/acme/new'"),
+    "whether merges release": ({ run }) => run("UPDATE projects SET merge_releases = 'no'"),
+  };
+  for (const [what, change] of Object.entries(changes)) {
+    const kit = await setup();
+    const { github, all, row, ticket, session, checkpoint, merge, open, moves } = kit;
+    const id = await ticket();
+    session("ses_old", id, "ended");
+    checkpoint("ses_old", "feature", sha("a"), 6);
+    merge();
+    const wanted = () => ({ status: row(id).status, acted: row(id).merge_acted });
+    let changed: unknown;
+    github.onSync = () => {
+      github.onSync = null;
+      change(kit, id);
+      changed = wanted();
+    };
+    await open();
+    assert.ok(changed, what);
+    assert.deepEqual(wanted(), changed, what);
+    assert.deepEqual([row(id).merged_pr, row(id).merge_checked_at], [null, null], what);
+    assert.deepEqual(moves(id), [], what);
+    assert.equal(all("SELECT * FROM sessions WHERE status = 'active'").length, what === "a session claimed it" ? 1 : 0);
+  }
+});
+
+test("two checks at once move a ticket once", async () => {
+  const { row, ticket, merge, check, moves } = await setup();
+  const id = await ticket();
+  merge();
+  await Promise.all([check("at once"), check("at once")]);
+  assert.equal(row(id).status, "built");
+  assert.equal(row(id).merge_acted, "built");
+  assert.deepEqual(moves(id), ["Merge of PR 34: Moved to built"]);
+});
+
+test("commits after the handoff are newer work that an older merge doesn't cover", async () => {
+  const { row, ticket, session, checkpoint, merge, open } = await setup();
+  const id = await ticket({ commit: sha("a") });
+  session("ses_1", id, "ended");
+  checkpoint("ses_1", "feature", sha("d"), 1);
+  merge();
+  await open();
+  assert.ok(row(id).merge_checked_at);
+  assert.deepEqual([row(id).status, row(id).merged_pr], ["active", null]);
+});
+
+test("commits before the handoff don't replace what it says", async () => {
+  const { row, ticket, session, checkpoint, merge, open } = await setup();
+  const id = await ticket();
+  session("ses_1", id, "ended");
+  checkpoint("ses_1", "abandoned", sha("d"), 7);
+  merge();
+  await open();
+  assert.equal(row(id).status, "built");
+});
+
+test("a ticket with commits and no handoff shows its merge and stays active", async () => {
+  const { row, make, session, checkpoint, merge, open } = await setup();
+  const id = await make();
+  session("ses_1", id, "ended");
+  checkpoint("ses_1", "feature", sha("a"), 6);
+  merge();
+  await open();
+  assert.deepEqual([row(id).status, row(id).merged_pr], ["active", 34]);
+});
+
+test("what remains comes from the latest handoff, even when a checkpoint is newer", async () => {
+  const { row, handOff, ticket, session, checkpoint, merge, open, openLater } = await setup();
+  const id = await ticket({ remaining: [], hours: 6 });
+  await handOff(id, { branch: "feature", remaining: ["Deploy"], hours: 5 });
+  session("ses_1", id, "ended");
+  checkpoint("ses_1", "feature", sha("a"), 4);
+  merge();
+  await open();
+  assert.deepEqual([row(id).status, row(id).merged_pr], ["active", 34]);
+  await handOff(id, { branch: "feature", remaining: [], hours: 3 });
+  await openLater();
+  assert.equal(row(id).status, "built");
+});
+
+test("a branch another ticket worked on, whatever its status, needs the ticket's own commit", async () => {
+  for (const by of ["handoff", "checkpoint"]) {
+    const { row, make, handOff, ticket, session, checkpoint, merge, open } = await setup();
+    const id = await ticket({ commit: sha("d") });
+    const released = await make("released");
+    if (by === "handoff") await handOff(released, { branch: "feature", commit: sha("a"), hours: 6 });
+    session("ses_1", released, "ended");
+    if (by === "checkpoint") checkpoint("ses_1", "feature", sha("a"), 6);
+    // Its last word is another branch.
+    await handOff(released, { branch: "main", hours: 4 });
+    merge();
+    await open();
+    assert.ok(row(id).merge_checked_at);
+    assert.deepEqual([row(id).status, row(id).merged_pr], ["active", null], by);
+  }
+});
+
+test("the same branch name in another project isn't shared", async () => {
+  const { relay, token, row, ticket, merge, open } = await setup();
+  await relay.call(token, "create_project", { name: "Docs", repoUrl: "https://github.com/acme/docs" });
+  await ticket({ project: "docs" });
+  const id = await ticket();
+  merge();
+  await open("home");
+  assert.equal(row(id).status, "built");
+});
+
+test("one page view makes 40 requests, and the tickets left out come first next time", async () => {
+  const { github, run, row, ticket, open, openLater } = await setup();
+  const ids: string[] = [];
+  for (let n = 0; n < 45; n++) ids.push(await ticket({ branch: `b${n}` }));
+  const requests = () => github.requests.filter((path) => path.startsWith("/repos/")).length;
+  await open();
+  assert.equal(requests(), 40);
+  const left = ids.filter((id) => row(id).merge_checked_at === null);
+  assert.equal(left.length, 6);
+  run("UPDATE work_items SET merge_checked_at = 1 WHERE merge_checked_at IS NOT NULL AND id = ?", ids[20]);
+  await openLater();
+  assert.equal(requests(), 80);
+  assert.ok(left.every((id) => row(id).merge_checked_at));
+  const second = github.requests.slice(-39).map((path) => new URLSearchParams(path.split("?")[1]).get("head"));
+  assert.deepEqual(second.slice(0, 7).sort(), [...left, ids[20]].map((id) => `acme:b${ids.indexOf(id)}`).sort());
+  assert.equal(second[6], "acme:b20");
+});
+
+test("Home shares the 40 requests between projects, least recently checked first", async () => {
+  const { relay, token, github, run, project, ticket, open, turns } = await setup();
+  for (const name of ["Second", "Third"]) await relay.call(token, "create_project", { name, repoUrl: `https://github.com/acme/${name}` });
+  // Every repo here answers as acme/app does.
+  globalThis.fetch = ((input: string, init?: RequestInit) =>
+    github.fetch(input.replace(/repos\/acme\/(Second|Third)/, "repos/acme/app"), init)) as typeof fetch;
+  for (let n = 0; n < 39; n++) await ticket({ branch: `b${n}`, project: "second" });
+  await ticket();
+  await ticket({ project: "third" });
+  run("UPDATE projects SET merges_checked_at = 1000 WHERE slug = 'app'");
+  run("UPDATE projects SET merges_checked_at = 900 WHERE slug = 'third'");
+  run("DELETE FROM turns");
+  await open("home");
+  assert.equal(github.requests.filter((path) => path.startsWith("/repos/")).length, 40);
+  assert.deepEqual(turns(), ["second"]);
+  await open("home");
+  assert.ok(project("third").merges_checked_at > 1000 && project().merges_checked_at > 1000);
+});
+
+test("a project that got no answer before the requests ran out keeps its turn", async () => {
+  const { relay, token, github, run, project, ticket, open } = await setup();
+  await relay.call(token, "create_project", { name: "Second", repoUrl: "https://github.com/acme/second" });
+  globalThis.fetch = ((input: string, init?: RequestInit) => github.fetch(input.replace("repos/acme/second", "repos/acme/app"), init)) as typeof fetch;
+  for (let n = 0; n < 38; n++) await ticket({ branch: `b${n}`, project: "second" });
+  await ticket();
+  run("UPDATE projects SET merges_checked_at = 1000 WHERE slug = 'app'");
+  await open("home");
+  assert.ok(project("second").merges_checked_at);
+  assert.equal(github.requests.filter((path) => path === "/repos/acme/app").length, 2);
+  assert.equal(project().merges_checked_at, 1000);
+});
+
+test("one project's failure doesn't stop the others", async (t) => {
+  const logged = hushErrors(t);
+  const { relay, token, github, row, project, ticket, merge, open } = await setup();
+  await relay.call(token, "create_project", { name: "Docs", repoUrl: "https://github.com/acme/docs" });
+  const docs = await ticket({ project: "docs" });
+  const id = await ticket();
+  merge();
+  relay.sqlite.exec(`UPDATE projects SET created_at = 0 WHERE slug = 'docs';
+    CREATE TRIGGER broken BEFORE UPDATE OF merges_checked_at ON projects WHEN NEW.slug = 'docs' BEGIN SELECT RAISE(ABORT, 'disk trouble'); END`);
+  await open("home");
+  assert.equal(row(docs).status, "active");
+  assert.equal(row(id).status, "built");
+  assert.match(logged.join("\n"), new RegExp(`${project("docs").id}.*disk trouble`));
+  assert.ok(github.requests.every((path) => !path.includes("acme/docs")));
+});
+
+test("no log line contains a GitHub token", async (t) => {
+  const logged = hushErrors(t);
+  const { relay, project, ticket, open } = await setup();
+  await ticket();
+  relay.setUser({ github_token_expires_at: ago(1) });
+  // The query that fails is the one saving the renewed token.
+  relay.sqlite.exec("CREATE TRIGGER broken BEFORE UPDATE OF github_access_token ON users BEGIN SELECT RAISE(ABORT, 'disk trouble'); END");
+  await open();
+  assert.match(logged.join("\n"), /disk trouble/);
+  assert.doesNotMatch(logged.join("\n"), /gh[or]_/);
+  assert.equal(project().merges_checked_at, null);
+});
+
+test("another repo starts over, and restoring an older version leaves mergeReleases alone", async () => {
+  const { relay, run, project, patch } = await setup();
+  const checked = () => run("UPDATE projects SET merges_checked_at = 5, merges_problem = 'no_access'");
+  const state = () => [project().merges_checked_at, project().merges_problem];
+  checked();
+  await patch({ name: "Renamed", repoUrl: "https://github.com/acme/app" });
+  assert.deepEqual(state(), [5, "no_access"]);
+  await patch({ repoUrl: "https://github.com/acme/new" });
+  assert.deepEqual(state(), [null, null]);
+
+  await patch({ mergeReleases: "no" });
+  const versions = (await (await relay.api(`revisions?entityType=project&entityId=${project().id}`)).json()) as any[];
+  const restore = (version: any) => relay.api(`revisions/${version.id}/restore`, { method: "POST" });
+  checked();
+  await restore(versions[0]); // Before mergeReleases was set, on the same repo.
+  assert.deepEqual(state(), [5, "no_access"]);
+  await restore(versions[1]); // Before the repo changed.
+  assert.equal(project().repo_url, "https://github.com/acme/app");
+  assert.deepEqual(state(), [null, null]);
+  assert.equal(project().merge_releases, "no");
+});
+
+test("replies carry the merge and leave out when it was checked", async () => {
+  const { relay, token, project, ticket, merge, open, patch } = await setup();
+  const id = await ticket({ remaining: ["Deploy"] });
+  merge();
+  await open();
+  const pages = { home: "home", project: "projects/app", work: "work", ticket: `work/${id}`, resume: `work/${id}/resume`, search: "search?q=ticket" };
+  const replies: Record<string, any> = {};
+  for (const [name, path] of Object.entries(pages)) replies[name] = await open(path);
+  for (const [name, item] of Object.entries({
+    home: replies.home.active[0], project: replies.project.items[0], work: replies.work[0],
+    ticket: replies.ticket.item, resume: replies.resume.item, search: replies.search[0],
+  })) {
+    assert.equal(item.mergedPr, 34, name);
+    assert.equal(item.mergedUrl, "https://github.com/acme/app/pull/34", name);
+    assert.ok(item.mergedAt, name);
+  }
+  replies.me = await open("me");
+  replies.projects = await open("projects");
+  for (const one of [replies.project.project, replies.projects[0], replies.me.projects[0]]) {
+    assert.deepEqual([one.mergeReleases, one.mergesProblem], [null, null]);
+  }
+  replies.newTicket = await (await relay.api("work", { method: "POST", body: { projectId: project().id, type: "task", title: "New" } })).json();
+  replies.newProject = await (await relay.api("projects", { method: "POST", body: { name: "New" } })).json();
+  await patch({ description: "New" });
+  replies.revisions = await open(`revisions?entityType=project&entityId=${project().id}`);
+  assert.doesNotMatch(JSON.stringify(replies), /mergesCheckedAt|mergeCheckedAt|mergeActed/);
+
+  const agent = [];
+  for (const [name, args] of Object.entries({
+    open_project: { project: "app" }, list_projects: {}, get_now: {}, list_work: {}, get_work: { id }, get_workspace_brief: { project: "app" },
+    update_project: { project: "app", name: "App" }, update_work: { id, priority: "high" }, claim_work: { id },
+  })) {
+    const { data, error } = await relay.call(token, name, args);
+    assert.equal(error, undefined, name);
+    agent.push(data);
+  }
+  assert.doesNotMatch(JSON.stringify(agent), /merge/i);
+});
+
+test("a workspace with over 100 tickets and projects is checked", async () => {
+  const { relay, run, row, project, workspaceId, ticket, merge, open } = await setup();
+  const id = await ticket();
+  merge();
+  for (let n = 0; n < 101; n++) {
+    run("INSERT INTO projects (id, workspace_id, name, slug, repo_url, created_at) VALUES (?, ?, 'P', ?, 'https://github.com/acme/other', 1)", `prj_${n}`, workspaceId, `p${n}`);
+    for (const projectId of [`prj_${n}`, project().id]) {
+      run("INSERT INTO work_items (id, workspace_id, project_id, type, title, status, created_at, updated_at) VALUES (?, ?, ?, 'task', 'T', 'active', 1, 1)", `wrk_${n}_${projectId}`, workspaceId, projectId);
+    }
+  }
+  await open("home");
+  assert.equal(row(id).status, "built");
+  assert.equal(relay.github.requests.filter((path) => path === "/repos/acme/app").length, 1);
+});
