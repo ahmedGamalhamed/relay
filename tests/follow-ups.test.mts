@@ -45,6 +45,27 @@ test("the same title in the project returns the open ticket", async () => {
   assert.equal(next.data.existing, undefined);
 });
 
+test("the same title in another project, or after release, makes a new ticket", async () => {
+  const { relay, token, first, follow } = await setup();
+  const made = (await follow("Fix the typecheck")).data.id;
+  await relay.call(token, "create_project", { name: "Docs" });
+  const other = await relay.call(token, "create_work", { project: "docs", type: "task", title: "Fix the typecheck", followsId: first });
+  assert.notEqual(other.data.id, made);
+  assert.equal(other.data.existing, undefined);
+  await relay.call(token, "update_work", { id: made, status: "released" });
+  const next = await follow("Fix the typecheck");
+  assert.notEqual(next.data.id, made);
+  assert.equal(next.data.existing, undefined);
+});
+
+test("of two open tickets with the title, the oldest is returned", async () => {
+  const { relay, create, follow } = await setup();
+  await create({ title: "Fix the typecheck" });
+  const older = (await create({ title: "Fix the typecheck" })).data.id;
+  relay.sqlite.prepare("UPDATE work_items SET created_at = 1 WHERE id = ?").run(older);
+  assert.equal((await follow("Fix the typecheck")).data.id, older);
+});
+
 test("without followsId the same title makes a second ticket with the asked status", async () => {
   const { create, row, count } = await setup();
   const res = await create({ title: "Add sign-in", status: "next" });

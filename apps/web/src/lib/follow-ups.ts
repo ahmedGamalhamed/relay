@@ -23,7 +23,8 @@ export async function fileFollowUp(
   const open = await db
     .select()
     .from(workItems)
-    .where(and(inWorkspace, eq(workItems.projectId, input.projectId), notInArray(workItems.status, ["released", "dropped"])));
+    .where(and(inWorkspace, eq(workItems.projectId, input.projectId), notInArray(workItems.status, ["released", "dropped"])))
+    .orderBy(asc(workItems.createdAt));
   const found = open.find((row) => sameAs(row.title) === sameAs(input.title));
   if (found) return { item: found, existing: true };
   if ((await followUpsOf(db, source.id)).length >= LIMIT) {

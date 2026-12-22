@@ -254,13 +254,14 @@ const ADDED_COLUMNS: Record<string, string[]> = {
   oauth_clients: ["registered_from TEXT", "last_token_at INTEGER"],
 };
 
-// Needs the repo_key column, so it runs after the ALTER statements.
+// Indexes on columns that an ALTER may add, so they run after the ALTER statements.
 const AFTER_ALTER_SQL = [
   "CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash)",
   "CREATE INDEX IF NOT EXISTS idx_api_tokens_refresh ON api_tokens(refresh_hash) WHERE refresh_hash IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS idx_api_tokens_client ON api_tokens(oauth_client_id) WHERE oauth_client_id IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS idx_oauth_clients_from ON oauth_clients(registered_from, created_at) WHERE registered_from IS NOT NULL",
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_repo_key ON projects(workspace_id, repo_key) WHERE repo_key IS NOT NULL",
+  "CREATE INDEX IF NOT EXISTS idx_work_follows ON work_items(follows_id) WHERE follows_id IS NOT NULL",
 ];
 
 export async function ensureSchema(db: D1Database) {

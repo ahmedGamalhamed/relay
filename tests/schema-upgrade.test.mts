@@ -67,7 +67,7 @@ test("a database from the previous version gains the new columns and tables", as
   assert.ok(tables.includes("revisions"));
   assert.ok(tables.includes("oauth_clients"));
   assert.ok(tables.includes("oauth_codes"));
-  for (const index of ["idx_projects_repo_key", "idx_api_tokens_client", "idx_oauth_clients_from"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
+  for (const index of ["idx_projects_repo_key", "idx_api_tokens_client", "idx_oauth_clients_from", "idx_work_follows"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
 });
 
 test("two projects can't share a repo key in one workspace", async () => {

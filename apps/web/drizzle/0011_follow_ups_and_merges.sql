@@ -7,3 +7,4 @@ ALTER TABLE work_items ADD COLUMN merge_checked_at INTEGER;
 ALTER TABLE projects ADD COLUMN merge_releases TEXT;
 ALTER TABLE projects ADD COLUMN merges_checked_at INTEGER;
 ALTER TABLE projects ADD COLUMN merges_problem TEXT;
+CREATE INDEX IF NOT EXISTS idx_work_follows ON work_items(follows_id) WHERE follows_id IS NOT NULL;
