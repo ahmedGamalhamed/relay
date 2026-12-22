@@ -44,6 +44,9 @@ export async function createProject(
     description: input.description || "",
     repoUrl,
     repoKey: repoKey(repoUrl),
+    mergeReleases: null,
+    mergesCheckedAt: null,
+    mergesProblem: null,
     createdAt: now(),
   };
   try {

@@ -7,6 +7,7 @@ import { READ_ONLY_REFUSAL, isReadOnly, mayCall } from "./access";
 import { getTokenWorkspace } from "./auth";
 import { recordActivity } from "./activity";
 import { getWorkspaceBrief } from "./brief";
+import { fileFollowUp } from "./follow-ups";
 import {
   assertHandoffExists,
   getLastSession,
@@ -57,7 +58,7 @@ function count(value: unknown) {
 // People paste links from the app where a tool wants an id or a project slug.
 function idsFromLinks(args: Record<string, unknown>) {
   const out = { ...args };
-  for (const key of ["id", "parentId", "project"]) {
+  for (const key of ["id", "parentId", "followsId", "project"]) {
     const link = typeof out[key] === "string" && (out[key] as string).match(/\/app\/(?:work|projects)\/([^/?#\s]+)/);
     if (link) out[key] = link[1];
   }
@@ -79,7 +80,7 @@ async function createWork(
   const project = await findProject(db, workspaceId, String(args.project || ""));
   if (!project) throw new Error("Project not found");
   const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
-  const item = await createWorkItem(db, workspaceId, actor, {
+  const input = {
     projectId: project.id,
     type,
     title: String(args.title || ""),
@@ -88,8 +89,12 @@ async function createWork(
     priority: text(args.priority),
     severity: text(args.severity),
     parentId: text(args.parentId),
-  });
-  return { id: item.id, status: item.status };
+  };
+  const followsId = text(args.followsId);
+  const { item, existing } = followsId
+    ? await fileFollowUp(db, workspaceId, actor, followsId, input)
+    : { item: await createWorkItem(db, workspaceId, actor, input), existing: false };
+  return { id: item.id, status: item.status, ...(existing ? { existing } : {}) };
 }
 
 // Pages and rules belong to one project or to the whole workspace.
@@ -143,6 +148,7 @@ async function callTool(
       brief: await getWorkspaceBrief(db, workspaceId, project.id),
       notes: notesForBrief(await listNotes(db, workspaceId, project.id)),
       work: open,
+      inbox: items.filter((item) => item.status === "inbox").length,
       inFlight: activeSessions.map(({ workItemId, actorName, machine }) => ({ workItemId, actorName, machine })),
       handoffs,
     });

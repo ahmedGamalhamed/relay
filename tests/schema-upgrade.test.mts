@@ -35,6 +35,22 @@ test("a database from the previous version gains the new columns and tables", as
         redirect_uris TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE work_items (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        parent_id TEXT,
+        type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'inbox',
+        priority TEXT,
+        severity TEXT,
+        assignee_id TEXT,
+        created_by TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
     `);
   });
   await relay.devSignIn();
@@ -44,6 +60,8 @@ test("a database from the previous version gains the new columns and tables", as
   assert.ok(tokenColumns.includes("machine"));
   for (const column of ["oauth_client_id", "refresh_hash", "expires_at", "refresh_expires_at", "access"]) assert.ok(tokenColumns.includes(column), column);
   for (const column of ["registered_from", "last_token_at"]) assert.ok(columns(relay.sqlite, "oauth_clients").includes(column), column);
+  for (const column of ["follows_id", "merged_at", "merged_pr", "merged_url", "merge_acted", "merge_checked_at"]) assert.ok(columns(relay.sqlite, "work_items").includes(column), column);
+  for (const column of ["merge_releases", "merges_checked_at", "merges_problem"]) assert.ok(columns(relay.sqlite, "projects").includes(column), column);
   const tables = objects(relay.sqlite, "table");
   assert.ok(tables.includes("notes"));
   assert.ok(tables.includes("revisions"));

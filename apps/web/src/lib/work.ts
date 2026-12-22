@@ -57,6 +57,8 @@ export async function createWorkItem(
   workspaceId: string,
   actor: Actor,
   input: Fields & { projectId: string; type: string; title: string },
+  // Apart from input, which the app's request body fills: only fileFollowUp has checked this.
+  followsId: string | null = null,
 ): Promise<WorkRow> {
   if (!input.type) throw new Error(`Invalid type: ${input.type || "(none)"}. Use one of ${WORK_TYPES.join(", ")}`);
   validate(input);
@@ -84,6 +86,12 @@ export async function createWorkItem(
     severity: input.severity || (input.type === "issue" ? "medium" : null),
     assigneeId: input.assigneeId || null,
     createdBy: actor.userId,
+    followsId,
+    mergedAt: null,
+    mergedPr: null,
+    mergedUrl: null,
+    mergeActed: null,
+    mergeCheckedAt: null,
     createdAt: created,
     updatedAt: created,
   };

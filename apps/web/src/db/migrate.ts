@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS projects (
   description TEXT,
   repo_url TEXT,
   repo_key TEXT,
+  merge_releases TEXT,
+  merges_checked_at INTEGER,
+  merges_problem TEXT,
   created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS context_pages (
@@ -76,6 +79,12 @@ CREATE TABLE IF NOT EXISTS work_items (
   severity TEXT,
   assignee_id TEXT,
   created_by TEXT,
+  follows_id TEXT,
+  merged_at INTEGER,
+  merged_pr INTEGER,
+  merged_url TEXT,
+  merge_acted TEXT,
+  merge_checked_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -239,7 +248,8 @@ const ADDED_COLUMNS: Record<string, string[]> = {
     "github_refresh_token_expires_at INTEGER",
     "github_refresh_lock_until INTEGER",
   ],
-  projects: ["repo_key TEXT"],
+  projects: ["repo_key TEXT", "merge_releases TEXT", "merges_checked_at INTEGER", "merges_problem TEXT"],
+  work_items: ["follows_id TEXT", "merged_at INTEGER", "merged_pr INTEGER", "merged_url TEXT", "merge_acted TEXT", "merge_checked_at INTEGER"],
   api_tokens: ["client_name TEXT", "machine TEXT", "oauth_client_id TEXT", "refresh_hash TEXT", "expires_at INTEGER", "refresh_expires_at INTEGER", "access TEXT"],
   oauth_clients: ["registered_from TEXT", "last_token_at INTEGER"],
 };

@@ -167,6 +167,7 @@ export const TOOL_DEFS = [
         priority: { type: "string", enum: [...PRIORITIES] },
         severity: { type: "string", enum: [...SEVERITIES] },
         parentId: { type: "string", description: "Id of the parent work item." },
+        followsId: { type: "string", description: "The item this was found or left over in. It goes to Inbox for a person to accept." },
         agent: { type: "string" },
       },
       required: ["project", "type", "title"],
