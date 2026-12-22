@@ -112,3 +112,11 @@ test("one note bigger than the budget doesn't crowd out the rest", async () => {
   assert.deepEqual(brief.index.map((n) => n.id), ["big"]); // only what `full` leaves out
   assert.deepEqual(brief.full.map((n) => n.id), ["mid", "small"]);
 });
+
+test("search finds a note by its words in any order, not only the exact phrase", async () => {
+  const { relay, token } = await setup();
+  const saved = await saveProjectNote(relay, token, { title: "How to run the tests", body: "pnpm test" });
+  await saveProjectNote(relay, token, { title: "Deploys", body: "Merge to main to run a build" });
+  const found = await relay.call(token, "search_notes", { query: "tests run" });
+  assert.deepEqual(found.data.map((n: any) => n.id), [saved.id]);
+});

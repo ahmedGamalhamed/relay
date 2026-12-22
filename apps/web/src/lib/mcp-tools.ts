@@ -55,13 +55,15 @@ export const TOOL_DEFS = [
   },
   {
     name: "list_work",
-    description: "List open work, newest first: id, title, type, status, priority. Set status to see released or dropped work.",
+    description: "List or search open work, newest first: id, title, type, status, priority. Search before creating work, so you don't add a duplicate. Set status to see released or dropped work.",
     inputSchema: {
       type: "object",
       properties: {
+        query: { type: "string", description: "Words to find in the title or description, in any order" },
         project: { type: "string" },
-        status: { type: "string" },
-        type: { type: "string" },
+        status: { type: "string", enum: [...WORK_STATUSES] },
+        type: { type: "string", enum: [...WORK_TYPES] },
+        offset: { type: "integer", description: "Items to skip, when the last reply had more" },
       },
     },
   },
@@ -70,7 +72,10 @@ export const TOOL_DEFS = [
     description: "Read one work item without starting it: description, newest comments, latest handoff.",
     inputSchema: {
       type: "object",
-      properties: { id: { type: "string" } },
+      properties: {
+        id: { type: "string", description: "Id, or a link copied from the app" },
+        skipComments: { type: "integer", description: "Newest comments to skip, when the last reply had olderComments" },
+      },
       required: ["id"],
     },
   },
@@ -190,7 +195,7 @@ export const TOOL_DEFS = [
         gitCommit: { type: "string" },
         machine: { type: "string" },
         agent: { type: "string" },
-        status: { type: "string" },
+        status: { type: "string", enum: [...WORK_STATUSES] },
       },
       required: ["id", "summary", "nextAction"],
     },
@@ -334,7 +339,7 @@ export const TOOL_DEFS = [
   },
   {
     name: "search_notes",
-    description: "Find notes by text in the title or body.",
+    description: "Find notes whose title or body has every word of the query, in any order.",
     inputSchema: {
       type: "object",
       properties: { query: { type: "string" }, project: { type: "string" } },

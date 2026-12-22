@@ -135,3 +135,82 @@ test("an assignee must belong to the workspace", async () => {
   assert.equal(row.assignee_id, null);
   void token;
 });
+
+test("a handoff with an unknown status is refused and leaves the session open", async () => {
+  const { relay, token } = await setup();
+  await relay.addProject();
+  const made = await relay.call(token, "create_task", { project: "app", title: "Search" });
+  await relay.call(token, "claim_work", { id: made.data.id, agent: "codex" });
+  const bad = await relay.call(token, "leave_handoff", { id: made.data.id, summary: "Did it", nextAction: "Ship", status: "done" });
+  assert.equal(bad.error, "Invalid status: done. Use one of inbox, next, active, blocked, built, released, dropped");
+  const got = await relay.call(token, "get_work", { id: made.data.id });
+  assert.equal(got.data.work.status, "active");
+  assert.equal(got.data.lastSession.status, "active");
+  assert.equal(got.data.resume, undefined);
+});
+
+test("list_work refuses filters that don't exist instead of returning nothing", async () => {
+  const { relay, token } = await setup();
+  await relay.addProject();
+  await relay.call(token, "create_task", { project: "app", title: "Search" });
+  const status = await relay.call(token, "list_work", { status: "open" });
+  assert.equal(status.error, "Invalid status: open. Use one of inbox, next, active, blocked, built, released, dropped");
+  const type = await relay.call(token, "list_work", { type: "bug" });
+  assert.equal(type.error, "Invalid type: bug. Use one of issue, task, idea, feature");
+});
+
+test("list_work reads on from where a long list was cut", async () => {
+  const { relay, token } = await setup();
+  await relay.addProject();
+  for (let n = 0; n < 33; n++) await relay.call(token, "create_task", { project: "app", title: `Task ${n}` });
+  const first = await relay.call(token, "list_work", {});
+  assert.equal(first.data.work.length, 30);
+  assert.equal(first.data.more, 3);
+  const rest = await relay.call(token, "list_work", { offset: 30 });
+  assert.equal(rest.data.work.length, 3);
+  assert.equal(rest.data.more, undefined);
+  const ids = [...first.data.work, ...rest.data.work].map((item: any) => item.id);
+  assert.equal(new Set(ids).size, 33);
+});
+
+test("get_work reads older comments", async () => {
+  const { relay, token } = await setup();
+  await relay.addProject();
+  const { data } = await relay.call(token, "create_task", { project: "app", title: "Search" });
+  for (let n = 0; n < 7; n++) await relay.call(token, "comment_work", { id: data.id, body: `c${n}` });
+  const newest = await relay.call(token, "get_work", { id: data.id });
+  assert.deepEqual(newest.data.comments.map((c: any) => c.body), ["c2", "c3", "c4", "c5", "c6"]);
+  assert.equal(newest.data.olderComments, 2);
+  const older = await relay.call(token, "get_work", { id: data.id, skipComments: 5 });
+  assert.deepEqual(older.data.comments.map((c: any) => c.body), ["c0", "c1"]);
+  assert.equal(older.data.olderComments, undefined);
+});
+
+test("list_work finds open work by words in its title or description", async () => {
+  const { relay, token } = await setup();
+  await relay.addProject();
+  const title = await relay.call(token, "create_task", { project: "app", title: "Retry failed webhooks" });
+  const body = await relay.call(token, "create_task", { project: "app", title: "Billing", body: "Webhooks fail, so retry them" });
+  const closed = await relay.call(token, "create_task", { project: "app", title: "Retry webhooks once" });
+  await relay.call(token, "update_work", { id: closed.data.id, status: "released" });
+  await relay.call(token, "create_task", { project: "app", title: "Retry uploads" });
+  const found = await relay.call(token, "list_work", { query: "webhooks retry" });
+  assert.deepEqual(found.data.work.map((item: any) => item.id).sort(), [title.data.id, body.data.id].sort());
+  const released = await relay.call(token, "list_work", { query: "webhooks retry", status: "released" });
+  assert.deepEqual(released.data.work.map((item: any) => item.id), [closed.data.id]);
+});
+
+test("a link copied from the app works wherever an id does", async () => {
+  const { relay, token } = await setup();
+  await relay.addProject();
+  const project = "https://relay.test/app/projects/app";
+  const made = await relay.call(token, "create_work", { project, type: "task", title: "Search" });
+  assert.equal(made.error, undefined);
+  const link = `https://relay.test/app/work/${made.data.id}`;
+  const got = await relay.call(token, "get_work", { id: `${link}?from=inbox#comments` });
+  assert.equal(got.data?.work.id, made.data.id);
+  const child = await relay.call(token, "create_work", { project: "app", type: "task", title: "Filters", parentId: link });
+  assert.equal(child.error, undefined);
+  const opened = await relay.call(token, "open_project", { project });
+  assert.equal(opened.data?.project.slug, "app");
+});

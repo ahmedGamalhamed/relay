@@ -1,6 +1,7 @@
 // What agents read back from the MCP tools. Every field here stays in the agent's context for the
 // rest of its session, so send what it needs to act on and nothing else.
 import type { WorkspaceBrief } from "@relay/shared";
+import { matchesWords } from "./text-match.ts";
 
 const LIST_LIMIT = 30;
 const COMMENT_LIMIT = 5;
@@ -46,14 +47,16 @@ export function replyText(data: unknown): string {
 export function listReply(
   items: Item[],
   projects: ProjectRef[],
-  filter: { project?: string; status?: string; type?: string } = {},
+  filter: { project?: string; status?: string; type?: string; query?: string; offset?: number } = {},
 ) {
   const rows = items
     .filter((item) => (filter.status ? item.status === filter.status : !CLOSED.includes(item.status)))
     .filter((item) => !filter.type || item.type === filter.type)
     .filter((item) => !filter.project || item.projectId === filter.project)
+    .filter((item) => !filter.query || matchesWords(filter.query, `${item.title}\n${item.body}`))
     .sort((a, b) => b.updatedAt - a.updatedAt);
-  const work = rows.slice(0, LIST_LIMIT).map((item) => ({
+  const end = (filter.offset ?? 0) + LIST_LIMIT;
+  const work = rows.slice(end - LIST_LIMIT, end).map((item) => ({
     id: item.id,
     title: item.title,
     type: item.type,
@@ -61,7 +64,7 @@ export function listReply(
     priority: item.priority,
     project: projects.find((project) => project.id === item.projectId)?.slug,
   }));
-  return rows.length > LIST_LIMIT ? { work, more: rows.length - LIST_LIMIT } : { work };
+  return rows.length > end ? { work, more: rows.length - end } : { work };
 }
 
 // Ids are only sent where an agent may go on to update a page or rule.
@@ -89,12 +92,13 @@ export function startReply(item: Item, handoff: Handoff | null, brief: Workspace
   };
 }
 
-export function workReply(item: Item, comments: Comment[], handoff: Handoff | null, session: Session | null) {
-  const newest = [...comments].sort((a, b) => a.createdAt - b.createdAt).slice(-COMMENT_LIMIT);
-  const older = comments.length - newest.length;
+export function workReply(item: Item, comments: Comment[], handoff: Handoff | null, session: Session | null, skipComments = 0) {
+  const end = Math.max(0, comments.length - skipComments);
+  const older = Math.max(0, end - COMMENT_LIMIT);
+  const shown = [...comments].sort((a, b) => a.createdAt - b.createdAt).slice(older, end);
   return {
     work: { id: item.id, title: item.title, type: item.type, status: item.status, priority: item.priority, body: item.body },
-    comments: newest.map((comment) => ({ by: comment.authorName, body: comment.body })),
+    comments: shown.map((comment) => ({ by: comment.authorName, body: comment.body })),
     ...(older ? { olderComments: older } : {}),
     ...(handoff ? { resume: resume(handoff) } : {}),
     ...(session ? { lastSession: { actorName: session.actorName, machine: session.machine, status: session.status } } : {}),
