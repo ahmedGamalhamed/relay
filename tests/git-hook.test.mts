@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +24,9 @@ const server = createServer(async (req, res) => {
 // Keep the developer's own git and Versolle settings out of the test.
 const env = { ...process.env, GIT_CONFIG_GLOBAL: join(tmpdir(), "relay-no-config"), GIT_CONFIG_NOSYSTEM: "1" };
 for (const key of ["RELAY_TOKEN", "RELAY_URL", "RELAY_MCP_URL", "RELAY_WORK"]) delete env[key as keyof typeof env];
+// The shell that runs the tests may protect programs from a git.exe in the repo. Here only the test itself is.
+for (const key of Object.keys(env)) if (/^NoDefaultCurrentDirectory/i.test(key)) delete env[key as keyof typeof env];
+process.env.NoDefaultCurrentDirectoryInExePath = "1";
 const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8", stdio: "pipe" }).trim();
 const relay = (...args: string[]) => execFileSync(process.execPath, [hook, ...args], { cwd: repo, env, encoding: "utf8", stdio: "pipe" });
 const commit = (file: string, message: string) => {
@@ -81,6 +84,14 @@ test("a password with an @ in it isn't sent", async () => {
   commit("a.ts", "One");
   await hookFinished();
   assert.equal(calls[0].body.repo, "https://github.com/Acme/App.git");
+});
+
+test("a git.exe in the repo isn't run", { skip: process.platform !== "win32" }, async () => {
+  copyFileSync(join(process.env.SystemRoot!, "System32", "whoami.exe"), join(repo, "git.exe"));
+  relay("install");
+  commit("a.ts", "One");
+  await hookFinished();
+  assert.equal(calls[0]?.body.subject, "One");
 });
 
 test("a work item named in git config is sent along", async () => {

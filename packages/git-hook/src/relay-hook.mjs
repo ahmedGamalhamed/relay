@@ -8,6 +8,9 @@ import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Without this, Windows would run a git.exe that lies in the repo itself.
+if (process.platform === "win32") process.env.NoDefaultCurrentDirectoryInExePath = "1";
+
 const START = "# relay:start";
 const END = "# relay:end";
 const COMMAND = `if command -v node >/dev/null 2>&1 && [ ! -d "$(git rev-parse --git-path rebase-merge)" ] && [ ! -d "$(git rev-parse --git-path rebase-apply)" ]; then
