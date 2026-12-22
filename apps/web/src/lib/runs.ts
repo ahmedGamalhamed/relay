@@ -22,6 +22,7 @@ export type Report = {
   claimed?: { work: string; session: string };
   before?: string;
   stopped?: "limit" | "error" | "ended";
+  open?: boolean; // with "ended": the last turn was still open, or its report wasn't confirmed
 };
 
 const MOST = 50; // Commits or files in a list. Checks are all kept: a dropped failure could leave a false Verified.
@@ -135,6 +136,7 @@ export function parseReport(body: string): Report {
     }),
     before: optional(report.before, (v) => text(v, 100, "before")),
     stopped: optional(report.stopped, (v) => oneOf(v, ["limit", "error", "ended"], "stopped")),
+    open: optional(report.open, (v) => flag(v, "open")),
   };
 }
 
@@ -199,6 +201,16 @@ const claimsWith = (claim: Claim) => sql`(
     SELECT value, min(${claimAt}) AS at
     FROM (SELECT value FROM json_each(${agentRuns.claims}) UNION ALL SELECT ${JSON.stringify(claim)})
     GROUP BY json_extract(value, '$.session') ORDER BY at))`;
+
+/** Notes on the claim the run held at a time that nobody can tell any more whether it brought something. */
+const cannotTell = (db: Db, runId: string, at: number) =>
+  db
+    .update(agentRuns)
+    .set({
+      claims: sql`coalesce(json_remove(${agentRuns.claims}, '$[' ||
+        (SELECT max(key) FROM json_each(${agentRuns.claims}) WHERE ${claimAt} <= ${at}) || '].was'), ${agentRuns.claims})`,
+    })
+    .where(eq(agentRuns.id, runId));
 
 /** Points the run at the newest of its claims. */
 function followNewest(db: Db, runId: string) {
@@ -516,6 +528,9 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
       .onConflictDoNothing()
       .returning({ runId: runChecks.runId });
   });
+  // The helper's folder may hold work of this claim, and so may a last turn nobody heard about.
+  const unsure = elsewhere || (ended && !borrowed && report.open);
+  const wasSure = claims.filter((known) => known.at <= sentAt).at(-1)?.was;
   // The claim can be older than checks that got here first.
   const link = claimed && [
     followNewest(db, run.id),
@@ -525,7 +540,7 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
       .set({ workItemId: taskAt(run.id, sql`(${runChecks.ranAt} - agent_runs.clock_offset)`) })
       .where(eq(runChecks.runId, run.id)),
   ];
-  const before = [move, update, ...(link ?? [])] as const;
+  const before = [move, update, ...(link ?? []), ...(unsure ? [cannotTell(db, run.id, sentAt)] : [])] as const;
   const results: unknown[] = await db.batch([
     ...before,
     ...inserts,
@@ -540,7 +555,7 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   });
   // The last turn's report can arrive after the end, or after the next claim. Then the automatic handoff gets its facts
   // too, or this writes it if the end hasn't yet. A repeated or older state is no news: it would only move the times.
-  const newer = Boolean(state) && sentAt > ((partial ? previous?.idAt : previous?.at) ?? 0);
+  const newer = (Boolean(state) && sentAt > ((partial ? previous?.idAt : previous?.at) ?? 0)) || Boolean(unsure && wasSure);
   await recoverAll(db, claimRows, (row) =>
     row.current ? Boolean(row.ended) && row.stopped === "ended" && ((newer && row.runId === run.id) || checked.includes(row)) : checked.includes(row),
   );

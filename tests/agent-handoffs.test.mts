@@ -889,6 +889,49 @@ test("a resumed claim that brought something, or may have, gets a handoff that k
   }
 });
 
+test("a resumed claim counts as one that may have left something when nobody can tell", async () => {
+  const partial = state({ branch: "", commit: null });
+  const cases: Array<[string, Record<string, unknown> | null, Record<string, unknown>?]> = [
+    ["only the content id is known", { state: partial }],
+    ["a helper reported from another folder", { agentId: "helper", folder: "elsewhere", state: state({ commit: B }) }],
+    ["the last turn was still open", null, { open: true }],
+  ];
+  for (const [name, report, end] of cases) {
+    for (const late of report ? [false, true] : [false]) {
+      const { relay, token, db } = await setup();
+      const { work } = await claim(relay, token, "Search", { state: state() });
+      await relay.call(token, "leave_handoff", { id: work, ...words });
+      await send(token, { stopped: "ended" });
+      await resume(db, relay);
+      const turn = tick();
+      if (!late) await send(token, { ...report, sentAt: turn });
+      await send(token, { stopped: "ended", ...end });
+      if (late) await send(token, { ...report, sentAt: turn });
+      const [, handoff, ...more] = handoffs(relay, work);
+      assert.deepEqual([more.length, handoff?.automatic, active(relay, work)], [0, 1, []], `${name}, ${late ? "late" : "in order"}`);
+      assert.match(handoff.resume_instructions, /Search works.*Run pnpm seed first/, name);
+    }
+  }
+});
+
+test("what couldn't be told before a resume, or was told after all, still leaves the agent's handoff the latest", async () => {
+  const helper = { agentId: "helper", folder: "elsewhere" };
+  const partial = { state: state({ branch: "", commit: null }) };
+  for (const [name, before, after] of [["before", [partial, helper], []], ["then in full", [], [partial, { state: state() }]]] as const) {
+    const { relay, token, db } = await setup();
+    const { work } = await claim(relay, token, "Search", { state: state() });
+    await relay.call(token, "leave_handoff", { id: work, ...words });
+    for (const report of before) await send(token, report);
+    await send(token, { stopped: "ended", open: true });
+    await resume(db, relay);
+    for (const report of after) await send(token, report);
+    // A helper in the session's own folder is seen by the session's own reports.
+    await send(token, { agentId: "helper" });
+    await send(token, { stopped: "ended" });
+    assert.deepEqual([handoffs(relay, work).map((row) => row.summary), active(relay, work)], [["Search works"], []], name);
+  }
+});
+
 test("news after a look that brought nothing still gives a handoff, but never over a newer claim's", async () => {
   for (const taken of [false, true]) {
     const { relay, token, db } = await setup();

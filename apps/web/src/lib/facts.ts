@@ -7,7 +7,10 @@ import { decideProof, type Proof } from "./proof";
 import type { State } from "./runs";
 
 export type Run = typeof agentRuns.$inferSelect;
-/** `at` is on the computer's clock. `was` is only on a resumed claim: the fingerprint of the folder's state then. */
+/**
+ * `at` is on the computer's clock. `was` is only on a resumed claim: the fingerprint of the folder's state then. It is
+ * taken off once a report leaves open what the claim brought.
+ */
 export type Claim = { work: string; session: string; at: number; was?: string | null };
 type Check = typeof runChecks.$inferSelect;
 export type Facts = {
@@ -83,12 +86,15 @@ export async function fingerprint(stored: string | null | undefined): Promise<st
   return at && state.contentId !== null ? sha256(JSON.stringify(state)) : null;
 }
 
-/** Whether a resumed claim brought nothing: no commit, no check, and the folder as it was. */
+/** Whether a resumed claim surely brought nothing: no commit, no check, and the folder as it was. */
 export async function broughtNothing(found: FoundRun | undefined, checks: Check[], sessionId: string): Promise<boolean> {
   if (!found) return false;
   const { run } = found;
   const { claim, from, to, commits } = held(found, sessionId);
   if (!claim?.was || commits.size) return false;
+  // Since the claim, git only said what the content is. That doesn't show a commit.
+  const { at, idAt }: { at: number; idAt: number } = JSON.parse(run.state ?? "{}");
+  if (idAt > at && idAt > from) return false;
   const since = (check: Check) => check.ranAt - run.clockOffset! >= from && check.ranAt - run.clockOffset! < to;
   return !checks.some((check) => check.runId === run.id && since(check)) && claim.was === (await fingerprint(run.state));
 }

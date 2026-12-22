@@ -203,7 +203,7 @@ test("a bad report gives 400 and stores nothing", async () => {
       { toolUseId: "" }, { checkId: 1 }, { shown: undefined }, { core: "" }, { subdir: null }, { kind: 2 }, { full: "yes" },
       { whole: 1 }, { result: "ok" }, { why: "tired" }, { contentId: 1 }, { listed: false }, { ranAt: "then" },
     ].map((over) => report({ checks: [check(), check(over)] })),
-    report({ claimed: { work: "wrk_1" } }), report({ claimed: "wrk_1" }), report({ before: 3 }), report({ stopped: "tired" }),
+    report({ claimed: { work: "wrk_1" } }), report({ claimed: "wrk_1" }), report({ before: 3 }), report({ stopped: "tired" }), report({ stopped: "ended", open: "yes" }),
   ];
   for (const body of bad) assert.equal((await send(token, body)).status, 400, JSON.stringify(body));
   assert.equal(runs(relay).length + checks(relay).length, 0);
