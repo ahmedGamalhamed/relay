@@ -1,8 +1,8 @@
 import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "../db";
-import { checkpoints, handoffs, projects, sessions, workItems } from "../db/schema";
+import { activity, checkpoints, handoffs, projects, sessions, workItems } from "../db/schema";
 import { recordActivity } from "./activity";
-import { addCommit, claimRefusal, gitDetails, pickSession, recoveredHandoff, type Commit } from "./checkpoint";
+import { addCommit, claimRefusal, gitDetails, pickSession, recoveredHandoff, type Checkpoint, type Commit } from "./checkpoint";
 import { repoKey } from "./github-url";
 import { id, now, parseJsonArray } from "./ids";
 
@@ -156,21 +156,48 @@ export async function recordCommit(db: Db, workspaceId: string, repo: string | n
     return { recorded: false, reason };
   }
   const previous = await getCheckpoint(db, session.id);
-  if (previous?.gitCommit === commit.commit) return { recorded: true, work: session.workItemId };
-  const next = addCommit(previous, commit);
-  const row = { ...next, filesTouched: JSON.stringify(next.filesTouched), updatedAt: now() };
+  if (previous?.gitCommit !== commit.commit) {
+    await addCommits(db, workspaceId, { ...session, workItemId: session.workItemId }, [commit]);
+  }
+  return { recorded: true, work: session.workItemId };
+}
+
+/**
+ * Adds commits, oldest first, to a session's checkpoint and its task's activity. The git hook and the plugin can both
+ * report a commit, even at the same moment, so the activity's id comes from the commit and a second one is left out.
+ */
+export async function addCommits(
+  db: Db,
+  workspaceId: string,
+  session: { id: string; workItemId: string; actorName: string },
+  commits: Commit[],
+) {
+  const [first, ...rest] = commits.map((commit) =>
+    db
+      .insert(activity)
+      .values({
+        id: `act_${session.workItemId}_${commit.commit.slice(0, 7).toLowerCase()}`,
+        workspaceId,
+        workItemId: session.workItemId,
+        actorName: session.actorName,
+        kind: "commit",
+        body: `${commit.commit.slice(0, 7)} ${commit.subject}`,
+        createdAt: now(),
+      })
+      .onConflictDoNothing()
+      .returning({ id: activity.id }),
+  );
+  if (!first) return;
+  const added = await db.batch([first, ...rest]);
+  const fresh = commits.filter((_, i) => added[i].length);
+  if (!fresh.length) return;
+  let next: Checkpoint | null = await getCheckpoint(db, session.id);
+  for (const commit of fresh) next = addCommit(next, commit);
+  const row = { ...next!, filesTouched: JSON.stringify(next!.filesTouched), updatedAt: now() };
   await db
     .insert(checkpoints)
     .values({ sessionId: session.id, workspaceId, ...row })
     .onConflictDoUpdate({ target: checkpoints.sessionId, set: row });
-  await recordActivity(db, {
-    workspaceId,
-    workItemId: session.workItemId,
-    actorName: session.actorName,
-    kind: "commit",
-    body: `${commit.commit.slice(0, 7)} ${commit.subject}`,
-  });
-  return { recorded: true, work: session.workItemId };
 }
 
 export async function assertHandoffExists(db: Db, workItemId: string) {

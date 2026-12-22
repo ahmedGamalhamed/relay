@@ -285,10 +285,10 @@ export const runChecks = sqliteTable("run_checks", {
   core: text("core").notNull(),
   subdir: text("subdir").notNull(),
   kind: text("kind").notNull(),
-  full: integer("full").notNull(),
-  whole: integer("whole").notNull(),
-  result: text("result").notNull(), // passed | failed | unknown
-  why: text("why"), // piped | hidden | background | changed
+  full: integer("full", { mode: "boolean" }).notNull(),
+  whole: integer("whole", { mode: "boolean" }).notNull(),
+  result: text("result", { enum: ["passed", "failed", "unknown"] }).notNull(),
+  why: text("why", { enum: ["piped", "hidden", "background", "changed"] }),
   contentId: text("content_id"),
   listed: text("listed"),
   ranAt: integer("ran_at").notNull(),

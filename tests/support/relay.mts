@@ -32,17 +32,39 @@ const { handleMcp } = await import("../../apps/web/src/lib/mcp.ts");
 const { handleOAuth } = await import("../../apps/web/src/lib/oauth.ts");
 
 function d1(sqlite: DatabaseSync) {
-  const prepare = (sql: string, params: any[] = []) => ({
-    bind: (...next: any[]) => {
-      // D1's own limit. SQLite allows far more, so without this a query that fails in production passes here.
-      if (next.length > 100) throw new Error("D1_ERROR: too many SQL variables");
-      return prepare(sql, next);
-    },
-    run: async () => ({ success: true, meta: sqlite.prepare(sql).run(...params) }),
-    all: async () => ({ success: true, results: sqlite.prepare(sql).all(...params) }),
-    raw: async () => sqlite.prepare(sql).all(...params).map((row) => Object.values(row)),
-  });
-  return { prepare, batch: async (statements: Array<{ all: () => Promise<unknown> }>) => Promise.all(statements.map((s) => s.all())) };
+  const count = { trips: 0 }; // How many times D1 was asked something, a batch counting once.
+  const prepare = (sql: string, params: any[] = []) => {
+    const all = () => ({ success: true, results: sqlite.prepare(sql).all(...params) });
+    const trip = <T,>(work: () => T) => async () => {
+      count.trips++;
+      return work();
+    };
+    return {
+      bind: (...next: any[]) => {
+        // D1's own limit. SQLite allows far more, so without this a query that fails in production passes here.
+        if (next.length > 100) throw new Error("D1_ERROR: too many SQL variables");
+        return prepare(sql, next);
+      },
+      run: trip(() => ({ success: true, meta: sqlite.prepare(sql).run(...params) })),
+      all: trip(all),
+      raw: trip(() => sqlite.prepare(sql).all(...params).map((row) => Object.values(row))),
+      batched: all,
+    };
+  };
+  // D1 runs a batch as one transaction. No await, so no other request gets in between.
+  const batch = async (statements: Array<{ batched: () => unknown }>) => {
+    count.trips++;
+    sqlite.exec("BEGIN");
+    try {
+      const results = statements.map((statement) => statement.batched());
+      sqlite.exec("COMMIT");
+      return results;
+    } catch (error) {
+      sqlite.exec("ROLLBACK");
+      throw error;
+    }
+  };
+  return { prepare, batch, count };
 }
 
 const reply = (body: unknown, status = 200) =>
@@ -108,10 +130,11 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
   const sqlite = new DatabaseSync(":memory:");
   setup?.(sqlite);
   const github = new FakeGithub();
+  const database = d1(sqlite);
   globalThis.fetch = github.fetch as typeof fetch;
   for (const key of Object.keys(env)) delete env[key];
   Object.assign(env, {
-    DB: d1(sqlite),
+    DB: database,
     SESSION_SECRET: "test-session-secret",
     GITHUB_CLIENT_ID: "client-id",
     GITHUB_CLIENT_SECRET: "client-secret",
@@ -172,6 +195,7 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
   return {
     env,
     sqlite,
+    trips: () => database.count.trips,
     oauth,
     github,
     api,

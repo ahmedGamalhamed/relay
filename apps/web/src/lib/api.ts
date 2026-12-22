@@ -35,7 +35,7 @@ import {
   safeNextPath,
   type SessionUser,
 } from "./auth";
-import { isReadOnly } from "./access";
+import { isReadOnly, READ_ONLY_REFUSAL } from "./access";
 import { recordActivity } from "./activity";
 import { notifyUser } from "./notify";
 import { getWorkspaceBrief } from "./brief";
@@ -51,10 +51,11 @@ import {
 import { randomToken, sha256 } from "./crypto";
 import { googleKeys, verifyFirebaseToken } from "./firebase-token";
 import { parseGithubRepo, repoKey } from "./github-url";
-import { json, readJson, redirect } from "./http";
+import { json, readJson, readText, redirect } from "./http";
 import { id, now, slugify } from "./ids";
 import { createProject, updateProject } from "./projects";
 import { createWorkItem, updateWorkItem } from "./work";
+import { parseReport, reportRun } from "./runs";
 import { sendEmail } from "./email";
 import { getGithubOverview } from "./github";
 import { githubTokenColumns, requestGithubToken, withGithubToken } from "./github-token";
@@ -224,6 +225,15 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       workId: text(body.work, 100) || undefined,
     });
     return json(result);
+  }
+
+  if (route === "agent/report" && method === "POST") {
+    const auth = await getTokenWorkspace(db, request);
+    if (!auth) return json({ error: "Unauthorized" }, 401);
+    if (isReadOnly(auth.token)) return json({ error: READ_ONLY_REFUSAL }, 403);
+    const body = await readText(request, 64 * 1024);
+    if (body === null) return json({ error: "A report can be at most 64 KB" }, 413);
+    return writeAs(async () => json(await reportRun(db, auth.workspace.id, parseReport(body))));
   }
 
   if (route === "auth/config" && method === "GET") {

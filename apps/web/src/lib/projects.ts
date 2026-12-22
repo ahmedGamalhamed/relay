@@ -166,6 +166,20 @@ const madeByHand = (rows: ProjectRow[], canonical: string) => {
 
 const withoutRepo = (rows: ProjectRow[]) => rows.filter((row) => !row.repoUrl).map(({ slug, name }) => ({ slug, name }));
 
+/** The project a folder belongs to: the one named, or the one with its repo. Finds, never creates or changes. */
+export async function matchProject(
+  db: Db,
+  workspaceId: string,
+  input: { repoUrl?: string; project?: string },
+): Promise<ProjectRow | null> {
+  const rows = await projectsByAge(db, workspaceId);
+  const named = input.project ? rows.find((row) => row.id === input.project || row.slug === input.project) : undefined;
+  if (named) return named;
+  const key = repoKey(input.repoUrl);
+  if (!key) return null;
+  return rows.find((row) => row.repoKey === key) ?? rows.find((row) => !row.repoKey && repoKey(row.repoUrl) === key) ?? null;
+}
+
 /** Opens what openProject would, but never creates a project or saves anything on one. For read-only connections. */
 export async function findProjectToOpen(
   db: Db,

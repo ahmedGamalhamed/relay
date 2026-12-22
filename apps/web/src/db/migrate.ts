@@ -308,12 +308,13 @@ export async function ensureSchema(db: D1Database) {
   const statements = INIT_SQL.split(";")
     .map((part) => part.trim())
     .filter(Boolean);
-  for (const statement of statements) {
-    await db.prepare(statement).run();
-  }
-  // One read per request, so databases that are up to date skip the ALTER statements.
   const tables = Object.keys(ADDED_COLUMNS);
-  const reads = await db.batch<{ name: string }>(tables.map((table) => db.prepare(`PRAGMA table_info(${table})`)));
+  // This runs on every request and the plugin's hooks give up after a few seconds, so it is all sent at once. The
+  // columns are read too, so databases that are up to date skip the ALTER statements.
+  const results = await db.batch<{ name: string }>(
+    [...statements, ...tables.map((table) => `PRAGMA table_info(${table})`)].map((statement) => db.prepare(statement)),
+  );
+  const reads = results.slice(statements.length);
   const existing = new Set(reads.flatMap((read, i) => read.results.map((row) => `${tables[i]}.${row.name}`)));
   for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
     for (const column of columns) {
@@ -326,5 +327,5 @@ export async function ensureSchema(db: D1Database) {
       }
     }
   }
-  for (const statement of AFTER_ALTER_SQL) await db.prepare(statement).run();
+  await db.batch(AFTER_ALTER_SQL.map((statement) => db.prepare(statement)));
 }

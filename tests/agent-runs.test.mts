@@ -1,0 +1,381 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { startRelay } from "./support/relay.mts";
+
+const { handleApi } = await import("../apps/web/src/lib/api.ts");
+const { READ_ONLY_REFUSAL } = await import("../apps/web/src/lib/access.ts");
+
+type Relay = ReturnType<typeof startRelay>;
+const REPO = "https://github.com/acme/app.git";
+const A = "a".repeat(40);
+const B = "b".repeat(40);
+const C = "c".repeat(40);
+
+async function setup() {
+  const relay = startRelay();
+  await relay.devSignIn();
+  await relay.addProject();
+  const { token } = await relay.token();
+  return { relay, token };
+}
+
+// A request from the plugin: a token and no cookie.
+async function send(token: string | null, body: unknown, headers: Record<string, string> = {}) {
+  const res = await handleApi(
+    new Request("https://relay.test/api/agent/report", {
+      method: "POST",
+      headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json", ...headers },
+      body: typeof body === "string" || body instanceof ReadableStream ? body : JSON.stringify(body),
+      ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
+    } as RequestInit),
+    "agent/report",
+  );
+  return { status: res.status, body: (await res.json()) as any };
+}
+
+const report = (over: Record<string, unknown> = {}) => ({ v: "1.0.0", agent: "claude-code", session: "s1", sentAt: Date.now(), ...over });
+const state = (over: Record<string, unknown> = {}) => ({
+  repo: REPO, branch: "main", commit: A, commits: [], files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
+});
+const check = (over: Record<string, unknown> = {}) => ({
+  toolUseId: "toolu_1", checkId: "k1", shown: "pnpm test", core: "pnpm test", subdir: "", kind: "test", full: true, whole: true,
+  result: "passed", why: null, contentId: "content-1", listed: null, ranAt: Date.now(), ...over,
+});
+
+const all = (relay: Relay, sql: string, ...params: any[]) =>
+  relay.sqlite.prepare(sql).all(...params).map((row) => ({ ...(row as Record<string, any>) }));
+const runs = (relay: Relay) => all(relay, "SELECT * FROM agent_runs ORDER BY started_at, rowid");
+const run = (relay: Relay) => runs(relay)[0];
+const saved = (relay: Relay) => JSON.parse(run(relay).state);
+const checks = (relay: Relay) => all(relay, "SELECT * FROM run_checks ORDER BY rowid");
+const commitsLogged = (relay: Relay) => all(relay, "SELECT body FROM activity WHERE kind = 'commit' ORDER BY rowid").map((row) => row.body);
+const set = (relay: Relay, values: Record<string, string | number>) =>
+  relay.sqlite
+    .prepare(`UPDATE agent_runs SET ${Object.keys(values).map((name) => `${name} = ?`).join(", ")}`)
+    .run(...Object.values(values));
+
+// Claims a task over MCP and links the run to it, as Task 7 will.
+async function claim(relay: Relay, token: string) {
+  const made = await relay.call(token, "create_work", { project: "app", type: "task", title: "Search" });
+  await relay.call(token, "claim_work", { id: made.data.id });
+  const session = all(relay, "SELECT id FROM sessions")[0].id;
+  set(relay, { work_item_id: made.data.id, session_id: session });
+  return made.data.id as string;
+}
+
+test("a first report creates a run under the project with that remote", async () => {
+  const { relay, token } = await setup();
+  const before = Date.now();
+  const res = await send(token, report({ machine: "studio", folder: "f0ld3r", state: state({ uncommitted: ["a.ts"] }) }));
+  assert.deepEqual([res.status, res.body], [200, { ok: true }]);
+  const row = run(relay);
+  assert.equal(row.project_id, all(relay, "SELECT id FROM projects")[0].id);
+  assert.deepEqual(
+    [row.agent, row.agent_session_id, row.agent_id, row.machine, row.folder_hash, row.script_version, row.work_item_id, row.stopped],
+    ["claude-code", "s1", "", "studio", "f0ld3r", "1.0.0", null, null],
+  );
+  assert.ok(row.started_at >= before && row.last_seen_at >= before);
+  assert.deepEqual(saved(relay).uncommitted, ["a.ts"]);
+  assert.equal(saved(relay).contentId, "content-1");
+});
+
+test("an unknown repo stores the run with no project and creates no project", async () => {
+  const { relay, token } = await setup();
+  assert.equal((await send(token, report({ state: state({ repo: "https://github.com/acme/other" }) }))).status, 200);
+  assert.equal(run(relay).project_id, null);
+  assert.equal(all(relay, "SELECT id FROM projects").length, 1);
+});
+
+test("a folder with no remote uses the project the script remembered", async () => {
+  const { relay, token } = await setup();
+  await send(token, report({ project: "app", state: state({ repo: null }) }));
+  assert.equal(run(relay).project_id, all(relay, "SELECT id FROM projects")[0].id);
+});
+
+test("the folder's path and a login in the remote are never stored", async () => {
+  const { relay, token } = await setup();
+  await send(token, report({ state: state({ root: "C:/Users/sam/app", repo: "https://sam:p@SECRET@github.com/acme/app.git" }) }));
+  assert.doesNotMatch(run(relay).state, /Users|SECRET|sam/);
+  assert.equal(saved(relay).repo, "https://github.com/acme/app");
+});
+
+test("the same check sent twice is stored once", async () => {
+  const { relay, token } = await setup();
+  const one = check({ full: false, why: "piped", result: "unknown" });
+  await send(token, report({ checks: [one] }));
+  assert.equal((await send(token, report({ checks: [one, check({ checkId: "k2" })] }))).status, 200);
+  assert.deepEqual(
+    checks(relay).map((row) => [row.check_id, row.full, row.whole, row.result, row.why, row.work_item_id]),
+    [["k1", 0, 1, "unknown", "piped", null], ["k2", 1, 1, "passed", null, null]],
+  );
+});
+
+test("a check carries the task the session had when it arrived", async () => {
+  const { relay, token } = await setup();
+  await send(token, report());
+  const work = await claim(relay, token);
+  await send(token, report({ checks: [check()] }));
+  assert.equal(checks(relay)[0].work_item_id, work);
+});
+
+test("a report with agentId counts for the main run, unless that subagent has its own", async () => {
+  const { relay, token } = await setup();
+  await send(token, report({ agentId: "sub-1", checks: [check()] }));
+  assert.deepEqual(runs(relay).map((row) => row.agent_id), [""]);
+  assert.equal(checks(relay)[0].run_id, run(relay).id);
+
+  relay.sqlite
+    .prepare("INSERT INTO agent_runs (id, workspace_id, agent, agent_session_id, agent_id, script_version, started_at, last_seen_at) SELECT 'own', workspace_id, agent, agent_session_id, 'sub-2', script_version, started_at, last_seen_at FROM agent_runs")
+    .run();
+  await send(token, report({ agentId: "sub-2", checks: [check({ toolUseId: "toolu_2" })], stopped: "ended" }));
+  assert.equal(checks(relay)[1].run_id, "own");
+  assert.deepEqual(runs(relay).map((row) => [row.agent_id, row.stopped]), [["", null], ["sub-2", "ended"]]);
+});
+
+test("a helper without its own run can't end or stop the main one", async () => {
+  const { relay, token } = await setup();
+  await send(token, report({ stopped: "limit" }));
+  await send(token, report({ agentId: "helper", stopped: "ended" }));
+  assert.equal(run(relay).stopped, "limit");
+});
+
+test("clocks that disagree are lined up", async () => {
+  const { relay, token } = await setup();
+  const ahead = Date.now() + 3_600_000;
+  await send(token, report({ sentAt: ahead, checks: [check({ ranAt: ahead })] }));
+  assert.ok(Math.abs(checks(relay)[0].ran_at - Date.now()) < 1000);
+  assert.ok(Math.abs(run(relay).last_seen_at - Date.now()) < 1000);
+  assert.equal(run(relay).state_at, ahead);
+});
+
+test("another workspace's token can neither read nor change the run", async () => {
+  const { relay, token } = await setup();
+  await send(token, report({ state: state(), checks: [check()] }));
+  const project = run(relay).project_id;
+  const mine = run(relay);
+
+  await relay.devSignIn("other@example.com", "Other");
+  const other = (await relay.token()).token;
+  const res = await send(other, report({ project, state: state({ branch: "theirs" }), checks: [check({ result: "failed" })], stopped: "ended" }));
+  assert.deepEqual(res.body, { ok: true });
+  assert.deepEqual(run(relay), mine);
+  const theirs = runs(relay)[1];
+  assert.notEqual(theirs.workspace_id, mine.workspace_id);
+  assert.equal(theirs.project_id, null);
+  assert.deepEqual(checks(relay).map((row) => [row.run_id, row.result]), [[mine.id, "passed"], [theirs.id, "failed"]]);
+});
+
+test("no token gives 401, and a read-only one is refused and stores nothing", async () => {
+  const { relay } = await setup();
+  assert.equal((await send(null, report())).status, 401);
+  assert.equal((await send("relay_nope", report())).status, 401);
+  const readOnly = (await relay.token("Reader", "read")).token;
+  const res = await send(readOnly, report({ state: state(), checks: [check()] }));
+  assert.deepEqual([res.status, res.body], [403, { error: READ_ONLY_REFUSAL }]);
+  assert.equal(runs(relay).length + checks(relay).length, 0);
+});
+
+test("over 64 KB gives 413, whatever the headers say", async () => {
+  const { relay, token } = await setup();
+  const big = JSON.stringify(report({ extra: "é".repeat(33_000) }));
+  assert.ok(big.length < 65_536);
+  assert.equal((await send(token, big)).status, 413);
+  assert.equal((await send(token, big, { "content-length": "10" })).status, 413);
+  assert.equal((await send(token, new Blob([big]).stream())).status, 413);
+  assert.equal(runs(relay).length, 0);
+});
+
+test("a bad report gives 400 and stores nothing", async () => {
+  const { relay, token } = await setup();
+  const bad: unknown[] = [
+    "not json", "null", "[]",
+    report({ session: undefined }), report({ session: "  " }), report({ v: 1 }), report({ agent: undefined }),
+    report({ sentAt: "now" }), report({ sentAt: undefined }),
+    report({ agentId: 7 }), report({ machine: {} }), report({ folder: 1 }), report({ project: [] }),
+    report({ state: "main" }), report({ state: state({ branch: 1 }) }), report({ state: state({ commit: "nothex" }) }),
+    report({ state: state({ commits: [{ id: "x", subject: "y" }] }) }), report({ state: state({ files: [1] }) }),
+    report({ state: state({ uncommitted: "a.ts" }) }), report({ state: state({ unpushed: "2" }) }),
+    report({ state: state({ contentId: 5 }) }),
+    report({ checks: {} }), report({ checks: [null] }),
+    ...[
+      { toolUseId: "" }, { checkId: 1 }, { shown: undefined }, { core: "" }, { subdir: null }, { kind: 2 }, { full: "yes" },
+      { whole: 1 }, { result: "ok" }, { why: "tired" }, { contentId: 1 }, { listed: false }, { ranAt: "then" },
+    ].map((over) => report({ checks: [check(), check(over)] })),
+    report({ claimed: { work: "wrk_1" } }), report({ claimed: "wrk_1" }), report({ before: 3 }), report({ stopped: "tired" }),
+  ];
+  for (const body of bad) assert.equal((await send(token, body)).status, 400, JSON.stringify(body));
+  assert.equal(runs(relay).length + checks(relay).length, 0);
+});
+
+test("unknown extra fields are ignored, so newer scripts still work", async () => {
+  const { relay, token } = await setup();
+  const res = await send(token, report({ mood: "good", state: state({ stash: 2 }), checks: [check({ coverage: 90 })] }));
+  assert.equal(res.status, 200);
+  assert.equal(checks(relay).length, 1);
+  assert.doesNotMatch(run(relay).state, /stash/);
+});
+
+test("claimed is checked and otherwise ignored for now", async () => {
+  const { relay, token } = await setup();
+  assert.equal((await send(token, report({ claimed: { work: "wrk_1", session: "ses_1" } }))).status, 200);
+  assert.deepEqual([run(relay).work_item_id, run(relay).session_id], [null, null]);
+});
+
+test("lists are cut at 50 and long text is clamped", async () => {
+  const { relay, token } = await setup();
+  const many = <T,>(make: (i: number) => T) => Array.from({ length: 60 }, (_, i) => make(i));
+  const res = await send(
+    token,
+    report({
+      machine: "m".repeat(500),
+      state: state({
+        branch: "b".repeat(500),
+        commits: many((i) => ({ id: i.toString(16).padStart(40, "0"), subject: i ? "s" : "s".repeat(500) })),
+        files: many((i) => `${i}-${i ? "f" : "f".repeat(400)}`),
+        uncommitted: many((i) => `u${i}`),
+      }),
+      checks: many((i) => check({ toolUseId: `t${i}` })),
+    }),
+  );
+  assert.equal(res.status, 200);
+  const kept = saved(relay);
+  assert.deepEqual([kept.commits.length, kept.files.length, kept.uncommitted.length, checks(relay).length], [50, 50, 50, 50]);
+  assert.deepEqual([kept.branch.length, kept.commits[0].subject.length, kept.files[0].length, run(relay).machine.length], [200, 200, 300, 100]);
+});
+
+test("a pass whose command was too long to keep whole can't count", async () => {
+  const { relay, token } = await setup();
+  const long = "x".repeat(2000);
+  await send(
+    token,
+    report({
+      checks: ["checkId", "shown", "core", "subdir", "listed"].flatMap((field, i) => [
+        check({ toolUseId: `p${i}`, [field]: long }),
+        check({ toolUseId: `f${i}`, [field]: long, result: "failed" }),
+      ]),
+    }),
+  );
+  assert.deepEqual(checks(relay).map((row) => row.result), Array(5).fill(["unknown", "failed"]).flat());
+});
+
+test("an older report never replaces a newer state or how it stopped, and its checks still count", async () => {
+  const { relay, token } = await setup();
+  const t = Date.now();
+  await send(token, report({ sentAt: t, machine: "new", state: state({ branch: "newer" }), stopped: "error" }));
+  const seen = run(relay).last_seen_at;
+  await new Promise((done) => setTimeout(done, 5));
+  await send(token, report({ sentAt: t - 1000, machine: "old", state: state({ branch: "older" }), checks: [check()] }));
+  await send(token, report({ sentAt: t - 500, stopped: "ended" }));
+  assert.deepEqual([saved(relay).branch, run(relay).stopped, run(relay).machine, run(relay).state_at], ["newer", "error", "new", t]);
+  assert.equal(checks(relay).length, 1);
+  assert.ok(run(relay).last_seen_at > seen);
+});
+
+test("a late state is kept when nothing newer brought one", async () => {
+  const { relay, token } = await setup();
+  const t = Date.now();
+  await send(token, report({ sentAt: t - 2000, state: state({ branch: "first" }) }));
+  await send(token, report({ sentAt: t, stopped: "ended" }));
+  await send(token, report({ sentAt: t - 1000, state: state({ branch: "last" }) }));
+  assert.deepEqual([saved(relay).branch, run(relay).stopped], ["last", "ended"]);
+});
+
+test("a report without stopped clears limit and error, but not ended", async () => {
+  const { relay, token } = await setup();
+  for (const [stopped, after] of [["limit", null], ["error", null], ["ended", "ended"]]) {
+    await send(token, report({ stopped }));
+    assert.equal(run(relay).stopped, stopped);
+    await send(token, report());
+    assert.equal(run(relay).stopped, after);
+  }
+});
+
+test("a partial state keeps the earlier facts and takes only its content id", async () => {
+  const { relay, token } = await setup();
+  await send(token, report({ state: state({ branch: "feat", files: ["a.ts"] }) }));
+  await send(token, report({ state: state({ repo: null, branch: "", commit: null, unpushed: null, contentId: "content-2" }) }));
+  assert.deepEqual(
+    [saved(relay).branch, saved(relay).commit, saved(relay).files, saved(relay).repo, saved(relay).contentId],
+    ["feat", A, ["a.ts"], "https://github.com/acme/app", "content-2"],
+  );
+  // With no content id either, the earlier one no longer says what is in the folder.
+  await send(token, report({ state: state({ branch: "", commit: null, contentId: null }) }));
+  assert.equal(saved(relay).contentId, null);
+});
+
+test("before notes the time only when the run holds that task", async () => {
+  const { relay, token } = await setup();
+  await send(token, report());
+  set(relay, { work_item_id: "wrk_1" });
+  await send(token, report({ before: "wrk_other" }));
+  assert.equal(run(relay).status_check_at, null);
+  const before = Date.now();
+  await send(token, report({ before: "wrk_1", sentAt: before + 3_600_000 }));
+  assert.ok(run(relay).status_check_at >= before && run(relay).status_check_at <= Date.now());
+});
+
+test("new commits go to the claimed task's checkpoint and activity once", async () => {
+  const { relay, token } = await setup();
+  // Made before the claim, so they aren't this task's.
+  await send(token, report({ state: state({ commits: [{ id: A, subject: "Earlier" }] }) }));
+  await claim(relay, token);
+  const commits = [{ id: C, subject: "Third" }, { id: B, subject: "Second" }, { id: A, subject: "Earlier" }];
+  const next = report({ machine: "studio", state: state({ branch: "feat", commit: C, commits, files: ["a.ts"] }) });
+  await send(token, next);
+  await send(token, next);
+  assert.deepEqual(commitsLogged(relay), [`${B.slice(0, 7)} Second`, `${C.slice(0, 7)} Third`]);
+  const [point] = all(relay, "SELECT * FROM checkpoints");
+  assert.deepEqual(
+    [point.git_commit, point.git_branch, point.subject, point.commits, point.files_touched, point.machine],
+    [C, "feat", "Third", 2, '["a.ts"]', "studio"],
+  );
+});
+
+test("a commit already stored by the git hook isn't added to the activity twice", async () => {
+  const { relay, token } = await setup();
+  await send(token, report());
+  await claim(relay, token);
+  const hook = (commit: string, subject: string) =>
+    handleApi(
+      new Request("https://relay.test/api/checkpoint", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ repo: REPO, branch: "main", commit, subject, files: [] }),
+      }),
+      "checkpoint",
+    );
+  await hook(A, "One");
+  await send(token, report({ state: state({ commits: [{ id: B, subject: "Two" }, { id: A, subject: "One" }] }) }));
+  // The hook is late with the earlier commit, then with the later one.
+  await hook(A, "One");
+  assert.deepEqual(await (await hook(B, "Two")).json(), { recorded: true, work: run(relay).work_item_id });
+  assert.deepEqual(commitsLogged(relay), [`${A.slice(0, 7)} One`, `${B.slice(0, 7)} Two`]);
+  assert.equal(all(relay, "SELECT commits FROM checkpoints")[0].commits, 2);
+});
+
+test("commits are left alone once the handoff has ended the claim", async () => {
+  const { relay, token } = await setup();
+  await send(token, report());
+  await claim(relay, token);
+  relay.sqlite.prepare("UPDATE sessions SET status = 'ended'").run();
+  await send(token, report({ state: state({ commits: [{ id: A, subject: "One" }] }) }));
+  assert.deepEqual(commitsLogged(relay), []);
+  assert.equal(all(relay, "SELECT * FROM checkpoints").length, 0);
+});
+
+test("a report takes few round trips, because hooks give up after a few seconds", async () => {
+  const { relay, token } = await setup();
+  const first = report({ state: state(), checks: [check()] });
+  await send(token, first);
+  const count = async (body: unknown) => {
+    const from = relay.trips();
+    assert.equal((await send(token, body)).status, 200);
+    return relay.trips() - from;
+  };
+  // The schema takes 2, the token 4, then one read and one write.
+  assert.equal(await count(report({ state: state(), checks: Array.from({ length: 50 }, (_, i) => check({ toolUseId: `t${i}` })) })), 8);
+  await claim(relay, token);
+  assert.equal(await count(report({ state: state() })), 8);
+  // A new commit adds the claim, the activity and the checkpoint's read and write.
+  assert.equal(await count(report({ state: state({ commits: [{ id: B, subject: "Two" }] }) })), 12);
+});

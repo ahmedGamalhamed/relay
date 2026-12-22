@@ -161,3 +161,22 @@ test("two projects can't share a repo key in one workspace", async () => {
   insert("c", null);
   insert("d", null);
 });
+
+test("a half finished upgrade is completed, even by two requests at once", async () => {
+  const relay = startRelay((sqlite) => {
+    drizzle(sqlite, "0009");
+    sqlite.exec("ALTER TABLE projects ADD COLUMN required_checks TEXT NOT NULL DEFAULT '[]'");
+  });
+  const replies = await Promise.all([relay.api("auth/config"), relay.api("auth/config")]);
+  assert.deepEqual(replies.map((res) => res.status), [200, 200]);
+  for (const column of ["required_checks", "require_proof"]) assert.ok(columns(relay.sqlite, "projects").includes(column), column);
+  assert.ok(objects(relay.sqlite, "table").includes("agent_runs"));
+});
+
+test("the test database runs a batch in one transaction, as D1 does", async () => {
+  const relay = startRelay();
+  const db = relay.env.DB as D1Database;
+  await db.prepare("CREATE TABLE t (id INTEGER PRIMARY KEY)").run();
+  await assert.rejects(db.batch([db.prepare("INSERT INTO t VALUES (1)"), db.prepare("INSERT INTO t VALUES (1)")]), /UNIQUE/);
+  assert.deepEqual(rows(relay.sqlite, "SELECT * FROM t"), []);
+});
