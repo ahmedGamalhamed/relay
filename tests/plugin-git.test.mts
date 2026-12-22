@@ -9,12 +9,15 @@ import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { contentId, publicAddress, readState } from "../packages/agent-plugin/src/git.mjs";
 
+// Starting git takes most of the time here, up to a second each on a busy Windows computer. So repos are built once and
+// copied, and settings are written straight to the file.
 const folder = realpathSync.native(mkdtempSync(join(tmpdir(), "relay-plugin-git-")));
 const temp = join(folder, "temp");
 mkdirSync(temp);
 // Keep the developer's own git settings out, and see every temporary file the code makes.
 for (const name of Object.keys(process.env)) if (/^GIT_/i.test(name)) delete process.env[name];
-Object.assign(process.env, { GIT_CONFIG_GLOBAL: join(folder, "no-config"), GIT_CONFIG_NOSYSTEM: "1", TMPDIR: temp, TEMP: temp, TMP: temp });
+writeFileSync(join(folder, "config"), "[user]\nname = Test\nemail = test@example.com\n[init]\ndefaultBranch = main\n[protocol \"file\"]\nallow = always\n");
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: join(folder, "config"), GIT_CONFIG_NOSYSTEM: "1", TMPDIR: temp, TEMP: temp, TMP: temp });
 
 const LIMIT = 60_000; // This is about the answers. A busy computer mustn't fail the tests.
 const id = (cwd: string) => {
@@ -30,6 +33,7 @@ const known = (cwd: string) => {
 const state = (cwd: string, since: string | null = null) => {
   const value = readState(cwd, since, LIMIT);
   assert.ok(value);
+  assert.deepEqual(readdirSync(temp), [], "temporary files were left behind");
   return value;
 };
 
@@ -43,17 +47,33 @@ function repoAt(path: string) {
   const commit = (message: string) => {
     git("add", "-A");
     git("commit", "-q", "-m", message);
-    return git("rev-parse", "HEAD");
   };
-  return { path, git, write, commit };
+  const head = () => readFileSync(join(path, ".git/refs/heads/main"), "utf8").trim();
+  /** Adds settings, and gives a function that takes them out again. */
+  const set = (settings: Record<string, string>) => {
+    const file = join(path, ".git/config");
+    const start = readFileSync(file, "utf8");
+    const lines = Object.entries(settings).map(([name, value]) => {
+      const [, section, sub, key] = /^(\w+)\.(?:(.+)\.)?(\w+)$/.exec(name)!;
+      return `[${section}${sub ? ` "${sub}"` : ""}]\n${key} = "${value.replace(/[\\"]/g, "\\$&")}"\n`;
+    });
+    writeFileSync(file, start + lines.join(""));
+    return () => writeFileSync(file, start);
+  };
+  return { path, git, write, commit, head, set };
 }
-function newRepo(name: string) {
-  const repo = repoAt(join(folder, name));
-  repo.git("init", "-q", "-b", "main");
-  repo.git("config", "user.name", "Test");
-  repo.git("config", "user.email", "test@example.com");
+type Repo = ReturnType<typeof repoAt>;
+const copyOf = (repo: Repo, name: string) => {
+  cpSync(repo.path, join(folder, name), { recursive: true });
+  return repoAt(join(folder, name));
+};
+const newRepo = (name: string) => copyOf(blank, name);
+const withLibrary = (name: string, library: Repo) => {
+  const repo = newRepo(name);
+  repo.git("submodule", "--quiet", "add", library.path.replaceAll("\\", "/"), "lib");
+  repo.commit("Add the library");
   return repo;
-}
+};
 /** A marker file appears if git runs this. */
 function script(name: string, output = "") {
   const file = join(folder, `${name}.sh`);
@@ -76,44 +96,53 @@ const contents = (path: string) =>
       .map((file) => [file, readFileSync(join(path, file)).toString("base64")]),
   );
 
-// Tests that leave the folder as they found it share this repo.
-let app: ReturnType<typeof newRepo>;
+let blank: Repo; // Just made
+let one: Repo; // With a.ts committed
+let nested: Repo; // With a submodule in lib
+// Tests that leave the folder as they found it share this repo, and this is its id.
+let app: Repo;
+let appId: string | null;
 before(() => {
+  blank = repoAt(join(folder, "blank"));
+  blank.git("init", "-q");
+  one = newRepo("one");
+  one.write("a.ts", "one");
+  one.commit("First");
+  nested = withLibrary("nested", one);
   app = newRepo("app");
   app.write(".gitignore", "*.log\n");
   app.write("a.ts", "one\n");
   app.write("web/b.ts", "two\n");
   app.commit("First");
+  appId = known(app.path);
 });
 after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
 
 test("committing unchanged content keeps the id", () => {
-  const start = known(app.path);
-  app.write("a.ts", "one, edited\n");
-  app.write("new.ts", "new\n");
-  const edited = known(app.path);
-  assert.notEqual(edited, start);
-  app.commit("Second");
-  assert.equal(id(app.path), edited);
+  const repo = copyOf(app, "committed");
+  repo.write("a.ts", "one, edited\n");
+  repo.write("new.ts", "new\n");
+  const edited = known(repo.path);
+  assert.notEqual(edited, appId);
+  repo.commit("Second");
+  assert.equal(id(repo.path), edited);
 });
 
 test("editing a tracked file or adding a new one changes the id", () => {
-  const start = known(app.path);
   app.write("a.ts", "another edit\n");
   const edited = known(app.path);
   app.write("web/new.ts", "");
   const added = known(app.path);
-  assert.equal(new Set([start, edited, added]).size, 3);
+  assert.equal(new Set([appId, edited, added]).size, 3);
   rmSync(join(app.path, "web/new.ts"));
   assert.equal(id(app.path), edited);
-  app.git("checkout", "-q", "a.ts");
-  assert.equal(id(app.path), start);
+  app.write("a.ts", "one\n");
+  assert.equal(id(app.path), appId);
 });
 
 test("an ignored file doesn't", () => {
-  const start = known(app.path);
   app.write("debug.log", "noise");
-  assert.equal(id(app.path), start);
+  assert.equal(id(app.path), appId);
 });
 
 test("an ignored file that is tracked does", () => {
@@ -151,8 +180,7 @@ test("an edit that keeps the size and the modified time is noticed", () => {
   };
   swapAndBack();
   // Settings that tell git to look less closely.
-  repo.git("config", "core.trustctime", "false");
-  repo.git("config", "core.checkStat", "minimal");
+  repo.set({ "core.trustctime": "false", "core.checkStat": "minimal" });
   swapAndBack();
 });
 
@@ -161,7 +189,7 @@ test("a file stored with CRLF doesn't end the ids when git starts converting lin
   repo.write("a.ts", "one\r\ntwo\r\n");
   repo.commit("First");
   const start = known(repo.path);
-  repo.git("config", "core.autocrlf", "true");
+  repo.set({ "core.autocrlf": "true" });
   // An editor saves to a new file and renames it.
   repo.write("a.tmp", "one\r\ntwo\r\n");
   utimesSync(join(repo.path, "a.tmp"), 500_000_000, 500_000_000);
@@ -173,11 +201,10 @@ test("a file stored with CRLF doesn't end the ids when git starts converting lin
 });
 
 test("a rename that changes only the case changes the id", () => {
-  const start = known(app.path);
   renameSync(join(app.path, "a.ts"), join(app.path, "A.ts"));
-  assert.notEqual(known(app.path), start);
+  assert.notEqual(known(app.path), appId);
   renameSync(join(app.path, "A.ts"), join(app.path, "a.ts"));
-  assert.equal(id(app.path), start);
+  assert.equal(id(app.path), appId);
 });
 
 test("git's shortcuts for finding changes can't hide an edit", () => {
@@ -187,9 +214,7 @@ test("git's shortcuts for finding changes can't hide an edit", () => {
   repo.write("a.ts", "aaaa");
   repo.write("lib/b.ts", "bbbb");
   repo.commit("First");
-  repo.git("config", "core.fsmonitor", monitor.file);
-  repo.git("config", "core.untrackedCache", "true");
-  repo.git("config", "core.splitIndex", "true");
+  repo.set({ "core.fsmonitor": monitor.file, "core.untrackedCache": "true", "core.splitIndex": "true" });
   repo.git("update-index", "--split-index", "--untracked-cache", "--fsmonitor");
   repo.git("status");
   assert.ok(existsSync(monitor.marker));
@@ -208,7 +233,7 @@ test("nothing in the repo changes", () => {
   const hook = script("hook");
   // Git LFS does this: its filter adds hooks to the repo, and a setting if it isn't there.
   const lfs = "git config --local lfs.repositoryformatversion 0; dir=$(git rev-parse --git-path hooks); mkdir -p \"$dir\"; echo x > \"$dir/lfs\"; cat";
-  repo.git("config", "filter.lfs.clean", lfs);
+  repo.set({ "filter.lfs.clean": lfs });
   repo.write(".gitattributes", "*.big filter=lfs\n");
   repo.write("a.ts", "one");
   repo.commit("First");
@@ -216,14 +241,12 @@ test("nothing in the repo changes", () => {
   repo.git("stash");
   repo.write("a.ts", "edited");
   repo.write("staged.ts", "staged");
-  repo.git("add", "staged.ts");
   repo.write("new.ts", "new");
   repo.write("new.big", "new");
+  mkdirSync(join(repo.path, ".git/hooks"), { recursive: true });
   writeFileSync(join(repo.path, ".git/hooks/post-index-change"), readFileSync(hook.file), { mode: 0o755 });
-  repo.git("config", "core.splitIndex", "true");
-  repo.git("update-index", "--split-index");
-  repo.git("config", "hook.mine.command", hook.file);
-  repo.git("config", "hook.mine.event", "post-index-change");
+  repo.set({ "core.splitIndex": "true", "hook.mine.command": hook.file, "hook.mine.event": "post-index-change" });
+  repo.git("update-index", "--split-index", "--add", "staged.ts");
   const look = () => ({
     status: repo.git("--no-optional-locks", "status", "--porcelain"),
     stash: repo.git("stash", "list"),
@@ -236,17 +259,16 @@ test("nothing in the repo changes", () => {
     const start = look();
     rmSync(hook.marker, { force: true });
     known(repo.path);
-    state(repo.path, repo.git("rev-parse", "HEAD"));
+    state(repo.path, repo.head());
     assert.equal(existsSync(hook.marker), false, "a hook ran");
     assert.deepEqual(look(), start);
   }
 });
 
 test("works while another git process holds the index", () => {
-  const start = known(app.path);
   const lock = join(app.path, ".git/index.lock");
   writeFileSync(lock, "theirs");
-  assert.equal(id(app.path), start);
+  assert.equal(id(app.path), appId);
   assert.equal(readFileSync(lock, "utf8"), "theirs");
   rmSync(lock);
 });
@@ -254,21 +276,21 @@ test("works while another git process holds the index", () => {
 test("works in a linked worktree", () => {
   const linked = repoAt(join(folder, "linked"));
   app.git("worktree", "add", "-q", linked.path, "-b", "side");
-  assert.equal(known(linked.path), known(app.path));
+  assert.equal(known(linked.path), appId);
   linked.write("a.ts", "only here\n");
-  assert.notEqual(known(linked.path), known(app.path));
-  assert.deepEqual([state(linked.path).branch, state(linked.path).root], ["side", linked.path]);
+  assert.notEqual(known(linked.path), appId);
+  const { branch, root } = state(linked.path);
+  assert.deepEqual([branch, root], ["side", linked.path]);
 });
 
 test("gives the same id from a subfolder", () => {
-  assert.equal(known(join(app.path, "web")), known(app.path));
+  assert.equal(known(join(app.path, "web")), appId);
 });
 
 test("settings for another repo in the environment are ignored", () => {
-  const start = known(app.path);
   Object.assign(process.env, { GIT_DIR: join(folder, "nowhere"), GIT_INDEX_FILE: join(folder, "nowhere/index") });
   try {
-    assert.equal(id(app.path), start);
+    assert.equal(id(app.path), appId);
   } finally {
     delete process.env.GIT_DIR;
     delete process.env.GIT_INDEX_FILE;
@@ -289,13 +311,12 @@ test("works before the first commit", () => {
 });
 
 test("works on a detached HEAD", () => {
-  const repo = newRepo("detached");
-  repo.write("a.ts", "one");
-  const first = repo.commit("First");
+  const repo = copyOf(one, "detached");
   repo.git("checkout", "-q", "--detach");
   known(repo.path);
-  assert.equal(state(repo.path).branch, "detached HEAD");
-  assert.equal(state(repo.path).commit, first);
+  const { branch, commit } = state(repo.path);
+  assert.equal(branch, "detached HEAD");
+  assert.equal(commit, one.head());
 });
 
 test("works in a folder named 'my café app'", () => {
@@ -304,26 +325,22 @@ test("works in a folder named 'my café app'", () => {
   const start = known(repo.path);
   repo.write("été 1.ts", "two");
   assert.notEqual(known(repo.path), start);
-  assert.deepEqual([state(repo.path).root, state(repo.path).uncommitted], [repo.path, ["été 1.ts"]]);
+  const { root, uncommitted } = state(repo.path);
+  assert.deepEqual([root, uncommitted], [repo.path, ["été 1.ts"]]);
 });
 
 test("gives null with a changed submodule, an assume-unchanged file, or no time left", () => {
-  const library = newRepo("library");
-  library.write("lib.ts", "aaaa");
-  library.commit("First");
-  const repo = newRepo("with-submodule");
-  repo.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library.path.replaceAll("\\", "/"), "lib");
-  repo.commit("Add the library");
+  const repo = copyOf(nested, "with-submodule");
   const start = known(repo.path);
   const lib = repoAt(join(repo.path, "lib"));
-  lib.write("lib.ts", "bbbb");
+  lib.write("a.ts", "two");
   assert.equal(id(repo.path), null, "an edit in the submodule");
-  lib.git("checkout", "-q", "lib.ts");
+  lib.write("a.ts", "one");
   lib.write("new.ts", "new");
   assert.equal(id(repo.path), null, "a new file in the submodule");
   rmSync(join(lib.path, "new.ts"));
   assert.equal(id(repo.path), start);
-  lib.git("update-index", "--assume-unchanged", "lib.ts");
+  lib.git("update-index", "--assume-unchanged", "a.ts");
   assert.equal(id(repo.path), null, "a file git doesn't look at in the submodule");
 
   app.git("update-index", "--assume-unchanged", "a.ts");
@@ -331,22 +348,13 @@ test("gives null with a changed submodule, an assume-unchanged file, or no time 
   app.git("update-index", "--no-assume-unchanged", "a.ts");
   assert.equal(contentId(app.path, 0), null, "no time left");
   assert.deepEqual(readdirSync(temp), []);
-  known(app.path);
+  assert.equal(id(app.path), appId);
 });
 
 test("an empty submodule and a filled one get different ids", () => {
-  const withSubmodule = (name: string, from: { path: string }) => {
-    const repo = newRepo(name);
-    repo.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", from.path.replaceAll("\\", "/"), "lib");
-    repo.commit("Add the library");
-    return repo;
-  };
-  const deepest = newRepo("deepest");
-  deepest.write("lib.ts", "aaaa");
-  deepest.commit("First");
-  const repo = withSubmodule("empty-submodule", withSubmodule("middle", deepest));
+  const repo = withLibrary("empty-submodule", nested);
   const partly = known(repo.path);
-  repo.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init", "--recursive");
+  repoAt(join(repo.path, "lib")).git("submodule", "--quiet", "update", "--init");
   const filled = known(repo.path);
   assert.notEqual(filled, partly, "a submodule in the submodule");
   // Git leaves submodules empty in a new worktree.
@@ -359,25 +367,22 @@ test("an empty submodule and a filled one get different ids", () => {
 });
 
 test("gives null when the settings name another folder as the content", () => {
-  const repo = newRepo("elsewhere");
-  repo.write("a.ts", "one");
-  repo.commit("First");
+  const repo = copyOf(one, "elsewhere");
   const start = known(repo.path);
   const copy = join(folder, "elsewhere-copy");
   mkdirSync(copy);
   copyFileSync(join(repo.path, "a.ts"), join(copy, "a.ts"));
   for (const path of [copy, folder]) {
-    repo.git("config", "core.worktree", path);
+    const undo = repo.set({ "core.worktree": path });
     assert.equal(id(repo.path), null, path);
+    undo();
   }
   repo.git("config", "core.worktree", "..");
   assert.equal(id(repo.path), start, "the folder itself");
 });
 
 test("a program named git in the repo isn't run", () => {
-  const repo = newRepo("own-git");
-  repo.write("a.ts", "one");
-  repo.commit("First");
+  const repo = copyOf(one, "own-git");
   // It fails when it runs, so the id would be null.
   if (process.platform === "win32") copyFileSync(join(process.env.SystemRoot!, "System32", "whoami.exe"), join(repo.path, "git.exe"));
   else writeFileSync(join(repo.path, "git"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -393,7 +398,7 @@ test("gives null for files git was told to skip", () => {
   app.git("update-index", "--skip-worktree", "a.ts");
   assert.equal(id(app.path), null);
   app.git("update-index", "--no-skip-worktree", "a.ts");
-  known(app.path);
+  assert.equal(id(app.path), appId);
 
   const sparse = newRepo("sparse");
   sparse.write("in/a.ts", "one");
@@ -410,9 +415,7 @@ test("gives null for files git was told to skip", () => {
 });
 
 test("a repo inside the folder counts only when its content is committed", () => {
-  const repo = newRepo("outer");
-  repo.write("a.ts", "one");
-  repo.commit("First");
+  const repo = copyOf(one, "outer");
   const inner = newRepo("outer/inner");
   inner.write("b.ts", "aaaa");
   assert.equal(id(repo.path), null);
@@ -429,9 +432,7 @@ test("a repo inside the folder counts only when its content is committed", () =>
 });
 
 test("a worktree of the same repo inside the folder counts for nothing", () => {
-  const repo = newRepo("busy");
-  repo.write("a.ts", "one");
-  const first = repo.commit("First");
+  const repo = copyOf(one, "busy");
   const start = known(repo.path);
   const inside = repoAt(join(repo.path, ".claude/worktrees/task"));
   repo.git("worktree", "add", "-q", inside.path, "-b", "task");
@@ -450,10 +451,10 @@ test("a worktree of the same repo inside the folder counts for nothing", () => {
   assert.notEqual(known(inside.path), edited);
 
   // Git can also write the paths between the two folders as relative ones.
-  repo.git("config", "worktree.useRelativePaths", "true");
+  repo.set({ "worktree.useRelativePaths": "true" });
   repo.git("worktree", "add", "-q", join(repo.path, "relative"), "-b", "relative");
   assert.equal(id(repo.path), edited, "relative paths");
-  repo.git("worktree", "remove", "--force", join(repo.path, "relative"));
+  rmSync(join(repo.path, "relative"), { recursive: true, maxRetries: 5 });
   // A copy isn't a worktree, even though it still points to one.
   const copy = join(repo.path, "vendored");
   cpSync(inside.path, copy, { recursive: true });
@@ -468,22 +469,19 @@ test("a worktree of the same repo inside the folder counts for nothing", () => {
   assert.equal(id(repo.path), edited);
   inside.write("new.ts", "changed again");
   inside.commit("Third, there");
-  const now = state(repo.path, first);
+  const now = state(repo.path, one.head());
   assert.deepEqual([now.files, now.uncommitted, now.contentId], [["b.ts"], [], edited]);
 
   // A worktree of another repo, in a folder with the same name, is still an inner repo.
-  const other = newRepo("busy-other");
-  other.write("c.ts", "one");
-  other.commit("First");
+  const other = copyOf(one, "busy-other");
   const foreign = repoAt(join(repo.path, ".claude/worktrees/other"));
   other.git("worktree", "add", "-q", foreign.path, "-b", "side");
   assert.notEqual(known(repo.path), edited);
-  foreign.write("c.ts", "edited");
+  foreign.write("a.ts", "edited");
   assert.equal(id(repo.path), null);
 });
 
 test("the state works out the id first, and gives it even when git can't say the rest", () => {
-  const start = known(app.path);
   const trace = join(folder, "trace");
   process.env.GIT_TRACE = trace;
   try {
@@ -495,10 +493,10 @@ test("the state works out the id first, and gives it even when git can't say the
   assert.deepEqual(order.filter((name) => name !== "hash-object"), ["add", "ls-files", "status", "remote"]);
   assert.ok(order.indexOf("status") > order.lastIndexOf("hash-object"));
 
-  app.git("config", "status.short", "broken"); // "git status" stops on this.
+  const undo = app.set({ "status.short": "broken" }); // "git status" stops on this.
   const { branch, commit, files, contentId: inState } = state(app.path);
-  app.git("config", "--unset", "status.short");
-  assert.deepEqual({ branch, commit, files, inState }, { branch: "", commit: null, files: [], inState: start });
+  undo();
+  assert.deepEqual({ branch, commit, files, inState }, { branch: "", commit: null, files: [], inState: appId });
 });
 
 test("stops when time runs out, and leaves nothing behind", () => {
@@ -506,8 +504,7 @@ test("stops when time runs out, and leaves nothing behind", () => {
   const done = join(folder, "slow-done");
   repo.write(".gitattributes", "*.big filter=slow\n");
   repo.write("a.big", "x");
-  repo.git("config", "filter.slow.required", "true");
-  repo.git("config", "filter.slow.clean", `until [ -e '${done.replaceAll("\\", "/")}' ]; do sleep 1; done; cat`);
+  repo.set({ "filter.slow.required": "true", "filter.slow.clean": `until [ -e '${done.replaceAll("\\", "/")}' ]; do sleep 1; done; cat` });
   assert.equal(contentId(repo.path, 3_000), null);
   assert.deepEqual(readdirSync(temp), []);
   // The id gets three quarters of the time, so a huge repo still reports its branch.
@@ -515,8 +512,9 @@ test("stops when time runs out, and leaves nothing behind", () => {
   assert.deepEqual([slow?.branch, slow?.uncommitted, slow?.contentId], ["main", [".gitattributes", "a.big"], null]);
   writeFileSync(done, "");
   // The rest of the state doesn't depend on the id.
-  repo.git("config", "filter.slow.clean", "false");
-  assert.deepEqual([state(repo.path).branch, state(repo.path).contentId], ["main", null]);
+  repo.set({ "filter.slow.clean": "false" });
+  const failed = state(repo.path);
+  assert.deepEqual([failed.branch, failed.contentId], ["main", null]);
 });
 
 test("clears away what an interrupted run left", () => {
@@ -540,19 +538,19 @@ test("gives null outside a git repo", () => {
 });
 
 test("the state says what changed since the session started, and no more", () => {
-  const repo = newRepo("state");
-  repo.write("a.ts", "one");
-  const first = repo.commit("First");
+  const repo = copyOf(one, "state");
   repo.git("branch", "base");
-  repo.git("branch", "-q", "--set-upstream-to=base");
-  repo.git("remote", "add", "origin", "https://someone:se@cret@github.com/Acme/App.git");
+  repo.set({ "branch.main.remote": ".", "branch.main.merge": "refs/heads/base" });
+  let undo = repo.set({ "remote.origin.url": "https://someone:se@cret@github.com/Acme/App.git" });
   repo.write("b.ts", "two");
-  const second = repo.commit("Second: with a colon");
+  repo.commit("Second: with a colon");
+  const second = repo.head();
   repo.write("c.ts", "three");
-  const third = repo.commit("Third");
+  repo.commit("Third");
+  const third = repo.head();
   repo.write("a.ts", "edited");
   repo.write("new/d.ts", "SECRET=1");
-  const now = state(repo.path, first);
+  const now = state(repo.path, one.head());
   assert.deepEqual(now, {
     repo: "https://github.com/Acme/App.git",
     root: repo.path,
@@ -566,18 +564,19 @@ test("the state says what changed since the session started, and no more", () =>
   });
 
   const missing = { commits: [], files: ["a.ts", "new/d.ts"] };
+  undo();
+  undo = repo.set({ "remote.origin.url": "git@github.com:Acme/App.git" });
   for (const since of [null, third, "0".repeat(40), "--output=x"]) {
-    const { commits, files } = state(repo.path, since);
+    const { commits, files, repo: address } = state(repo.path, since);
     assert.deepEqual({ commits, files }, missing, String(since));
+    assert.equal(address, "git@github.com:Acme/App.git");
   }
   // After a rewrite the old commit is still stored, but this branch no longer comes from it.
   repo.git("commit", "-q", "--amend", "-m", "Third, again");
-  const { commits, files } = state(repo.path, third);
+  undo();
+  const { commits, files, repo: address } = state(repo.path, third);
   assert.deepEqual({ commits, files }, missing);
-  repo.git("remote", "set-url", "origin", "git@github.com:Acme/App.git");
-  assert.equal(state(repo.path).repo, "git@github.com:Acme/App.git");
-  repo.git("remote", "remove", "origin");
-  assert.equal(state(repo.path).repo, null);
+  assert.equal(address, null, "no remote");
 });
 
 test("an address is sent without its login, or not at all", () => {
@@ -610,9 +609,8 @@ test("an address is sent without its login, or not at all", () => {
 });
 
 test("lists in the state stop at 50", () => {
-  const repo = newRepo("many");
-  repo.write("a.ts", "one");
-  const first = repo.commit("First");
+  const repo = copyOf(one, "many");
+  const first = one.head();
   const input = Array.from({ length: 51 }, (_, i) => {
     const from = i ? "" : `from ${first}\n`;
     return `commit refs/heads/main\ncommitter Test <test@example.com> ${2_000_000_000 + i} +0000\ndata <<END\nCommit ${i}\nEND\n${from}\n`;
