@@ -25,17 +25,19 @@ async function setup() {
   return { relay, token, db: await getDb(relay.env.DB as D1Database) };
 }
 
-async function send(token: string, over: Record<string, unknown> = {}) {
+async function post(token: string, route: string, over: Record<string, unknown>) {
   const res = await handleApi(
-    new Request("https://relay.test/api/agent/report", {
+    new Request(`https://relay.test/api/agent/${route}`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ v: "1.0.0", agent: "claude-code", session: "s1", folder: "f1", machine: "studio", sentAt: tick(), ...over }),
     }),
-    "agent/report",
+    `agent/${route}`,
   );
   assert.equal(res.status, 200);
 }
+const send = (token: string, over: Record<string, unknown> = {}) => post(token, "report", over);
+const start = (token: string, over: Record<string, unknown> = {}) => post(token, "start", { source: "resume", repo: REPO, ...over });
 
 const state = (over: Record<string, unknown> = {}) => ({
   repo: REPO, branch: "main", commit: A, commits: [], files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
@@ -53,6 +55,14 @@ const runRow = async (db: any, relay: Relay, agentId = "", session = "s1") => {
   const { id } = run(relay, agentId, session);
   return (await db.query.agentRuns.findMany()).find((row: any) => row.id === id);
 };
+/** Undoes the session's stop, as a new session start does. */
+const restart = (relay: Relay, session = "s1") =>
+  relay.sqlite.prepare("UPDATE agent_runs SET stopped = NULL, resumed_at = ? WHERE agent_session_id = ? AND agent_id = ''").run(tick(), session);
+/** Starts the session again: the stop is undone, and the task claimed again. */
+async function resume(db: any, relay: Relay, session = "s1") {
+  restart(relay, session);
+  return resumeRun(db, await runRow(db, relay, "", session));
+}
 const handoffs = (relay: Relay, work: string) =>
   all(relay, "SELECT * FROM handoffs WHERE work_item_id = ? ORDER BY created_at", work).map((row) => ({ ...row, facts: row.facts && JSON.parse(row.facts) })) as any[];
 const active = (relay: Relay, work: string) =>
@@ -307,7 +317,7 @@ test("an end leaves the claim of someone who took over alone", async () => {
   assert.deepEqual(handoffs(relay, work).map((row) => row.summary), ["Recorded automatically. The session was taken over before it left a handoff."]);
 });
 
-type Round = { first: () => Promise<unknown>; other: () => Promise<unknown>; check: () => void };
+type Round = { first: () => Promise<unknown>; other: () => Promise<unknown>; check: () => unknown };
 
 /** Runs `other` in full just before the first, second and every later trip that `first` makes to the database. */
 async function everyOrder(relay: Relay, round: () => Promise<Round>) {
@@ -336,7 +346,7 @@ async function everyOrder(relay: Relay, round: () => Promise<Round>) {
     await first();
     relay.env.DB = db;
     if (!interrupted) await other();
-    check();
+    await check();
   }
 }
 
@@ -482,10 +492,8 @@ test("a resumed session leaves the handoff from before as it was", async () => {
   const { relay, token, db } = await setup();
   const { work } = await claim(relay, token, "Search", { state: state() });
   await send(token, { stopped: "ended" });
-  relay.sqlite.prepare("UPDATE agent_runs SET stopped = NULL").run(); // As a new session start does.
   const [before] = handoffs(relay, work);
-  await resumeRun(db, await runRow(db, relay));
-  await new Promise((done) => setTimeout(done, 5));
+  await resume(db, relay);
   await send(token, lastTurn(tick()));
   assert.deepEqual(handoffs(relay, work), [before]);
   const turn = tick();
@@ -596,12 +604,10 @@ test("an end from before the session was resumed doesn't end the new claim", asy
   const { work } = await claim(relay, token);
   const end = tick();
   await send(token, { sentAt: end, stopped: "ended" });
-  relay.sqlite.prepare("UPDATE agent_runs SET stopped = NULL").run(); // As a new session start does.
-  assert.deepEqual(await resumeRun(db, await runRow(db, relay)), {});
+  assert.deepEqual(await resume(db, relay), {});
   const [mine] = active(relay, work);
   await send(token, { sentAt: end, stopped: "ended" });
   assert.deepEqual([active(relay, work), run(relay).stopped], [[mine], null]);
-  await new Promise((done) => setTimeout(done, 5));
   await send(token, { stopped: "ended" });
   assert.deepEqual([active(relay, work), run(relay).stopped, handoffs(relay, work).length], [[], "ended", 2]);
 });
@@ -690,7 +696,7 @@ test("resuming a session claims its task again if it is free", async () => {
   const { relay, token, db } = await setup();
   const { work, session } = await claim(relay, token, "Search", { state: state({ commits: [{ id: B, subject: "One" }] }) });
   await send(token, { stopped: "ended" });
-  assert.deepEqual(await resumeRun(db, await runRow(db, relay)), {});
+  assert.deepEqual(await resume(db, relay), {});
   const [mine] = active(relay, work);
   assert.ok(mine && mine !== session);
   assert.deepEqual([run(relay).work_item_id, run(relay).session_id], [work, mine]);
@@ -700,7 +706,7 @@ test("resuming a session claims its task again if it is free", async () => {
   await new Promise((done) => setTimeout(done, 5));
   await send(token, { state: state({ commits: [{ id: C, subject: "Two" }, { id: B, subject: "One" }] }) });
   assert.deepEqual(commitsLogged(relay, work), ["Two"]);
-  assert.deepEqual(await resumeRun(db, await runRow(db, relay)), {});
+  assert.deepEqual(await resume(db, relay), {});
   assert.deepEqual(active(relay, work), [mine]);
 });
 
@@ -709,7 +715,9 @@ test("resuming says who has the task now", async () => {
   const { work } = await claim(relay, token, "Add PDF export");
   await send(token, { stopped: "ended" });
   const theirs = await take(relay, token, work, { agent: "Codex", machine: "laptop" });
-  assert.deepEqual(await resumeRun(db, await runRow(db, relay)), { held: 'Codex on laptop now has "Add PDF export".' });
+  assert.deepEqual(await resume(db, relay), {
+    held: `This session's task was "Add PDF export" (${work}). Codex on laptop has it now, so this session shouldn't go on with it unless the person says so.`,
+  });
   assert.deepEqual(active(relay, work), [theirs.session]);
 });
 
@@ -719,13 +727,13 @@ test("resuming doesn't claim a closed task, and leaves a blocked one blocked", a
     const { work } = await claim(relay, token);
     await send(token, { stopped: "ended" });
     relay.sqlite.prepare("UPDATE work_items SET status = ?").run(status);
-    assert.deepEqual(await resumeRun(db, await runRow(db, relay)), {});
+    assert.deepEqual(await resume(db, relay), {});
     assert.equal(active(relay, work).length, status === "blocked" ? 1 : 0, status);
     assert.equal(all(relay, "SELECT status FROM work_items")[0].status, status);
   }
   const { relay, token, db } = await setup();
   await send(token);
-  assert.deepEqual(await resumeRun(db, await runRow(db, relay)), {});
+  assert.deepEqual(await resume(db, relay), {});
 });
 
 test("two sessions that race for a free task: one gets it, and the other hears who has it", async () => {
@@ -734,13 +742,15 @@ test("two sessions that race for a free task: one gets it, and the other hears w
   await send(token, { stopped: "ended" });
   await send(token, { session: "s2", claimed: await take(relay, token, work) });
   await send(token, { session: "s2", stopped: "ended" });
+  for (const session of ["s1", "s2"]) restart(relay, session);
   const rows = [await runRow(db, relay), await runRow(db, relay, "", "s2")];
   const answers = await Promise.all(rows.map((row) => resumeRun(db, row)));
   assert.equal(active(relay, work).length, 1);
-  assert.deepEqual(answers.filter((answer) => answer.held).map((answer) => answer.held), ['Claude Code on studio now has "Search".']);
+  assert.deepEqual(answers.filter((answer) => answer.held).map((answer) => answer.held), [`This session's task was "Search" (${work}). Claude Code on studio has it now, so this session shouldn't go on with it unless the person says so.`]);
   await send(token, { session: answers[0].held ? "s2" : "s1", stopped: "ended" });
 
   // The same session started twice isn't told about itself.
+  restart(relay);
   const mine = await runRow(db, relay);
   assert.deepEqual(await Promise.all([resumeRun(db, mine), resumeRun(db, mine)]), [{}, {}]);
   assert.equal(active(relay, work).length, 1);
@@ -823,13 +833,68 @@ test("endRun ends the run's claim by itself", async () => {
   assert.deepEqual([active(relay, work), run(relay).stopped, handoffs(relay, work).length], [[], "ended", 1]);
 });
 
-/** Starts the session again, as a new session start will: the stop is undone, and the task claimed again. */
-async function resume(db: any, relay: Relay, session = "s1") {
-  relay.sqlite.prepare("UPDATE agent_runs SET stopped = NULL, resumed_at = ? WHERE agent_session_id = ? AND agent_id = ''").run(tick(), session);
-  const answer = await resumeRun(db, await runRow(db, relay, "", session));
-  await new Promise((done) => setTimeout(done, 5)); // The new claim's time is the server's clock, a little behind here.
-  return answer;
-}
+test("an end that crosses a resume counts by its time, whichever is written first", async () => {
+  const { relay, token } = await setup();
+  for (const [endsLast, endFirst] of [[true, false], [true, true], [false, false], [false, true]]) {
+    await everyOrder(relay, async () => {
+      const session = `s-${tick()}`;
+      const { work } = await claim(relay, token, "Search", { session, state: state() });
+      await send(token, { session, stopped: "ended" });
+      const [early, sentAt, late] = [tick(), tick(), tick()];
+      const starts = () => start(token, { session, sentAt });
+      const ends = () => send(token, { session, sentAt: endsLast ? late : early, stopped: "ended" });
+      return {
+        first: endFirst ? ends : starts,
+        other: endFirst ? starts : ends,
+        check: () => {
+          const { stopped, session_id: own } = run(relay, "", session);
+          assert.deepEqual([stopped, active(relay, work)], endsLast ? ["ended", []] : [null, [own]]);
+        },
+      };
+    });
+  }
+});
+
+test("a report that crosses a resume leaves the session running with its task", async () => {
+  const { relay, token } = await setup();
+  const commits = [{ id: B, subject: "One" }];
+  for (const brought of [true, false]) {
+    for (const reportFirst of [true, false]) {
+      await everyOrder(relay, async () => {
+        const session = `s-${tick()}`;
+        const { work } = await claim(relay, token, "Search", { session, state: state() });
+        await relay.call(token, "leave_handoff", { id: work, summary: "Search works" });
+        await send(token, { session, stopped: "ended" });
+        const [sentAt, later] = [tick(), tick()];
+        const starts = () => start(token, { session, sentAt });
+        const reports = () => send(token, { session, sentAt: later, state: state(brought ? { commit: B, commits } : {}) });
+        return {
+          first: reportFirst ? reports : starts,
+          other: reportFirst ? starts : reports,
+          check: async () => {
+            const { stopped, session_id: own } = run(relay, "", session);
+            assert.deepEqual([stopped, active(relay, work)], [null, [own]]);
+            await send(token, { session, stopped: "ended" });
+            // What it brought is never lost, even when nobody can tell what the folder was like at the start.
+            if (brought) assert.deepEqual(handoffs(relay, work).map((row) => row.facts?.commits.length), [0, 1]);
+          },
+        };
+      });
+    }
+  }
+});
+
+test("a resume never claims for a session that has claimed since", async () => {
+  const { relay, token, db } = await setup();
+  const { work } = await claim(relay, token, "Search", { state: state() });
+  await send(token, { stopped: "ended" });
+  restart(relay);
+  const row = await runRow(db, relay);
+  const next = await claim(relay, token, "Next");
+  await resumeRun(db, row);
+  assert.deepEqual([active(relay, work), active(relay, next.work), run(relay).work_item_id], [[], [next.session], next.work]);
+});
+
 const words = { summary: "Search works", nextAction: "Add the menu", resumeInstructions: "Run pnpm seed first", filesTouched: ["a.ts"] };
 
 test("looking at a finished conversation again leaves the agent's handoff the latest", async () => {
@@ -1123,6 +1188,7 @@ test("a resume that crosses a late claim points the run at one task and that tas
   const second = await take(relay, token, await task(relay, token, "Second"));
   const at = tick();
   await send(token, { stopped: "ended" });
+  restart(relay);
   const row = await runRow(db, relay);
   await send(token, { sentAt: at, claimed: second });
   await resumeRun(db, row);

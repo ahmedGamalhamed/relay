@@ -65,20 +65,28 @@ export async function getCheckpoint(db: Db, sessionId: string) {
 type Who = { actorType: "agent" | "human"; actorName: string; machine: string | null; accountHint: string | null };
 type Item = typeof workItems.$inferSelect;
 
+/** Sessions with the last sign of them, a commit or a report, and how their run last stopped. */
+export const readSessions = (db: Db, which: SQL | undefined) =>
+  db
+    .select({
+      ...getTableColumns(sessions),
+      lastSeenAt: sql<number>`max(coalesce(${agentRuns.lastSeenAt}, 0), coalesce(${checkpoints.updatedAt}, 0))`.as("last_sign"),
+      stopped: stoppedNow.as("stopped_now"),
+    })
+    .from(sessions)
+    .leftJoin(agentRuns, and(eq(agentRuns.workItemId, sessions.workItemId), eq(agentRuns.sessionId, sessions.id)))
+    .leftJoin(checkpoints, eq(checkpoints.sessionId, sessions.id))
+    .where(which);
+
 async function refusal(db: Db, session: SessionRow) {
-  const [[run], [saved]] = await db.batch([
-    db
-      .select({ lastSeenAt: agentRuns.lastSeenAt, stopped: stoppedNow })
-      .from(agentRuns)
-      .where(and(eq(agentRuns.workItemId, session.workItemId!), eq(agentRuns.sessionId, session.id))),
-    db.select({ updatedAt: checkpoints.updatedAt }).from(checkpoints).where(eq(checkpoints.sessionId, session.id)),
-  ]);
-  return new Error(claimRefusal(session, Math.max(run?.lastSeenAt ?? 0, saved?.updatedAt ?? 0), now(), run?.stopped));
+  const [seen] = await readSessions(db, eq(sessions.id, session.id));
+  return new Error(claimRefusal(session, seen.lastSeenAt, now(), seen.stopped));
 }
 
 /**
  * Starts a session on work that nobody holds. Null when somebody got there first. `also` adds writes to the same
- * batch, which must hold to the condition they are given: that the session was started.
+ * batch, which must hold to the condition they are given: that the session was started. `only` is one more condition
+ * for starting it, checked in the write.
  */
 export async function openSession(
   db: Db,
@@ -87,6 +95,7 @@ export async function openSession(
   log: { kind: string; body: string },
   status = "active",
   also: (session: SessionRow, started: SQL) => BatchItem<"sqlite">[] = () => [],
+  only: SQL = sql`1`,
 ): Promise<SessionRow | null> {
   const session = {
     id: id("ses"),
@@ -101,7 +110,7 @@ export async function openSession(
   const free = sql`NOT EXISTS (SELECT 1 FROM sessions WHERE workspace_id = ${item.workspaceId} AND status = 'active' AND work_item_id = ${item.id})`;
   const started = sql`EXISTS (SELECT 1 FROM sessions WHERE id = ${session.id})`;
   const [opened] = await db.batch([
-    insertIf(db, sessions, session, free).returning({ id: sessions.id }),
+    insertIf(db, sessions, session, sql`${free} AND ${only}`).returning({ id: sessions.id }),
     db.update(workItems).set({ status, updatedAt: now() }).where(and(eq(workItems.id, item.id), started)),
     insertIf(db, activity, activityRow(item, who.actorName, log.kind, log.body), started),
     ...also(session, started),

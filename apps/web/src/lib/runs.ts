@@ -8,6 +8,7 @@ import { claimsOf, fingerprint, sawFirst, type Claim, type Run } from "./facts";
 import { canonicalRepoUrl } from "./github-url";
 import { addCommits, openSession, recoverClaim } from "./handoff";
 import { id, now } from "./ids";
+import { person, shortTitle } from "./plain-text";
 import { matchProject, projectsByAge, type ProjectRow } from "./projects";
 import type { CheckRow } from "./proof";
 
@@ -217,10 +218,10 @@ const claimAt = sql`json_extract(value, '$.at')`;
  * The run's claims with one more, once each and by time. Worked out in the write, so that two can't lose one. SQLite
  * takes "value" from the row that has the lowest "at".
  */
-const claimsWith = (claim: Claim) => sql`(
+const claimsWith = (claim: string | SQL) => sql`(
   SELECT json_group_array(json(value)) FROM (
     SELECT value, min(${claimAt}) AS at
-    FROM (SELECT value FROM json_each(${agentRuns.claims}) UNION ALL SELECT ${JSON.stringify(claim)})
+    FROM (SELECT value FROM json_each(${agentRuns.claims}) UNION ALL SELECT ${claim})
     GROUP BY json_extract(value, '$.session') ORDER BY at))`;
 
 /** Notes on the claim the run held at a time that nobody can tell any more whether it brought something. */
@@ -343,7 +344,10 @@ export async function endRun(db: Db, run: Run, at = now() - (run.clockOffset ?? 
 
 const CLOSED = ["built", "released", "dropped"];
 
-/** Claims a resumed session's task again if it is open and free, or says who has it. */
+/**
+ * Claims a resumed session's task again if it is open and free, or says who has it. The claim is dated from the start,
+ * so that an end counts by its time: one from before leaves the claim alone, and a later one prevents or ends it.
+ */
 export async function resumeRun(db: Db, run: Run): Promise<{ held?: string }> {
   const { workItemId, sessionId } = run;
   if (!workItemId || !sessionId) return {};
@@ -357,15 +361,18 @@ export async function resumeRun(db: Db, run: Run): Promise<{ held?: string }> {
         .where(and(eq(sessions.workspaceId, run.workspaceId), eq(sessions.status, "active"), eq(sessions.workItemId, workItemId))),
       db.select({ sessionId: agentRuns.sessionId, state: agentRuns.state }).from(agentRuns).where(eq(agentRuns.id, run.id)),
     ]);
-    const theirs = holder && holder.id !== current?.sessionId;
-    const held = theirs ? { held: `${holder.actorName} on ${holder.machine || "another computer"} now has "${item?.title}".` } : {};
-    return { item, previous, holder, held, state: current?.state };
+    if (!item || !holder || holder.id === current?.sessionId) return { item, previous, holder, held: {}, state: current?.state };
+    // Both the agent and the person read this.
+    const held = `This session's task was "${shortTitle(item.title)}" (${item.id}). ${person(holder.actorName, holder.machine || "another computer")} has it now, so this session shouldn't go on with it unless the person says so.`;
+    return { item, previous, holder, held: { held }, state: current?.state };
   };
   const { item, previous, holder, held, state } = await look();
   if (!item || !previous || CLOSED.includes(item.status)) return {};
   if (holder) return held;
-  // Later than every report so far, so that a late one from before can't end this claim.
-  const at = Math.max(now() - (run.clockOffset ?? 0), (run.stateAt ?? 0) + 1);
+  const at = run.resumedAt!;
+  // Still true when the claim is written: the run hasn't ended, and has claimed nothing since.
+  const running = sql`EXISTS (SELECT 1 FROM agent_runs WHERE id = ${run.id} AND stopped IS NOT 'ended'
+    AND NOT EXISTS (SELECT 1 FROM json_each(agent_runs.claims) WHERE ${claimAt} >= ${at}))`;
   const was = await fingerprint(state);
   const machine = run.machine || previous.machine;
   const claimed = await openSession(
@@ -375,12 +382,18 @@ export async function resumeRun(db: Db, run: Run): Promise<{ held?: string }> {
     { kind: "resume", body: `Resumed on ${machine || "unknown machine"}` },
     // Nobody has answered yet what it was blocked on.
     item.status === "blocked" ? "blocked" : "active",
-    (session, started) => [
-      db
-        .update(agentRuns)
-        .set({ workItemId: item.id, sessionId: session.id, claims: claimsWith({ work: item.id, session: session.id, at, was }) })
-        .where(and(eq(agentRuns.id, run.id), started)),
-    ],
+    (session, started) => {
+      const claim: Claim = { work: item.id, session: session.id, at };
+      // After a newer report, nobody can tell what the folder was like at the start.
+      const dated = sql`CASE WHEN ${agentRuns.stateAt} > ${at} THEN ${JSON.stringify(claim)} ELSE ${JSON.stringify({ ...claim, was })} END`;
+      return [
+        db
+          .update(agentRuns)
+          .set({ workItemId: item.id, sessionId: session.id, claims: claimsWith(dated) })
+          .where(and(eq(agentRuns.id, run.id), started)),
+      ];
+    },
+    running,
   );
   return claimed ? {} : (await look()).held;
 }
@@ -456,7 +469,9 @@ export async function startRun(
         clockOffset: smallestOffset(offset),
         statusCheckAt: movedCheck(offset),
         ...(!goesOn && {
-          stopped: ifLatest(agentRuns.stopped, null),
+          // An end counts by its own time. Reports since then only show that the session goes on.
+          stopped: sql`CASE WHEN ${agentRuns.stopped} IS NOT 'ended' THEN ${ifLatest(agentRuns.stopped, null)}
+            WHEN ${agentRuns.endedAt} >= ${sentAt} THEN 'ended' END`,
           resumedAt: sql`max(coalesce(${agentRuns.resumedAt}, 0), ${sentAt})`,
           stateAt: sql`max(coalesce(${agentRuns.stateAt}, 0), ${sentAt})`,
         }),
@@ -466,8 +481,8 @@ export async function startRun(
     // As open_project does: later calls don't always name the computer.
     ...(machine && machine !== token.machine ? [db.update(apiTokens).set({ machine }).where(eq(apiTokens.id, token.id))] : []),
   ]);
-  // One that arrives after a newer report of its session says nothing about now.
-  if (goesOn || run.stateAt! > run.resumedAt!) return { run, projects };
+  // It can have ended again before its start got here.
+  if (goesOn || run.stopped === "ended") return { run, projects };
   return { run, projects, notice: (await resumeRun(db, run)).held };
 }
 
@@ -593,7 +608,7 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
       ...(project && { projectId: project.id }),
       ...(newState && { state: newState }),
       ...(state && !partial && { commitsSeen: sawCommits }),
-      ...(claimed && { claims: claimsWith(claimed) }),
+      ...(claimed && { claims: claimsWith(JSON.stringify(claimed)) }),
       ...(!borrowed && {
         machine: known(agentRuns.machine, report.machine),
         folderHash: known(agentRuns.folderHash, report.folder),

@@ -136,13 +136,22 @@ function ago(ms: number) {
   return minutes < 60 ? `${minutes} min ago` : `${Math.floor(minutes / 60)} h ago`;
 }
 
-/** `lastSeenAt` is its last commit or report, and `stopped` how its run last stopped. */
+/**
+ * Why others may take over a session's task without asking, or null while they may not. `lastSeenAt` is its last commit
+ * or report, and `stopped` how its run last stopped.
+ */
+export function stalled(session: Pick<SessionInfo, "actorType" | "startedAt">, lastSeenAt: number | null, now: number, stopped: Facts["stopped"]) {
+  if (stopped === "limit") return "limit";
+  return session.actorType === "agent" && now - Math.max(session.startedAt, lastSeenAt || 0) > QUIET_AFTER ? "quiet" : null;
+}
+
 export function claimRefusal(session: SessionInfo, lastSeenAt: number | null, now: number, stopped: Facts["stopped"] = null): string {
   const quiet = now - Math.max(session.startedAt, lastSeenAt || 0);
   const seen = `${session.actorName} on ${session.machine || "another computer"} is working on this. Last sign of it: ${ago(quiet)}.`;
-  if (stopped === "limit") return `${seen} It stopped at a usage limit. Claim again with takeover: true to continue its work.`;
+  const why = stalled(session, lastSeenAt, now, stopped);
+  if (why === "limit") return `${seen} It stopped at a usage limit. Claim again with takeover: true to continue its work.`;
   const held = stopped === "error" ? `${seen} Its last turn ended with an error.` : seen;
-  if (session.actorType === "agent" && quiet > QUIET_AFTER) {
+  if (why === "quiet") {
     return `${held} It looks stalled. Claim again with takeover: true to continue from its last commit.`;
   }
   return `${held} Ask the user. If that session is gone, claim again with takeover: true.`;
