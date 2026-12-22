@@ -109,3 +109,13 @@ test("a failed answer from GitHub stops the sign-in", async () => {
   relay.github.userStatus = 500;
   await assertRefused(relay, 502, /GitHub/);
 });
+
+test("the app knows whether Versolle keeps someone's GitHub access, and never sees the token", async () => {
+  const relay = await withAccount();
+  const me = async () => (await relay.api("me")).text();
+  assert.equal(JSON.parse(await me()).user.githubLinked, false);
+  await relay.signIn();
+  const linked = await me();
+  assert.equal(JSON.parse(linked).user.githubLinked, true);
+  assert.doesNotMatch(linked, /gho_|ghr_/);
+});

@@ -82,7 +82,7 @@ export type Invite = { id: string; email: string; url: string };
 export type Token = { id: string; name: string; prefix: string; userId: string | null; access: string | null };
 
 export type Me = {
-  user: { id: string; name: string; email: string; role: string };
+  user: { id: string; name: string; email: string; role: string; githubLinked: boolean };
   workspace: { id: string; name: string; plan: string; subscriptionStatus: string };
   projects: Project[];
   members: { id: string; role: string; user: { id: string; name: string; email: string } | null }[];

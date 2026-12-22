@@ -12,6 +12,7 @@ export type SessionUser = {
   email: string;
   name: string;
   avatarUrl: string | null;
+  githubLinked: boolean;
   workspaceId: string;
   workspaceName: string;
   role: string;
@@ -60,6 +61,7 @@ export async function getSessionUser(db: Db, request: Request): Promise<SessionU
       email: user.email,
       name: user.name,
       avatarUrl: user.avatarUrl,
+      githubLinked: user.githubAccessToken !== null,
       workspaceId: workspace.id,
       workspaceName: workspace.name,
       role: membership.role,

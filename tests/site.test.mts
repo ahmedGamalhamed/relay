@@ -180,3 +180,15 @@ test("Google's outside-link tracking never sees the Start link, which holds the 
 test("the privacy page lists every action the app records", () => {
   assert.match(readFileSync(join(web, "src/legal/privacy.md"), "utf8"), /starting a ticket in Claude/);
 });
+
+test("people hear in the app, before it starts, that their GitHub access will be used to see merges", () => {
+  const read = (path: string) => readFileSync(join(web, path), "utf8");
+  const access = read("src/legal/privacy.md").split(/\r?\n\r?\n/).find((part) => part.startsWith("**Your GitHub access.**")) ?? "";
+  assert.match(access, /\bsoon\b[^.]*pull requests?[^.]*\bmerged\b/i);
+  assert.match(access, /everyone in the workspace/i);
+  const notice = read("src/app/MergeNotice.tsx");
+  assert.match(notice, /\bsoon\b/i);
+  assert.match(notice, /GitHub access/);
+  assert.match(notice, /href="\/privacy"/);
+  assert.match(read("src/app/Shell.tsx"), /<MergeNotice /);
+});
