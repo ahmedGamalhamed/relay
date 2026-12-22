@@ -35,6 +35,7 @@ import {
   safeNextPath,
   type SessionUser,
 } from "./auth";
+import { isReadOnly } from "./access";
 import { recordActivity } from "./activity";
 import { notifyUser } from "./notify";
 import { getWorkspaceBrief } from "./brief";
@@ -201,6 +202,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "checkpoint" && method === "POST") {
     const auth = await getTokenWorkspace(db, request);
     if (!auth) return json({ error: "Unauthorized" }, 401);
+    if (isReadOnly(auth.token)) return json({ error: "This token is read-only, so it can't record commits" }, 403);
     const body = await readJson<Record<string, unknown>>(request).catch(() => ({}) as Record<string, unknown>);
     const text = (value: unknown, max: number) => (typeof value === "string" ? value.trim().slice(0, max) : "");
     const commit = text(body.commit, 64);

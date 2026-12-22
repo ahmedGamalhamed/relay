@@ -153,13 +153,47 @@ async function byKey(db: Db, workspaceId: string, key: string) {
   );
 }
 
+const projectsByAge = (db: Db, workspaceId: string) =>
+  db.select().from(projects).where(eq(projects.workspaceId, workspaceId)).orderBy(asc(projects.createdAt));
+
+/** A project made by hand, with no repo yet, that is named after this repo. */
+const madeByHand = (rows: ProjectRow[], canonical: string) => {
+  const name = canonical.split("/").pop()!.toLowerCase();
+  return rows.find((row) => !row.repoUrl && (row.name.toLowerCase() === name || row.slug.toLowerCase() === name));
+};
+
+const withoutRepo = (rows: ProjectRow[]) => rows.filter((row) => !row.repoUrl).map(({ slug, name }) => ({ slug, name }));
+
+/** Opens what openProject would, but never creates a project or saves anything on one. For read-only connections. */
+export async function findProjectToOpen(
+  db: Db,
+  workspaceId: string,
+  input: { repoUrl?: string; project?: string; create?: boolean },
+): Promise<{ project: ProjectRow; created: boolean } | { choose: Array<{ slug: string; name: string }> }> {
+  const rows = await projectsByAge(db, workspaceId);
+  if (input.project) {
+    const found = rows.find((row) => row.id === input.project || row.slug === input.project);
+    if (!found) throw new Error("Project not found");
+    return { project: found, created: false };
+  }
+  const key = repoKey(input.repoUrl);
+  const match =
+    key &&
+    (rows.find((row) => row.repoKey === key) ??
+      rows.find((row) => !row.repoKey && repoKey(row.repoUrl) === key) ??
+      madeByHand(rows, canonicalRepoUrl(input.repoUrl)!));
+  if (match) return { project: match, created: false };
+  if (key || input.create) throw new Error("No project for this repo yet, and this connection is read-only so it can't create one.");
+  return { choose: withoutRepo(rows) };
+}
+
 export async function openProject(
   db: Db,
   workspaceId: string,
   input: { repoUrl?: string; folder?: string; project?: string; create?: boolean },
   who: Who,
 ): Promise<{ project: ProjectRow; created: boolean } | { choose: Array<{ slug: string; name: string }> }> {
-  const all = () => db.select().from(projects).where(eq(projects.workspaceId, workspaceId)).orderBy(asc(projects.createdAt));
+  const all = () => projectsByAge(db, workspaceId);
 
   if (input.project) {
     const found = (await all()).find((row) => row.id === input.project || row.slug === input.project);
@@ -175,9 +209,7 @@ export async function openProject(
 
     const canonical = canonicalRepoUrl(input.repoUrl)!;
     const name = canonical.split("/").pop()!;
-    const adoptable = (await all()).find(
-      (row) => !row.repoUrl && (row.name.toLowerCase() === name.toLowerCase() || row.slug.toLowerCase() === name.toLowerCase()),
-    );
+    const adoptable = madeByHand(await all(), canonical);
     if (adoptable) {
       return { project: await updateProject(db, workspaceId, adoptable.id, { repoUrl: canonical }, who), created: false };
     }
@@ -195,5 +227,5 @@ export async function openProject(
     if (!name) throw new Error("folder is required to create a project");
     return { project: await createProject(db, workspaceId, { name }, who), created: true };
   }
-  return { choose: (await all()).filter((row) => !row.repoUrl).map(({ slug, name }) => ({ slug, name })) };
+  return { choose: withoutRepo(await all()) };
 }

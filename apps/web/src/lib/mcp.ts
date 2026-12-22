@@ -20,7 +20,7 @@ import { READ_ONLY_INSTRUCTIONS, SERVER_INSTRUCTIONS, TOOL_DEFS } from "./mcp-to
 import type { Who } from "./revisions";
 import { briefReply, listReply, openReply, replyText, startReply, workReply } from "./mcp-replies";
 import { parseEdits, writeContext, writeRule } from "./pages";
-import { createProject, openProject, updateProject } from "./projects";
+import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
 import { assertAllowed, createWorkItem, updateWorkItem } from "./work";
 import { siteName } from "./site";
 import { resourceMetadataUrl } from "./oauth";
@@ -116,12 +116,12 @@ async function callTool(
       await db.update(apiTokens).set({ machine }).where(eq(apiTokens.id, token.id));
     }
     const who = whoFor(token, args);
-    const opened = await openProject(
-      db,
-      workspaceId,
-      { repoUrl: text(args.repoUrl), folder: text(args.folder), project: text(args.project), create: args.create === true },
-      who,
-    );
+    const wanted = { repoUrl: text(args.repoUrl), folder: text(args.folder), project: text(args.project), create: args.create === true };
+    const readOnly = isReadOnly(token);
+    const opened = readOnly ? await findProjectToOpen(db, workspaceId, wanted) : await openProject(db, workspaceId, wanted, who);
+    if ("choose" in opened && readOnly) {
+      return { choose: opened.choose, next: "Call open_project again with project set to one of these. If you can't tell, ask the person." };
+    }
     if ("choose" in opened) {
       return { choose: opened.choose, next: "Call open_project again with project set to one of these, or create: true to make a new one. If you can't tell, ask the person." };
     }

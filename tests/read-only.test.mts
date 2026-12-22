@@ -69,3 +69,54 @@ test("a token is created with full access unless read-only is asked for", async 
   const bad = await relay.api("tokens", { method: "POST", body: { name: "x", access: "reed" } });
   assert.equal(bad.status, 400);
 });
+
+test("opening a repo through a read-only connection never creates a project", async () => {
+  const { relay, reader } = await setup();
+  const before = contents(relay);
+  const refusal = "No project for this repo yet, and this connection is read-only so it can't create one.";
+  assert.equal((await relay.call(reader, "open_project", { repoUrl: "https://github.com/acme/new.git" })).error, refusal);
+  assert.equal((await relay.call(reader, "open_project", { folder: "new", create: true })).error, refusal);
+  assert.deepEqual(contents(relay), before);
+});
+
+test("a read-only connection finds the project a full one would, and saves nothing on it", async () => {
+  const { relay, reader } = await setup();
+  await relay.api("projects", { method: "POST", body: { name: "Shop" } }); // Made by hand: no repo yet.
+  await relay.addProject("acme/old");
+  relay.sqlite.exec("UPDATE projects SET repo_key = NULL WHERE repo_url LIKE '%acme/old'"); // From before repo keys.
+  const before = contents(relay);
+  for (const [repoUrl, name] of [["git@github.com:acme/app.git", "App"], ["https://github.com/acme/shop", "Shop"], ["https://github.com/acme/old", "App"]]) {
+    const out = await relay.call(reader, "open_project", { repoUrl });
+    assert.equal(out.data?.project.name, name, repoUrl);
+  }
+  assert.deepEqual(contents(relay), before);
+});
+
+test("with no remote, a read-only connection isn't told to create a project", async () => {
+  const { relay, reader } = await setup();
+  await relay.api("projects", { method: "POST", body: { name: "Shop" } });
+  const out = await relay.call(reader, "open_project", { folder: "shop" });
+  assert.deepEqual(out.data.choose, [{ slug: "shop", name: "Shop" }]);
+  assert.doesNotMatch(out.data.next, /create/);
+});
+
+test("the git hook can't record commits with a read-only token", async () => {
+  const { relay, full, reader, work } = await setup();
+  await relay.call(full, "claim_work", { id: work });
+  const before = contents(relay);
+  const { handleApi } = await import("../apps/web/src/lib/api.ts");
+  const send = (token: string) =>
+    handleApi(
+      new Request("https://relay.test/api/checkpoint", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ commit: "abcdef1234", repo: "https://github.com/acme/app", branch: "main" }),
+      }),
+      "checkpoint",
+    );
+  const refused = await send(reader);
+  assert.equal(refused.status, 403);
+  assert.match(((await refused.json()) as any).error, /read-only/);
+  assert.deepEqual(contents(relay), before);
+  assert.equal(((await (await send(full)).json()) as any).recorded, true);
+});
