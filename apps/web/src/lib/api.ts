@@ -979,7 +979,8 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "tokens" && method === "POST") {
-    const body = await readJson<{ name?: string }>(request);
+    const body = await readJson<{ name?: string; access?: string }>(request);
+    if (body.access && body.access !== "full" && body.access !== "read") return json({ error: "access must be full or read" }, 400);
     const raw = `rly_${randomToken(24)}`;
     const token = {
       id: id("tok"),
@@ -990,6 +991,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       prefix: raw.slice(0, 10),
       createdAt: now(),
       lastUsedAt: null,
+      access: body.access === "read" ? "read" : null,
     };
     await db.insert(apiTokens).values(token);
     return json({ ...token, token: raw, tokenHash: undefined }, 201);

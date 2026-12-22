@@ -161,6 +161,8 @@ export const apiTokens = sqliteTable("api_tokens", {
   expiresAt: integer("expires_at"),
   // OAuth only: the refresh token stops working after this, unless a refresh moves it on.
   refreshExpiresAt: integer("refresh_expires_at"),
+  // Null is full access, "read" is read-only. See lib/access.ts.
+  access: text("access"),
 });
 
 /** An MCP client that registered itself (OAuth dynamic client registration). Public: it has no secret. */
