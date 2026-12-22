@@ -132,6 +132,11 @@ export function split(command, powershell, isSetup) {
       const end = command.indexOf("#>", i + 2);
       if (end < 0) hidden = true;
       i = end < 0 ? command.length : end + 2;
+    } else if (!powershell && two === "$$") {
+      // The shell's own process id. A quote right after it is a plain quote, not $'…'.
+      begin();
+      word.value += two;
+      i += 2;
     } else if (!powershell && two === "$'") {
       begin();
       ansiQuoted();
@@ -153,6 +158,8 @@ export function split(command, powershell, isSetup) {
       begin();
       substitution();
     } else if (char === ">" || char === "<" || two === "&>") {
+      // PowerShell 7 reads "&>" as "&", a background job, then a redirect.
+      if (powershell && two === "&>") hidden = true;
       // The 2 in 2>&1, or PowerShell's *>&1.
       if (word && (powershell ? /^(\d+|\*)$/ : /^\d+$/).test(command.slice(word.start, i))) word = null;
       endWord();

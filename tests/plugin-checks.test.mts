@@ -280,7 +280,7 @@ test("a PowerShell cd to a folder that isn't there", () => {
   one("cd web; pnpm test", { subdir: "web", certain: true }, { shell, root, exists });
   one("cd wbe; pnpm test", { subdir: "", certain: false, why: "hidden" }, { shell, root, exists });
   one("cd wbe; cd D:\\code\\app\\web; pnpm test", { subdir: "web", certain: false }, { shell, root, exists });
-  one("cd C:\\nope; pnpm test", { subdir: "", certain: false }, { shell, root, exists });
+  none(["cd C:\\nope; pnpm test"], { shell, root, exists });
   one("cd wbe; pnpm test", { subdir: "wbe", certain: true }, { shell, root });
   one("cd wbe && pnpm test", { subdir: "", certain: false }, { root, exists });
 });
@@ -464,7 +464,6 @@ test("only known commands before a check keep its result", () => {
     "PATH=/x && pnpm test",
     "export PATH=/x && pnpm test",
     "command true && pnpm test",
-    "[[ -f x ]] && pnpm test",
     "false && pnpm test",
     "$SETUP && pnpm test",
     "{exec,true} && pnpm test",
@@ -484,7 +483,7 @@ test("only known commands before a check keep its result", () => {
     "pnpm test && exit 0",
   ]);
   const shell = "powershell" as const;
-  spoiled(["Exit 0 && pnpm test", "EXIT 0 && pnpm test", "New-Alias pnpm x && pnpm test", "Set-Item env:ONLY a && pnpm test", "python x.py && pnpm test"], { shell });
+  spoiled(["Exit 0 && pnpm test", "EXIT 0 && pnpm test", "New-Alias pnpm x && pnpm test", "Set-Item env:ONLY a && pnpm test", "Invoke-Build && pnpm test"], { shell });
   whole(["ECHO hi && pnpm test", "Write-Host hi && pnpm test", "write-output hi && pnpm test", "Git pull && pnpm test", "node x.js && pnpm test"], { shell });
   const [, test] = parseChecks("pnpm build && exit 0 && pnpm test");
   assert.equal(test.certain, false);
@@ -602,4 +601,47 @@ test('Windows PowerShell 5.1 turns on a virtualenv before a ";"', () => {
   one(".venv\\Scripts\\Activate.ps1; pytest", { certain: false, why: "hidden" }, { shell, root, exists });
   one("& .venv\\Scripts\\Activate.ps1 && pytest", { certain: false, why: "hidden" }, { shell, root, exists });
   one("source .venv/bin/activate && pytest", { certain: true }, { root, exists });
+});
+
+test("a run over every package is its own check", () => {
+  for (const command of ["pnpm -r test", "pnpm -r run test", "pnpm --recursive test"]) one(command, { core: "pnpm -r test", shown: "pnpm -r test", full: true, certain: true });
+  one("pnpm -r --silent test", { core: "pnpm -r test", shown: "pnpm -r test --silent", full: true });
+  one("pnpm -r jest", { core: "pnpm -r exec jest", full: true });
+  one("pnpm -r test", { trimmed: false });
+  // pnpm hands what follows the script to the script, so this runs one package only.
+  for (const command of ["pnpm test -r", "pnpm test --recursive"]) one(command, { core: "pnpm test", full: false });
+  for (const command of ["cargo test --workspace", "cargo test --all", "cargo --workspace test"])
+    one(command, { core: "cargo test --workspace", shown: "cargo test --workspace", full: true });
+  one("cargo test -- --all", { core: "cargo test", full: false });
+});
+
+test("Bash's $$ and escaped names hide nothing", () => {
+  one("pnpm test && echo $$'it\\' || true #'", { certain: false, why: "hidden" });
+  one("echo $$ && pnpm test", { certain: true, full: true });
+  for (const command of ["$'\\x65xec' true && pnpm test", "$'\\x63d' web && pnpm test", "printf $'\\x2dv' PATH x && pnpm test"]) one(command, { certain: false, why: "hidden" });
+});
+
+test("a missing folder outside the repo isn't this repo's check", () => {
+  const root = "/home/sam/app";
+  const exists = (path: string) => path === root;
+  for (const shell of ["bash", "powershell"] as const)
+    none(["cd /tmp/nothere && pnpm test", "cd ../nope && pnpm test", "npm --prefix /tmp/nothere test", "pnpm -C ../nope test"], { root, exists, shell });
+});
+
+test("zsh builtins aren't allowed before a check", () => {
+  for (const name of ["setopt noexec", "unsetopt x", "emulate sh", "chdir web", "disable x", "zmodload x", "autoload x", "noglob x"])
+    one(`${name} && pnpm test`, { certain: false, why: "hidden" });
+});
+
+test("more everyday commands before a check", () => {
+  whole(["[[ -f x ]] && pnpm test", "command -v pnpm && pnpm test", "type pnpm && pnpm test", ": && pnpm test"]);
+  one("[[ -f a || -f b ]] && pnpm test", { certain: false });
+  whole(["dotnet restore", "go mod tidy", "cargo fmt", "pip install -e .", "python gen.py", "uv sync", "npx prettier --check .", "bunx prettier ."].map((c) => `${c} && pnpm test`), {
+    shell: "powershell",
+  });
+});
+
+test('PowerShell "&>" starts a background job', () => {
+  one("pnpm test &> log", { certain: false, why: "hidden" }, { shell: "powershell" });
+  one("pnpm test &> log", { certain: true });
 });

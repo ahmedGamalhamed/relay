@@ -33,6 +33,11 @@ const RUNNER_OPTIONS = {
   npx: [],
   bunx: [],
 };
+// Running over every package checks more than the plain command, so it is kept in the core.
+const ALL_PACKAGES = {
+  pnpm: { options: ["-r", "--recursive"], beforeScript: true, core: ([name, ...rest]) => [name, "-r", ...rest] },
+  cargo: { options: ["--workspace", "--all"], beforeScript: false, core: (core) => [...core, "--workspace"] },
+};
 const HARMLESS_ENV = new Set(["CI", "NODE_ENV", "FORCE_COLOR", "NO_COLOR"]);
 
 const SCRIPT = /^(test|t|typecheck|type-check|lint|build)(:[\w.:-]+)?$/;
@@ -63,13 +68,16 @@ const SUBCOMMANDS = {
 
 const CD = new Set(["cd", "pushd", "popd"]);
 const POWERSHELL_CD = new Set([...CD, "set-location", "sl", "chdir", "push-location", "pop-location"]);
-// Bash builtins and keywords can change what a later command does or whether it runs. "echo", "printf", "pwd",
-// "true", "test", "[", "set" and "export" are checked separately; every other command is a program of its own.
+// Bash and zsh builtins and keywords can change what a later command does or whether it runs. Not listed: "echo",
+// "printf", "pwd", "true", "test", "[", "[[", ":" and "type", which change nothing, and "set", "export" and "command",
+// which are checked separately. Every other command is a program of its own.
 const BASH_BUILTINS = new Set(
-  "! . : [[ ]] { } alias bg bind break builtin caller case command compgen complete compopt continue coproc declare dirs disown do done elif else enable esac eval exec exit false fc fg fi for function getopts hash help history if in jobs kill let local logout mapfile read readarray readonly return select shift shopt source suspend then time times trap type typeset ulimit umask unalias unset until wait while".split(" "),
+  "! . { } alias bg bind break builtin caller case compgen complete compopt continue coproc declare dirs disown do done elif else enable esac eval exec exit false fc fg fi for function getopts hash help history if in jobs kill let local logout mapfile read readarray readonly return select shift shopt source suspend then time times trap typeset ulimit umask unalias unset until wait while setopt unsetopt emulate chdir disable zmodload autoload noglob".split(" "),
 );
 // PowerShell has too many ways to change the session, so only these keep a result.
-const POWERSHELL_KEEPS = new Set(["echo", "write-host", "write-output", "git", "node", "pnpm", "npm", "yarn", "bun"]);
+const POWERSHELL_KEEPS = new Set(
+  "echo write-host write-output git node pnpm npm yarn bun npx bunx dotnet go cargo pip python uv".split(" "),
+);
 const ASSIGNMENT = /^([A-Za-z_]\w*)\+?=/;
 const DURATION = /^\d+(\.\d+)?[smhd]?$/;
 
@@ -87,6 +95,8 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
   let masked = hidden;
   let lost = false; // a folder is missing, so later checks may not have run where they say
   const missing = (path) => path !== null && Boolean(exists) && !exists(path);
+  // A folder outside the repo is followed even if it is missing, so its checks are dropped.
+  const missingInRepo = (path) => missing(path) && folders.inRepo(path) !== null;
 
   const add = (check, at, unsure = false) => {
     const subdir = at === null ? "" : folders.inRepo(at);
@@ -101,14 +111,14 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
   const followCd = ({ words, safe }, timed) => {
     // "timeout cd" looks for a program called cd, so the shell doesn't move.
     const next = safe && !timed ? folders.cd(folder, words) : null;
-    if (missing(next)) lost = true;
+    if (missingInRepo(next)) lost = true;
     else folder = next;
   };
 
   const addRecognised = (run, words, env, preserved) => {
     let at = run.folder === undefined ? folder : folders.join(folder, run.folder);
     // Don't report a folder that isn't there.
-    if (run.folder !== undefined && missing(at)) {
+    if (run.folder !== undefined && missingInRepo(at)) {
       lost = true;
       at = folder;
     }
@@ -239,11 +249,13 @@ function keepsResult(words, powershell) {
   const first = words.findIndex((word) => !ASSIGNMENT.test(word.raw));
   if (first < 0) return values.every(harmlessSetting);
   const [name, ...args] = values.slice(first);
-  // A name from a variable or a pattern could be anything.
-  if (name !== "[" && /[$*?{[]/.test(name)) return false;
+  // A name from a variable, a pattern or an undecoded escape could be anything.
+  if (name !== "[" && name !== "[[" && (words[first].pattern || /[$*?{[]/.test(name))) return false;
+  if (name === "command") return args[0] === "-v";
   if (name === "export") return args.every(harmlessSetting);
   if (name === "set") return args.every((arg, i) => /^-[eux]+$|^-[eux]*o$/.test(arg) || (arg === "pipefail" && /o$/.test(args[i - 1])));
-  if (name === "printf") return !args.some((arg) => arg.startsWith("-v"));
+  // "printf -v" sets a variable.
+  if (name === "printf") return !words.slice(first + 1).some((word) => word.pattern || word.value.startsWith("-v"));
   return !BASH_BUILTINS.has(name);
 }
 
@@ -300,8 +312,18 @@ function wordReader(words) {
         const [option, attached] = rest[j].split(/=(.*)/s);
         if (folderAfter.includes(option)) folder = attached ?? rest[j + 1] ?? "";
       }
+      let all = [...args, ...rest.map((value) => ({ value, runner: false }))];
+      const every = ALL_PACKAGES[words[0]];
+      if (every) {
+        const end = all.findIndex((arg) => arg.value === "--");
+        const isEvery = (arg, index) => (end < 0 || index < end) && arg.runner === every.beforeScript && every.options.includes(arg.value);
+        if (all.some(isEvery)) {
+          core = every.core(core);
+          all = all.filter((arg, index) => !isEvery(arg, index));
+        }
+      }
       const said = core.join(" ");
-      return { kind, core: said, said, tool, runner, suffix, folder, args: [...args, ...rest.map((value) => ({ value, runner: false }))] };
+      return { kind, core: said, said, tool, runner, suffix, folder, args: all };
     },
   };
 }
