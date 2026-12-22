@@ -1,5 +1,5 @@
-// Google Analytics 4. Base.astro adds Google's tag and <meta name="ga-id"> only when PUBLIC_GA_ID is set, so a copy
-// of Versolle without it loads nothing from Google, and every call here does nothing.
+// Google Analytics 4. Base.astro adds <meta name="ga-id"> only when PUBLIC_GA_ID is set, so a copy of Versolle
+// without it loads nothing from Google, and every call here does nothing.
 
 declare global {
   interface Window {
@@ -21,24 +21,116 @@ export function redactInvites(url: string) {
   return url.replace(/(\/|%2F)invite(\/|%2F)[^/?#&%]+/gi, "$1invite$2_");
 }
 
+// The kinds of screen in the app, by the first part of their address. Google learns these names and nothing more.
+const screens = new Map([
+  ["", "Home"],
+  ["inbox", "Inbox"],
+  ["needs-you", "Needs you"],
+  ["in-flight", "In flight"],
+  ["context", "Context and rules"],
+  ["notifications", "Notifications"],
+  ["connect", "Connect"],
+  ["settings", "Settings"],
+]);
+const named = new Map([
+  ["projects", "Project"],
+  ["work", "Ticket"],
+]);
+
+const inApp = (path: string) => /^\/app(\/|$)/.test(path);
+
+/** An app screen without the ticket or project it shows. An address we don't know may hold anything, so none of it is kept. */
+function appScreen(path: string) {
+  const [first = "", name, ...more] = path.split("/").slice(2);
+  if (!name && !more.length && screens.has(first)) return { path: first ? `/app/${first}` : "/app", title: screens.get(first)! };
+  if (name && !more.length && named.has(first)) return { path: `/app/${first}/_`, title: named.get(first)! };
+  return { path: "/app/_", title: "Other" };
+}
+
+/** The address Google may see: an app address becomes its kind of screen, also inside ?next=. Any other stays as it is. */
+export function cleanAddress(address: string, site: string) {
+  if (!URL.canParse(address)) return address;
+  const url = new URL(address);
+  if (url.origin !== site) return address;
+  if (inApp(url.pathname)) return site + appScreen(url.pathname).path;
+  const next = url.searchParams.get("next");
+  if (next?.startsWith("/")) {
+    const clean = cleanAddress(site + next, site).slice(site.length);
+    // Rewriting the query changes how the rest of it is written, so only do it when there was something to hide.
+    if (inApp(clean) && clean !== next) {
+      url.searchParams.set("next", clean);
+      return url.href;
+    }
+  }
+  return redactInvites(address);
+}
+
+const cleanHere = () => cleanAddress(location.href, location.origin);
+
+/** Pages where Google's tag must not look for itself: all of the app, and a page whose address names something in it. */
+const isPrivate = () => inApp(location.pathname) || cleanHere() !== location.href;
+
+/**
+ * Google's tag queues events of its own when someone moves between screens, presses an outside link or fills in a form,
+ * with the real addresses written into them, where no setting of ours reaches. All of them pass through this queue's
+ * push, so on private pages only the tag's start-up gets by. Anything new that Google adds is stopped too.
+ */
+function guardQueue() {
+  const queue = (window.dataLayer ??= []);
+  const startUp = /^gtm\.(init_consent|init|js|dom|load)$/;
+  const guard = (push: typeof queue.push) => (...items: unknown[]) => {
+    const allowed = items.filter((item) => {
+      const event = (item as { event?: unknown } | null)?.event;
+      return event === undefined || startUp.test(String(event)) || !isPrivate();
+    });
+    return push.apply(queue, allowed);
+  };
+  // The tag puts its own push in place of the queue's, and calls the one it found from it.
+  // So each push gets a guard of its own: one guard around whichever is current would call itself forever.
+  let push = guard(queue.push);
+  Object.defineProperty(queue, "push", { configurable: true, get: () => push, set: (next: typeof push) => void (push = guard(next)) });
+}
+
+/** Where this page is and what it's called, for every event on it. Google fills in the real value of a missing field. */
+function pageFields() {
+  const fields: Record<string, string> = {};
+  if (isPrivate()) fields.page_location = cleanHere();
+  if (inApp(location.pathname)) fields.page_title = appScreen(location.pathname).title;
+  return fields;
+}
+
+let lastAddress = "";
+
 export function startAnalytics() {
   const id = gaId();
   if (!id) return;
-  const fields: Record<string, string> = {};
-  // Set only when there was something to hide: a fixed page_location would also label the app's later page views.
-  if (redactInvites(location.href) !== location.href) fields.page_location = redactInvites(location.href);
-  if (redactInvites(document.referrer) !== document.referrer) fields.page_referrer = redactInvites(document.referrer);
+  guardQueue();
+  const fields = pageFields();
+  const referrer = cleanAddress(document.referrer, location.origin);
+  if (referrer !== document.referrer) fields.page_referrer = referrer;
+  lastAddress = cleanHere();
+  // Not in config, whose values would beat the ones a later screen sets.
+  if (Object.keys(fields).length) gtag("set", fields);
   gtag("js", new Date());
-  gtag("config", id, fields);
+  gtag("config", id);
+  // Last, and never in the page's HTML: a tag that gets there first sends the real address and title before any of this.
+  const tag = document.createElement("script");
+  tag.async = true;
+  tag.src = `https://www.googletagmanager.com/gtag/js?id=${id}`;
+  document.head.append(tag);
+}
+
+/** Call after moving to another app screen. Google's own page view for that is stopped, since it carries the real address. */
+export function trackScreen() {
+  if (!gaId()) return;
+  const fields = { ...pageFields(), page_referrer: lastAddress };
+  lastAddress = cleanHere();
+  gtag("set", fields);
+  gtag("event", "page_view", fields);
 }
 
 export function track(event: string, params: Record<string, unknown> = {}) {
   if (gaId()) gtag("event", event, params);
-}
-
-/** For a ticket's page. Google adds the page's address, title and referrer to an event that lacks them, and they name the ticket. */
-export function trackOnTicket(event: string, params: Record<string, unknown> = {}) {
-  track(event, { ...params, page_location: `${location.origin}/app/work/_`, page_title: "Ticket", page_referrer: `${location.origin}/` });
 }
 
 /** The server marks a finished sign-in with a short-lived cookie, like `sign_up.github`. This sends it once. */

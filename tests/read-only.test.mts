@@ -96,8 +96,19 @@ test("with no remote, a read-only connection isn't told to create a project", as
   const { relay, reader } = await setup();
   await relay.api("projects", { method: "POST", body: { name: "Shop" } });
   const out = await relay.call(reader, "open_project", { folder: "shop" });
-  assert.deepEqual(out.data.choose, [{ slug: "shop", name: "Shop" }]);
+  assert.deepEqual(out.data.choose.map((project: any) => project.slug), ["app", "shop"]);
+  assert.match(out.data.next, /one of these/);
   assert.doesNotMatch(out.data.next, /create/);
+});
+
+test("with no projects at all, a read-only connection is told it can't make one", async () => {
+  const relay = startRelay();
+  await relay.devSignIn();
+  const { token } = await relay.token("reader", "read");
+  const out = await relay.call(token, "open_project", {});
+  assert.deepEqual(out.data.choose, []);
+  assert.match(out.data.next, /no projects yet/);
+  assert.doesNotMatch(out.data.next, /one of these|create: true/);
 });
 
 test("the git hook can't record commits with a read-only token", async () => {

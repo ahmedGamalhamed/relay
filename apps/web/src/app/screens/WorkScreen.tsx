@@ -6,7 +6,7 @@ import { CopyButton } from "../../components/ui/CodeBox";
 import Dialog from "../../components/ui/Dialog";
 import { Field, Input, Select, Textarea } from "../../components/ui/controls";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
-import { trackOnTicket } from "../../lib/analytics";
+import { track } from "../../lib/analytics";
 import { splitList } from "../../lib/github-url";
 import { siteName } from "../../lib/site";
 import { claudeLink, startPrompt } from "../../lib/start-link";
@@ -134,9 +134,9 @@ function WorkView({ id }: { id: string }) {
 function StartWithClaude({ prompt }: { prompt: string }) {
   return (
     <div className="col-span-full grid gap-2">
-      <a href={claudeLink(prompt)} target="_blank" rel="noreferrer" onClick={(event) => { event.stopPropagation(); trackOnTicket("start_from_ticket", { how: "claude" }); }} onAuxClick={(event) => event.stopPropagation()} className={buttonClass("main", "large")}>Start with Claude</a>
+      <a href={claudeLink(prompt)} target="_blank" rel="noreferrer" onClick={(event) => { event.stopPropagation(); track("start_from_ticket", { how: "claude" }); }} onAuxClick={(event) => event.stopPropagation()} className={buttonClass("main", "large")}>Start with Claude</a>
       <div className="flex justify-center">
-        <CopyButton text={prompt} label="Copy prompt" failedLabel="Couldn't copy" onCopied={() => trackOnTicket("start_from_ticket", { how: "copy" })} />
+        <CopyButton text={prompt} label="Copy prompt" failedLabel="Couldn't copy" onCopied={() => track("start_from_ticket", { how: "copy" })} />
       </div>
       <p className="text-[13px] leading-relaxed text-faint">To run it on your computer, choose the computer in Claude before you send. <a href="/docs#start-from-phone" target="_blank" rel="noreferrer" className="text-muted underline underline-offset-4">How to set this up</a></p>
     </div>

@@ -15,7 +15,7 @@ export const TOOL_DEFS: ToolDef[] = [
     title: "Open project",
     effect: "adds",
     description:
-      "Call first in every repo, unless a Versolle brief is already in this session. Finds this repo's project from its git remote, or creates it, and returns its rules, context, notes, open work and in-flight sessions. No remote: pass folder, then project or create: true.",
+      "Open a repo's project at the start of a session that has no Versolle brief yet. Finds it from the git remote, or creates it the first time, and returns its rules, context, notes, open work and in-flight sessions. Without repoUrl, as in a chat with no repo, it returns the projects to choose from.",
     inputSchema: {
       type: "object",
       properties: {
@@ -54,7 +54,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "get_workspace_brief",
     title: "Read rules and context",
     effect: "reads",
-    description: "Load the rules and context without starting work. Skip it if you are about to claim or resume: those return the same.",
+    description: "Read the rules and context without starting work. claim_work and open_project return them too.",
     inputSchema: {
       type: "object",
       properties: { project: { type: "string", description: "Project slug or id" } },
@@ -78,7 +78,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "list_work",
     title: "List or search work",
     effect: "reads",
-    description: "List or search open work, newest first: id, title, type, status, priority. Search before creating work, so you don't add a duplicate. Set status to see released or dropped work.",
+    description: "List or search open work, newest first: id, title, type, status, priority. Useful before creating work, to see if the item exists. Released and dropped work is listed when status asks for it.",
     inputSchema: {
       type: "object",
       properties: {
@@ -116,7 +116,7 @@ export const TOOL_DEFS: ToolDef[] = [
         agent: { type: "string" },
         machine: { type: "string", description: "This computer's hostname" },
         accountHint: { type: "string" },
-        takeover: { type: "boolean", description: "Replace a session that died. Only when a refused claim says you may" },
+        takeover: { type: "boolean", description: "Replace a session that died. For use after a refused claim says it is allowed" },
       },
       required: ["id"],
     },
@@ -125,7 +125,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "comment_work",
     title: "Comment on work",
     effect: "adds",
-    description: "Comment on a work item, such as a decision that changes the plan. Not routine progress: the handoff covers that.",
+    description: "Comment on a work item, such as a decision that changes the plan. Routine progress goes in the handoff.",
     inputSchema: {
       type: "object",
       properties: {
@@ -140,7 +140,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "leave_handoff",
     title: "Leave handoff",
     effect: "changes",
-    description: "Call once, before stopping. Keep it short: what changed, what remains, the next action. Leave out fields with nothing to add. Branch, commit and files come from the git hook if it is installed.",
+    description: "Save what changed, what remains and the next action for whoever continues, and end the session on this item. Used once, when work stops. Optional fields can be left out. Branch, commit and files come from the git hook if it is installed.",
     inputSchema: {
       type: "object",
       properties: {
@@ -166,7 +166,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "block_work",
     title: "Mark work blocked",
     effect: "changes",
-    description: "Mark work blocked and record what a human must do.",
+    description: "Mark work blocked and record what a human needs to do.",
     inputSchema: {
       type: "object",
       properties: {
@@ -247,7 +247,7 @@ export const TOOL_DEFS: ToolDef[] = [
           items: {
             type: "object",
             properties: {
-              oldText: { type: "string", description: "Text to replace, exactly as it is in the page. Must be there once." },
+              oldText: { type: "string", description: "Text to replace, exactly as it is in the page. It has to appear there exactly once." },
               newText: { type: "string" },
             },
             required: ["oldText", "newText"],
@@ -264,7 +264,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "add_rule",
     title: "Add rule",
     effect: "adds",
-    description: "Only when a person asked for this rule in this session. Adds a rule every agent must follow.",
+    description: "Add a rule that a person asked for in this session. Agents get it with the project's or workspace's other rules.",
     inputSchema: {
       type: "object",
       properties: {
@@ -283,7 +283,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "update_rule",
     title: "Update rule",
     effect: "changes",
-    description: "Only when a person asked for this rule in this session. Changes a rule by id; the old text is kept in history.",
+    description: "Change a rule by id, when a person asked for the change in this session. The old text is kept in history.",
     inputSchema: {
       type: "object",
       properties: {
@@ -302,7 +302,7 @@ export const TOOL_DEFS: ToolDef[] = [
     title: "Save or correct note",
     effect: "changes",
     description:
-      "One fact a later session would need. Pass id to correct a note instead of adding a near-duplicate.",
+      "Save one fact a later session would need. With an id, it corrects that note.",
     inputSchema: {
       type: "object",
       properties: {
@@ -355,7 +355,8 @@ export const SERVER_INSTRUCTIONS = [
   "",
   "A note is one fact a later session on another computer would need and couldn't get from the code or git: how to run or test, a gotcha, a decision and why, a person's preference.",
   "Update an existing note instead of adding a near-duplicate. No progress in notes.",
-  "Questions and read-only requests get no task. Never invent tasks.",
+  "Questions and read-only requests get no task. Never invent tasks. Search with list_work before create_work, so you don't add a duplicate.",
+  "Handoffs are short: what changed, what remains, the next action. Leave out fields with nothing to add.",
   "A new project: replace its context page (write_context id=<ctx id>, from the open_project reply) with what you learn from the README and the stack.",
   "No remote: pick a project from the list open_project returns, or ask the person.",
   "Change rules only when a person asked for that rule in this session.",

@@ -101,6 +101,13 @@ async function scopeProject(db: Db, workspaceId: string, args: Record<string, un
   return project.id;
 }
 
+function howToChoose(any: boolean, readOnly: boolean) {
+  if (!any && readOnly) return "There are no projects yet, and this connection is read-only so it can't add one. Tell the person.";
+  if (!any) return "There are no projects yet. To make one, call open_project again with folder (its name) and create: true.";
+  const pick = "Call open_project again with project set to one of these. If you can't tell which, ask the person.";
+  return readOnly ? pick : `${pick} Only if none fits, make a new one: folder (its name) and create: true.`;
+}
+
 async function callTool(
   db: Db,
   workspaceId: string,
@@ -119,12 +126,7 @@ async function callTool(
     const wanted = { repoUrl: text(args.repoUrl), folder: text(args.folder), project: text(args.project), create: args.create === true };
     const readOnly = isReadOnly(token);
     const opened = readOnly ? await findProjectToOpen(db, workspaceId, wanted) : await openProject(db, workspaceId, wanted, who);
-    if ("choose" in opened && readOnly) {
-      return { choose: opened.choose, next: "Call open_project again with project set to one of these. If you can't tell, ask the person." };
-    }
-    if ("choose" in opened) {
-      return { choose: opened.choose, next: "Call open_project again with project set to one of these, or create: true to make a new one. If you can't tell, ask the person." };
-    }
+    if ("choose" in opened) return { choose: opened.choose, next: howToChoose(opened.choose.length > 0, readOnly) };
     const { project, created } = opened;
     const items = await db.select().from(workItems).where(eq(workItems.projectId, project.id));
     const open = items.filter((item) => ["active", "next", "blocked"].includes(item.status));

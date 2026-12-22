@@ -680,7 +680,7 @@ test("both instruction texts skip open_project when the brief is already there",
     if (one === token) assert.ok(instructions.indexOf("\n") <= 512, String(instructions.indexOf("\n")));
     const { tools } = (await relay.mcp(one, "tools/list")).body.result;
     const { description } = tools.find((tool: any) => tool.name === "open_project");
-    assert.ok(description.startsWith("Call first in every repo, unless a Versolle brief is already in this session."), description);
+    assert.match(description, /at the start of a session that has no Versolle brief yet\./);
   }
 });
 
