@@ -73,9 +73,9 @@ test("every recognised runner", () => {
   const rows: [string, string, string][] = [
     ["pnpm t", "test", "pnpm test"],
     ["npm test", "test", "npm test"],
-    ["npm run typecheck", "types", "npm typecheck"],
+    ["npm run typecheck", "types", "npm run typecheck"],
     ["yarn type-check", "types", "yarn type-check"],
-    ["bun run lint", "lint", "bun lint"],
+    ["bun run lint", "lint", "bun run lint"],
     ["bun test", "test", "bun test"],
     ["vitest run", "test", "vitest run"],
     ["jest", "test", "jest"],
@@ -115,7 +115,9 @@ test("every recognised runner", () => {
 
 test("harmless arguments keep a run full", () => {
   whole([
-    "pnpm test --run --coverage --ci --no-color --silent -s --quiet -q --verbose",
+    "pnpm test --run --coverage --ci --no-color --silent --quiet --verbose",
+    "pnpm -s test",
+    "yarn -s test",
     "pnpm -r test",
     "pnpm --recursive run test",
     "NODE_ENV=test FORCE_COLOR=0 NO_COLOR=1 pnpm test",
@@ -175,7 +177,7 @@ test("a setting made earlier in the chain narrows the run", () => {
     "alias t=x && pnpm test",
   ]);
   one("export ONLY=a && pnpm test", { shown: "pnpm test", trimmed: true, exact: "export ONLY=a && pnpm test" });
-  whole(["export CI=1 && pnpm test", "source .venv/bin/activate && pytest", "pnpm install && pnpm test"]);
+  whole(["export CI=1 && pnpm test", "pnpm install && pnpm test"]);
 });
 
 test("results that can be hidden", () => {
@@ -263,7 +265,7 @@ test("exists is asked about the file in the folder the check runs in", () => {
     ["D:\\code\\app", "D:/code/app"],
     ["/home/sam/app", "/home/sam/app"],
   ]) {
-    const exists = (path: string) => path === `${app}/web/src/a.ts`;
+    const exists = (path: string) => path === `${app}/web` || path === `${app}/web/src/a.ts`;
     one("cd web && pnpm test src/a.ts", { shown: "pnpm test src/a.ts" }, { root, exists });
     one("pnpm test src/a.ts", { shown: "pnpm test" }, { root, exists });
     one("pnpm -C web test src/a.ts", { shown: "pnpm test -C src/a.ts" }, { root, exists });
@@ -280,7 +282,7 @@ test("a PowerShell cd to a folder that isn't there", () => {
   one("cd wbe; cd D:\\code\\app\\web; pnpm test", { subdir: "web", certain: false }, { shell, root, exists });
   one("cd C:\\nope; pnpm test", { subdir: "", certain: false }, { shell, root, exists });
   one("cd wbe; pnpm test", { subdir: "wbe", certain: true }, { shell, root });
-  one("cd wbe && pnpm test", { subdir: "wbe", certain: true }, { root, exists });
+  one("cd wbe && pnpm test", { subdir: "", certain: false }, { root, exists });
 });
 
 test("a tool straight after a package runner is the same check as through exec", () => {
@@ -291,7 +293,7 @@ test("a tool straight after a package runner is the same check as through exec",
       ["yarn jest", "yarn exec jest"],
       ["pnpm tsc", "pnpm exec tsc"],
       ["pnpm eslint", "pnpm exec eslint"],
-      ["bun vitest run", "bun exec vitest run"],
+      ["bun vitest run", "bun x vitest run"],
       ["bunx jest", "bunx jest"],
     ].map(([command, core]) => [command, { core, shown: core, full: true, certain: true }]),
   );
@@ -401,4 +403,155 @@ test("a folder that can't be known", () => {
       (c) => [c, { certain: false, why: "hidden" }],
     ),
   );
+});
+
+test("Bash's $'…' quoting is read to its real end", () => {
+  one("pnpm test && echo $'it\\'s ok' || true # don't fail", { certain: false, why: "hidden" });
+  one("pnpm test && echo $'it\\'s ok'; exit 0 # don't fail", { certain: false, why: "hidden" });
+  one("pnpm test --token=$'a\\' --hunter2 b'", { shown: "pnpm test --token", full: false });
+  one("echo $'a\\'b' && pnpm test", { certain: true, full: true });
+  one("cd $'w\\x65b' && pnpm test", { certain: false });
+  one("pnpm test $'unfinished", { certain: false });
+});
+
+test("PowerShell block comments hide nothing", () => {
+  const shell = "powershell" as const;
+  one("pnpm test <# all #> --filter x", { full: false, certain: true }, { shell });
+  one("pnpm test <# a\n#> --filter x", { full: false }, { shell });
+  one("pnpm test <# all #>; exit 0", { certain: false }, { shell });
+  one("pnpm test <# all #> | Out-Null", { why: "piped" }, { shell });
+  one("pnpm test <# || ; #>", { certain: true, full: true }, { shell });
+  one("pnpm test <# never closed", { certain: false }, { shell });
+  // PowerShell reads curly quotes as quotes.
+  one("pnpm test \u201c #\u201d; exit 0", { certain: false }, { shell });
+});
+
+test("each tool has its own harmless options", () => {
+  narrowed([
+    "go test --run ./...",
+    "go test --run -v ./...",
+    "go test -v --run ./...",
+    "make -q test",
+    "make test -q",
+    "dotnet test -s --coverage",
+    "mvn -s test verify",
+    "vitest -r --silent",
+    "rspec -r --quiet",
+    "pytest -r --quiet",
+    "pnpm test -r",
+    "pnpm test -s",
+    "pnpm test -q",
+    "bun -r test",
+    "cargo test -r",
+    "tsc --silent",
+    "pnpm -r --if-present test",
+  ]);
+  whole(["make -s test", "mvn -q test", "gradle -s test", "pytest -q -s", "ruff check -q", "eslint --quiet", "npm -q test", "pnpm --recursive test"]);
+});
+
+test("only known commands before a check keep its result", () => {
+  const spoiled = (commands: string[], options?: Options) => table(commands.map((c) => [c, { certain: false, why: "hidden" }]), options);
+  spoiled([
+    "exec true && pnpm test",
+    "set -n && pnpm test",
+    "set -o noexec && pnpm test",
+    "set +e && pnpm test",
+    "hash -p /bin/true pnpm && pnpm test",
+    "enable -n x && pnpm test",
+    "shopt -s expand_aliases && pnpm test",
+    "readonly ONLY=a && pnpm test",
+    "printf -v PATH /x && pnpm test",
+    "PATH=/x && pnpm test",
+    "export PATH=/x && pnpm test",
+    "command true && pnpm test",
+    "[[ -f x ]] && pnpm test",
+    "false && pnpm test",
+    "$SETUP && pnpm test",
+    "{exec,true} && pnpm test",
+    "source .venv/bin/activate && pytest",
+  ]);
+  whole([
+    "echo start && pnpm test",
+    "printf hi && pwd && true && pnpm test",
+    "[ -f x ] && pnpm test",
+    "test -f x && pnpm test",
+    "set -euo pipefail && pnpm test",
+    "set -e -u -x -o pipefail && pnpm test",
+    "git pull && rm -rf dist && pnpm test",
+    "pnpm test && exit 0",
+  ]);
+  const shell = "powershell" as const;
+  spoiled(["Exit 0 && pnpm test", "EXIT 0 && pnpm test", "New-Alias pnpm x && pnpm test", "Set-Item env:ONLY a && pnpm test", "python x.py && pnpm test"], { shell });
+  whole(["ECHO hi && pnpm test", "Write-Host hi && pnpm test", "write-output hi && pnpm test", "Git pull && pnpm test", "node x.js && pnpm test"], { shell });
+  const [, test] = parseChecks("pnpm build && exit 0 && pnpm test");
+  assert.equal(test.certain, false);
+});
+
+test("timeout --preserve-status can hide a failure", () => {
+  one("timeout --preserve-status 60 pnpm test", { certain: false, why: "hidden" });
+  one("timeout --preserve-status 60 ./ci.sh", { kind: "listed", certain: false }, { listed: ["./ci.sh"] });
+  one("timeout 5 cd web && pnpm test", { certain: false });
+});
+
+test("core is a command that runs the same check", () => {
+  table(
+    [
+      ["bun test", "bun test"],
+      ["bun run test", "bun run test"],
+      ["bun run build", "bun run build"],
+      ["npm run test", "npm test"],
+      ["npm run typecheck", "npm run typecheck"],
+      ["npm run build", "npm run build"],
+      ["npm run test:unit", "npm run test:unit"],
+      ["yarn run lint", "yarn lint"],
+      ["pnpm t", "pnpm test"],
+      ["npm t", "npm test"],
+    ].map(([command, core]) => [command, { core }]),
+  );
+  none(["pnpm run t", "npm run t", "yarn t", "yarn run t", "bun t", "bun run t"]);
+  none(["exec pnpm test", "env X=1 pnpm test", "pnpm.cmd test"]);
+});
+
+test("cd behind command, builtin or a setting still moves", () => {
+  for (const command of ["command cd web && pnpm test", "builtin cd web && pnpm test", "CI=1 cd web && pnpm test"]) one(command, { subdir: "web", certain: true });
+  one("CDPATH=/x cd web && pnpm test", { certain: false });
+});
+
+test("an unquoted pattern in a cd target can't be known", () => {
+  table(["cd [w]eb && pnpm test", "cd w{e,o}b && pnpm test"].map((c) => [c, { certain: false, why: "hidden", subdir: "" }]));
+  one("cd '[id]' && pnpm test", { certain: true, subdir: "[id]" });
+  one('cd "app/{id}" && pnpm test', { certain: true, subdir: "app/{id}" });
+});
+
+test("a folder that isn't there is never named", () => {
+  const root = "/home/sam/app";
+  const exists = (path: string) => path === `${root}/web`;
+  one("cd hunter2 && pnpm test", { subdir: "", certain: false, why: "hidden" }, { root, exists });
+  one("cd web && cd hunter2 && pnpm test", { subdir: "web", certain: false }, { root, exists });
+  one("pnpm -C hunter2 test", { subdir: "", certain: false }, { root, exists });
+  one("make -C hunter2 test", { subdir: "", certain: false }, { root, exists });
+  one("pnpm -C web test", { subdir: "web", certain: true }, { root, exists });
+  const [, after] = parseChecks("pnpm -C hunter2 build && pnpm test", { root, exists });
+  assert.equal(after.certain, false);
+});
+
+test("folder options after the script name", () => {
+  for (const command of ["npm test --prefix web", "npm test -C web", "npm run test --prefix=web", "make test -C web", "go test -C web ./..."])
+    one(command, { subdir: "web", full: false });
+  // pnpm hands these to the script.
+  one("pnpm test -C web", { subdir: "", full: false });
+  one("npm test -- --prefix web", { subdir: "", full: false });
+});
+
+test("clean before a build tool's check", () => {
+  table(
+    [
+      ["mvn clean test", "mvn test"],
+      ["mvn -q clean verify", "mvn verify"],
+      ["./gradlew clean test", "./gradlew test"],
+      ["gradle clean build", "gradle build"],
+      ["make clean test", "make test"],
+    ].map(([command, core]) => [command, { core, full: true, certain: true }]),
+  );
+  none(["mvn clean", "make clean", "cargo clean test"]);
 });

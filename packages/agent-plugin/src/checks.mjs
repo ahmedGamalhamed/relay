@@ -2,10 +2,36 @@
 // When in doubt a run is narrowed (full: false) or not certain: a wrong "Verified" is worse than none.
 import { posix } from "node:path";
 
-// Arguments that don't change which tests run.
-const HARMLESS = new Set(["--run", "-r", "--recursive", "--silent", "-s", "--quiet", "-q", "--verbose", "--coverage", "--ci", "--no-color"]);
-// To most other tools -v means "print the version", which runs nothing.
-const VERBOSE_V = new Set(["pytest", "mypy", "ruff", "go", "cargo"]);
+// Options that don't change what a check covers, listed per tool. To most tools -v means "print the version",
+// -q can mean "run nothing" (make) and -s can take a value (dotnet, mvn). Anything not listed narrows the run.
+const TOOL_OPTIONS = {
+  // A package script: the tool behind it isn't known.
+  script: ["--run", "--silent", "--quiet", "--verbose", "--coverage", "--ci", "--no-color"],
+  jest: ["--silent", "--verbose", "--coverage", "--ci", "--no-color"],
+  vitest: ["--run", "--silent", "--coverage", "--no-color"],
+  tsc: [],
+  eslint: ["--quiet", "--no-color"],
+  pytest: ["-v", "--verbose", "-q", "--quiet", "-s"],
+  mypy: ["-v", "--verbose"],
+  rspec: ["--no-color"],
+  phpunit: ["--verbose"],
+  ruff: ["-v", "--verbose", "-q", "--quiet", "-s", "--silent"],
+  go: ["-v", "./..."],
+  cargo: ["-v", "--verbose", "-q", "--quiet", "--workspace", "--all"],
+  dotnet: [],
+  mvn: ["-q", "--quiet"],
+  gradle: ["-q", "--quiet", "-s"],
+  make: ["-s", "--silent", "--quiet"],
+};
+// Options of the package manager itself, before the script or tool.
+const RUNNER_OPTIONS = {
+  pnpm: ["-r", "--recursive", "-s", "--silent", "--no-color"],
+  npm: ["-s", "--silent", "-q", "--quiet", "--verbose", "--no-color"],
+  yarn: ["-s", "--silent"],
+  bun: ["--silent"],
+  npx: [],
+  bunx: [],
+};
 const HARMLESS_ENV = new Set(["CI", "NODE_ENV", "FORCE_COLOR", "NO_COLOR"]);
 
 const SCRIPT = /^(test|t|typecheck|type-check|lint|build)(:[\w.:-]+)?$/;
@@ -36,10 +62,13 @@ const SUBCOMMANDS = {
 
 const CD = new Set(["cd", "pushd", "popd"]);
 const POWERSHELL_CD = new Set([...CD, "set-location", "sl", "chdir", "push-location", "pop-location"]);
-// Commands that change what later commands in the same shell see.
-const CHANGES_SHELL = new Set(["export", "unset", "source", ".", "eval", "alias", "declare", "typeset", "function", "set-item", "set-variable", "set-alias", "si", "sv"]);
-// Commands that can turn a failure into a success.
-const HIDES = new Set(["exit", "return", "logout", "trap", "coproc"]);
+// Bash builtins and keywords can change what a later command does or whether it runs. "echo", "printf", "pwd",
+// "true", "test", "[", "set" and "export" are checked separately; every other command is a program of its own.
+const BASH_BUILTINS = new Set(
+  "! . : [[ ]] { } alias bg bind break builtin caller case command compgen complete compopt continue coproc declare dirs disown do done elif else enable esac eval exec exit false fc fg fi for function getopts hash help history if in jobs kill let local logout mapfile read readarray readonly return select shift shopt source suspend then time times trap type typeset ulimit umask unalias unset until wait while".split(" "),
+);
+// PowerShell has too many ways to change the session, so only these keep a result.
+const POWERSHELL_KEEPS = new Set(["echo", "write-host", "write-output", "git", "node", "pnpm", "npm", "yarn", "bun"]);
 const ASSIGNMENT = /^([A-Za-z_]\w*)\+?=/;
 const DURATION = /^\d+(\.\d+)?[smhd]?$/;
 
@@ -49,86 +78,95 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
   const { segments, piped, hidden } = split(command, powershell, isCd);
   const folders = folderRules(root ?? cwd ?? "/unknown-repo", cwd);
   const own = new Set(listed.map((entry) => entry.trim()));
-  const changes = []; // earlier commands that may change how a check runs
+  const changes = []; // earlier commands that may change how a check runs, or whether it does
   const found = [];
   let folder = folders.start;
   let masked = hidden;
-  let lost = false; // a cd failed, so later checks ran somewhere else than they say
+  let lost = false; // a folder is missing, so later checks may not have run where they say
+  const missing = (path) => path !== null && Boolean(exists) && !exists(path);
 
-  const add = (check, at) => {
+  const add = (check, at, unsure = false) => {
     const subdir = at === null ? "" : folders.inRepo(at);
     if (subdir === null) return; // it ran outside this repo
     const exact = [...changes, check.exact].join(" && ");
     const full = check.full && changes.length === 0;
-    found.push({ ...check, subdir, exact, trimmed: check.shown !== exact, full, unknownFolder: at === null || lost });
+    const doubtful = unsure || at === null || lost || changes.length > 0;
+    found.push({ ...check, subdir, exact, trimmed: check.shown !== exact, full, doubtful });
   };
-  const addListed = (text) => add({ kind: "listed", core: text, shown: text, exact: text, full: true, listed: text }, folder);
+  const addListed = (text, unsure) => add({ kind: "listed", core: text, shown: text, exact: text, full: true, listed: text }, folder, unsure);
 
   if (own.has(command.trim())) {
     addListed(command.trim());
   } else {
     for (const segment of segments) {
       // "time" and "timeout" pass the exit code on. PowerShell's timeout only waits.
-      const words = powershell ? segment : unwrap(segment);
+      const { words, timed, preserved } = powershell ? { words: segment } : unwrap(segment);
       if (!words.length) continue;
       const whole = command.slice(segment[0].start, segment.at(-1).end);
       if (own.has(whole)) {
         addListed(whole);
         continue;
       }
-      if (words[0].value === "!" || HIDES.has(words[0].value)) masked = true;
-      if (words[0].value === "!") words.shift();
-      if (!words.length) continue;
+      if (words[0].value === "!") {
+        masked = true;
+        words.shift();
+        if (!words.length) continue;
+      }
       const text = command.slice(words[0].start, words.at(-1).end);
       if (own.has(text)) {
-        addListed(text);
+        addListed(text, preserved);
         continue;
       }
-      if (isCd(words)) {
-        const next = folders.cd(folder, words);
-        // PowerShell carries on after a failed cd, in the folder it was in.
-        if (powershell && next !== null && exists && !exists(next)) lost = true;
+      const moved = powershell ? (isCd(words) ? { words, safe: true } : null) : bashCd(words);
+      if (moved) {
+        // "timeout cd" looks for a program called cd, so the shell doesn't move.
+        const next = moved.safe && !timed ? folders.cd(folder, moved.words) : null;
+        if (missing(next)) lost = true;
         else folder = next;
-        continue;
-      }
-      if (changesShell(words)) {
-        changes.push(text);
         continue;
       }
       let first = 0;
       while (first < words.length && ASSIGNMENT.test(words[first].raw)) first++;
       const run = recognise(words.slice(first).map((word) => word.value));
-      if (!run) continue;
+      if (!run) {
+        if (!keepsResult(words, powershell)) changes.push(text);
+        continue;
+      }
 
-      const harmless = (arg) =>
-        HARMLESS.has(arg) ||
-        (arg === "-v" && VERBOSE_V.has(run.tool)) ||
-        (arg === "./..." && run.tool === "go") ||
-        ((arg === "--workspace" || arg === "--all") && run.tool === "cargo");
+      const args = run.args.map(({ value, runner }) => ({
+        value,
+        harmless: (runner ? RUNNER_OPTIONS[run.runner] : TOOL_OPTIONS[run.tool]).includes(value),
+      }));
       const full =
         !run.suffix &&
         words.slice(0, first).every((word) => HARMLESS_ENV.has(word.value.match(ASSIGNMENT)[1])) &&
-        run.args.every(harmless) &&
-        (run.tool !== "go" || run.args.includes("./..."));
-      const at = run.folder === undefined ? folder : folders.join(folder, run.folder);
+        args.every((arg) => arg.harmless) &&
+        (run.tool !== "go" || args.some((arg) => arg.value === "./..."));
+      let at = run.folder === undefined ? folder : folders.join(folder, run.folder);
+      // Don't report a folder that isn't there.
+      if (run.folder !== undefined && missing(at)) {
+        lost = true;
+        at = folder;
+      }
       // Words are looked up from the folder the check runs in.
       const isFile = (word) => at !== null && Boolean(exists?.(folders.join(at, word)));
       add(
         {
           kind: run.kind,
           core: run.core,
-          shown: shownCommand(run, harmless, isFile),
+          shown: shownCommand(run.core, args, run.tool, isFile),
           exact: words.map((word) => word.raw).join(" "),
           full,
           listed: null,
         },
         at,
+        preserved,
       );
     }
   }
 
-  return found.map(({ unknownFolder, ...check }) => {
-    const why = masked || unknownFolder ? "hidden" : piped ? "piped" : null;
+  return found.map(({ doubtful, ...check }) => {
+    const why = masked || doubtful ? "hidden" : piped ? "piped" : null;
     return { ...check, certain: why === null, why };
   });
 }
@@ -142,7 +180,8 @@ function split(command, powershell, isCd) {
   let redirect = null; // the next word is a redirect's target, not an argument
   let newline = false;
   let piped = false;
-  let hidden = false;
+  // PowerShell reads curly quotes as quotes, which this doesn't follow.
+  let hidden = powershell && /[\u2018-\u201E]/.test(command);
   let i = 0;
 
   const begin = () => {
@@ -189,6 +228,25 @@ function split(command, powershell, isCd) {
       i += 2;
     }
   };
+  // Bash's $'…', where a backslash also escapes the closing quote.
+  const ansiQuoted = () => {
+    for (i += 2; i < command.length; i++) {
+      if (command[i] === "'") {
+        i++;
+        return;
+      }
+      if (command[i] === "\\") {
+        i++;
+        // Other escapes stand for characters that aren't worked out here.
+        if (command[i] !== "'" && command[i] !== "\\") {
+          word.value += "\\";
+          word.pattern = true;
+        }
+      }
+      word.value += command[i] ?? "";
+    }
+    hidden = true; // the quote never closed
+  };
   const quoted = (quote) => {
     for (i++; i < command.length; ) {
       const char = command[i];
@@ -234,6 +292,15 @@ function split(command, powershell, isCd) {
       newline = true;
     } else if (char === "#" && !word) {
       while (i < command.length && command[i] !== "\n") i++;
+    } else if (powershell && two === "<#") {
+      if (word) hidden = true;
+      endWord();
+      const end = command.indexOf("#>", i + 2);
+      if (end < 0) hidden = true;
+      i = end < 0 ? command.length : end + 2;
+    } else if (!powershell && two === "$'") {
+      begin();
+      ansiQuoted();
     } else if (!powershell && char === "\\") {
       const skip = command.startsWith("\\\r\n", i) ? 3 : 2;
       if (command[i + 1] !== "\n" && skip === 2) {
@@ -271,6 +338,7 @@ function split(command, powershell, isCd) {
       } else if (operator !== "&&") hidden = true;
     } else {
       begin();
+      if (char === "[" || char === "{") word.pattern = true;
       word.value += char;
       i++;
     }
@@ -286,6 +354,8 @@ function unwrap(words) {
   while (start < words.length && ASSIGNMENT.test(words[start].raw)) start++;
   const value = (index) => words[index]?.value ?? "";
   let end = start;
+  let timed = false;
+  let preserved = false; // a timeout that can report success for a check it stopped
   for (;;) {
     if (value(end) === "time") {
       end++;
@@ -298,22 +368,37 @@ function unwrap(words) {
         else break;
       }
       if (!DURATION.test(value(next))) break;
+      preserved ||= words.slice(end, next).some((word) => word.value === "--preserve-status");
+      timed = true;
       end = next + 1;
     } else break;
   }
-  return end === start ? words : [...words.slice(0, start), ...words.slice(end)];
+  return { words: end === start ? words : [...words.slice(0, start), ...words.slice(end)], timed, preserved };
 }
 
-function changesShell(words) {
-  const [name, ...args] = words.map((word) => word.value);
-  const harmless = (arg) => HARMLESS_ENV.has(arg.match(ASSIGNMENT)?.[1]);
-  if (words.every((word) => ASSIGNMENT.test(word.raw))) return !words.every((word) => harmless(word.value));
-  if (name.startsWith("$")) return true; // PowerShell: $env:ONLY = "a"
-  if (!CHANGES_SHELL.has(name.toLowerCase())) return false;
-  if (name === "export") return !args.every(harmless);
-  // Turning on a Python environment is how pytest is usually run.
-  if (name === "source" || name === ".") return !/(^|[/\\])activate$/.test(args[0] ?? "");
-  return true;
+/** A cd, also behind "command", "builtin" or a setting. `safe` is false if a setting may send it elsewhere. */
+function bashCd(words) {
+  let i = 0;
+  let safe = true;
+  for (; i < words.length && ASSIGNMENT.test(words[i].raw); i++) safe &&= HARMLESS_ENV.has(words[i].value.match(ASSIGNMENT)[1]);
+  while (["command", "builtin"].includes(words[i]?.value)) i++;
+  return CD.has(words[i]?.value) ? { words: words.slice(i), safe } : null;
+}
+
+/** Whether a command that isn't a check leaves the checks after it as they look. */
+function keepsResult(words, powershell) {
+  const harmlessSetting = (arg) => HARMLESS_ENV.has(arg.match(ASSIGNMENT)?.[1] ?? arg);
+  const values = words.map((word) => word.value);
+  if (powershell) return POWERSHELL_KEEPS.has(values[0].toLowerCase());
+  const first = words.findIndex((word) => !ASSIGNMENT.test(word.raw));
+  if (first < 0) return values.every(harmlessSetting);
+  const [name, ...args] = values.slice(first);
+  // A name from a variable or a pattern could be anything.
+  if (name !== "[" && /[$*?{[]/.test(name)) return false;
+  if (name === "export") return args.every(harmlessSetting);
+  if (name === "set") return args.every((arg, i) => /^-[eux]+$|^-[eux]*o$/.test(arg) || (arg === "pipefail" && /o$/.test(args[i - 1])));
+  if (name === "printf") return !args.some((arg) => arg.startsWith("-v"));
+  return !BASH_BUILTINS.has(name);
 }
 
 /** The check a simple command runs, or null. `args` are the words that aren't part of its name. */
@@ -323,24 +408,34 @@ function recognise(words) {
   let i = 1;
   let folder;
 
-  // Options that come before the subcommand.
-  const options = (values = [], folderOptions = []) => {
+  const runner = Object.hasOwn(RUNNER_OPTIONS, name) ? name : undefined;
+  let after = []; // folder options that are also read after the script or target
+
+  // Options that come before the subcommand. `own` marks the package manager's.
+  const options = (values = [], folderOptions = [], own = false) => {
     while (words[i]?.startsWith("-") || words[i]?.startsWith("+")) {
       const [option, attached] = words[i].split(/=(.*)/s);
-      args.push(words[i++]);
+      args.push({ value: words[i++], runner: own });
       let value = attached;
       if (values.includes(option) && attached === undefined && i < words.length) {
         value = words[i++];
-        args.push(value);
+        args.push({ value, runner: own });
       }
       if (folderOptions.includes(option)) folder = value ?? "";
     }
   };
-  const check = (kind, core, tool, suffix = false) => ({ kind, core: core.join(" "), tool, suffix, folder, args: [...args, ...words.slice(i)] });
+  const check = (kind, core, tool, suffix = false) => {
+    const rest = words.slice(i);
+    for (let j = 0; j < rest.length && rest[j] !== "--"; j++) {
+      const [option, attached] = rest[j].split(/=(.*)/s);
+      if (after.includes(option)) folder = attached ?? rest[j + 1] ?? "";
+    }
+    return { kind, core: core.join(" "), tool, runner, suffix, folder, args: [...args, ...rest.map((value) => ({ value, runner: false }))] };
+  };
 
   // vitest, jest, tsc and eslint, alone or after "pnpm exec" and the like.
   const runTool = (prefix) => {
-    options();
+    options([], [], true);
     const tool = words[i++];
     if (tool === "vitest") {
       // Without a terminal vitest runs once, with or without "run". "watch" and the like stay as arguments.
@@ -353,22 +448,30 @@ function recognise(words) {
 
   if (Object.hasOwn(PACKAGE_MANAGERS, name)) {
     const { values, folder: folderOptions } = PACKAGE_MANAGERS[name];
-    options(values, folderOptions);
+    options(values, folderOptions, true);
     if (["exec", "dlx", "x"].includes(words[i])) {
       const verb = words[i++];
       if (words[i] === "--") i++;
       return runTool([name, verb]);
     }
-    if (words[i] === "run") {
+    const ran = words[i] === "run";
+    if (ran) {
       i++;
-      options(values, folderOptions);
+      options(values, folderOptions, true);
     } else if (name !== "npm" && (words[i] === "vitest" || Object.hasOwn(TOOLS, words[i]))) {
-      return runTool([name, "exec"]);
+      // "bun exec" runs shell text, so bun's way to run a tool is "bun x".
+      return runTool([name, name === "bun" ? "x" : "exec"]);
     }
     const script = words[i++]?.match(SCRIPT);
     if (!script) return null;
-    const base = script[1] === "t" ? "test" : script[1];
-    return check(SCRIPT_KINDS[base], [name, base + (script[2] ?? "")], name, Boolean(script[2]));
+    const [, written, suffix = ""] = script;
+    // Only "pnpm t" and "npm t" mean test. Elsewhere "t" is a script of its own.
+    if (written === "t" && (ran || suffix || (name !== "pnpm" && name !== "npm"))) return null;
+    const base = written === "t" ? "test" : written;
+    // The core is shown as what to run again, so it keeps "run" where leaving it out runs something else.
+    const keepRun = (name === "bun" && ran) || (name === "npm" && base + suffix !== "test");
+    if (name === "npm") after = folderOptions;
+    return check(SCRIPT_KINDS[base], [name, ...(keepRun ? ["run"] : []), base + suffix], "script", Boolean(suffix));
   }
   if (name === "npx" || name === "bunx") return runTool([name]);
   if (name === "vitest" || Object.hasOwn(TOOLS, name)) {
@@ -387,28 +490,36 @@ function recognise(words) {
     return check("test", ["uv", "run", "pytest"], "pytest");
   }
   if (Object.hasOwn(SUBCOMMANDS, name)) {
-    const folderOptions = name === "go" || name === "make" ? ["-C"] : [];
-    options(name === "mvn" ? ["-pl", "--projects", "-f"] : folderOptions, folderOptions);
+    const tool = name.includes("gradle") ? "gradle" : name;
+    const folderOptions = name === "make" ? ["-C", "--directory"] : name === "go" ? ["-C"] : [];
+    const values = name === "mvn" ? ["-pl", "--projects", "-f"] : folderOptions;
+    options(values, folderOptions);
+    // Cleaning first doesn't change what is checked.
+    if (words[i] === "clean" && ["mvn", "gradle", "make"].includes(tool)) {
+      i++;
+      options(values, folderOptions);
+    }
     const sub = words[i++];
-    return Object.hasOwn(SUBCOMMANDS[name], sub) ? check(SUBCOMMANDS[name][sub], [name, sub], name) : null;
+    after = folderOptions;
+    return Object.hasOwn(SUBCOMMANDS[name], sub) ? check(SUBCOMMANDS[name][sub], [name, sub], tool) : null;
   }
   return null;
 }
 
 /** What may be sent: the check's name, option names and project files. Never a value. */
-function shownCommand({ core, args, tool }, harmless, exists) {
+function shownCommand(core, args, tool, exists) {
   const shown = [core];
   let afterOption = false;
   let mayTakeValue = false;
-  for (const arg of args) {
-    const option = arg.startsWith("-");
-    if (harmless(arg)) shown.push(arg);
+  for (const { value, harmless } of args) {
+    const option = value.startsWith("-");
+    if (harmless) shown.push(value);
     else if (option && !mayTakeValue) {
-      const name = optionName(arg, tool);
+      const name = optionName(value, tool);
       if (name) shown.push(name);
-    } else if (!option && !afterOption && isProjectPath(arg) && exists(arg)) shown.push(arg);
+    } else if (!option && !afterOption && isProjectPath(value) && exists(value)) shown.push(value);
     afterOption = option;
-    mayTakeValue = option && !harmless(arg) && !arg.includes("=");
+    mayTakeValue = option && !harmless && !value.includes("=");
   }
   return shown.join(" ");
 }
@@ -448,8 +559,9 @@ function folderRules(root, cwd) {
     start: cwd ? join(top, cwd) : top,
     join,
     cd(from, [name, ...args]) {
-      const targets = args.map((arg) => arg.value).filter((arg) => !["--", "-p", "-l", "-path", "-literalpath"].includes(arg.toLowerCase()));
-      return /^pop/i.test(name.value) || targets.length !== 1 ? null : join(from, targets[0]);
+      const targets = args.filter((arg) => !["--", "-p", "-l", "-path", "-literalpath"].includes(arg.value.toLowerCase()));
+      // An unquoted [ or { makes a pattern. Quoted, they are part of a real name.
+      return /^pop/i.test(name.value) || targets.length !== 1 || targets[0].pattern ? null : join(from, targets[0].value);
     },
     inRepo(folder) {
       if (fold(folder) === fold(top)) return "";
