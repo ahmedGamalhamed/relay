@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { changedUrls, findKey } from "../scripts/indexnow.mjs";
+import { changedUrls, findKey, pageWords } from "../scripts/indexnow.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const script = join(root, "scripts", "indexnow.mjs");
@@ -22,6 +22,32 @@ test("later deploys submit only pages that changed, were added or were removed",
   const after = { "https://a.test/": "1", "https://a.test/docs": "changed", "https://a.test/new": "4" };
   assert.deepEqual(changedUrls(before, after), ["https://a.test/docs", "https://a.test/new", "https://a.test/old"]);
   assert.deepEqual(changedUrls(after, after), []);
+});
+
+/** A public page as the site renders it: shared menu, styles and scripts around the page's own words. */
+const page = ({ title = "Docs | Versolle", description = "How to connect.", main = "<h1>Docs</h1><p>Connect an agent.</p>", css = "theme.A1.css", js = "Base.A1.js", menu = "Docs" } = {}) =>
+  `<!DOCTYPE html><html><head><title>${title}</title><meta name="description" content="${description}"><link rel="stylesheet" href="/_astro/${css}"></head>` +
+  `<body><nav>${menu}</nav><main class="a">${main}</main><footer>${menu}</footer><script src="/_astro/${js}"></script></body></html>`;
+
+test("a page counts as changed for its title, description or main words", () => {
+  const words = pageWords(page());
+  assert.notEqual(pageWords(page({ title: "Setup | Versolle" })), words);
+  assert.notEqual(pageWords(page({ description: "How to connect Codex." })), words);
+  assert.notEqual(pageWords(page({ main: "<h1>Docs</h1><p>Connect two agents.</p>" })), words);
+});
+
+test("shared styles, scripts, menus and markup don't count as a change", () => {
+  const words = pageWords(page());
+  assert.equal(pageWords(page({ css: "theme.B2.css", js: "Base.B2.js" })), words);
+  assert.equal(pageWords(page({ menu: "Docs Guides" })), words);
+  assert.equal(pageWords(page({ main: '<h1 class="big">Docs</h1>\n  <!-- note --><p>Connect an agent.</p>' })), words);
+  const island = (file: string) => page({ main: `<h1>Docs</h1><astro-island component-url="/_astro/${file}" props="{&quot;a&quot;:1 > 0}"><p>Connect an agent.</p></astro-island><script>load("${file}")</script>` });
+  assert.equal(pageWords(island("Docs.A1.js")), pageWords(island("Docs.B2.js")));
+  assert.equal(pageWords(island("Docs.A1.js")), words);
+});
+
+test("a page without a main element is compared by all its words", () => {
+  assert.notEqual(pageWords("<body><p>one</p></body>"), pageWords("<body><p>two</p></body>"));
 });
 
 test("the key is the public file named after what it holds", () => {
@@ -39,8 +65,9 @@ test("the key is the public file named after what it holds", () => {
   }
 });
 
-test("a deploy submits the pages whose live content changed, with the site's key", async () => {
-  const pages: Record<string, string> = { "/": "home", "/pricing": "pricing", "/docs": "docs" };
+test("a deploy submits the pages whose words changed, with the site's key", async () => {
+  const words: Record<string, string> = { "/": "home", "/pricing": "pricing", "/docs": "docs" };
+  let build = "A1";
   const submissions: unknown[] = [];
   const server = createServer((req, res) => {
     if (req.method === "POST" && req.url === "/indexnow") {
@@ -53,13 +80,13 @@ test("a deploy submits the pages whose live content changed, with the site's key
       return;
     }
     if (req.url === "/sitemap.xml") {
-      const locs = Object.keys(pages).map((path) => `<url><loc>${site}${path}</loc></url>`);
+      const locs = Object.keys(words).map((path) => `<url><loc>${site}${path}</loc></url>`);
       res.writeHead(200, { "content-type": "application/xml" }).end(`<urlset>${locs.join("")}</urlset>`);
       return;
     }
-    const page = pages[req.url ?? ""];
-    if (page === undefined) res.writeHead(404).end("not found");
-    else res.writeHead(200, { "content-type": "text/html" }).end(page);
+    const main = words[req.url ?? ""];
+    if (main === undefined) res.writeHead(404).end("not found");
+    else res.writeHead(200, { "content-type": "text/html" }).end(page({ main, css: `theme.${build}.css`, js: `Base.${build}.js` }));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const site = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -72,7 +99,9 @@ test("a deploy submits the pages whose live content changed, with the site's key
 
   try {
     await run("before");
-    pages["/docs"] = "new docs";
+    // Every page loads the new build's files, but only one page's words changed.
+    build = "B2";
+    words["/docs"] = "new docs";
     const { stdout } = await run("after");
     assert.match(stdout, /Submitted 1 address/);
     const key = findKey(join(root, "apps/web/public"));
@@ -81,6 +110,7 @@ test("a deploy submits the pages whose live content changed, with the site's key
     ]);
 
     await run("before");
+    build = "C3";
     const unchanged = await run("after");
     assert.match(unchanged.stdout, /No public page changed/);
     assert.equal(submissions.length, 1);
