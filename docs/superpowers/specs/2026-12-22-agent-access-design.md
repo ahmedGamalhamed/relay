@@ -1,7 +1,7 @@
 # Agent access: read-only and per-project connections
 
 Date: 2026-12-22
-Status: draft for approval
+Status: approved 2026-12-22. Part 1 built; part 2 waits until someone needs it.
 
 ## Why
 
@@ -69,7 +69,8 @@ it may need, with no sign that something was held back.
 ## Part 1: read-only
 
 **What is stored.** `api_tokens.access`: empty means full, `read` means read-only. Any other value is treated as
-read-only. `oauth_codes` gets the same column, to carry the choice from the sign-in page to the token.
+read-only. The code issued by the sign-in page carries the choice in its `scope`, a column `oauth_codes`
+already had.
 
 **What it can call.** `open_project`, `get_workspace_brief`, `get_now`, `list_projects`, `list_work`, `get_work`,
 `search_notes`. This is one list in the code. Every other name is refused, including the five old names that still work
@@ -80,7 +81,7 @@ and any tool added later, until someone adds it to the list.
 
 **`open_project` must not write.** Today it can create a project, or put a repo's address on a project made by hand.
 It also fills in missing `repo_key` values on older projects before it matches (`backfillRepoKeys`). With read-only access
-it only looks for a match, comparing addresses without saving anything. No match returns:
+it finds the same project, a hand-made one included, without saving anything. No match returns:
 `No project for this repo yet, and this connection is read-only so it can't create one.`
 
 Versolle still records when the connection was last used, and the agent's and computer's names. That is about the

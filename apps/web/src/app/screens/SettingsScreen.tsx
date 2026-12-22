@@ -44,6 +44,7 @@ function Tokens() {
   const { me } = useWorkspace();
   const { data, error, reload } = useApi<Token[]>("tokens");
   const [created, setCreated] = useState<string | null>(null);
+  const [access, setAccess] = useState("full");
   const create = useAction();
   const revoke = useAction();
   const drop = (token: Token) => {
@@ -55,7 +56,7 @@ function Tokens() {
   };
   const add = () =>
     create.run(async () => {
-      const { token } = await api<{ token: string }>("tokens", { method: "POST", body: { name: "Coding agent" } });
+      const { token } = await api<{ token: string }>("tokens", { method: "POST", body: { name: "Coding agent", access } });
       setCreated(token);
       await reload();
     });
@@ -63,6 +64,10 @@ function Tokens() {
     <Panel title="Agent tokens">
       <p className="text-sm leading-relaxed text-muted">An agent signs in with a token. <a href="/docs" className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg">See how to connect one</a></p>
       <div className="mt-4 flex flex-wrap items-center gap-3">
+        <Select aria-label="What the token can do" className="w-auto!" disabled={create.busy} value={access} onChange={(event) => setAccess(event.target.value)}>
+          <option value="full">Full access</option>
+          <option value="read">Read only</option>
+        </Select>
         <Button disabled={create.busy} onClick={add}>Create token</Button>
         <Link to="/app/connect" className="text-sm text-fg underline decoration-faint underline-offset-4 hover:decoration-fg">Connect a computer</Link>
       </div>
@@ -73,7 +78,7 @@ function Tokens() {
       {!data && !error && <Loading what="tokens" />}
       {!!data?.length && (
         <ul className="mt-4 divide-y divide-line border-t border-line text-sm">
-          {data.map((token) => <li key={token.id} className="flex items-center justify-between gap-4 py-2.5"><span className="min-w-0 break-words">{token.name}</span><span className="flex items-center gap-3"><span className="font-mono text-[12.5px] text-faint">{token.prefix}…</span>{(token.userId === me.user.id || me.user.role === "owner") && <Button kind="quiet" disabled={revoke.busy} onClick={() => drop(token)}>Revoke</Button>}</span></li>)}
+          {data.map((token) => <li key={token.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2.5"><span className="min-w-0 break-words">{token.name}</span><span className="flex shrink-0 items-center gap-3">{token.access !== null && <span className="rounded border border-line px-1.5 py-0.5 text-xs text-muted">Read only</span>}<span className="font-mono text-[12.5px] text-faint">{token.prefix}…</span>{(token.userId === me.user.id || me.user.role === "owner") && <Button kind="quiet" disabled={revoke.busy} onClick={() => drop(token)}>Revoke</Button>}</span></li>)}
         </ul>
       )}
     </Panel>
