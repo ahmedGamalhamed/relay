@@ -28,14 +28,18 @@ export const publicWork = <T extends WorkRow>({ mergeActed, mergeBasis, mergeChe
 
 /**
  * What to write when someone gives an item a status. Taking a merged item out of built or released is a decision that
- * its merge mustn't undo, so the merge counts as used. Worked out in the UPDATE, which sees a merge recorded just before.
+ * its merge mustn't undo, so the merge counts as used, and the time tells the merge check which others came before it.
+ * Worked out in the UPDATE, which sees a merge recorded just before.
  */
 export function givenStatus(status: string) {
   const mergeActed = sql<string | null>`case
     when ${workItems.mergedAt} is null or ${workItems.status} = ${status} or ${workItems.mergeActed} is 'released' then ${workItems.mergeActed}
     when ${workItems.status} in ('built', 'released') then ${workItems.status}
     else ${workItems.mergeActed} end`;
-  return { status, mergeActed, updatedAt: now() };
+  const mergeBasis = sql<string | null>`case
+    when ${workItems.mergedAt} is not null and ${workItems.status} in ('built', 'released') and ${workItems.status} <> ${status} then ${String(now())}
+    else ${workItems.mergeBasis} end`;
+  return { status, mergeActed, mergeBasis, updatedAt: now() };
 }
 
 export function assertAllowed(field: string, value: unknown, allowed: readonly string[]) {

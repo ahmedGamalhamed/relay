@@ -238,6 +238,30 @@ test("a built ticket claimed again isn't finished by the merge it already had", 
   assert.deepEqual([row(id).status, row(id).merge_acted], ["active", "built"]);
 });
 
+test("a ticket taken back stays, also when a later merge wasn't on record yet", async () => {
+  for (const how of ["the app", "claim_work"]) {
+    const { relay, token, row, handOff, ticket, merge, open, openLater } = await setup();
+    const id = await ticket({ status: "built" });
+    merge();
+    await open();
+    // On record, so nobody asks GitHub about this one.
+    merge({ number: 35, mergedAt: new Date(ago(1)).toISOString() });
+    await openLater();
+    assert.equal(row(id).merged_pr, 34);
+    if (how === "the app") await relay.api(`work/${id}`, { method: "PATCH", body: { status: "active" } });
+    else {
+      await relay.call(token, "claim_work", { id });
+      await handOff(id, { branch: "feature", commit: sha("a"), hours: 0 });
+    }
+    await openLater();
+    await openLater();
+    assert.deepEqual([row(id).status, row(id).merged_pr, row(id).merge_acted], ["active", 35, "built"], how);
+    merge({ number: 36, mergedAt: new Date(Date.now() + 1000).toISOString() });
+    await openLater();
+    assert.deepEqual([row(id).status, row(id).merged_pr], ["built", 36], how);
+  }
+});
+
 test("a ticket released by hand and set back to built isn't released again", async () => {
   const { relay, row, ticket, merge, patch, open } = await setup();
   const id = await ticket({ status: "built" });
@@ -361,6 +385,7 @@ test("a pull request with the same number, or merged at the same time, can be an
     merge();
     await open();
     await relay.api(`work/${id}`, { method: "PATCH", body: { status: "active" } });
+    await openLater();
     github.pulls = [{ ...github.pulls[0], ...change }];
     await openLater();
     assert.equal(row(id).status, "built", JSON.stringify(change));

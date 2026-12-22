@@ -307,7 +307,10 @@ function mergeFields(row: WorkRow, merge: Merge | undefined, mergeBasis: string)
   // stays too: judged by the new one, it doesn't count.
   if (!merge && mergeActed) return { mergedAt, mergedPr, mergedUrl, mergeActed, mergeBasis: row.mergeBasis, mergeCheckedAt };
   if (!merge) return { mergedAt: null, mergedPr: null, mergedUrl: null, mergeActed: null, mergeBasis: null, mergeCheckedAt };
-  return { mergedAt: merge.at, mergedPr: merge.pr, mergedUrl: merge.url, mergeActed: isSame(row, merge) ? mergeActed : null, mergeBasis, mergeCheckedAt };
+  // Merged before someone took the ticket back, so that decision was about this one too. A commit's date doesn't say
+  // when it reached main.
+  const decided = merge.pr !== null && merge.at <= Number(row.mergeBasis);
+  return { mergedAt: merge.at, mergedPr: merge.pr, mergedUrl: merge.url, mergeActed: decided || isSame(row, merge) ? mergeActed : null, mergeBasis, mergeCheckedAt };
 }
 
 /** Not by the whole URL, which changes when the repo is renamed. */
