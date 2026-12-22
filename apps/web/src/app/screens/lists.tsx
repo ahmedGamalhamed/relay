@@ -4,7 +4,7 @@ import { Link } from "react-router";
 import { Button, buttonClass, dimmed } from "../../components/ui/Button";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { ago, projectsKey, tooSoonAfterMove } from "../logic";
+import { ago, projectsKey, tooSoonAfterChange } from "../logic";
 import { NewProjectDialog } from "../Overlays";
 import { PageHead, Panel, passFocusTo, useKeptFocus, WorkList } from "../parts";
 import ConnectScreen from "./ConnectScreen";
@@ -79,20 +79,16 @@ function Decide({ item }: { item: WorkItem }) {
       if (element) passFocusOn(element, decided.current);
     };
   }, []);
-  // New data can add or move this row, and put its buttons under a pointer that was aimed at another ticket's.
-  const place = useRef<number | null>(null);
-  const movedAt = useRef(0);
+  // New data can put this row's buttons under a pointer that was aimed at another ticket's. Whenever the list's data
+  // changed, `item` is a new object in every row.
+  const changedAt = useRef(0);
   useLayoutEffect(() => {
-    const row = box.current?.closest("li");
-    if (!row) return;
-    const top = row.getBoundingClientRect().top + window.scrollY;
-    if (place.current === null || Math.abs(top - place.current) >= 1) movedAt.current = performance.now();
-    place.current = top;
-  });
+    changedAt.current = performance.now();
+  }, [item]);
   if (!item.follows) return null;
   const off = change.busy || sent !== null;
   const decide = (event: MouseEvent, status: "next" | "dropped") => {
-    if (off || tooSoonAfterMove(event, movedAt.current)) return;
+    if (off || tooSoonAfterChange(event, changedAt.current)) return;
     void change.run(async () => {
       await api(`work/${item.id}`, { method: "PATCH", body: { status } });
       decided.current = true;

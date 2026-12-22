@@ -247,5 +247,8 @@ test("data that didn't change stays the same object, and clears an old error", (
 
   const next = { items: [{ id: "a", status: "active" }] };
   assert.deepEqual(withData(state, "home", next), { path: "home", data: next, error: null });
+  // Decide in lists.tsx counts on this: when anything changed, every row is a new object, also one that is the same.
+  const more = { items: [...structuredClone(data.items), { id: "b", status: "next" }] };
+  assert.notEqual(withData(state, "home", more).data!.items[0], data.items[0]);
   assert.deepEqual(withData(state, "work/1", data), { path: "work/1", data, error: null });
 });

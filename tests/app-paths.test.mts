@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterSignIn, asksAboutReleases, changedField, errorText, mergeLabel, opensCapture, openTicketMerge, projectsKey, releaseNote, signInPath, tooSoonAfterMove } from "../apps/web/src/app/logic.ts";
+import { afterSignIn, asksAboutReleases, changedField, errorText, mergeLabel, opensCapture, openTicketMerge, projectsKey, releaseNote, signInPath, tooSoonAfterChange } from "../apps/web/src/app/logic.ts";
 
 test("signing in again returns to the same screen", () => {
   const path = signInPath({ pathname: "/app/work/1", search: "?a=1" });
@@ -58,14 +58,14 @@ test("only a built, merged ticket in a repo that hasn't answered asks about rele
   assert.equal(asksAboutReleases(item, null), false);
 });
 
-test("a click right after its row appeared or moved doesn't count, and a key press always does", () => {
+test("a click right after the list changed doesn't count, and a key press always does", () => {
   const click = (timeStamp: number, detail = 1) => ({ detail, timeStamp });
-  assert.equal(tooSoonAfterMove(click(1000), 1000), true);
-  assert.equal(tooSoonAfterMove(click(1499), 1000), true);
-  assert.equal(tooSoonAfterMove(click(1500), 1000), false);
-  // Pressed before the move and handled after it: the button under the pointer is already another one.
-  assert.equal(tooSoonAfterMove(click(990), 1000), true);
-  assert.equal(tooSoonAfterMove(click(1001, 0), 1000), false);
+  assert.equal(tooSoonAfterChange(click(1000), 1000), true);
+  assert.equal(tooSoonAfterChange(click(1499), 1000), true);
+  assert.equal(tooSoonAfterChange(click(1500), 1000), false);
+  // Made before the change and handled after it: the button under the pointer can already be another one.
+  assert.equal(tooSoonAfterChange(click(990), 1000), true);
+  assert.equal(tooSoonAfterChange(click(1001, 0), 1000), false);
 });
 
 test("projects count as other ones when one is added, gone, renamed or gets another repo", () => {
