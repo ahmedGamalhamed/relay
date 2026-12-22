@@ -264,7 +264,7 @@ export const agentRuns = sqliteTable("agent_runs", {
   folderHash: text("folder_hash"),
   workItemId: text("work_item_id"),
   sessionId: text("session_id"), // the claim
-  claims: text("claims"), // JSON [{work, session, at}], oldest first, "at" on the computer's clock
+  claims: text("claims"), // JSON list of Claim in lib/facts.ts, oldest first
   commitsSeen: text("commits_seen"), // JSON {commit id: when a state first had it, on the computer's clock}
   state: text("state"), // JSON
   stateAt: integer("state_at"),
@@ -272,6 +272,8 @@ export const agentRuns = sqliteTable("agent_runs", {
   statusCheckAt: integer("status_check_at"),
   stopped: text("stopped", { enum: ["limit", "error", "ended"] }),
   endedAt: integer("ended_at"), // on the computer's clock
+  resumedAt: integer("resumed_at"), // when the session last started again, on the computer's clock
+  ends: text("ends"), // on the main run: JSON {agent id: its last end}, because a subagent's can arrive before its claim
   scriptVersion: text("script_version").notNull(),
   startedAt: integer("started_at").notNull(),
   lastSeenAt: integer("last_seen_at").notNull(),
@@ -281,6 +283,7 @@ export const agentRuns = sqliteTable("agent_runs", {
 export const runChecks = sqliteTable("run_checks", {
   id: text("id").primaryKey(),
   runId: text("run_id").notNull(),
+  agentId: text("agent_id").notNull().default(""), // who reported it, also when it counts for the main run
   workspaceId: text("workspace_id").notNull(),
   workItemId: text("work_item_id"),
   toolUseId: text("tool_use_id").notNull(),

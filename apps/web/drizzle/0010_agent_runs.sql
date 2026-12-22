@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   status_check_at INTEGER,
   stopped TEXT,
   ended_at INTEGER,
+  resumed_at INTEGER,
+  ends TEXT,
   script_version TEXT NOT NULL,
   started_at INTEGER NOT NULL,
   last_seen_at INTEGER NOT NULL
@@ -30,6 +32,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
 CREATE TABLE IF NOT EXISTS run_checks (
   id TEXT PRIMARY KEY,
   run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL DEFAULT '',
   workspace_id TEXT NOT NULL,
   work_item_id TEXT,
   tool_use_id TEXT NOT NULL,

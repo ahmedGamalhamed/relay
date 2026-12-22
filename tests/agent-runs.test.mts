@@ -127,7 +127,7 @@ test("a report with agentId counts for the main run, unless that subagent has it
   assert.equal(checks(relay)[0].run_id, run(relay).id);
 
   relay.sqlite
-    .prepare("INSERT INTO agent_runs (id, workspace_id, agent, agent_session_id, agent_id, script_version, started_at, last_seen_at) SELECT 'own', workspace_id, agent, agent_session_id, 'sub-2', script_version, started_at, last_seen_at FROM agent_runs")
+    .prepare(`INSERT INTO agent_runs (id, workspace_id, agent, agent_session_id, agent_id, claims, script_version, started_at, last_seen_at) SELECT 'own', workspace_id, agent, agent_session_id, 'sub-2', '[{"at":0}]', script_version, started_at, last_seen_at FROM agent_runs`)
     .run();
   await send(token, report({ agentId: "sub-2", checks: [check({ toolUseId: "toolu_2" })], stopped: "ended" }));
   assert.equal(checks(relay)[1].run_id, "own");
@@ -490,7 +490,7 @@ test("a subagent's own run keeps its own clock offset", async () => {
   const { relay, token } = await setup();
   await send(token, report({ sentAt: Date.now() - 30_000 }));
   relay.sqlite
-    .prepare("INSERT INTO agent_runs (id, workspace_id, agent, agent_session_id, agent_id, script_version, started_at, last_seen_at) SELECT 'own', workspace_id, agent, agent_session_id, 'sub', script_version, started_at, last_seen_at FROM agent_runs")
+    .prepare(`INSERT INTO agent_runs (id, workspace_id, agent, agent_session_id, agent_id, claims, script_version, started_at, last_seen_at) SELECT 'own', workspace_id, agent, agent_session_id, 'sub', '[{"at":0}]', script_version, started_at, last_seen_at FROM agent_runs`)
     .run();
   const sentAt = Date.now() - 60_000;
   await send(token, report({ agentId: "sub", sentAt, checks: [check({ toolUseId: "sub", ranAt: sentAt })] }));

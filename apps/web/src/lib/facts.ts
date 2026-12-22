@@ -1,12 +1,15 @@
 // What the plugin's reports say about a task, as opposed to what an agent wrote about it.
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import type { Db } from "../db";
 import { agentRuns, runChecks } from "../db/schema";
+import { sha256 } from "./crypto";
 import { decideProof, type Proof } from "./proof";
 import type { State } from "./runs";
 
 export type Run = typeof agentRuns.$inferSelect;
-export type Claim = { work: string; session: string; at: number };
+/** `at` is on the computer's clock. `was` is only on a resumed claim: the fingerprint of the folder's state then. */
+export type Claim = { work: string; session: string; at: number; was?: string | null };
+type Check = typeof runChecks.$inferSelect;
 export type Facts = {
   at: number; // when git was read
   branch: string;
@@ -31,6 +34,21 @@ const shared = sql<number>`EXISTS (SELECT 1 FROM agent_runs other
     AND (other.last_seen_at >= agent_runs.last_seen_at
       OR (other.last_seen_at > agent_runs.last_seen_at - 600000 AND other.stopped IS NOT 'ended')))`.as("shared");
 
+// A subagent stops at a usage limit with its main session, which is the one that reports it.
+export const stoppedNow: SQL<Run["stopped"]> = sql`CASE WHEN agent_runs.stopped IS NOT 'ended' AND EXISTS (SELECT 1 FROM agent_runs main
+  WHERE main.workspace_id = agent_runs.workspace_id AND main.agent_session_id = agent_runs.agent_session_id
+    AND main.agent_id = '' AND main.stopped = 'limit') THEN 'limit' ELSE agent_runs.stopped END`;
+
+// When the other runs of the same agent session first saw each commit.
+const seenByOthers = sql<string>`(SELECT json_group_object(id, at) FROM (
+  SELECT seen.key AS id, min(seen.value) AS at FROM agent_runs other, json_each(other.commits_seen) seen
+  WHERE other.workspace_id = agent_runs.workspace_id AND other.agent_session_id = agent_runs.agent_session_id AND other.id <> agent_runs.id
+  GROUP BY seen.key))`.as("seen_by_others");
+
+/** In one folder a session and its subagents all see each commit. It belongs to the one that saw it first. */
+export const sawFirst = (agentId: string, at: number, others: number | undefined) =>
+  others === undefined || at < others || (at === others && !agentId);
+
 /**
  * The reads readFacts needs, to send in one batch with others. A run that has claimed another task since is only
  * found by its id.
@@ -40,26 +58,52 @@ export function factReads(db: Db, workItemId: string, claim: { sessionId?: strin
     ? eq(agentRuns.id, claim.runId)
     : and(eq(agentRuns.workItemId, workItemId), claim.sessionId ? eq(agentRuns.sessionId, claim.sessionId) : undefined);
   return [
-    db.select({ run: agentRuns, shared }).from(agentRuns).where(which).orderBy(desc(agentRuns.lastSeenAt)).limit(1),
+    db.select({ run: agentRuns, shared, seenByOthers, stoppedNow: stoppedNow.as("stopped_now") }).from(agentRuns).where(which).orderBy(desc(agentRuns.lastSeenAt)).limit(1),
     db.select().from(runChecks).where(eq(runChecks.workItemId, workItemId)),
   ] as const;
 }
 
+export type FoundRun = { run: Run; shared: number; seenByOthers: string; stoppedNow: Run["stopped"] };
+
+/** One claim of a run, with how long it was held on the computer's clock and the commits first seen in that time. */
+function held({ run, seenByOthers }: FoundRun, sessionId: string | null) {
+  const claims = claimsOf(run);
+  const index = claims.findIndex((claim) => claim.session === sessionId);
+  const [from, to] = [claims[index]?.at ?? Infinity, claims[index + 1]?.at ?? Infinity];
+  const others: Record<string, number> = JSON.parse(seenByOthers);
+  const seen = Object.entries<number>(JSON.parse(run.commitsSeen ?? "{}"));
+  const commits = new Set(seen.filter(([id, at]) => at > from && at <= to && sawFirst(run.agentId, at, others[id])).map(([id]) => id));
+  return { claim: claims[index] as Claim | undefined, from, to, commits };
+}
+
+/** Says whether two states of a folder are the same. Null when that can't be told. */
+export async function fingerprint(stored: string | null | undefined): Promise<string | null> {
+  if (!stored) return null;
+  const { at, idAt: _, ...state } = JSON.parse(stored);
+  return at && state.contentId !== null ? sha256(JSON.stringify(state)) : null;
+}
+
+/** Whether a resumed claim brought nothing: no commit, no check, and the folder as it was. */
+export async function broughtNothing(found: FoundRun | undefined, checks: Check[], sessionId: string): Promise<boolean> {
+  if (!found) return false;
+  const { run } = found;
+  const { claim, from, to, commits } = held(found, sessionId);
+  if (!claim?.was || commits.size) return false;
+  const since = (check: Check) => check.ranAt - run.clockOffset! >= from && check.ranAt - run.clockOffset! < to;
+  return !checks.some((check) => check.runId === run.id && since(check)) && claim.was === (await fingerprint(run.state));
+}
+
 /** The facts for one claim of a run. Null when there is no run, or git never answered in it. */
 export function readFacts(
-  found: { run: Run; shared: number } | undefined,
-  checks: Array<typeof runChecks.$inferSelect>,
-  sessionId = found?.run.sessionId,
+  found: FoundRun | undefined,
+  checks: Check[],
+  sessionId = found?.run.sessionId ?? null,
 ): Facts | null {
-  const run = found?.run;
-  const state: (State & { at: number }) | null = run?.state ? JSON.parse(run.state) : null;
-  if (!run || !state?.at) return null;
-  const claims = claimsOf(run);
-  const held = claims.findIndex((claim) => claim.session === sessionId);
-  const from = claims[held]?.at ?? Infinity;
-  const to = claims[held + 1]?.at ?? Infinity;
-  const seen: Record<string, number> = JSON.parse(run.commitsSeen ?? "{}");
-  const commits = state.commits.filter((commit) => seen[commit.id] > from && seen[commit.id] <= to);
+  const state: (State & { at: number }) | null = found?.run.state ? JSON.parse(found.run.state) : null;
+  if (!found || !state?.at) return null;
+  const { run } = found;
+  const mine = held(found, sessionId).commits;
+  const commits = state.commits.filter((commit) => mine.has(commit.id));
   return {
     at: state.at + (run.clockOffset ?? 0),
     branch: state.branch,
@@ -71,8 +115,21 @@ export function readFacts(
     unpushed: state.unpushed,
     checks: decideProof({ checks, contentId: state.contentId, required: [], fresh: true }).checks,
     shared: Boolean(found.shared),
-    stopped: run.stopped,
+    stopped: found.stoppedNow,
   };
+}
+
+/**
+ * The facts of an earlier claim, `before`, with what arrived after its handoff. Once the run's state was read for its
+ * next task, only the checks can still be this one's.
+ */
+export function withLate(before: Facts, now: Facts, found: FoundRun, sessionId: string): Facts {
+  const { shared, stopped } = before;
+  if (now.at - found.run.clockOffset! <= held(found, sessionId).to) return { ...now, shared, stopped };
+  // The same run of a check. Its time can only have moved back, when a faster report corrected the clock.
+  const known = ({ shown, subdir, ranAt }: Facts["checks"][number]) =>
+    before.checks.find((check) => check.shown === shown && check.subdir === subdir && check.ranAt >= ranAt);
+  return { ...before, checks: now.checks.map((check) => ({ ...check, outdated: known(check)?.outdated ?? check.outdated })) };
 }
 
 /** The facts of the run that last worked on a task. */

@@ -1,10 +1,10 @@
 // Stores what the Claude Code plugin reports as an agent works: the folder's git state and the results of checks.
 // Reports come from background processes, so they can be late, repeated or out of order. Nothing in one is trusted.
-import { and, eq, inArray, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { and, eq, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
 import { agentRuns, runChecks, sessions, workItems } from "../db/schema";
-import { claimsOf, type Claim, type Run } from "./facts";
+import { claimsOf, fingerprint, sawFirst, type Claim, type Run } from "./facts";
 import { canonicalRepoUrl } from "./github-url";
 import { addCommits, openSession, recoverClaim } from "./handoff";
 import { id, now } from "./ids";
@@ -139,23 +139,17 @@ export function parseReport(body: string): Report {
 }
 
 /**
- * The subagent's own run if it has one, or else the session's main run. A main run is made on its first report, and a
- * subagent's own with its first claim. `claim` is the reported claim's session, if it is a real one.
+ * The runs of the report's agent session, each made when it is first needed. `run` is the subagent's own if it has one,
+ * which its first claim makes, or else the main one. `claim` is the reported claim's session, if it is a real one.
  */
-async function findRun(db: Db, workspaceId: string, report: Report) {
+async function findRun(db: Db, workspaceId: string, report: Report, received: number) {
   const agentId = report.agentId || "";
   const find = async () => {
-    const [rows, [claim]] = await db.batch([
+    const [runs, [claim]] = await db.batch([
       db
         .select()
         .from(agentRuns)
-        .where(
-          and(
-            eq(agentRuns.workspaceId, workspaceId),
-            eq(agentRuns.agentSessionId, report.session),
-            inArray(agentRuns.agentId, [agentId, ""]),
-          ),
-        ),
+        .where(and(eq(agentRuns.workspaceId, workspaceId), eq(agentRuns.agentSessionId, report.session))),
       db
         .select()
         .from(sessions)
@@ -167,40 +161,44 @@ async function findRun(db: Db, workspaceId: string, report: Report) {
           ),
         ),
     ]);
-    const main = rows.find((row) => row.agentId === "");
-    const run = rows.find((row) => row.agentId === agentId) ?? (claim ? undefined : main);
-    return { run, main, claim: claim as typeof claim | undefined };
+    const main = runs.find((row) => row.agentId === "");
+    const run = runs.find((row) => row.agentId === agentId) ?? (claim ? undefined : main);
+    return { runs, run, main, claim: claim as typeof claim | undefined };
   };
-  const found = await find();
-  if (found.run) return { run: found.run, claim: found.claim };
+  const { runs, run, main, claim } = await find();
+  if (run && main) return { runs, run, main, claim };
   // Another report of the same new session can get there first.
   await db
     .insert(agentRuns)
-    .values({
-      id: id("run"),
-      workspaceId,
-      agent: report.agent,
-      agentSessionId: report.session,
-      agentId: found.claim ? agentId : "",
-      // The commits the main session made before this aren't the subagent's.
-      commitsSeen: found.main?.commitsSeen,
-      scriptVersion: report.v,
-      startedAt: now(),
-      lastSeenAt: now(),
-    })
+    .values(
+      ["", ...(claim && agentId ? [agentId] : [])].map((who) => ({
+        id: id("run"),
+        workspaceId,
+        agent: report.agent,
+        agentSessionId: report.session,
+        agentId: who,
+        clockOffset: received - report.sentAt,
+        scriptVersion: report.v,
+        startedAt: received,
+        lastSeenAt: received,
+      })),
+    )
     .onConflictDoNothing();
   const made = await find();
-  return { run: made.run!, claim: made.claim };
+  return { ...made, run: made.run!, main: made.main! };
 }
 
 const claimAt = sql`json_extract(value, '$.at')`;
 
-/** The run's claims with one more, once each and by time. Worked out in the write, so that two can't lose one. */
+/**
+ * The run's claims with one more, once each and by time. Worked out in the write, so that two can't lose one. SQLite
+ * takes "value" from the row that has the lowest "at".
+ */
 const claimsWith = (claim: Claim) => sql`(
-  SELECT json_group_array(json_object('work', work, 'session', session, 'at', at)) FROM (
-    SELECT json_extract(value, '$.work') AS work, json_extract(value, '$.session') AS session, min(${claimAt}) AS at
+  SELECT json_group_array(json(value)) FROM (
+    SELECT value, min(${claimAt}) AS at
     FROM (SELECT value FROM json_each(${agentRuns.claims}) UNION ALL SELECT ${JSON.stringify(claim)})
-    GROUP BY session ORDER BY at))`;
+    GROUP BY json_extract(value, '$.session') ORDER BY at))`;
 
 /** Points the run at the newest of its claims. */
 function followNewest(db: Db, runId: string) {
@@ -212,70 +210,102 @@ function followNewest(db: Db, runId: string) {
 }
 
 /** The task the run held at a time on the computer's clock. What came before the first claim goes with that one. */
-const taskAt = (runId: string, at: SQL) => sql`(
+const taskAt = (runId: string | SQL, at: SQL) => sql`(
   SELECT json_extract(value, '$.work') FROM agent_runs, json_each(agent_runs.claims) WHERE agent_runs.id = ${runId}
   ORDER BY ${claimAt} <= ${at} DESC, abs(${claimAt} - ${at}) LIMIT 1)`;
 
-/** Marks a run as ended, and with a main session its subagents' runs too. */
-function markEnded(db: Db, run: Run, at: number) {
-  return db
+/** An agent session, or one subagent in it. */
+type Agent = Pick<Run, "workspaceId" | "agentSessionId" | "agentId">;
+const runOf = ({ workspaceId, agentSessionId }: Agent, agentId: string) =>
+  and(eq(agentRuns.workspaceId, workspaceId), eq(agentRuns.agentSessionId, agentSessionId), eq(agentRuns.agentId, agentId));
+
+/** Marks an agent's runs as ended if they were running at that time. */
+const markEnded = (db: Db, runs: SQL | undefined, at: number | SQL) =>
+  db
     .update(agentRuns)
     .set({ stopped: "ended", endedAt: sql`max(coalesce(${agentRuns.endedAt}, 0), ${at})` })
     .where(
       and(
-        eq(agentRuns.workspaceId, run.workspaceId),
-        eq(agentRuns.agentSessionId, run.agentSessionId),
-        run.agentId ? eq(agentRuns.id, run.id) : undefined,
-        // An end older than the newest claim is from before the session was resumed.
+        runs,
+        // An older end is from before the session started again.
+        sql`${at} >= coalesce(${agentRuns.resumedAt}, 0)`,
         sql`NOT EXISTS (SELECT 1 FROM json_each(${agentRuns.claims}) WHERE ${claimAt} > ${at})`,
       ),
     );
+
+/** Writes down an agent's end. A main session takes its subagents with it, also one whose claim arrives later. */
+function writeEnd(db: Db, agent: Agent, at: number) {
+  const everyRun = and(eq(agentRuns.workspaceId, agent.workspaceId), eq(agentRuns.agentSessionId, agent.agentSessionId));
+  const remember = db
+    .update(agentRuns)
+    .set({
+      ends: sql`(SELECT json_group_object(key, at) FROM (SELECT key, max(value) AS at FROM (
+        SELECT key, value FROM json_each(${agentRuns.ends}) UNION ALL SELECT ${agent.agentId}, ${at}) GROUP BY key))`,
+    })
+    .where(runOf(agent, ""));
+  return [remember, markEnded(db, agent.agentId ? runOf(agent, agent.agentId) : everyRun, at)] as const;
 }
+
+/** What arrived before a subagent's claim, and so was kept on the main run: its checks since then, and an end. */
+function takeFromMain(db: Db, run: Run, main: Run) {
+  const offset = (runId: string) => sql`(SELECT clock_offset FROM agent_runs WHERE id = ${runId})`;
+  const firstClaim = sql`(SELECT json_extract(claims, '$[0].at') FROM agent_runs WHERE id = ${run.id})`;
+  return [
+    db
+      .update(runChecks)
+      .set({ runId: run.id, ranAt: sql`${runChecks.ranAt} - ${offset(main.id)} + ${offset(run.id)}` })
+      .where(
+        and(
+          eq(runChecks.runId, main.id),
+          eq(runChecks.agentId, run.agentId),
+          sql`${runChecks.ranAt} - ${offset(main.id)} >= ${firstClaim}`,
+        ),
+      ),
+    markEnded(
+      db,
+      eq(agentRuns.id, run.id),
+      sql`(SELECT coalesce(max(ended.value), 0) FROM agent_runs main, json_each(main.ends) ended
+        WHERE main.id = ${main.id} AND ended.key IN ('', ${run.agentId}))`,
+    ),
+  ] as const;
+}
+
+/** Every claim of the agent session. Read after the writes, so whichever of two reports comes last sees both. */
+const readClaims = (db: Db, agent: Agent) =>
+  db
+    .select({
+      session: sessions,
+      runId: sql<string>`run.id`.as("run_id"),
+      at: sql<number>`json_extract(claim.value, '$.at')`.as("claimed_at"),
+      current: sql<number>`run.session_id = ${sessions.id}`.as("is_current"),
+      // The run has ended since making it.
+      ended: sql<number>`coalesce(run.ended_at >= json_extract(claim.value, '$.at'), 0)`.as("has_ended"),
+      stopped: sql<string | null>`run.stopped`.as("run_stopped"),
+    })
+    .from(sessions)
+    .innerJoin(sql`agent_runs run`, sql`run.workspace_id = ${agent.workspaceId} AND run.agent_session_id = ${agent.agentSessionId}`)
+    .innerJoin(sql`json_each(run.claims) claim`, sql`json_extract(claim.value, '$.session') = ${sessions.id}`)
+    .orderBy(sql`claimed_at`);
+type ClaimRow = Awaited<ReturnType<typeof readClaims>>[number];
 
 /**
- * The claims of this agent session that are open but over: the run has claimed another task since, or it or its main
- * session has ended. Read after the writes, so whichever of two reports comes last finds them.
+ * Ends the claims that are open but over: the run has claimed another task since, or has ended. `hasNews` says which
+ * others have something new to add to an automatic handoff.
  */
-function openButOver(db: Db, run: Run) {
-  return db
-    .select({ session: sessions, runId: sql<string>`run.id`.as("run_id"), current: sql<string>`run.session_id`.as("current_claim") })
-    .from(sessions)
-    .innerJoin(sql`agent_runs run`, sql`run.workspace_id = ${run.workspaceId} AND run.agent_session_id = ${run.agentSessionId}`)
-    .innerJoin(sql`json_each(run.claims) claim`, sql`json_extract(claim.value, '$.session') = ${sessions.id}`)
-    .where(
-      and(
-        eq(sessions.status, "active"),
-        sql`(run.session_id <> ${sessions.id} OR EXISTS (SELECT 1 FROM agent_runs ended
-          WHERE ended.workspace_id = run.workspace_id AND ended.agent_session_id = run.agent_session_id
-            AND ended.agent_id IN ('', run.agent_id) AND ended.ended_at >= json_extract(claim.value, '$.at')))`,
-      ),
-    );
-}
-
-/** The run's own claim, if the run has ended since making it. */
-function endedClaim(db: Db, runId: string) {
-  return db
-    .select()
-    .from(sessions)
-    .where(
-      sql`${sessions.id} = (SELECT run.session_id FROM agent_runs run, json_each(run.claims) claim
-        WHERE run.id = ${runId} AND run.stopped = 'ended' AND json_extract(claim.value, '$.session') = run.session_id
-          AND json_extract(claim.value, '$.at') <= run.ended_at)`,
-    );
-}
-
-const recoverAll = (db: Db, over: Awaited<ReturnType<typeof openButOver>>, news = false) =>
+const recoverAll = (db: Db, claims: ClaimRow[], hasNews: (claim: ClaimRow) => boolean = () => false) =>
   Promise.all(
-    over.map(({ session, runId, current }) => {
-      const left = session.id === current ? "ended" : "moved";
-      return recoverClaim(db, session, left, runId, news && left === "ended");
+    claims.map((claim) => {
+      const { session, runId, current, ended } = claim;
+      const over = session.status === "active" && (!current || ended);
+      const news = hasNews(claim);
+      return (over || news) && recoverClaim(db, session, current ? "ended" : "moved", runId, news);
     }),
   );
 
 /** Ends a run, and the claims it still holds with an automatic handoff each. `at` is on the computer's clock. */
 export async function endRun(db: Db, run: Run, at = now() - (run.clockOffset ?? 0)): Promise<void> {
-  const [, over] = await db.batch([markEnded(db, run, Math.max(at, run.stateAt ?? 0)), openButOver(db, run)]);
-  await recoverAll(db, over);
+  const [, , claims] = await db.batch([...writeEnd(db, run, Math.max(at, run.stateAt ?? 0)), readClaims(db, run)]);
+  await recoverAll(db, claims);
 }
 
 const CLOSED = ["built", "released", "dropped"];
@@ -292,17 +322,18 @@ export async function resumeRun(db: Db, run: Run): Promise<{ held?: string }> {
         .select()
         .from(sessions)
         .where(and(eq(sessions.workspaceId, run.workspaceId), eq(sessions.status, "active"), eq(sessions.workItemId, workItemId))),
-      db.select({ sessionId: agentRuns.sessionId }).from(agentRuns).where(eq(agentRuns.id, run.id)),
+      db.select({ sessionId: agentRuns.sessionId, state: agentRuns.state }).from(agentRuns).where(eq(agentRuns.id, run.id)),
     ]);
     const theirs = holder && holder.id !== current?.sessionId;
     const held = theirs ? { held: `${holder.actorName} on ${holder.machine || "another computer"} now has "${item?.title}".` } : {};
-    return { item, previous, holder, held };
+    return { item, previous, holder, held, state: current?.state };
   };
-  const { item, previous, holder, held } = await look();
+  const { item, previous, holder, held, state } = await look();
   if (!item || !previous || CLOSED.includes(item.status)) return {};
   if (holder) return held;
   // Later than every report so far, so that a late one from before can't end this claim.
   const at = Math.max(now() - (run.clockOffset ?? 0), (run.stateAt ?? 0) + 1);
+  const was = await fingerprint(state);
   const machine = run.machine || previous.machine;
   const claimed = await openSession(
     db,
@@ -314,7 +345,7 @@ export async function resumeRun(db: Db, run: Run): Promise<{ held?: string }> {
     (session, started) => [
       db
         .update(agentRuns)
-        .set({ sessionId: session.id, claims: claimsWith({ work: item.id, session: session.id, at }) })
+        .set({ workItemId: item.id, sessionId: session.id, claims: claimsWith({ work: item.id, session: session.id, at, was }) })
         .where(and(eq(agentRuns.id, run.id), started)),
     ],
   );
@@ -323,12 +354,13 @@ export async function resumeRun(db: Db, run: Run): Promise<{ held?: string }> {
 
 export async function reportRun(db: Db, workspaceId: string, report: Report): Promise<{ ok: true; notice?: string }> {
   const received = now();
-  const { run, claim } = await findRun(db, workspaceId, report);
+  const { runs, run, main, claim } = await findRun(db, workspaceId, report, received);
+  const agentId = report.agentId || "";
   // A subagent without a run of its own counts for the main one, but it can't say how that one stopped.
-  const borrowed = run.agentId !== (report.agentId || "");
+  const borrowed = run.agentId !== agentId;
   const { sentAt } = report;
   const claimed: Claim | undefined = claim && { work: claim.workItemId!, session: claim.id, at: sentAt };
-  const ended = report.stopped === "ended" && !borrowed;
+  const ended = report.stopped === "ended";
   // A helper in another folder, such as its own worktree, says nothing about the folder this run works in.
   const elsewhere = borrowed && (report.folder || null) !== run.folderHash;
   const state = elsewhere ? undefined : report.state;
@@ -359,8 +391,13 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   if (holds && facts) {
     const seen: Record<string, number> = JSON.parse(run.commitsSeen ?? "{}");
     const known = new Set(claimed ? [] : previous?.commits.map((commit) => commit.id));
-    // Only what was first seen after the claim is this task's.
-    const fresh = facts.commits.filter((commit) => !known.has(commit.id) && (seen[commit.id] ?? sentAt) > holds.at).reverse();
+    const others = runs.filter((other) => other.id !== run.id).map((other): typeof seen => JSON.parse(other.commitsSeen ?? "{}"));
+    // Only what this run was the first to see, and after the claim, is this task's.
+    const isMine = (commit: string) => {
+      const at = seen[commit] ?? sentAt;
+      return at > holds.at && others.every((other) => sawFirst(run.agentId, at, other[commit]));
+    };
+    const fresh = facts.commits.filter((commit) => !known.has(commit.id) && isMine(commit.id)).reverse();
     const session = fresh.length
       ? await db
           .select()
@@ -432,7 +469,7 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
       // A helper's ignored "stopped" mustn't count as news either, or it would hide the main run's own.
       ...(!(borrowed && report.stopped) && {
         stateAt: sql`max(coalesce(${agentRuns.stateAt}, 0), ${sentAt})`,
-        // An end is written by markEnded, and only a new session start undoes it.
+        // An end is written by writeEnd, and only a new session start undoes it.
         ...(!ended && {
           stopped: sql`CASE WHEN ${agentRuns.stopped} = 'ended' OR NOT ${latest} THEN ${agentRuns.stopped} ELSE ${report.stopped ?? null} END`,
         }),
@@ -453,26 +490,36 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
     .set({ ranAt: sql`${runChecks.ranAt} - ${runOffset} + ${offset}` })
     .where(and(eq(runChecks.runId, run.id), sql`${runOffset} > ${offset}`));
 
+  // A subagent's checks count for its own run from its first claim on, and before that for the main one.
+  const homeAt = (ranAt: number) =>
+    agentId
+      ? sql`coalesce((SELECT own.id FROM agent_runs own WHERE own.workspace_id = ${workspaceId} AND own.agent_session_id = ${report.session}
+          AND own.agent_id = ${agentId} AND json_extract(own.claims, '$[0].at') <= ${ranAt}), ${main.id})`
+      : sql`${main.id}`;
+  // A check can't have run after its report was made.
+  const ranAts = (report.checks ?? []).map((check) => Math.min(check.ranAt, sentAt));
   // One insert each, because D1 allows 100 bound values in a query.
-  const inserts = (report.checks ?? []).map((check) => {
-    // A check can't have run after its report was made.
-    const ranAt = Math.min(check.ranAt, sentAt);
+  const inserts = (report.checks ?? []).map((check, i) => {
+    const ranAt = ranAts[i];
+    const home = homeAt(ranAt);
     return db
       .insert(runChecks)
       .values({
         ...check,
         id: id("chk"),
-        runId: run.id,
+        runId: home,
+        agentId,
         workspaceId,
-        workItemId: taskAt(run.id, sql`${ranAt}`),
-        ranAt: sql`${ranAt} + ${runOffset}`,
+        workItemId: taskAt(home, sql`${ranAt}`),
+        ranAt: sql`${ranAt} + (SELECT home.clock_offset FROM agent_runs home WHERE home.id = ${home})`,
       })
       .onConflictDoNothing()
-      .returning({ id: runChecks.id });
+      .returning({ runId: runChecks.runId });
   });
   // The claim can be older than checks that got here first.
   const link = claimed && [
     followNewest(db, run.id),
+    ...(agentId ? takeFromMain(db, run, main) : []),
     db
       .update(runChecks)
       .set({ workItemId: taskAt(run.id, sql`(${runChecks.ranAt} - agent_runs.clock_offset)`) })
@@ -482,18 +529,20 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   const results: unknown[] = await db.batch([
     ...before,
     ...inserts,
-    ...(ended ? [markEnded(db, run, sentAt)] : []),
-    ...(claimed || ended ? [openButOver(db, run)] : []),
-    endedClaim(db, run.id),
+    ...(ended ? writeEnd(db, { workspaceId, agentSessionId: report.session, agentId }, sentAt) : []),
+    readClaims(db, run),
   ]);
-  // The last turn's report can arrive after the end. Then the automatic handoff gets its facts too, or this writes it
-  // if the end hasn't yet. Nothing else is news: a repeated or older report would only move the times.
+  const claimRows = results.at(-1) as ClaimRow[];
+  // The claims whose checks these are. Only a check that wasn't stored yet is news.
+  const checked = (results.slice(before.length, before.length + inserts.length) as Array<Array<{ runId: string }>>).flatMap(([stored], i) => {
+    const claims = claimRows.filter((row) => row.runId === stored?.runId);
+    return claims.filter((row) => row.at <= ranAts[i]).at(-1) ?? claims[0] ?? [];
+  });
+  // The last turn's report can arrive after the end, or after the next claim. Then the automatic handoff gets its facts
+  // too, or this writes it if the end hasn't yet. A repeated or older state is no news: it would only move the times.
   const newer = Boolean(state) && sentAt > ((partial ? previous?.idAt : previous?.at) ?? 0);
-  const added = (results.slice(before.length, before.length + inserts.length) as unknown[][]).some((rows) => rows.length);
-  const news = newer || added;
-  const over = claimed || ended ? (results.at(-2) as Awaited<ReturnType<typeof openButOver>>) : [];
-  await recoverAll(db, over, news);
-  const [late] = results.at(-1) as Awaited<ReturnType<typeof endedClaim>>;
-  if (late && news && !over.some(({ session }) => session.id === late.id)) await recoverClaim(db, late, "ended", run.id, true);
+  await recoverAll(db, claimRows, (row) =>
+    row.current ? Boolean(row.ended) && row.stopped === "ended" && ((newer && row.runId === run.id) || checked.includes(row)) : checked.includes(row),
+  );
   return { ok: true };
 }

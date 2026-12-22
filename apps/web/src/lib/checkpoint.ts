@@ -3,7 +3,7 @@
 
 import type { Facts } from "./facts";
 
-const FILE_LIMIT = 50;
+export const FILE_LIMIT = 50;
 const QUIET_AFTER = 2 * 60 * 60_000;
 
 export type Commit = { branch: string; commit: string; subject: string; files: string[]; machine: string | null; workId?: string };
@@ -27,6 +27,7 @@ type Plan = {
   remaining: string[];
   decisions: string[];
   blockers: string[];
+  filesTouched?: string[];
 };
 
 /** The open session a commit belongs to, or null when that would be a guess. */
@@ -106,12 +107,15 @@ export function recoveredHandoff(
   if (facts || left !== "taken") {
     // It doesn't repeat the facts, because a late report can still change those.
     const unsure = facts ? "" : ` Uncommitted changes may still be on ${where}.`;
+    const resume = previous?.resumeInstructions ? ` To resume, it said: ${previous.resumeInstructions}` : "";
+    const git = latestGit(saved, facts);
     return {
       ...kept,
-      ...latestGit(saved, facts),
+      ...git,
+      filesTouched: [...new Set([...git.filesTouched, ...(previous?.filesTouched || [])])].slice(0, FILE_LIMIT),
       summary: `Recorded automatically. ${LEFT[left]}`,
       nextAction: "",
-      resumeInstructions: `No next step was recorded.${unsure}${before}`,
+      resumeInstructions: `No next step was recorded.${unsure}${before}${resume}`,
     };
   }
   return {
