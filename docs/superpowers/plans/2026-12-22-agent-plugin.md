@@ -98,7 +98,7 @@ A throwaway plugin. Its recorded inputs become the fixtures for later tasks. **I
 
 **Interfaces:**
 - Produces: `parseChecks(command: string, options?: { shell?: "bash" | "powershell"; cwd?: string; root?: string; listed?: string[]; exists?: (path: string) => boolean }): Check[]`
-  - `Check = { kind: "test" | "types" | "lint" | "build" | "listed"; core: string; subdir: string; shown: string; exact: string; trimmed: boolean; full: boolean; certain: boolean; why: null | "piped" | "hidden"; listed: string | null }`
+  - `Check = { kind: "test" | "types" | "lint" | "build" | "listed"; core: string; subdir: string; shown: string; exact: string; trimmed: boolean; full: boolean; whole: boolean; certain: boolean; why: null | "piped" | "hidden"; listed: string | null }`
   - `cwd` is the folder the command starts in and `root` the repo's folder, both absolute. `subdir` is where the check ran, relative to `root`, with `/`. With neither given, the command starts at the root.
   - `core` is runner plus script (`pnpm test`). `exact` never leaves the computer. `trimmed` is true when `shown` differs from `exact`.
 
@@ -185,7 +185,7 @@ delete both temp items, also on failure
 
 ```ts
 export type CheckRow = {
-  checkId: string; shown: string; core: string; subdir: string; kind: string; full: boolean;
+  checkId: string; shown: string; core: string; subdir: string; kind: string; full: boolean; whole: boolean;
   result: "passed" | "failed" | "unknown"; why: "piped" | "hidden" | "background" | "changed" | null;
   contentId: string | null; listed: string | null; ranAt: number;
 };
@@ -216,7 +216,7 @@ export function decideProof(input: { checks: CheckRow[]; contentId: string | nul
 
   Every unverified case except the last has `rerun` set to a command the agent can run, with `cd <subdir> && ` in front when there is a subfolder. For a narrowed or unknown run it is the `core`, not the narrowed text.
 - [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** A pass clears an earlier failure when `checkId` matches, or when the pass is `full` and `core` and `subdir` match. `unknown` neither proves nor fails anything. Report the first reason that applies: not fresh, a standing failure, a missing required check, then the test reasons. `none` is never returned here: callers use it when a task has no run.
+- [ ] **Step 3: Implement.** A pass clears an earlier failure when `checkId` matches, or when the pass is `whole` (the bare script, nothing added) and `core` and `subdir` match. `unknown` neither proves nor fails anything. Report the first reason that applies: not fresh, a standing failure, a missing required check, then the test reasons. `none` is never returned here: callers use it when a task has no run.
 - [ ] **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Commit** `Decide whether a task's checks prove it`.
 
