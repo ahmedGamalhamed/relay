@@ -17,7 +17,7 @@
   "tool_response": [
     {
       "type": "text",
-      "text": "{\"id\":\"tsk_1\",\"title\":\"Example task\",\"claimId\":\"clm_1\"}"
+      "text": "{\"id\":\"tsk_2\",\"title\":\"Example task\",\"claimId\":\"clm_1\"}"
     }
   ],
   "tool_use_id": "toolu_010000000000000000000043",
