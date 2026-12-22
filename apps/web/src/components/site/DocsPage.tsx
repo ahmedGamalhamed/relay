@@ -58,6 +58,22 @@ export default function DocsPage({ claude, codex, signInClaude, signInCodex, sig
         </dl>
       ),
     },
+    {
+      id: "start-from-phone",
+      title: "Start work from your phone",
+      text: <>Open a ticket in Versolle on any device and press Start with Claude. Claude opens with a message about that ticket already written, you choose your computer and send it, and the session there begins with the ticket's details, rules and latest handoff. It uses Claude's own <a className={link} href="https://code.claude.com/docs/en/remote-control">Remote Control</a>, which needs a Pro, Max, Ultra, Team or Enterprise plan. On Team and Enterprise, an owner has to turn it on first. Set it up once on the computer that will do the work:</>,
+      box: (
+        <div className="space-y-5 leading-relaxed text-muted">
+          <ol className="list-decimal space-y-3 pl-5 marker:text-faint">
+            <li>Connect <a className={link} href="#claude-code">Claude Code</a> to Versolle on that computer.</li>
+            <li>In the Claude desktop app, open the Claude Code settings and set the Remote Control dropdown to <span className="text-fg">Continue and start new sessions</span>. Check that your project's folder is in the Folders list.</li>
+            <li>Leave the app open and keep the computer awake. A session can't start while it's asleep.</li>
+          </ol>
+          <p>Before you send, check that Claude shows your computer and the right folder. Otherwise the session may run in Claude's cloud, without the files and setup on your computer.</p>
+          <p>For Codex or another agent, press Copy prompt on the ticket and paste it into a session yourself.</p>
+        </div>
+      ),
+    },
     { id: "local-clients", title: "Clients that only run local servers", text: <>Clone <a className={link} href={repoUrl}>the repository</a>, run <InlineCode>pnpm install</InlineCode> in it, then start the bridge there:</>, box: bridge },
     { id: "git-hook", title: "Save commits automatically", text: <>Optional. If an agent stops without a handoff, the next one can take over from its last commit. In a cloned repo, install the git hook and Versolle records every commit against the open session without using tokens.{recover && <> When a session is lost anyway: <a className={link} href={guidePath(recover.slug)}>{recover.h1}</a>.</>}</>, box: hook },
     { id: "self-hosting", title: "Host it yourself", text: <>To keep everything in your own Cloudflare account, follow the <a className={link} href={selfHostUrl}>self-hosting guide</a>. <a className={link} href="/use-cases/self-hosted">What self-hosting includes</a> lists what you need first.</> },

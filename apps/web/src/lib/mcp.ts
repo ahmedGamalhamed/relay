@@ -16,7 +16,7 @@ import {
 } from "./handoff";
 import { id, now } from "./ids";
 import { listNotes, notesForBrief, removeNote, saveNote, searchNotes } from "./notes";
-import { READ_ONLY_INSTRUCTIONS, SERVER_INSTRUCTIONS, TOOL_DEFS } from "./mcp-tools";
+import { READ_ONLY_INSTRUCTIONS, SERVER_INSTRUCTIONS, TOOL_DEFS, describeTool } from "./mcp-tools";
 import type { Who } from "./revisions";
 import { briefReply, listReply, openReply, replyText, startReply, workReply } from "./mcp-replies";
 import { parseEdits, writeContext, writeRule } from "./pages";
@@ -439,7 +439,8 @@ async function handleRpc(
     return message.id === undefined ? null : rpcResult(message.id, {});
   }
   if (message.method === "tools/list") {
-    return rpcResult(message.id, { tools: TOOL_DEFS.filter((tool) => MCP_TOOLS.includes(tool.name as never) && mayCall(token, tool.name)) });
+    const listed = TOOL_DEFS.filter((tool) => MCP_TOOLS.includes(tool.name as never) && mayCall(token, tool.name));
+    return rpcResult(message.id, { tools: listed.map((tool) => describeTool(tool, isReadOnly(token))) });
   }
   if (message.method === "tools/call") {
     const name = String(message.params?.name || "");

@@ -1,12 +1,15 @@
 import { PRIORITIES, WORK_STATUSES } from "@relay/shared";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
-import { Button } from "../../components/ui/Button";
+import { Button, buttonClass } from "../../components/ui/Button";
+import { CopyButton } from "../../components/ui/CodeBox";
 import Dialog from "../../components/ui/Dialog";
 import { Field, Input, Select, Textarea } from "../../components/ui/controls";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
+import { trackOnTicket } from "../../lib/analytics";
 import { splitList } from "../../lib/github-url";
 import { siteName } from "../../lib/site";
+import { claudeLink, startPrompt } from "../../lib/start-link";
 import { api, useAction, useApi, useWorkspace } from "../api";
 import { ago, capitalize } from "../logic";
 import { HandoffCard, Missing, PageHead, Panel, SavedText } from "../parts";
@@ -31,6 +34,9 @@ function WorkView({ id }: { id: string }) {
   const project = me.projects.find((entry) => entry.id === item.projectId);
   const held = lastSession?.status === "active" ? lastSession : null;
   const branch = latestHandoff?.gitBranch;
+  const canStart = item.status !== "released" && item.status !== "dropped";
+  // Above the buttons while someone holds the ticket, so it's read before Start is pressed.
+  const holder = lastSession && <p className="col-span-full text-[13px] leading-relaxed break-words text-faint">{held ? "Being worked on by" : "Last session:"} <span className="text-muted">{[lastSession.actorName, lastSession.machine, ago(lastSession.startedAt)].filter(Boolean).join(" · ")}</span></p>;
   const patch = (body: Record<string, string | null>) =>
     change.run(async () => {
       await api(`work/${id}`, { method: "PATCH", body });
@@ -60,8 +66,10 @@ function WorkView({ id }: { id: string }) {
         <aside className="grid min-w-0 gap-5 lg:order-2">
           <Panel>
             <div className="grid grid-cols-2 gap-4 lg:grid-cols-1">
-              <Button size="large" className="col-span-full" disabled={change.busy} onClick={() => (held ? setTakingOver(true) : void claim())}>{held ? "Take over" : latestHandoff ? "Resume" : "Claim"}</Button>
-              {lastSession && <p className="col-span-full text-[13px] leading-relaxed break-words text-faint">{held ? "Being worked on by" : "Last session:"} <span className="text-muted">{[lastSession.actorName, lastSession.machine, ago(lastSession.startedAt)].filter(Boolean).join(" · ")}</span></p>}
+              {held && holder}
+              {canStart && <StartWithClaude prompt={startPrompt(item, project?.repoUrl, window.location.origin)} />}
+              <Button size="large" kind={canStart ? "quiet" : "main"} className="col-span-full" disabled={change.busy} onClick={() => (held ? setTakingOver(true) : void claim())}>{held ? "Take over" : latestHandoff ? "Resume" : "Claim"}</Button>
+              {!held && holder}
               <Field label="Status">
                 <Select disabled={change.busy} value={item.status} onChange={(event) => void patch({ status: event.target.value })}>
                   {WORK_STATUSES.map((status) => <option key={status} value={status}>{capitalize(status)}</option>)}
@@ -115,6 +123,23 @@ function WorkView({ id }: { id: string }) {
         </Dialog>
       )}
     </>
+  );
+}
+
+/**
+ * Opens Claude with a message about this ticket. It must not claim the ticket: the agent does, and would be refused.
+ * The clicks stop here because Google's tag, listening on the document, records the address of every outside link pressed,
+ * and this one holds the ticket's title.
+ */
+function StartWithClaude({ prompt }: { prompt: string }) {
+  return (
+    <div className="col-span-full grid gap-2">
+      <a href={claudeLink(prompt)} target="_blank" rel="noreferrer" onClick={(event) => { event.stopPropagation(); trackOnTicket("start_from_ticket", { how: "claude" }); }} onAuxClick={(event) => event.stopPropagation()} className={buttonClass("main", "large")}>Start with Claude</a>
+      <div className="flex justify-center">
+        <CopyButton text={prompt} label="Copy prompt" failedLabel="Couldn't copy" onCopied={() => trackOnTicket("start_from_ticket", { how: "copy" })} />
+      </div>
+      <p className="text-[13px] leading-relaxed text-faint">To run it on your computer, choose the computer in Claude before you send. <a href="/docs#start-from-phone" target="_blank" rel="noreferrer" className="text-muted underline underline-offset-4">How to set this up</a></p>
+    </div>
   );
 }
 
