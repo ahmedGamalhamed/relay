@@ -62,11 +62,11 @@ To run it on your computer, choose the computer in Claude before you send.
 Work on this Versolle ticket: Add PDF export
 https://versolle.com/app/work/wrk_...
 
+If this folder isn't <owner/repo>, stop and tell me before you do anything else.
 Call open_project for this repo, then claim_work with that link. Follow the rules and the latest handoff it returns.
-If this folder isn't <owner/repo>, stop and tell me.
 ```
 
-- The last line appears only when the project has a repo. It catches a wrong folder choice in Claude.
+- The folder line appears only when the project has a repo. It catches a wrong folder choice in Claude.
 - It holds the title and link, not the description. The agent reads the rest from Versolle, so it is never out of date, and
   the person can read everything they are about to send.
 - The title is put on one line and cut at 200 characters. The link uses the address the app is open on, so self-hosted copies
@@ -92,6 +92,7 @@ Remote Control needs (Pro, Max, Ultra, Team or Enterprise) and links to Claude's
 - New `apps/web/src/lib/start-link.ts`: builds the message and the link. No server, database or agent tool changes.
 - `apps/web/src/app/screens/WorkScreen.tsx` and `apps/web/src/components/site/DocsPage.tsx`.
 - An analytics event when Start or Copy is pressed, with which one, and never the ticket's title or id *(my call)*.
+  The link's clicks don't reach Google's outside-link tracking, which would record its address, and the title in it.
 - The live board plans also edit `WorkScreen.tsx`, so expect a small merge there. Neither depends on the other.
 
 ## How we'll know it works

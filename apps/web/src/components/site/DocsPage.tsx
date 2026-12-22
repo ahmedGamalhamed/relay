@@ -61,7 +61,7 @@ export default function DocsPage({ claude, codex, signInClaude, signInCodex, sig
     {
       id: "start-from-phone",
       title: "Start work from your phone",
-      text: <>Open a ticket in Versolle on any device and press Start with Claude. Claude opens with a message about that ticket already written, you choose your computer and send it, and the session there begins with the ticket's details, rules and latest handoff. It uses Claude's own <a className={link} href="https://code.claude.com/docs/en/remote-control">Remote Control</a>, which needs a Pro, Max, Ultra, Team or Enterprise plan. Set it up once on the computer that will do the work:</>,
+      text: <>Open a ticket in Versolle on any device and press Start with Claude. Claude opens with a message about that ticket already written, you choose your computer and send it, and the session there begins with the ticket's details, rules and latest handoff. It uses Claude's own <a className={link} href="https://code.claude.com/docs/en/remote-control">Remote Control</a>, which needs a Pro, Max, Ultra, Team or Enterprise plan. On Team and Enterprise, an owner has to turn it on first. Set it up once on the computer that will do the work:</>,
       box: (
         <div className="space-y-5 leading-relaxed text-muted">
           <ol className="list-decimal space-y-3 pl-5 marker:text-faint">

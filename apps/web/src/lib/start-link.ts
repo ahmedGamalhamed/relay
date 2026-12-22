@@ -15,8 +15,9 @@ export function startPrompt(ticket: { id: string; title: string }, repoUrl: stri
     `Work on this Versolle ticket: ${shortTitle(ticket.title)}`,
     `${origin}/app/work/${ticket.id}`,
     "",
+    // Before open_project, which would create a project for the wrong folder.
+    ...(repo ? [`If this folder isn't ${repo}, stop and tell me before you do anything else.`] : []),
     "Call open_project for this repo, then claim_work with that link. Follow the rules and the latest handoff it returns.",
-    ...(repo ? [`If this folder isn't ${repo}, stop and tell me.`] : []),
   ].join("\n");
 }
 

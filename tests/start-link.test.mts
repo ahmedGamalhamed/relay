@@ -12,8 +12,8 @@ test("the message names the ticket, its link, the tools and the repo", () => {
       "Work on this Versolle ticket: Add PDF export",
       "https://versolle.com/app/work/wrk_1",
       "",
+      "If this folder isn't acme/app, stop and tell me before you do anything else.",
       "Call open_project for this repo, then claim_work with that link. Follow the rules and the latest handoff it returns.",
-      "If this folder isn't acme/app, stop and tell me.",
     ].join("\n"),
   );
 });
