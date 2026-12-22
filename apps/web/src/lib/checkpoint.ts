@@ -1,6 +1,8 @@
 // Git checkpoints: what a session has committed, sent by the git hook so it costs no model tokens.
 // They fill in a handoff's git details, and stand in for the handoff when a session dies without one.
 
+import type { Facts } from "./facts";
+
 const FILE_LIMIT = 50;
 const QUIET_AFTER = 2 * 60 * 60_000;
 
@@ -14,6 +16,8 @@ export type Checkpoint = {
   filesTouched: string[];
 };
 type OpenSession = { id: string; workItemId: string | null; machine: string | null; branch: string | null };
+/** How a claim came to be left without a handoff. */
+export type Left = "ended" | "moved" | "taken";
 type SessionInfo = { actorType: string; actorName: string; machine: string | null; startedAt: number };
 type Plan = {
   summary: string;
@@ -59,19 +63,25 @@ export function gitDetails(
   };
 }
 
-export function recoveredHandoff(session: SessionInfo, saved: Checkpoint | null, previous: Plan | null) {
+const LEFT: Record<Left, string> = {
+  ended: "The session ended without a handoff.",
+  moved: "The agent moved on to another task without a handoff.",
+  taken: "The session was taken over before it left a handoff.",
+};
+
+/** The handoff for a session that left none: from the facts the plugin recorded, or else from the git hook's commits. */
+export function recoveredHandoff(
+  session: SessionInfo,
+  saved: Checkpoint | null,
+  previous: Plan | null,
+  facts: Facts | null = null,
+  left: Left = "taken",
+) {
   const where = session.machine || "the last computer";
   const before = previous
     ? ` The handoff before that said: ${previous.summary} Next: ${previous.nextAction || "not recorded"}. Its remaining list may be out of date.`
     : "";
-  return {
-    summary: saved
-      ? `No handoff was left. Recovered from git: ${saved.commits} commit${saved.commits === 1 ? "" : "s"}, the last one “${saved.subject}”.`
-      : "No handoff was left, and no commits were recorded.",
-    nextAction: saved
-      ? `Read the commits on ${saved.gitBranch}, then continue from there.`
-      : "Check the repo for unfinished changes, then continue the task.",
-    resumeInstructions: `${session.actorName} stopped without a handoff. Uncommitted changes may still be on ${where}.${before}`,
+  const kept = {
     done: [] as string[],
     remaining: previous?.remaining || [],
     decisions: previous?.decisions || [],
@@ -79,6 +89,32 @@ export function recoveredHandoff(session: SessionInfo, saved: Checkpoint | null,
     ...gitDetails({}, saved),
     machine: session.machine,
     agent: session.actorName,
+  };
+  if (facts || left !== "taken") {
+    const known = [
+      "No next step was recorded.",
+      saved && `The last commit was “${saved.subject}”.`,
+      !facts && `Uncommitted changes may still be on ${where}.`,
+      facts?.uncommitted.length && `Uncommitted changes were left on ${where}.`,
+      facts?.unpushed && `${facts.unpushed} commit${facts.unpushed === 1 ? " wasn't" : "s weren't"} pushed from ${where}.`,
+    ].filter(Boolean);
+    return {
+      ...kept,
+      summary: `Recorded automatically. ${LEFT[left]}`,
+      nextAction: "",
+      resumeInstructions: `${known.join(" ")}${before}`,
+      gitBranch: kept.gitBranch || facts?.branch || null,
+    };
+  }
+  return {
+    ...kept,
+    summary: saved
+      ? `No handoff was left. Recovered from git: ${saved.commits} commit${saved.commits === 1 ? "" : "s"}, the last one “${saved.subject}”.`
+      : "No handoff was left, and no commits were recorded.",
+    nextAction: saved
+      ? `Read the commits on ${saved.gitBranch}, then continue from there.`
+      : "Check the repo for unfinished changes, then continue the task.",
+    resumeInstructions: `${session.actorName} stopped without a handoff. Uncommitted changes may still be on ${where}.${before}`,
   };
 }
 
@@ -88,9 +124,12 @@ function ago(ms: number) {
   return minutes < 60 ? `${minutes} min ago` : `${Math.floor(minutes / 60)} h ago`;
 }
 
-export function claimRefusal(session: SessionInfo, lastCommitAt: number | null, now: number): string {
-  const quiet = now - Math.max(session.startedAt, lastCommitAt || 0);
-  const held = `${session.actorName} on ${session.machine || "another computer"} is working on this. Last sign of it: ${ago(quiet)}.`;
+/** `lastSeenAt` is its last commit or report, and `stopped` how its run last stopped. */
+export function claimRefusal(session: SessionInfo, lastSeenAt: number | null, now: number, stopped: Facts["stopped"] = null): string {
+  const quiet = now - Math.max(session.startedAt, lastSeenAt || 0);
+  const seen = `${session.actorName} on ${session.machine || "another computer"} is working on this. Last sign of it: ${ago(quiet)}.`;
+  if (stopped === "limit") return `${seen} It stopped at a usage limit. Claim again with takeover: true to continue its work.`;
+  const held = stopped === "error" ? `${seen} Its last turn ended with an error.` : seen;
   if (session.actorType === "agent" && quiet > QUIET_AFTER) {
     return `${held} It looks stalled. Claim again with takeover: true to continue from its last commit.`;
   }

@@ -1,0 +1,711 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { startRelay } from "./support/relay.mts";
+
+const { handleApi } = await import("../apps/web/src/lib/api.ts");
+const { getDb } = await import("../apps/web/src/db/index.ts");
+const { factsForWork } = await import("../apps/web/src/lib/facts.ts");
+const { endRun, resumeRun } = await import("../apps/web/src/lib/runs.ts");
+
+type Relay = ReturnType<typeof startRelay>;
+const REPO = "https://github.com/acme/app.git";
+const [A, B, C, D] = ["a", "b", "c", "d"].map((letter) => letter.repeat(40));
+const HOUR = 3_600_000;
+
+// The script's times never repeat or go back within a session.
+let last = 0;
+const tick = () => (last = Math.max(Date.now(), last + 1));
+
+async function setup() {
+  const relay = startRelay();
+  await relay.devSignIn();
+  await relay.addProject();
+  const { token } = await relay.token();
+  return { relay, token, db: await getDb(relay.env.DB as D1Database) };
+}
+
+async function send(token: string, over: Record<string, unknown> = {}) {
+  const res = await handleApi(
+    new Request("https://relay.test/api/agent/report", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ v: "1.0.0", agent: "claude-code", session: "s1", folder: "f1", machine: "studio", sentAt: tick(), ...over }),
+    }),
+    "agent/report",
+  );
+  assert.equal(res.status, 200);
+}
+
+const state = (over: Record<string, unknown> = {}) => ({
+  repo: REPO, branch: "main", commit: A, commits: [], files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
+});
+const check = (toolUseId: string, ranAt: number, over: Record<string, unknown> = {}) => ({
+  toolUseId, checkId: toolUseId, shown: "pnpm test", core: "pnpm test", subdir: "", kind: "test", full: true, whole: true,
+  result: "passed", why: null, contentId: "content-1", listed: null, ranAt, ...over,
+});
+
+const all = (relay: Relay, sql: string, ...params: any[]) =>
+  relay.sqlite.prepare(sql).all(...params).map((row) => ({ ...(row as Record<string, any>) }));
+const run = (relay: Relay, agentId = "", session = "s1") =>
+  all(relay, "SELECT * FROM agent_runs WHERE agent_id = ? AND agent_session_id = ?", agentId, session)[0];
+const runRow = async (db: any, relay: Relay, agentId = "", session = "s1") => {
+  const { id } = run(relay, agentId, session);
+  return (await db.query.agentRuns.findMany()).find((row: any) => row.id === id);
+};
+const handoffs = (relay: Relay, work: string) =>
+  all(relay, "SELECT * FROM handoffs WHERE work_item_id = ? ORDER BY created_at", work).map((row) => ({ ...row, facts: row.facts && JSON.parse(row.facts) })) as any[];
+const active = (relay: Relay, work: string) =>
+  all(relay, "SELECT id FROM sessions WHERE work_item_id = ? AND status = 'active'", work).map((row) => row.id);
+const owners = (relay: Relay) =>
+  Object.fromEntries(all(relay, "SELECT tool_use_id, work_item_id FROM run_checks").map((row) => [row.tool_use_id, row.work_item_id]));
+const commitsLogged = (relay: Relay, work: string) =>
+  all(relay, "SELECT body FROM activity WHERE kind = 'commit' AND work_item_id = ? ORDER BY rowid", work).map((row) => row.body.slice(8));
+
+async function task(relay: Relay, token: string, title = "Search") {
+  return (await relay.call(token, "create_work", { project: "app", type: "task", title })).data.id as string;
+}
+/** Claims a task over MCP. The script reads the claim's id from the reply. */
+async function take(relay: Relay, token: string, work: string, args: Record<string, unknown> = {}) {
+  const reply = await relay.call(token, "claim_work", { id: work, agent: "Claude Code", machine: "studio", ...args });
+  assert.equal(reply.error, undefined);
+  return { work, session: reply.data.session as string };
+}
+/** Claims a new task and reports it, as the script does. */
+async function claim(relay: Relay, token: string, title = "Search", over: Record<string, unknown> = {}) {
+  const claimed = await take(relay, token, await task(relay, token, title));
+  await send(token, { claimed, ...over });
+  return claimed;
+}
+const ago = (relay: Relay, ms: number) => {
+  const then = Date.now() - ms;
+  relay.sqlite.prepare("UPDATE agent_runs SET last_seen_at = ?, started_at = ?").run(then, then);
+  relay.sqlite.prepare("UPDATE sessions SET started_at = ?").run(then);
+};
+
+test("claiming over MCP and reporting it links the run to the task", async () => {
+  const { relay, token } = await setup();
+  const { work, session } = await claim(relay, token);
+  assert.match(session, /^ses_/);
+  const row = run(relay);
+  assert.deepEqual([row.work_item_id, row.session_id], [work, session]);
+  assert.equal(row.project_id, all(relay, "SELECT id FROM projects")[0].id);
+});
+
+test("a claim from another workspace or another task is ignored", async () => {
+  const { relay, token } = await setup();
+  const mine = await take(relay, token, await task(relay, token));
+  const other = await task(relay, token, "Other");
+  await send(token, { claimed: { work: other, session: mine.session } });
+  await send(token, { claimed: { work: mine.work, session: "ses_made_up" } });
+  await send(token, { agentId: "sub", claimed: { work: other, session: mine.session } });
+  await relay.devSignIn("other@example.com", "Other");
+  const theirs = (await relay.token()).token;
+  await send(theirs, { claimed: mine, stopped: "ended" });
+  const rows = all(relay, "SELECT agent_id, work_item_id, session_id, claims FROM agent_runs");
+  assert.deepEqual(rows, Array(2).fill({ agent_id: "", work_item_id: null, session_id: null, claims: null }));
+  assert.deepEqual(active(relay, mine.work), [mine.session]);
+});
+
+test("a claim that a quick handoff has already ended still links the run", async () => {
+  const { relay, token } = await setup();
+  const claimed = await take(relay, token, await task(relay, token));
+  await relay.call(token, "leave_handoff", { id: claimed.work, summary: "Quick" });
+  await send(token, { claimed, checks: [check("t1", tick())] });
+  assert.equal(run(relay).work_item_id, claimed.work);
+  assert.equal(owners(relay).t1, claimed.work);
+  assert.equal(handoffs(relay, claimed.work).length, 1);
+});
+
+test("a run without a folder takes it from the claim, even one that arrives late", async () => {
+  for (const late of [false, true]) {
+    const { relay, token } = await setup();
+    const early = tick();
+    await send(token, { folder: undefined, machine: undefined });
+    await claim(relay, token, "Search", late ? { sentAt: early } : {});
+    assert.deepEqual([run(relay).folder_hash, run(relay).machine], ["f1", "studio"]);
+  }
+});
+
+test("checks from before the first claim move to it, and a second claim leaves the first one's alone", async () => {
+  const { relay, token } = await setup();
+  await send(token, { state: state(), checks: [check("before", tick())] });
+  const first = await claim(relay, token);
+  await send(token, { checks: [check("during", tick())] });
+  const second = await claim(relay, token, "Second");
+  await send(token, { checks: [check("after", tick())] });
+  assert.deepEqual(owners(relay), { before: first.work, during: first.work, after: second.work });
+});
+
+test("a check belongs to the task held when it ran, whatever order reports arrive in", async () => {
+  const { relay, token } = await setup();
+  const [one, two] = [await take(relay, token, await task(relay, token)), await take(relay, token, await task(relay, token, "Two"))];
+  const [t0, t1, t2, t3, t4, t5] = Array.from({ length: 6 }, tick);
+  await send(token, { sentAt: t5, checks: [check("none", t0), check("one", t2), check("two", t4)] });
+  assert.deepEqual(Object.values(owners(relay)), [null, null, null]);
+  await send(token, { sentAt: t3, claimed: two });
+  assert.deepEqual(owners(relay), { none: two.work, one: two.work, two: two.work });
+  // The first claim is late, and then sent again.
+  const expected = { none: one.work, one: one.work, two: two.work };
+  await send(token, { sentAt: t1, claimed: one });
+  assert.deepEqual(owners(relay), expected);
+  await send(token, { claimed: one });
+  await send(token, { sentAt: t3, claimed: two });
+  assert.deepEqual(owners(relay), expected);
+  assert.deepEqual([run(relay).work_item_id, JSON.parse(run(relay).claims).length], [two.work, 2]);
+  // Delivered after the second claim, but it ran before it.
+  await send(token, { checks: [check("late", t2), check("exact", t3)] });
+  assert.deepEqual(owners(relay), { ...expected, late: one.work, exact: two.work });
+});
+
+test("the check's own clock decides, also when an earlier report was slow", async () => {
+  const { relay, token } = await setup();
+  const claimed = [await take(relay, token, await task(relay, token)), await take(relay, token, await task(relay, token, "Two"))];
+  const start = Date.now() - 60_000;
+  await send(token, { sentAt: start, claimed: claimed[0], checks: [check("one", start + 0)] });
+  await send(token, { sentAt: start + 20_000, claimed: claimed[1], checks: [check("still one", start + 19_999)] });
+  await send(token, { sentAt: Date.now(), checks: [check("two", start + 20_001)] });
+  assert.deepEqual(owners(relay), { one: claimed[0].work, "still one": claimed[0].work, two: claimed[1].work });
+});
+
+test("claiming a second task leaves an automatic handoff on the first and frees it", async () => {
+  const { relay, token } = await setup();
+  const first = await claim(relay, token, "First", { state: state({ branch: "feat", uncommitted: ["a.ts"] }) });
+  const second = await claim(relay, token, "Second");
+  const [handoff, ...more] = handoffs(relay, first.work);
+  assert.equal(more.length, 0);
+  assert.deepEqual([handoff.automatic, handoff.next_action, handoff.session_id, handoff.git_branch], [1, "", first.session, "feat"]);
+  assert.equal(handoff.summary, "Recorded automatically. The agent moved on to another task without a handoff.");
+  assert.deepEqual(handoff.facts.uncommitted, ["a.ts"]);
+  assert.deepEqual([active(relay, first.work), active(relay, second.work)], [[], [second.session]]);
+  await take(relay, token, first.work);
+});
+
+test("a first claim that arrives after the second is freed too", async () => {
+  const { relay, token } = await setup();
+  const one = await take(relay, token, await task(relay, token));
+  const two = await take(relay, token, await task(relay, token, "Two"));
+  const early = tick();
+  await send(token, { claimed: two });
+  assert.deepEqual(active(relay, one.work), [one.session]);
+  await send(token, { sentAt: early, claimed: one });
+  assert.deepEqual([active(relay, one.work), active(relay, two.work)], [[], [two.session]]);
+  assert.equal(handoffs(relay, one.work)[0].automatic, 1);
+});
+
+test("leave_handoff keeps the agent's words and adds the facts, and a later check is still the task's", async () => {
+  const { relay, token } = await setup();
+  const ranAt = tick();
+  const { work } = await claim(relay, token, "Search", { state: state(), checks: [check("t1", ranAt)] });
+  const sentAt = tick();
+  await send(token, {
+    sentAt,
+    state: state({ branch: "feat", commit: B, commits: [{ id: B, subject: "Two" }], files: ["a.ts", "b.ts"], uncommitted: ["b.ts"], unpushed: 1 }),
+  });
+  await relay.call(token, "leave_handoff", { id: work, summary: "Search works", nextAction: "Add the menu" });
+  const [handoff] = handoffs(relay, work);
+  assert.deepEqual([handoff.summary, handoff.next_action, handoff.automatic], ["Search works", "Add the menu", 0]);
+  const { clock_offset: offset } = run(relay);
+  assert.deepEqual(handoff.facts, {
+    at: sentAt + offset, branch: "feat", commit: B, commits: [{ id: B, subject: "Two" }], files: ["a.ts", "b.ts"], uncommitted: ["b.ts"], unpushed: 1,
+    checks: [{ shown: "pnpm test", subdir: "", result: "passed", full: true, outdated: false, ranAt: ranAt + offset }],
+    shared: false, stopped: null,
+  });
+  await send(token, { checks: [check("t2", tick())] });
+  assert.equal(owners(relay).t2, work);
+});
+
+test("the facts of a corrected handoff aren't lost", async () => {
+  const { relay, token } = await setup();
+  const first = await claim(relay, token, "First", { state: state({ branch: "feat" }) });
+  await relay.call(token, "leave_handoff", { id: first.work, summary: "One" });
+  await relay.call(token, "leave_handoff", { id: first.work, summary: "Two" });
+  await claim(relay, token, "Second");
+  await relay.call(token, "leave_handoff", { id: first.work, summary: "Three" });
+  assert.deepEqual(handoffs(relay, first.work).map((row) => [row.summary, row.facts?.branch]), [["One", "feat"], ["Two", "feat"], ["Three", "feat"]]);
+});
+
+test("without a run, or with one that has no state, everything works as before and facts are null", async () => {
+  const { relay, token, db } = await setup();
+  const plain = await take(relay, token, await task(relay, token));
+  await relay.call(token, "leave_handoff", { id: plain.work, summary: "Done" });
+  assert.deepEqual([handoffs(relay, plain.work)[0].facts, await factsForWork(db, plain.work)], [null, null]);
+  const { work } = await claim(relay, token);
+  // Git gave only a content id, which isn't a fact to hand over.
+  await send(token, { state: state({ branch: "", commit: null }) });
+  await relay.call(token, "leave_handoff", { id: work, summary: "Done" });
+  assert.deepEqual([handoffs(relay, work)[0].facts, handoffs(relay, work)[0].automatic], [null, 0]);
+  // Nothing about the takeover text changes for an agent without the plugin.
+  const third = await take(relay, token, await task(relay, token));
+  await take(relay, token, third.work, { takeover: true });
+  const [recovered] = handoffs(relay, third.work);
+  assert.deepEqual([recovered.summary, recovered.automatic, recovered.facts], ["No handoff was left, and no commits were recorded.", 0, null]);
+});
+
+test("a session that ends without a handoff gets an automatic one, and the task is free", async () => {
+  const { relay, token } = await setup();
+  const { work } = await claim(relay, token);
+  await relay.call(token, "leave_handoff", {
+    id: work, summary: "Agreed the design", nextAction: "Extend the API", remaining: ["API", "Menu"], decisions: ["Reuse the filter"],
+  });
+  const again = await take(relay, token, work);
+  await send(token, { claimed: again, state: state({ uncommitted: ["a.ts"], unpushed: 2 }) });
+  await send(token, { stopped: "ended" });
+  const [, handoff, ...more] = handoffs(relay, work);
+  assert.equal(more.length, 0);
+  assert.equal(handoff.summary, "Recorded automatically. The session ended without a handoff.");
+  assert.deepEqual([handoff.automatic, handoff.next_action, handoff.agent, handoff.machine], [1, "", "Claude Code", "studio"]);
+  assert.deepEqual([handoff.remaining, handoff.decisions], ['["API","Menu"]', '["Reuse the filter"]']);
+  assert.match(handoff.resume_instructions, /No next step was recorded\./);
+  assert.match(handoff.resume_instructions, /Agreed the design/);
+  assert.match(handoff.resume_instructions, /out of date/);
+  assert.deepEqual([handoff.facts.uncommitted, handoff.facts.unpushed, handoff.facts.stopped], [["a.ts"], 2, "ended"]);
+  assert.equal(run(relay).work_item_id, work);
+
+  // Sent again it changes nothing, and the next session needs no takeover.
+  await send(token, { stopped: "ended" });
+  assert.equal(handoffs(relay, work).length, 2);
+  const next = await relay.call(token, "claim_work", { id: work });
+  assert.equal(next.data.resume.summary, handoff.summary);
+});
+
+test("two automatic handoffs in a row keep the words of the last one somebody wrote", async () => {
+  const { relay, token } = await setup();
+  const { work } = await claim(relay, token);
+  await relay.call(token, "leave_handoff", { id: work, summary: "Agreed the design", nextAction: "Extend the API", remaining: ["API"] });
+  for (const session of ["s2", "s3"]) {
+    await send(token, { session, claimed: await take(relay, token, work), state: state() });
+    await send(token, { session, stopped: "ended" });
+  }
+  const handoff = handoffs(relay, work).at(-1);
+  assert.match(handoff.resume_instructions, /Agreed the design.*Extend the API/);
+  assert.equal(handoff.remaining, '["API"]');
+});
+
+test("an end writes nothing when the agent left a handoff", async () => {
+  const { relay, token } = await setup();
+  const { work } = await claim(relay, token, "Search", { state: state() });
+  await relay.call(token, "leave_handoff", { id: work, summary: "Mine" });
+  await send(token, { stopped: "ended" });
+  assert.deepEqual(handoffs(relay, work).map((row) => row.summary), ["Mine"]);
+});
+
+test("a run that never sent its git state still frees its task", async () => {
+  const { relay, token } = await setup();
+  const { work } = await claim(relay, token);
+  await send(token, { stopped: "ended" });
+  assert.deepEqual(handoffs(relay, work).map((row) => [row.automatic, row.facts]), [[1, null]]);
+  assert.deepEqual(active(relay, work), []);
+});
+
+test("an end leaves the claim of someone who took over alone", async () => {
+  const { relay, token } = await setup();
+  const { work } = await claim(relay, token, "Search", { state: state() });
+  const theirs = await take(relay, token, work, { takeover: true, agent: "Codex" });
+  await send(token, { stopped: "ended" });
+  assert.deepEqual(active(relay, work), [theirs.session]);
+  assert.deepEqual(handoffs(relay, work).map((row) => row.summary), ["Recorded automatically. The session was taken over before it left a handoff."]);
+});
+
+type Round = { first: () => Promise<unknown>; other: () => Promise<unknown>; check: () => void };
+
+/** Runs `other` in full just before the first, second and every later trip that `first` makes to the database. */
+async function everyOrder(relay: Relay, round: () => Promise<Round>) {
+  const db = relay.env.DB as any;
+  let interrupted = true;
+  for (let at = 0; interrupted; at++) {
+    interrupted = false;
+    const { first, other, check } = await round();
+    let trips = 0;
+    const cut = (work: () => Promise<unknown>) => async () => {
+      if (trips++ === at) {
+        interrupted = true;
+        relay.env.DB = db;
+        await other();
+      }
+      return work();
+    };
+    const wrap = (statement: any): any => ({
+      ...statement,
+      bind: (...values: any[]) => wrap(statement.bind(...values)),
+      run: cut(statement.run),
+      all: cut(statement.all),
+      raw: cut(statement.raw),
+    });
+    relay.env.DB = { prepare: (sql: string) => wrap(db.prepare(sql)), batch: (statements: any[]) => cut(() => db.batch(statements))() };
+    await first();
+    relay.env.DB = db;
+    if (!interrupted) await other();
+    check();
+  }
+}
+
+test("two ends at the same moment write one handoff", async () => {
+  const { relay, token } = await setup();
+  await everyOrder(relay, async () => {
+    const { work } = await claim(relay, token, "Search", { state: state() });
+    const end = () => send(token, { stopped: "ended" });
+    return {
+      first: end,
+      other: end,
+      check: () => {
+        assert.equal(handoffs(relay, work).length, 1);
+        assert.equal(all(relay, "SELECT id FROM activity WHERE kind = 'handoff' AND work_item_id = ?", work).length, 1);
+      },
+    };
+  });
+});
+
+test("an end that crosses with leave_handoff never hides the agent's words", async () => {
+  const { relay, token } = await setup();
+  const orders = new Set<string>();
+  for (const endFirst of [true, false]) {
+    await everyOrder(relay, async () => {
+      const { work } = await claim(relay, token, "Search", { state: state() });
+      const end = () => send(token, { stopped: "ended" });
+      const leave = () => relay.call(token, "leave_handoff", { id: work, summary: "Mine" });
+      return {
+        first: endFirst ? end : leave,
+        other: endFirst ? leave : end,
+        check: () => {
+          const rows = handoffs(relay, work);
+          orders.add(rows.map((row) => row.automatic).join());
+          assert.equal(rows.at(-1).summary, "Mine");
+          assert.equal(rows.at(-1).facts.branch, "main");
+          assert.deepEqual(active(relay, work), []);
+        },
+      };
+    });
+  }
+  // Both came up: the end came too late, or it wrote one before the agent did.
+  assert.deepEqual([...orders].sort(), ["0", "1,0"]);
+});
+
+test("an end that crosses with a takeover leaves one handoff and the new claim", async () => {
+  const { relay, token } = await setup();
+  for (const endFirst of [true, false]) {
+    await everyOrder(relay, async () => {
+      const { work, session } = await claim(relay, token, "Search", { state: state() });
+      const end = () => send(token, { stopped: "ended" });
+      const over = () => take(relay, token, work, { takeover: true });
+      return {
+        first: endFirst ? end : over,
+        other: endFirst ? over : end,
+        check: () => {
+          assert.equal(active(relay, work).length, 1);
+          assert.notEqual(active(relay, work)[0], session);
+          assert.equal(handoffs(relay, work).length, 1);
+        },
+      };
+    });
+  }
+});
+
+test("ended sticks whatever order reports arrive in", async () => {
+  const { relay, token } = await setup();
+  const { work } = await claim(relay, token);
+  const end = tick();
+  await send(token, { state: state(), stopped: "limit" });
+  await send(token, { sentAt: end, stopped: "ended" });
+  assert.equal(run(relay).stopped, "ended");
+  assert.deepEqual(active(relay, work), []);
+  for (const over of [{ state: state() }, { stopped: "limit" }, { stopped: "error" }, {}]) {
+    await send(token, over);
+    assert.equal(run(relay).stopped, "ended");
+  }
+});
+
+test("a claim that arrives after its session ended is freed, whichever is written first", async () => {
+  const { relay, token } = await setup();
+  for (const endFirst of [true, false]) {
+    await everyOrder(relay, async () => {
+      const session = `s-${tick()}`;
+      const claimed = await take(relay, token, await task(relay, token));
+      const [at, endAt] = [tick(), tick()];
+      const link = () => send(token, { session, sentAt: at, claimed });
+      const end = () => send(token, { session, sentAt: endAt, stopped: "ended" });
+      return {
+        first: endFirst ? end : link,
+        other: endFirst ? link : end,
+        check: () => {
+          assert.deepEqual(active(relay, claimed.work), []);
+          assert.equal(handoffs(relay, claimed.work).length, 1);
+        },
+      };
+    });
+  }
+});
+
+test("two claims reported at the same moment are both kept, and the older one is freed", async () => {
+  const { relay, token } = await setup();
+  await everyOrder(relay, async () => {
+    const session = `s-${tick()}`;
+    const [one, two] = [await take(relay, token, await task(relay, token)), await take(relay, token, await task(relay, token))];
+    const [at, later] = [tick(), tick()];
+    return {
+      first: () => send(token, { session, sentAt: at, claimed: one }),
+      other: () => send(token, { session, sentAt: later, claimed: two }),
+      check: () => {
+        const row = run(relay, "", session);
+        assert.deepEqual(JSON.parse(row.claims).map((entry: any) => entry.work), [one.work, two.work]);
+        assert.deepEqual([row.work_item_id, active(relay, one.work), active(relay, two.work)], [two.work, [], [two.session]]);
+      },
+    };
+  });
+});
+
+test("an end from before the session was resumed doesn't end the new claim", async () => {
+  const { relay, token, db } = await setup();
+  const { work } = await claim(relay, token);
+  const end = tick();
+  await send(token, { sentAt: end, stopped: "ended" });
+  relay.sqlite.prepare("UPDATE agent_runs SET stopped = NULL").run(); // As a new session start does.
+  assert.deepEqual(await resumeRun(db, await runRow(db, relay)), {});
+  const [mine] = active(relay, work);
+  await send(token, { sentAt: end, stopped: "ended" });
+  assert.deepEqual([active(relay, work), run(relay).stopped], [[mine], null]);
+  await new Promise((done) => setTimeout(done, 5));
+  await send(token, { stopped: "ended" });
+  assert.deepEqual([active(relay, work), run(relay).stopped, handoffs(relay, work).length], [[], "ended", 2]);
+});
+
+test("commits from before the claim never land on the task, even when a state left them out", async () => {
+  const { relay, token } = await setup();
+  const early = { id: B, subject: "Early" };
+  await send(token, { state: state({ branch: "feat", commit: B, commits: [early] }) });
+  await send(token, { state: state({ branch: "main", commits: [] }) });
+  // Made while the claim was on its way, so its own state has it.
+  const between = { id: C, subject: "Between" };
+  const { work } = await claim(relay, token, "Search", { state: state({ commit: C, commits: [between] }) });
+  const mine = { id: D, subject: "Mine" };
+  await send(token, { state: state({ branch: "feat", commit: D, commits: [mine, between, early] }) });
+  assert.deepEqual(commitsLogged(relay, work), ["Mine"]);
+  await relay.call(token, "leave_handoff", { id: work, summary: "Done" });
+  assert.deepEqual(handoffs(relay, work)[0].facts.commits, [mine]);
+});
+
+test("a commit that comes with a repeated claim still reaches the task", async () => {
+  const { relay, token } = await setup();
+  const claimed = await claim(relay, token);
+  await send(token, { claimed, state: state({ commits: [{ id: B, subject: "One" }] }) });
+  assert.deepEqual(commitsLogged(relay, claimed.work), ["One"]);
+});
+
+test("a second task doesn't take the first one's commits, and the first doesn't take the second's", async () => {
+  const { relay, token } = await setup();
+  const [one, two] = [{ id: B, subject: "One" }, { id: C, subject: "Two" }];
+  const first = await claim(relay, token, "First");
+  await send(token, { state: state({ commits: [one] }) });
+  const second = await take(relay, token, await task(relay, token, "Second"));
+  const claimedAt = tick();
+  await send(token, { state: state({ commits: [two, one] }) });
+  // The claim is late: the commit since then moves to its task's log, and stays out of the first one's facts.
+  await send(token, { sentAt: claimedAt, claimed: second });
+  assert.deepEqual(handoffs(relay, first.work)[0].facts.commits, [one]);
+  assert.deepEqual(commitsLogged(relay, second.work), ["Two"]);
+  await send(token, { stopped: "ended" });
+  assert.deepEqual(handoffs(relay, second.work)[0].facts.commits, [two]);
+});
+
+test("with no commits of its own, a task isn't handed files that only earlier commits touched", async () => {
+  const { relay, token } = await setup();
+  const early = state({ commits: [{ id: B, subject: "Early" }], files: ["new.ts", "old.ts"], uncommitted: ["new.ts"] });
+  await send(token, { state: early });
+  const { work } = await claim(relay, token);
+  await send(token, { state: early, stopped: "ended" });
+  assert.deepEqual([handoffs(relay, work)[0].facts.commits, handoffs(relay, work)[0].facts.files], [[], ["new.ts"]]);
+});
+
+test("a usage limit keeps the claim, and lets another session take over at once", async () => {
+  const { relay, token } = await setup();
+  const { work, session } = await claim(relay, token, "Search", { state: state() });
+  await send(token, { stopped: "limit" });
+  assert.deepEqual([active(relay, work), handoffs(relay, work).length], [[session], 0]);
+  const { error } = await relay.call(token, "claim_work", { id: work });
+  assert.match(error!, /It stopped at a usage limit\. Claim again with takeover: true/);
+  assert.doesNotMatch(error!, /Ask the user/);
+  // It carried on by itself, so the limit no longer counts.
+  await send(token);
+  assert.match((await relay.call(token, "claim_work", { id: work })).error!, /Ask the user/);
+  await send(token, { stopped: "error" });
+  assert.match((await relay.call(token, "claim_work", { id: work })).error!, /ended with an error\. Ask the user/);
+  await send(token, { stopped: "limit" });
+  await take(relay, token, work, { takeover: true });
+  assert.equal(handoffs(relay, work)[0].facts.stopped, "limit");
+});
+
+test("a crash keeps the two-hour rule, counted from the run's last report", async () => {
+  const { relay, token } = await setup();
+  const { work } = await claim(relay, token, "Search", { state: state({ branch: "feat" }), checks: [check("t1", tick())] });
+  ago(relay, 3 * HOUR);
+  await send(token);
+  const { error: fresh } = await relay.call(token, "claim_work", { id: work });
+  assert.match(fresh!, /just now\. Ask the user/);
+  ago(relay, 3 * HOUR);
+  assert.match((await relay.call(token, "claim_work", { id: work })).error!, /3 h ago\. It looks stalled/);
+  const reply = await relay.call(token, "claim_work", { id: work, takeover: true });
+  const [handoff] = handoffs(relay, work);
+  assert.deepEqual([handoff.automatic, handoff.next_action, handoff.facts.branch, handoff.facts.checks.length], [1, "", "feat", 1]);
+  assert.deepEqual(reply.data.resume.facts.checks, ["pnpm test: passed"]);
+});
+
+test("resuming a session claims its task again if it is free", async () => {
+  const { relay, token, db } = await setup();
+  const { work, session } = await claim(relay, token, "Search", { state: state({ commits: [{ id: B, subject: "One" }] }) });
+  await send(token, { stopped: "ended" });
+  assert.deepEqual(await resumeRun(db, await runRow(db, relay)), {});
+  const [mine] = active(relay, work);
+  assert.ok(mine && mine !== session);
+  assert.deepEqual([run(relay).work_item_id, run(relay).session_id], [work, mine]);
+  const [row] = all(relay, "SELECT actor_type, actor_name, machine FROM sessions WHERE id = ?", mine);
+  assert.deepEqual(row, { actor_type: "agent", actor_name: "Claude Code", machine: "studio" });
+  // Its reports count for the new claim, and resuming again changes nothing.
+  await new Promise((done) => setTimeout(done, 5));
+  await send(token, { state: state({ commits: [{ id: C, subject: "Two" }, { id: B, subject: "One" }] }) });
+  assert.deepEqual(commitsLogged(relay, work), ["Two"]);
+  assert.deepEqual(await resumeRun(db, await runRow(db, relay)), {});
+  assert.deepEqual(active(relay, work), [mine]);
+});
+
+test("resuming says who has the task now", async () => {
+  const { relay, token, db } = await setup();
+  const { work } = await claim(relay, token, "Add PDF export");
+  await send(token, { stopped: "ended" });
+  const theirs = await take(relay, token, work, { agent: "Codex", machine: "laptop" });
+  assert.deepEqual(await resumeRun(db, await runRow(db, relay)), { held: 'Codex on laptop now has "Add PDF export".' });
+  assert.deepEqual(active(relay, work), [theirs.session]);
+});
+
+test("resuming doesn't claim a closed task, and leaves a blocked one blocked", async () => {
+  for (const status of ["built", "released", "dropped", "blocked"]) {
+    const { relay, token, db } = await setup();
+    const { work } = await claim(relay, token);
+    await send(token, { stopped: "ended" });
+    relay.sqlite.prepare("UPDATE work_items SET status = ?").run(status);
+    assert.deepEqual(await resumeRun(db, await runRow(db, relay)), {});
+    assert.equal(active(relay, work).length, status === "blocked" ? 1 : 0, status);
+    assert.equal(all(relay, "SELECT status FROM work_items")[0].status, status);
+  }
+  const { relay, token, db } = await setup();
+  await send(token);
+  assert.deepEqual(await resumeRun(db, await runRow(db, relay)), {});
+});
+
+test("two sessions that race for a free task: one gets it, and the other hears who has it", async () => {
+  const { relay, token, db } = await setup();
+  const { work } = await claim(relay, token);
+  await send(token, { stopped: "ended" });
+  await send(token, { session: "s2", claimed: await take(relay, token, work) });
+  await send(token, { session: "s2", stopped: "ended" });
+  const rows = [await runRow(db, relay), await runRow(db, relay, "", "s2")];
+  const answers = await Promise.all(rows.map((row) => resumeRun(db, row)));
+  assert.equal(active(relay, work).length, 1);
+  assert.deepEqual(answers.filter((answer) => answer.held).map((answer) => answer.held), ['Claude Code on studio now has "Search".']);
+  await send(token, { session: answers[0].held ? "s2" : "s1", stopped: "ended" });
+
+  // The same session started twice isn't told about itself.
+  const mine = await runRow(db, relay);
+  assert.deepEqual(await Promise.all([resumeRun(db, mine), resumeRun(db, mine)]), [{}, {}]);
+  assert.equal(active(relay, work).length, 1);
+});
+
+test("two agents that claim at the same moment can't both get the task", async () => {
+  const { relay, token } = await setup();
+  await everyOrder(relay, async () => {
+    const work = await task(relay, token);
+    const replies: Array<{ error?: string }> = [];
+    const claimAs = async (agent: string) => replies.push(await relay.call(token, "claim_work", { id: work, agent }));
+    return {
+      first: () => claimAs("Codex"),
+      other: () => claimAs("Claude Code"),
+      check: () => {
+        assert.equal(active(relay, work).length, 1);
+        assert.match(replies.map((reply) => reply.error ?? "").sort().join(), /^,.*is working on this/);
+      },
+    };
+  });
+});
+
+test("two live runs in one folder on one computer are marked as shared", async () => {
+  const { relay, token, db } = await setup();
+  const { work } = await claim(relay, token, "Search", { state: state() });
+  const shared = async () => (await factsForWork(db, work))!.shared;
+  assert.equal(await shared(), false);
+  await send(token, { session: "s2", folder: "f2" });
+  await send(token, { session: "s3", machine: "laptop" });
+  assert.equal(await shared(), false);
+  await send(token, { session: "s4" });
+  assert.equal(await shared(), true);
+  relay.sqlite.prepare("UPDATE agent_runs SET last_seen_at = ? WHERE agent_session_id = 's4'").run(Date.now() - 11 * 60_000);
+  assert.equal(await shared(), false);
+  await send(token, { session: "s4", stopped: "ended" });
+  await send(token);
+  await new Promise((done) => setTimeout(done, 5));
+  await send(token);
+  assert.equal(await shared(), false);
+});
+
+test("a subagent that claims gets its own run, and ending it leaves the main claim alone", async () => {
+  const { relay, token } = await setup();
+  const early = { id: B, subject: "Early" };
+  await send(token, { state: state({ commits: [early] }) });
+  const main = await claim(relay, token, "Main");
+  const sub = await claim(relay, token, "Sub", { agentId: "sub" });
+  assert.deepEqual([run(relay).work_item_id, run(relay, "sub").work_item_id], [main.work, sub.work]);
+  await send(token, { agentId: "sub", state: state({ commits: [early] }), checks: [check("t1", tick())] });
+  assert.equal(owners(relay).t1, sub.work);
+  assert.deepEqual(commitsLogged(relay, sub.work), []);
+  await send(token, { agentId: "sub", stopped: "ended" });
+  assert.deepEqual([active(relay, sub.work), active(relay, main.work)], [[], [main.session]]);
+  assert.deepEqual([run(relay).stopped, run(relay, "sub").stopped], [null, "ended"]);
+  assert.equal(handoffs(relay, sub.work)[0].automatic, 1);
+});
+
+test("a main session that ends takes its subagents' claims with it, also one reported late", async () => {
+  const { relay, token } = await setup();
+  const main = await claim(relay, token, "Main");
+  const sub = await claim(relay, token, "Sub", { agentId: "sub" });
+  const late = await take(relay, token, await task(relay, token, "Late"));
+  const lateAt = tick();
+  await send(token, { session: "s2" });
+  const other = await claim(relay, token, "Other", { session: "s2" });
+  await send(token, { stopped: "ended" });
+  for (const { work } of [main, sub]) {
+    assert.deepEqual(active(relay, work), []);
+    assert.equal(handoffs(relay, work).length, 1);
+  }
+  assert.equal(run(relay, "sub").stopped, "ended");
+  await send(token, { agentId: "sub-2", sentAt: lateAt, claimed: late });
+  assert.deepEqual([active(relay, late.work), active(relay, other.work)], [[], [other.session]]);
+});
+
+test("endRun ends the run's claim by itself", async () => {
+  const { relay, token, db } = await setup();
+  const { work } = await claim(relay, token);
+  await endRun(db, await runRow(db, relay));
+  assert.deepEqual([active(relay, work), run(relay).stopped, handoffs(relay, work).length], [[], "ended", 1]);
+});
+
+test("facts hold only what the privacy section allows", async () => {
+  const { relay, token } = await setup();
+  const { work } = await claim(relay, token, "Search", { state: state(), checks: [check("t1", tick())] });
+  await send(token, { stopped: "ended" });
+  const { facts } = handoffs(relay, work)[0];
+  assert.deepEqual(Object.keys(facts).sort(), ["at", "branch", "checks", "commit", "commits", "files", "shared", "stopped", "uncommitted", "unpushed"]);
+  assert.deepEqual(Object.keys(facts.checks[0]).sort(), ["full", "outdated", "ranAt", "result", "shown", "subdir"]);
+});
+
+test("a claim and an end take few round trips", async () => {
+  const { relay, token } = await setup();
+  await send(token, { state: state() });
+  const claimed = [await take(relay, token, await task(relay, token)), await take(relay, token, await task(relay, token))];
+  const count = async (over: Record<string, unknown>) => {
+    const from = relay.trips();
+    await send(token, over);
+    return relay.trips() - from;
+  };
+  assert.equal(await count({ claimed: claimed[0] }), 8);
+  // Each claim that needs a handoff adds a read and a write.
+  assert.equal(await count({ claimed: claimed[1] }), 10);
+  assert.equal(await count({ stopped: "ended" }), 10);
+  assert.equal(await count({ stopped: "ended" }), 8);
+});

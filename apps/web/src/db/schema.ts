@@ -264,11 +264,14 @@ export const agentRuns = sqliteTable("agent_runs", {
   folderHash: text("folder_hash"),
   workItemId: text("work_item_id"),
   sessionId: text("session_id"), // the claim
+  claims: text("claims"), // JSON [{work, session, at}], oldest first, "at" on the computer's clock
+  commitsSeen: text("commits_seen"), // JSON {commit id: when a state first had it, on the computer's clock}
   state: text("state"), // JSON
   stateAt: integer("state_at"),
   clockOffset: integer("clock_offset"), // our clock minus the computer's, from the least delayed report
   statusCheckAt: integer("status_check_at"),
-  stopped: text("stopped"), // null | limit | error | ended
+  stopped: text("stopped", { enum: ["limit", "error", "ended"] }),
+  endedAt: integer("ended_at"), // on the computer's clock
   scriptVersion: text("script_version").notNull(),
   startedAt: integer("started_at").notNull(),
   lastSeenAt: integer("last_seen_at").notNull(),

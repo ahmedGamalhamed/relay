@@ -1,10 +1,14 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
+import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import type { Db } from "../db";
-import { activity, checkpoints, handoffs, projects, sessions, workItems } from "../db/schema";
-import { recordActivity } from "./activity";
-import { addCommit, claimRefusal, gitDetails, pickSession, recoveredHandoff, type Checkpoint, type Commit } from "./checkpoint";
+import { activity, agentRuns, checkpoints, handoffs, projects, sessions, workItems } from "../db/schema";
+import { addCommit, claimRefusal, gitDetails, pickSession, recoveredHandoff, type Checkpoint, type Commit, type Left } from "./checkpoint";
+import { factReads, readFacts, type Facts } from "./facts";
 import { repoKey } from "./github-url";
 import { id, now, parseJsonArray } from "./ids";
+
+type SessionRow = typeof sessions.$inferSelect;
 
 export function serializeHandoff(row: typeof handoffs.$inferSelect) {
   return {
@@ -14,8 +18,22 @@ export function serializeHandoff(row: typeof handoffs.$inferSelect) {
     filesTouched: parseJsonArray(row.filesTouched),
     decisions: parseJsonArray(row.decisions),
     blockers: parseJsonArray(row.blockers),
+    facts: row.facts ? (JSON.parse(row.facts) as Facts) : null,
   };
 }
+
+/**
+ * An insert that does nothing unless the condition holds when it is written. Two requests at the same moment can both
+ * read that a task is free, but only one of them can write it.
+ */
+function insertIf<T extends SQLiteTable>(db: Db, table: T, row: { [K in keyof T["$inferInsert"]]: T["$inferInsert"][K] | SQL }, condition: SQL) {
+  const values = Object.keys(getTableColumns(table)).map((name) => sql`${(row as Record<string, unknown>)[name] ?? null}`);
+  return db.insert(table).select(sql`SELECT ${sql.join(values, sql`, `)} WHERE ${condition}`);
+}
+
+const activityRow = (item: { id: string; workspaceId: string }, actorName: string, kind: string, body: string) => ({
+  id: id("act"), workspaceId: item.workspaceId, workItemId: item.id, actorName, kind, body, createdAt: now(),
+});
 
 export async function getLatestHandoff(db: Db, workItemId: string) {
   const row = await db
@@ -27,13 +45,14 @@ export async function getLatestHandoff(db: Db, workItemId: string) {
   return row ? serializeHandoff(row) : null;
 }
 
+/** The session that holds the work, or else the last one that did. */
 export async function getLastSession(db: Db, workItemId: string) {
   return (
     (await db
       .select()
       .from(sessions)
       .where(eq(sessions.workItemId, workItemId))
-      .orderBy(desc(sessions.startedAt))
+      .orderBy(eq(sessions.status, "ended"), desc(sessions.startedAt))
       .get()) || null
   );
 }
@@ -43,21 +62,32 @@ export async function getCheckpoint(db: Db, sessionId: string) {
   return row ? { ...row, filesTouched: parseJsonArray(row.filesTouched) } : null;
 }
 
-/** Starts a session, or refuses while another one holds the work. A takeover ends that one first. */
-export async function startSession(
+type Who = { actorType: "agent" | "human"; actorName: string; machine: string | null; accountHint: string | null };
+type Item = typeof workItems.$inferSelect;
+
+async function refusal(db: Db, session: SessionRow) {
+  const [[run], [saved]] = await db.batch([
+    db
+      .select({ lastSeenAt: agentRuns.lastSeenAt, stopped: agentRuns.stopped })
+      .from(agentRuns)
+      .where(and(eq(agentRuns.workItemId, session.workItemId!), eq(agentRuns.sessionId, session.id))),
+    db.select({ updatedAt: checkpoints.updatedAt }).from(checkpoints).where(eq(checkpoints.sessionId, session.id)),
+  ]);
+  return new Error(claimRefusal(session, Math.max(run?.lastSeenAt ?? 0, saved?.updatedAt ?? 0), now(), run?.stopped));
+}
+
+/**
+ * Starts a session on work that nobody holds. Null when somebody got there first. `also` adds writes to the same
+ * batch, which must hold to the condition they are given: that the session was started.
+ */
+export async function openSession(
   db: Db,
-  item: typeof workItems.$inferSelect,
-  who: { actorType: "agent" | "human"; actorName: string; machine: string | null; accountHint: string | null },
-  takeover: boolean,
-) {
-  const last = await getLastSession(db, item.id);
-  let latest = await getLatestHandoff(db, item.id);
-  const unfinished = last && (last.status === "active" || !latest || latest.createdAt < last.startedAt);
-  if (unfinished) {
-    const saved = await getCheckpoint(db, last.id);
-    if (!takeover) throw new Error(claimRefusal(last, saved?.updatedAt || null, now()));
-    latest = await saveHandoff(db, item, { ...recoveredHandoff(last, saved, latest), sessionId: last.id });
-  }
+  item: Item,
+  who: Who,
+  log: { kind: string; body: string },
+  status = "active",
+  also: (session: SessionRow, started: SQL) => BatchItem<"sqlite">[] = () => [],
+): Promise<SessionRow | null> {
   const session = {
     id: id("ses"),
     workspaceId: item.workspaceId,
@@ -68,15 +98,32 @@ export async function startSession(
     startedAt: now(),
     endedAt: null,
   };
-  await db.insert(sessions).values(session);
-  await db.update(workItems).set({ status: "active", updatedAt: now() }).where(eq(workItems.id, item.id));
-  await recordActivity(db, {
-    workspaceId: item.workspaceId,
-    workItemId: item.id,
-    actorName: who.actorName,
+  const free = sql`NOT EXISTS (SELECT 1 FROM sessions WHERE workspace_id = ${item.workspaceId} AND status = 'active' AND work_item_id = ${item.id})`;
+  const started = sql`EXISTS (SELECT 1 FROM sessions WHERE id = ${session.id})`;
+  const [opened] = await db.batch([
+    insertIf(db, sessions, session, free).returning({ id: sessions.id }),
+    db.update(workItems).set({ status, updatedAt: now() }).where(and(eq(workItems.id, item.id), started)),
+    insertIf(db, activity, activityRow(item, who.actorName, log.kind, log.body), started),
+    ...also(session, started),
+  ]);
+  return opened.length ? session : null;
+}
+
+/** Starts a session, or refuses while another one holds the work. A takeover ends that one first. */
+export async function startSession(db: Db, item: Item, who: Who, takeover: boolean) {
+  const last = await getLastSession(db, item.id);
+  let latest = await getLatestHandoff(db, item.id);
+  const unfinished = last && (last.status === "active" || !latest || latest.createdAt < last.startedAt);
+  if (unfinished) {
+    if (!takeover) throw await refusal(db, last);
+    await recoverClaim(db, last, "taken");
+    latest = await getLatestHandoff(db, item.id);
+  }
+  const session = await openSession(db, item, who, {
     kind: unfinished ? "takeover" : latest ? "resume" : "claim",
     body: `${unfinished ? `Took over from ${last.actorName}, now` : latest ? "Resumed" : "Claimed"} on ${who.machine || "unknown machine"}`,
   });
+  if (!session) throw await refusal(db, (await getLastSession(db, item.id))!);
   return { session, latestHandoff: latest };
 }
 
@@ -93,47 +140,105 @@ export type WrittenHandoff = {
   gitCommit?: string | null;
   machine?: string | null;
   agent?: string | null;
-  sessionId?: string | null;
 };
 
-/** Saves a handoff, fills its git details from the session's commits, and ends the open session. */
-export async function saveHandoff(db: Db, item: { id: string; workspaceId: string }, written: WrittenHandoff) {
-  const last = await getLastSession(db, item.id);
-  const open = last?.status === "active" ? last : null;
-  const git = gitDetails(written, open ? await getCheckpoint(db, open.id) : null);
-  const row = {
+function handoffRow(workItemId: string, sessionId: string | null, written: WrittenHandoff, facts: Facts | null, automatic: 0 | 1) {
+  const t = now();
+  return {
     id: id("hnd"),
-    workItemId: item.id,
-    sessionId: written.sessionId || open?.id || null,
+    workItemId,
+    sessionId,
     summary: written.summary,
     done: JSON.stringify(written.done || []),
     remaining: JSON.stringify(written.remaining || []),
-    filesTouched: JSON.stringify(git.filesTouched),
+    filesTouched: JSON.stringify(written.filesTouched || []),
     decisions: JSON.stringify(written.decisions || []),
     blockers: JSON.stringify(written.blockers || []),
     nextAction: written.nextAction || "",
     resumeInstructions: written.resumeInstructions || "",
-    gitBranch: git.gitBranch,
-    gitCommit: git.gitCommit,
-    machine: written.machine || open?.machine || null,
-    agent: written.agent || open?.actorName || null,
-    createdAt: now(),
-    facts: null,
-    automatic: 0,
+    gitBranch: written.gitBranch || null,
+    gitCommit: written.gitCommit || null,
+    machine: written.machine || null,
+    agent: written.agent || null,
+    // Later than the task's others, so that the one written last is the latest, even within a millisecond.
+    createdAt: sql<number>`max(${t}, coalesce((SELECT max(created_at) + 1 FROM handoffs WHERE work_item_id = ${workItemId}), 0))`,
+    facts: facts && JSON.stringify(facts),
+    automatic,
   };
-  await db.insert(handoffs).values(row);
-  await db
-    .update(sessions)
-    .set({ status: "ended", endedAt: now() })
-    .where(and(eq(sessions.workItemId, item.id), eq(sessions.status, "active")));
-  await recordActivity(db, {
-    workspaceId: item.workspaceId,
-    workItemId: item.id,
-    actorName: row.agent || "agent",
-    kind: "handoff",
-    body: row.summary,
-  });
-  return serializeHandoff(row);
+}
+
+/** What a session's handoff can draw on besides the words. `runId` finds a run that has moved on to another task. */
+async function readClaim(db: Db, workItemId: string, sessionId: string, runId?: string) {
+  const ofTask = eq(handoffs.workItemId, workItemId);
+  const [runs, checks, [saved], [written], [kept]] = await db.batch([
+    ...factReads(db, workItemId, { sessionId, runId }),
+    db.select().from(checkpoints).where(eq(checkpoints.sessionId, sessionId)),
+    db.select().from(handoffs).where(and(ofTask, eq(handoffs.automatic, 0))).orderBy(desc(handoffs.createdAt)).limit(1),
+    db
+      .select({ facts: handoffs.facts })
+      .from(handoffs)
+      .where(and(ofTask, eq(handoffs.sessionId, sessionId), isNotNull(handoffs.facts)))
+      .orderBy(desc(handoffs.createdAt))
+      .limit(1),
+  ]);
+  return {
+    // A handoff this claim already has keeps the facts of a run that has moved on.
+    facts: readFacts(runs[0], checks, sessionId) ?? (kept?.facts ? (JSON.parse(kept.facts) as Facts) : null),
+    saved: saved ? { ...saved, filesTouched: parseJsonArray(saved.filesTouched) } : null,
+    written: written ? serializeHandoff(written) : null,
+  };
+}
+
+/** Saves a handoff, adds the facts and git details recorded for its session, and ends the open session. */
+export async function saveHandoff(db: Db, item: { id: string; workspaceId: string }, written: WrittenHandoff) {
+  const last = await getLastSession(db, item.id);
+  const open = last?.status === "active" ? last : null;
+  const known = last && (await readClaim(db, item.id, last.id));
+  const git = gitDetails(written, open && known ? known.saved : null);
+  const row = handoffRow(
+    item.id,
+    open?.id || null,
+    {
+      ...written,
+      ...git,
+      gitBranch: git.gitBranch || known?.facts?.branch || null,
+      machine: written.machine || open?.machine,
+      agent: written.agent || open?.actorName,
+    },
+    known?.facts ?? null,
+    0,
+  );
+  const [[saved]] = await db.batch([
+    db.insert(handoffs).values(row).returning(),
+    db
+      .update(sessions)
+      .set({ status: "ended", endedAt: now() })
+      .where(and(eq(sessions.workItemId, item.id), eq(sessions.status, "active"))),
+    db.insert(activity).values(activityRow(item, row.agent || "agent", "handoff", row.summary)),
+  ]);
+  return serializeHandoff(saved);
+}
+
+/**
+ * Ends one claim that was left without a handoff, and writes one from what was recorded. A claim that has a handoff
+ * gets no other, however many requests try at once, and nobody else's claim on the task is touched.
+ */
+export async function recoverClaim(db: Db, session: SessionRow, left: Left, runId?: string) {
+  const workItemId = session.workItemId!;
+  const { facts: known, saved, written } = await readClaim(db, workItemId, session.id, runId);
+  const facts: Facts | null = known && left === "ended" ? { ...known, stopped: "ended" } : known;
+  const handoff = recoveredHandoff(session, saved, written, facts, left);
+  const automatic = facts || left !== "taken" ? 1 : 0;
+  const none = sql`NOT EXISTS (SELECT 1 FROM handoffs WHERE work_item_id = ${workItemId} AND session_id = ${session.id})`;
+  await db.batch([
+    // Before the handoff, because it has the same condition.
+    insertIf(db, activity, activityRow({ id: workItemId, workspaceId: session.workspaceId }, session.actorName, "handoff", handoff.summary), none),
+    insertIf(db, handoffs, handoffRow(workItemId, session.id, handoff, facts, automatic), none),
+    db
+      .update(sessions)
+      .set({ status: "ended", endedAt: now() })
+      .where(and(eq(sessions.id, session.id), eq(sessions.status, "active"))),
+  ]);
 }
 
 /** Adds a commit to the open session it belongs to. Says why when it can't. */

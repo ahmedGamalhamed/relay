@@ -1,10 +1,12 @@
 // What agents read back from the MCP tools. Every field here stays in the agent's context for the
 // rest of its session, so send what it needs to act on and nothing else.
 import type { WorkspaceBrief } from "@relay/shared";
+import type { Facts } from "./facts";
 import { matchesWords } from "./text-match.ts";
 
 const LIST_LIMIT = 30;
 const COMMENT_LIMIT = 5;
+const FACT_LIMIT = 20; // Entries in each list of a handoff's facts.
 const CLOSED = ["released", "dropped"];
 
 type Item = {
@@ -29,6 +31,7 @@ type Handoff = {
   gitCommit: string | null;
   machine: string | null;
   agent: string | null;
+  facts?: Facts | null;
 };
 type Session = { actorName: string; machine: string | null; status: string };
 type Comment = { authorName: string; body: string; createdAt: number };
@@ -75,18 +78,48 @@ export function briefReply(brief: WorkspaceBrief, withIds = false) {
   };
 }
 
+function short(entries: string[]) {
+  const more = entries.length - FACT_LIMIT;
+  return more > 0 ? [...entries.slice(0, FACT_LIMIT), `and ${more} more`] : entries;
+}
+
+/** What was recorded, without what the handoff itself already says. */
+function factsReply(facts: Facts, handoff: Handoff) {
+  const listed = new Set([...handoff.filesTouched, ...facts.uncommitted]);
+  // Failures first, so that a long list can't cut one off.
+  const checks = [...facts.checks].sort((a, b) => Number(b.result === "failed") - Number(a.result === "failed"));
+  return withoutEmpty({
+    at: new Date(facts.at).toISOString().slice(0, 16) + "Z",
+    branch: facts.branch === handoff.gitBranch ? null : facts.branch,
+    commit: facts.commit === handoff.gitCommit ? null : (facts.commit?.slice(0, 7) ?? null),
+    commits: short(facts.commits.map((commit) => `${commit.id.slice(0, 7)} ${commit.subject}`)),
+    files: short(facts.files.filter((file) => !listed.has(file))),
+    uncommitted: short(facts.uncommitted),
+    unpushed: facts.unpushed || null,
+    // Two commands can look the same once trimmed.
+    checks: short([
+      ...new Set(checks.map((check) => `${check.shown}${check.subdir ? ` in ${check.subdir}` : ""}: ${check.result}${check.outdated ? ", on older code" : ""}`)),
+    ]),
+    shared: facts.shared ? "May include another session's changes" : null,
+    stopped: facts.stopped,
+  });
+}
+
 function resume(handoff: Handoff) {
   const { summary, nextAction, resumeInstructions, remaining, blockers, filesTouched, decisions } = handoff;
   const { gitBranch, gitCommit, machine, agent } = handoff;
   return withoutEmpty({
     summary, nextAction, resumeInstructions, remaining, blockers, filesTouched, decisions,
     gitBranch, gitCommit, machine, agent,
+    facts: handoff.facts ? factsReply(handoff.facts, handoff) : null,
   });
 }
 
-export function startReply(item: Item, handoff: Handoff | null, brief: WorkspaceBrief) {
+/** `session` is the claim's id. The plugin's script reads it from the reply to link its run to the task. */
+export function startReply(item: Item, handoff: Handoff | null, brief: WorkspaceBrief, session: string) {
   return {
     work: { id: item.id, title: item.title, type: item.type, body: item.body },
+    session,
     ...(handoff ? { resume: resume(handoff) } : {}),
     ...briefReply(brief),
   };

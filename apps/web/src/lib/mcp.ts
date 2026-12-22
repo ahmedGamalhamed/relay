@@ -333,7 +333,7 @@ async function callTool(
     if (name === "resume_work" && !(await getLastSession(db, item.id))) {
       throw new Error("No handoff to resume. Use claim_work to start this item.");
     }
-    const { latestHandoff } = await startSession(
+    const { session, latestHandoff } = await startSession(
       db,
       item,
       {
@@ -345,7 +345,7 @@ async function callTool(
       args.takeover === true,
     );
     const brief = await getWorkspaceBrief(db, workspaceId, item.projectId);
-    return startReply(item, latestHandoff, brief);
+    return startReply(item, latestHandoff, brief, session.id);
   }
   if (name === "update_progress" || name === "comment_work") {
     if (!item) throw new Error("Work item not found");

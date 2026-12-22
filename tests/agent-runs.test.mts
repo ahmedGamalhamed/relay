@@ -33,7 +33,10 @@ async function send(token: string | null, body: unknown, headers: Record<string,
   return { status: res.status, body: (await res.json()) as any };
 }
 
-const report = (over: Record<string, unknown> = {}) => ({ v: "1.0.0", agent: "claude-code", session: "s1", sentAt: Date.now(), ...over });
+// The script's times never repeat or go back within a session.
+let last = 0;
+const tick = () => (last = Math.max(Date.now(), last + 1));
+const report = (over: Record<string, unknown> = {}) => ({ v: "1.0.0", agent: "claude-code", session: "s1", sentAt: tick(), ...over });
 const state = (over: Record<string, unknown> = {}) => ({
   repo: REPO, branch: "main", commit: A, commits: [], files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
 });
@@ -54,12 +57,11 @@ const set = (relay: Relay, values: Record<string, string | number>) =>
     .prepare(`UPDATE agent_runs SET ${Object.keys(values).map((name) => `${name} = ?`).join(", ")}`)
     .run(...Object.values(values));
 
-// Claims a task over MCP and links the run to it, as Task 7 will.
+// Claims a task over MCP and reports it, as the script does.
 async function claim(relay: Relay, token: string) {
   const made = await relay.call(token, "create_work", { project: "app", type: "task", title: "Search" });
-  await relay.call(token, "claim_work", { id: made.data.id });
-  const session = all(relay, "SELECT id FROM sessions")[0].id;
-  set(relay, { work_item_id: made.data.id, session_id: session });
+  const { data } = await relay.call(token, "claim_work", { id: made.data.id });
+  await send(token, report({ claimed: { work: made.data.id, session: data.session } }));
   return made.data.id as string;
 }
 
@@ -215,7 +217,7 @@ test("unknown extra fields are ignored, so newer scripts still work", async () =
   assert.doesNotMatch(run(relay).state, /stash/);
 });
 
-test("claimed is checked and otherwise ignored for now", async () => {
+test("a claim that doesn't exist is ignored", async () => {
   const { relay, token } = await setup();
   assert.equal((await send(token, report({ claimed: { work: "wrk_1", session: "ses_1" } }))).status, 200);
   assert.deepEqual([run(relay).work_item_id, run(relay).session_id], [null, null]);
@@ -258,15 +260,17 @@ test("a pass whose command was too long to keep whole can't count", async () => 
   assert.deepEqual(checks(relay).map((row) => row.result), Array(5).fill(["unknown", "failed"]).flat());
 });
 
-test("an older report never replaces a newer state or how it stopped, and its checks still count", async () => {
+test("an older report never replaces a newer state or how it stopped, unless it ended, and its checks still count", async () => {
   const { relay, token } = await setup();
   const t = Date.now();
   await send(token, report({ sentAt: t, machine: "new", state: state({ branch: "newer" }), stopped: "error" }));
   const seen = run(relay).last_seen_at;
   await new Promise((done) => setTimeout(done, 5));
   await send(token, report({ sentAt: t - 1000, machine: "old", state: state({ branch: "older" }), checks: [check()] }));
-  await send(token, report({ sentAt: t - 500, stopped: "ended" }));
+  await send(token, report({ sentAt: t - 500, stopped: "limit" }));
   assert.deepEqual([saved(relay).branch, run(relay).stopped, run(relay).machine, run(relay).state_at], ["newer", "error", "new", t]);
+  await send(token, report({ sentAt: t - 400, stopped: "ended" }));
+  assert.deepEqual([run(relay).stopped, run(relay).state_at], ["ended", t]);
   assert.equal(checks(relay).length, 1);
   assert.ok(run(relay).last_seen_at > seen);
 });
