@@ -5,7 +5,7 @@ import { Empty, ErrorNote } from "../components/ui/feedback";
 import { Input, Textarea } from "../components/ui/controls";
 import { siteName } from "../lib/site";
 import { useAction, useWorkspace } from "./api";
-import { ago, capitalize, changedField } from "./logic";
+import { ago, capitalize, changedField, mergeLabel } from "./logic";
 import type { Handoff, WorkItem } from "./types";
 
 export function usePageTitle(title: string) {
@@ -93,7 +93,7 @@ export function WorkList({ items, empty = "Nothing here", actions }: { items: Wo
               <span className="flex h-5 items-center"><Status status={item.status} hideLabel /></span>
               <span className="min-w-0 flex-1">
                 <span className="block text-sm font-medium break-words">{item.title}</span>
-                <span className="mt-0.5 block text-[13px] text-faint">{[project, capitalize(item.type), item.priority || item.severity].filter(Boolean).join(" · ")}</span>
+                <span className="mt-0.5 block text-[13px] break-words text-faint">{[project, capitalize(item.type), item.priority || item.severity, mergeLabel(item)].filter(Boolean).join(" · ")}</span>
                 {actions && item.follows && <span className="mt-1 block text-[13px] break-words text-muted">From: {item.follows.title}</span>}
                 {handoff && <span className="mt-1 block text-[13px] break-words text-muted">{handoff.nextAction ? `Next: ${handoff.nextAction}` : handoff.summary}</span>}
               </span>

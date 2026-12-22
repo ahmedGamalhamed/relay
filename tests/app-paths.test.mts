@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterSignIn, changedField, errorText, opensCapture, signInPath } from "../apps/web/src/app/logic.ts";
+import { afterSignIn, asksAboutReleases, changedField, errorText, mergeLabel, opensCapture, openTicketMerge, signInPath } from "../apps/web/src/app/logic.ts";
 
 test("signing in again returns to the same screen", () => {
   const path = signInPath({ pathname: "/app/work/1", search: "?a=1" });
@@ -29,4 +29,31 @@ test("an edit sends only the field that changed, and nothing when it didn't", ()
 test("a failed request shows the server's own words, or a plain message", () => {
   assert.equal(errorText('{"error":"Name is required"}', 400), "Name is required");
   assert.equal(errorText("<h1>Bad gateway</h1>", 502), "Something went wrong (error 502). Try again.");
+});
+
+test("a merged ticket is labelled with its pull request, or as on main", () => {
+  assert.equal(mergeLabel({ mergedAt: 1, mergedPr: 34 }), "Merged · PR 34");
+  assert.equal(mergeLabel({ mergedAt: 1, mergedPr: null }), "On main");
+  assert.equal(mergeLabel({ mergedAt: null, mergedPr: null }), null);
+});
+
+test("an active ticket with a merge says why it's still open", () => {
+  const item = { status: "active", mergedAt: 1, mergedPr: 34 };
+  assert.equal(openTicketMerge(item, { remaining: ["Docs"] }), "PR 34 merged. This ticket stays open because work is left on it.");
+  for (const handoff of [null, { remaining: [] }]) assert.equal(openTicketMerge(item, handoff), "PR 34 merged. This ticket is still open.");
+  assert.equal(openTicketMerge({ ...item, mergedPr: null }, { remaining: ["Docs"] }), "Its work is on main. This ticket stays open because work is left on it.");
+  assert.equal(openTicketMerge({ ...item, mergedPr: null }, null), "Its work is on main. This ticket is still open.");
+  assert.equal(openTicketMerge({ ...item, mergedAt: null }, null), null);
+  assert.equal(openTicketMerge({ ...item, status: "built" }, null), null);
+});
+
+test("only a built, merged ticket in a repo that hasn't answered asks about releases", () => {
+  const item = { status: "built", mergedAt: 1 };
+  const project = { repoUrl: "https://github.com/org/app", mergeReleases: null };
+  assert.equal(asksAboutReleases(item, project), true);
+  assert.equal(asksAboutReleases({ ...item, status: "active" }, project), false);
+  assert.equal(asksAboutReleases({ ...item, mergedAt: null }, project), false);
+  assert.equal(asksAboutReleases(item, { ...project, repoUrl: null }), false);
+  for (const mergeReleases of ["yes", "no"] as const) assert.equal(asksAboutReleases(item, { ...project, mergeReleases }), false);
+  assert.equal(asksAboutReleases(item, undefined), false);
 });

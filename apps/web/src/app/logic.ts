@@ -41,3 +41,19 @@ export function ago(time: number, now = Date.now()) {
   if (minutes < 60 * 24) return `${Math.round(minutes / 60)}h ago`;
   return `${Math.round(minutes / 60 / 24)}d ago`;
 }
+
+export function mergeLabel({ mergedAt, mergedPr }: { mergedAt: number | null; mergedPr: number | null }) {
+  if (mergedAt === null) return null;
+  return mergedPr === null ? "On main" : `Merged · PR ${mergedPr}`;
+}
+
+/** Why an active ticket is still open after its merge. */
+export function openTicketMerge(item: { status: string; mergedAt: number | null; mergedPr: number | null }, latestHandoff: { remaining: string[] } | null) {
+  if (item.status !== "active" || item.mergedAt === null) return null;
+  const merged = item.mergedPr === null ? "Its work is on main." : `PR ${item.mergedPr} merged.`;
+  return `${merged} ${latestHandoff?.remaining.length ? "This ticket stays open because work is left on it." : "This ticket is still open."}`;
+}
+
+export function asksAboutReleases(item: { status: string; mergedAt: number | null }, project: { repoUrl: string | null; mergeReleases: "yes" | "no" | null } | undefined) {
+  return item.status === "built" && item.mergedAt !== null && Boolean(project?.repoUrl) && project?.mergeReleases === null;
+}

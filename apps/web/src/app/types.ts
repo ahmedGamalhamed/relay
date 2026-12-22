@@ -1,4 +1,13 @@
-export type Project = { id: string; name: string; slug: string; description: string | null; repoUrl: string | null };
+export type Project = {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  repoUrl: string | null;
+  /** Whether a merge releases the ticket. Null until someone answers. */
+  mergeReleases: "yes" | "no" | null;
+  mergesProblem: "no_access" | null;
+};
 
 export type Handoff = {
   id: string;
@@ -41,6 +50,10 @@ export type WorkItem = {
   severity: string | null;
   assigneeId: string | null;
   updatedAt: number;
+  mergedAt: number | null;
+  /** Null when the work reached main without a pull request. */
+  mergedPr: number | null;
+  mergedUrl: string | null;
   latestHandoff?: Handoff | null;
   lastSession?: Session | null;
   /** The ticket this one was filed from, when it's a follow-up. */

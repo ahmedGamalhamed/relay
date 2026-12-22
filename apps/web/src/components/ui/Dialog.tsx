@@ -26,7 +26,7 @@ export default function Dialog({ title, onClose, side, children }: { title: stri
     >
       <div className="p-5">
         <div className="mb-4 flex items-center justify-between gap-4">
-          <h2 id={id} className="text-base font-medium">{title}</h2>
+          <h2 id={id} className="min-w-0 text-base font-medium break-words">{title}</h2>
           <button type="button" aria-label="Close" onClick={() => ref.current?.close()} className="-m-2 flex size-10 cursor-pointer items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg"><X aria-hidden className="size-4" /></button>
         </div>
         {children}

@@ -1,5 +1,5 @@
 import { PRIORITIES, WORK_STATUSES } from "@relay/shared";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { Button } from "../../components/ui/Button";
 import Dialog from "../../components/ui/Dialog";
@@ -8,9 +8,9 @@ import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { splitList } from "../../lib/github-url";
 import { siteName } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { ago, capitalize } from "../logic";
+import { ago, asksAboutReleases, capitalize, mergeLabel, openTicketMerge } from "../logic";
 import { HandoffCard, Missing, PageHead, Panel, SavedText, Status } from "../parts";
-import type { WorkData } from "../types";
+import type { Project, WorkData } from "../types";
 
 export default function WorkScreen() {
   const { id = "" } = useParams();
@@ -31,6 +31,8 @@ function WorkView({ id }: { id: string }) {
   const project = me.projects.find((entry) => entry.id === item.projectId);
   const held = lastSession?.status === "active" ? lastSession : null;
   const branch = latestHandoff?.gitBranch;
+  const merged = mergeLabel(item);
+  const stillOpen = openTicketMerge(item, latestHandoff);
   const patch = (body: Record<string, string | null>) =>
     change.run(async () => {
       await api(`work/${id}`, { method: "PATCH", body });
@@ -49,9 +51,10 @@ function WorkView({ id }: { id: string }) {
         note={
           <>
             <span className="flex flex-wrap gap-x-2 gap-y-1">
-              {project && <><Link to={`/app/projects/${project.slug}`} className="hover:text-fg">{project.name}</Link><span aria-hidden>·</span></>}
+              {project && <><Link to={`/app/projects/${project.slug}`} className="min-w-0 break-words hover:text-fg">{project.name}</Link><span aria-hidden>·</span></>}
               <span>{capitalize(item.type)}</span>
               {project?.repoUrl && <><span aria-hidden>·</span><a href={branch ? `${project.repoUrl.replace(/\/$/, "")}/tree/${branch}` : project.repoUrl} target="_blank" rel="noreferrer" className="min-w-0 break-words hover:text-fg">{branch ? `Branch ${branch}` : "Open repo"}</a></>}
+              {merged && <><span aria-hidden>·</span>{item.mergedUrl ? <a href={item.mergedUrl} target="_blank" rel="noreferrer" className="hover:text-fg">{merged}</a> : <span>{merged}</span>}</>}
             </span>
             {item.follows && <span className="mt-1 block break-words">From: <Link to={`/app/work/${item.follows.id}`} className="text-fg underline underline-offset-4">{item.follows.title}</Link></span>}
           </>
@@ -88,6 +91,8 @@ function WorkView({ id }: { id: string }) {
           <div className="hidden lg:block"><Rules data={data} /></div>
         </aside>
         <div className="grid min-w-0 gap-6">
+          {stillOpen && <p className="text-sm break-words text-muted">{stillOpen}</p>}
+          <ReleaseQuestion project={project} asking={asksAboutReleases(item, project)} />
           {latestHandoff && <HandoffCard handoff={latestHandoff} latest />}
           <SavedText name="body" label="Details" value={item.body} multiline placeholder="What needs to happen, and how you'll know it's done" save={(body) => api(`work/${id}`, { method: "PATCH", body })} />
           {!!followUps.length && (
@@ -132,6 +137,49 @@ function WorkView({ id }: { id: string }) {
         </Dialog>
       )}
     </>
+  );
+}
+
+const releaseAnswers = {
+  yes: "Merged tickets now move to Released by themselves. This one moves in a moment.",
+  no: "Merged tickets stay in Built until someone releases them.",
+};
+
+/** Stays on the page after the answer, to say what happens next. */
+function ReleaseQuestion({ project, asking }: { project: Project | undefined; asking: boolean }) {
+  const { refresh } = useWorkspace();
+  const { run, busy, error } = useAction();
+  const [answer, setAnswer] = useState<keyof typeof releaseAnswers | null>(null);
+  const line = useRef<HTMLParagraphElement>(null);
+  // The button that had focus is gone with the question.
+  useEffect(() => {
+    if (answer) line.current?.focus();
+  }, [answer]);
+  const send = (mergeReleases: keyof typeof releaseAnswers) => {
+    if (busy || !project) return;
+    void run(async () => {
+      await api(`projects/${project.slug}`, { method: "PATCH", body: { mergeReleases } });
+      setAnswer(mergeReleases);
+      await refresh();
+    });
+  };
+  // aria-disabled, not disabled: a disabled button loses focus.
+  const dimmed = "aria-disabled:cursor-default aria-disabled:opacity-50";
+  return (
+    <div className={asking || answer ? "min-w-0" : "hidden"}>
+      {asking && !answer && (
+        <Panel>
+          <h2 className="text-sm font-medium">Does merging to main release this project?</h2>
+          <p className="mt-1 text-[13px] text-muted">You can change this in the project's settings.</p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button className={dimmed} aria-disabled={busy} onClick={() => send("yes")}>Yes, release merged tickets</Button>
+            <Button kind="quiet" className={dimmed} aria-disabled={busy} onClick={() => send("no")}>No</Button>
+          </div>
+          <ErrorNote message={error} className="mt-3" />
+        </Panel>
+      )}
+      <p ref={line} role="status" tabIndex={-1} className="text-sm text-muted">{answer && releaseAnswers[answer]}</p>
+    </div>
   );
 }
 
