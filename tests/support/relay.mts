@@ -62,18 +62,23 @@ export class FakeGithub {
   userStatus = 200;
   emails: unknown = [{ email: "sam@example.com", primary: true, verified: true }];
   emailsStatus = 200;
-  // acme/app's history. A pull request with no mergedAt was closed without merging.
-  pulls: Array<{ number: number; branch: string; base: string; mergedAt: string | null; commits: string[] }> = [];
-  commits: Record<string, { date: string; onMain: boolean }> = {};
+  defaultBranch = "main";
+  // acme/app's history. A pull request with no mergedAt was closed without merging. headRepo is the id of the repo
+  // its branch is in: acme/app is 1, and null is a fork since deleted.
+  pulls: Array<{ number: number; branch: string; base: string; mergedAt: string | null; commits: string[]; headRepo?: number | null }> = [];
+  // onMain means on the default branch. A null date is a commit GitHub gives no committer for.
+  commits: Record<string, { date: string | null; onMain: boolean }> = {};
+  refs: Record<string, string> = {}; // Tags and other branches, by name.
   requests: string[] = [];
 
-  // GitHub takes a short hash, or a branch name for its newest commit.
+  // GitHub takes a short hash, or the name of a tag or branch for its newest commit.
   find(ref: string) {
     const all = Object.entries(this.commits);
-    if (ref === "main" || ref === "HEAD") {
-      return all.filter(([, commit]) => commit.onMain).sort(([, a], [, b]) => Date.parse(b.date) - Date.parse(a.date))[0];
+    if (ref === this.defaultBranch || ref === "HEAD") {
+      return all.filter(([, commit]) => commit.onMain).sort(([, a], [, b]) => Date.parse(b.date ?? "") - Date.parse(a.date ?? ""))[0];
     }
-    return all.find(([sha]) => sha.startsWith(ref.toLowerCase()));
+    const wanted = this.refs[ref] ?? ref.toLowerCase();
+    return all.find(([sha]) => sha.startsWith(wanted));
   }
 
   history(url: URL) {
@@ -95,8 +100,8 @@ export class FakeGithub {
           number: pull.number,
           html_url: `https://github.com/acme/app/pull/${pull.number}`,
           merged_at: pull.mergedAt,
-          head: { ref: pull.branch },
-          base: { ref: pull.base },
+          head: { ref: pull.branch, repo: pull.headRepo === null ? null : { id: pull.headRepo ?? 1 } },
+          base: { ref: pull.base, repo: { id: 1 } },
         })),
       );
     }
@@ -110,16 +115,20 @@ export class FakeGithub {
       const found = this.find(decodeURIComponent(one[1]));
       if (!found) return notFound();
       const [sha, commit] = found;
-      return reply({ sha, html_url: `https://github.com/acme/app/commit/${sha}`, commit: { committer: { date: commit.date } } });
+      const committer = commit.date === null ? null : { date: commit.date };
+      return reply({ sha, html_url: `https://github.com/acme/app/commit/${sha}`, commit: { committer } });
     }
-    const compare = path.match(/^compare\/main\.\.\.(.+)$/);
+    const compare = path.match(/^compare\/(.+)\.\.\.(.+)$/);
     if (compare) {
-      const found = this.find(decodeURIComponent(compare[1]));
+      if (decodeURIComponent(compare[1]) !== this.defaultBranch) return notFound();
+      const found = this.find(decodeURIComponent(compare[2]));
       if (!found) return notFound();
       const [sha, commit] = found;
-      const head = this.find("main");
-      if (commit.onMain) return reply({ status: head?.[0] === sha ? "identical" : "behind" });
-      return reply({ status: !head || Date.parse(commit.date) > Date.parse(head[1].date) ? "ahead" : "diverged" });
+      const head = this.find(this.defaultBranch);
+      // The merge base is the compared commit itself only when the default branch holds it.
+      if (commit.onMain) return reply({ status: head?.[0] === sha ? "identical" : "behind", merge_base_commit: { sha } });
+      const status = !head || Date.parse(commit.date ?? "") > Date.parse(head[1].date ?? "") ? "ahead" : "diverged";
+      return reply({ status, merge_base_commit: { sha: head?.[0] ?? "0".repeat(40) } });
     }
     return reply([]);
   }
@@ -159,7 +168,7 @@ export class FakeGithub {
     if (url.pathname === "/user") return reply(this.user, this.userStatus);
     if (url.pathname === "/user/emails") return reply(this.emails, this.emailsStatus);
     if (url.pathname === "/repos/acme/app") {
-      return reply({ full_name: "acme/app", html_url: "https://github.com/acme/app", default_branch: "main", description: null, private: true });
+      return reply({ full_name: "acme/app", html_url: "https://github.com/acme/app", default_branch: this.defaultBranch, description: null, private: true });
     }
     if (url.pathname.startsWith("/repos/acme/app/")) return this.history(url);
     return reply({ message: "Not Found" }, 404);
