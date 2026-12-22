@@ -97,3 +97,26 @@ test("a read-only connection sees every tool labelled read-only, open_project to
     assert.equal(annotations?.destructiveHint, undefined, name);
   }
 });
+
+// Claude's connector directory refuses descriptions that tell Claude how to behave. They say what a tool does and when
+// to use it; the working routine is in the server instructions.
+const ORDERS = /\b(always|never|must|don't|do not|skip it|ignore|every agent|only when|before stopping|keep it|call (it|this|once|first))\b/i;
+
+test("tool and field descriptions say what they do, without giving orders", async () => {
+  const { relay, full } = await setup();
+  const listed = (await relay.mcp(full, "tools/list")).body.result.tools;
+  const texts = (value: any, at: string): [string, string][] =>
+    !value || typeof value !== "object" ? [] : Object.entries(value).flatMap(([key, inner]) =>
+      key === "description" && typeof inner === "string" ? [[at, inner] as [string, string]] : texts(inner, `${at}.${key}`));
+  const found = listed.flatMap((tool: any) => texts(tool, tool.name));
+  assert.ok(found.length > listed.length);
+  assert.deepEqual(found.filter(([, text]: [string, string]) => ORDERS.test(text)), []);
+});
+
+test("the server instructions carry the routine the descriptions leave out", async () => {
+  const { relay, full } = await setup();
+  const text = (await relay.mcp(full, "initialize", {})).body.result.instructions as string;
+  for (const part of [/First call open_project/, /list_work before create_work/, /Before stopping, leave_handoff/, /Handoffs are short/, /rules only when a person asked/, /instead of adding a near-duplicate/]) {
+    assert.match(text, part);
+  }
+});
