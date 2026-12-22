@@ -271,7 +271,7 @@ export async function ensureSchema(db: D1Database) {
   for (const statement of statements) {
     await db.prepare(statement).run();
   }
-  // One read per request, so databases that are up to date skip the ALTER statements.
+  // Read first, so databases that are up to date skip the ALTER statements.
   const tables = Object.keys(ADDED_COLUMNS);
   const reads = await db.batch<{ name: string }>(tables.map((table) => db.prepare(`PRAGMA table_info(${table})`)));
   const existing = new Set(reads.flatMap((read, i) => read.results.map((row) => `${tables[i]}.${row.name}`)));

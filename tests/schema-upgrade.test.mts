@@ -82,3 +82,28 @@ test("two projects can't share a repo key in one workspace", async () => {
   insert("c", null);
   insert("d", null);
 });
+
+test("the database is set up once, and again only after a setup that failed", async () => {
+  const relay = startRelay();
+  const db = relay.env.DB as { prepare: (sql: string) => unknown };
+  const prepare = db.prepare;
+  let setup: string[] = [];
+  let broken = true;
+  db.prepare = (sql) => {
+    if (/^\s*(CREATE|ALTER|PRAGMA)\b/.test(sql)) setup.push(sql);
+    if (broken && sql.includes("idx_work_follows")) throw new Error("D1 is down");
+    return prepare(sql);
+  };
+  await assert.rejects(relay.api("health"), /D1 is down/);
+  const statements = setup;
+  assert.ok(statements.length > 20);
+
+  broken = false;
+  setup = [];
+  assert.equal((await relay.api("health")).status, 200);
+  assert.deepEqual(setup, statements);
+
+  setup = [];
+  assert.equal((await relay.api("health")).status, 200);
+  assert.deepEqual(setup, []);
+});
