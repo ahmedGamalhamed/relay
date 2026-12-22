@@ -20,8 +20,10 @@ import { READ_ONLY_INSTRUCTIONS, SERVER_INSTRUCTIONS, TOOL_DEFS, describeTool } 
 import type { Who } from "./revisions";
 import { briefReply, listReply, openReply, replyText, startReply, workReply } from "./mcp-replies";
 import { parseEdits, writeContext, writeRule } from "./pages";
+import type { Proof } from "./proof";
 import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
 import { assertAllowed, createWorkItem, updateWorkItem } from "./work";
+import { setStatus, type By } from "./work-status";
 import { siteName } from "./site";
 import { resourceMetadataUrl } from "./oauth";
 
@@ -72,7 +74,7 @@ async function findProject(db: Db, workspaceId: string, key: string) {
 async function createWork(
   db: Db,
   workspaceId: string,
-  actor: { userId: string; name: string },
+  actor: By & { userId: string },
   type: string,
   args: Record<string, unknown>,
 ) {
@@ -89,7 +91,7 @@ async function createWork(
     severity: text(args.severity),
     parentId: text(args.parentId),
   });
-  return { id: item.id, status: item.status };
+  return { id: item.id, status: item.status, ...(item.proof && { proof: (JSON.parse(item.proof) as Proof).reason }) };
 }
 
 // Pages and rules belong to one project or to the whole workspace.
@@ -106,6 +108,11 @@ function howToChoose(any: boolean, readOnly: boolean) {
   if (!any) return "There are no projects yet. To make one, call open_project again with folder (its name) and create: true.";
   const pick = "Call open_project again with project set to one of these. If you can't tell which, ask the person.";
   return readOnly ? pick : `${pick} Only if none fits, make a new one: folder (its name) and create: true.`;
+}
+
+function refuseProofSettings(args: Record<string, unknown>) {
+  if (args.requiredChecks === undefined && args.requireProof === undefined) return;
+  throw new Error("Nothing was saved: only a person can set requiredChecks and requireProof, in the app.");
 }
 
 async function callTool(
@@ -150,6 +157,7 @@ async function callTool(
     });
   }
   if (name === "create_project") {
+    refuseProofSettings(args);
     const project = await createProject(
       db,
       workspaceId,
@@ -159,6 +167,7 @@ async function callTool(
     return { slug: project.slug, name: project.name, repoUrl: project.repoUrl };
   }
   if (name === "update_project") {
+    refuseProofSettings(args);
     const project = await findProject(db, workspaceId, String(args.project || ""));
     if (!project) throw new Error("Project not found");
     const changed = await updateProject(
@@ -253,7 +262,9 @@ async function callTool(
     const lastSession = await getLastSession(db, item.id);
     return workReply(item, itemComments, latest, lastSession, count(args.skipComments));
   }
-  const actor = { userId, name: whoFor(token, args).name };
+  // Whoever has a token is an agent.
+  const by: By = { type: "agent", name: whoFor(token, args).name };
+  const actor = { ...by, userId };
   // create_issue, create_task, capture_idea, resume_work and update_progress are no longer listed: other tools
   // cover them. They still work for clients that remember the old list.
   if (name === "create_issue") return createWork(db, workspaceId, actor, "issue", args);
@@ -262,7 +273,8 @@ async function callTool(
   if (name === "create_work") return createWork(db, workspaceId, actor, String(args.type || ""), args);
   if (name === "update_work") {
     const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
-    const item = await updateWorkItem(db, workspaceId, String(args.id || ""), actor, {
+    const itemId = String(args.id || "");
+    const { status, says } = await updateWorkItem(db, workspaceId, itemId, actor, {
       title: text(args.title),
       body: typeof args.body === "string" ? args.body : undefined,
       type: text(args.type),
@@ -271,7 +283,7 @@ async function callTool(
       severity: text(args.severity),
       parentId: args.parentId === undefined ? undefined : text(args.parentId) ?? null,
     });
-    return { id: item.id, status: item.status };
+    return { id: itemId, status, ...(says && { proof: says }) };
   }
   if (name === "write_context") {
     const edits = args.edits === undefined ? undefined : parseEdits(args.edits);
@@ -376,7 +388,7 @@ async function callTool(
     assertAllowed("status", args.status, WORK_STATUSES);
     const list = (value: unknown) => (Array.isArray(value) ? value.map(String) : []);
     const text = (value: unknown) => (value ? String(value) : undefined);
-    await saveHandoff(db, item, {
+    const handoff = {
       summary: String(args.summary || ""),
       nextAction: text(args.nextAction),
       resumeInstructions: text(args.resumeInstructions),
@@ -389,10 +401,16 @@ async function callTool(
       gitCommit: text(args.gitCommit),
       machine: text(args.machine),
       agent: text(args.agent),
-    });
-    const nextStatus = text(args.status) || ((args.blockers as string[])?.length ? "blocked" : item.status);
-    await db.update(workItems).set({ status: nextStatus, updatedAt: now() }).where(eq(workItems.id, item.id));
-    return { ok: true, status: nextStatus };
+    };
+    const first = () => saveHandoff(db, item, handoff);
+    const nextStatus = text(args.status) || ((args.blockers as string[])?.length ? "blocked" : null);
+    if (!nextStatus) {
+      await first();
+      await db.update(workItems).set({ updatedAt: now() }).where(eq(workItems.id, item.id));
+      return { ok: true, status: item.status };
+    }
+    const { status, says } = await setStatus(db, item, nextStatus, by, { first, instead: "To save the handoff now, leave out the status." });
+    return { ok: true, status, ...(says && { proof: says }) };
   }
   if (name === "block_work") {
     if (!item) throw new Error("Work item not found");
@@ -404,14 +422,14 @@ async function callTool(
       body: `Blocked: ${String(args.reason || "")}`,
       createdAt: now(),
     });
-    await db.update(workItems).set({ status: "blocked", updatedAt: now() }).where(eq(workItems.id, item.id));
+    await setStatus(db, item, "blocked", by);
     return { ok: true, status: "blocked" };
   }
   if (name === "mark_built") {
     if (!item) throw new Error("Work item not found");
     await assertHandoffExists(db, item.id);
-    await db.update(workItems).set({ status: "built", updatedAt: now() }).where(eq(workItems.id, item.id));
-    return { ok: true, status: "built" };
+    const { status, says } = await setStatus(db, item, "built", by);
+    return { ok: true, status, proof: says };
   }
   throw new Error(`Unknown tool: ${name}`);
 }

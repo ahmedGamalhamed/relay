@@ -1,10 +1,15 @@
 // Turns the checks an agent ran into Verified or Unverified. When in doubt it is Unverified.
 
-/** One check as it ran. `contentId` names the folder's content at the time, `listed` the project's own check it was. */
+/**
+ * One check as it ran. `contentId` names the folder's content at the time, `listed` the project's own check it was.
+ * Checks of different runs come from different clocks: `ranAt` is then the latest it can have run, `earliest` the
+ * earliest, if that is known.
+ */
 export type CheckRow = {
   checkId: string; shown: string; core: string; subdir: string; kind: string; full: boolean; whole: boolean;
   result: "passed" | "failed" | "unknown"; why: "piped" | "hidden" | "background" | "changed" | null;
   contentId: string | null; listed: string | null; ranAt: number;
+  runId?: string; earliest?: number;
 };
 export type Proof = {
   verdict: "verified" | "unverified" | "none"; reason: string; rerun: string | null;
@@ -21,20 +26,20 @@ const UNKNOWN_BECAUSE = {
 };
 
 // A listed check is known by its text as well, so that it clears across computers.
-const clears = (pass: CheckRow, failure: CheckRow) =>
+const sameCheck = (pass: CheckRow, failure: CheckRow) =>
   pass.checkId === failure.checkId ||
   (pass.subdir === failure.subdir &&
     ((pass.whole && pass.core === failure.core) || (pass.listed !== null && pass.listed === failure.listed)));
 
-/** The failures no later pass has cleared. `rows` are oldest first. */
-function standing(rows: CheckRow[]): CheckRow[] {
-  let failures: CheckRow[] = [];
-  for (const row of rows) {
-    if (row.result === "failed") failures.push(row);
-    else if (row.result === "passed") failures = failures.filter((failure) => !clears(row, failure));
-  }
-  return failures;
-}
+/** Whether the pass surely came after the failure. */
+const isLater = (pass: CheckRow, failure: CheckRow) =>
+  pass.runId === failure.runId ? pass.ranAt > failure.ranAt : pass.earliest !== undefined && pass.earliest > failure.ranAt;
+
+/** The failures no later pass has cleared. */
+const standing = (rows: CheckRow[]) =>
+  rows.filter(
+    (failure) => failure.result === "failed" && !rows.some((row) => row.result === "passed" && sameCheck(row, failure) && isLater(row, failure)),
+  );
 
 /**
  * The failure to report and what to say of it, or undefined. Besides those still standing, a failure on this code
@@ -44,13 +49,16 @@ function standing(rows: CheckRow[]): CheckRow[] {
 function blocking(rows: CheckRow[], contentId: string | null): { failure: CheckRow; says: string } | undefined {
   const here = contentId === null ? [] : rows.filter((r) => r.contentId === contentId || (r.result === "failed" && r.contentId === null));
   const undone = standing(here).filter(
-    (failure) => failure.contentId !== null || here.slice(0, here.indexOf(failure)).some((r) => r.result === "passed" && clears(r, failure)),
+    (failure) => failure.contentId !== null || here.some((r) => r.result === "passed" && sameCheck(r, failure) && !isLater(r, failure)),
   );
   const open = standing(rows);
   // Of failures at the same time, the project's own check is the one to report.
   const failure = [...open, ...undone].sort((a, b) => a.ranAt - b.ranAt || Number(a.listed !== null) - Number(b.listed !== null)).at(-1);
   return failure && { failure, says: open.includes(failure) ? "failed and hasn't passed since" : "failed on the current code" };
 }
+
+/** Whether the proof's reason is a failed check. */
+export const isFailure = (proof: Proof) => / failed (and hasn't passed since|on the current code)\.$/.test(proof.reason);
 
 // A script such as "test:e2e" never runs all the tests.
 const SUFFIX = /(\btest):[\w.:-]+$/;
@@ -63,6 +71,12 @@ function again({ core, subdir }: CheckRow): string {
   // Quoted so that nothing in a folder's name is run.
   const folder = /^[\p{L}\p{N}._/-]+$/u.test(subdir) ? subdir : `'${subdir.replaceAll("'", `'\\''`)}'`;
   return `cd ${folder} && ${core}`;
+}
+
+/** The folder and command in what `again` wrote, or null for a command to run from the repo's root. */
+export function placeOf(rerun: string): { folder: string; command: string } | null {
+  const [, quoted, plain, command] = rerun.match(/^cd (?:'((?:[^']|'\\'')*)'|(\S+)) && (.+)$/s) ?? [];
+  return command ? { folder: plain ?? quoted.replaceAll(`'\\''`, "'"), command } : null;
 }
 
 /** The command to run all the tests: the latest test run without a suffix, or else the latest without its suffix. */
@@ -85,6 +99,8 @@ function testReason(last: CheckRow | undefined, contentId: string): string {
   return "No full test passed on the current code.";
 }
 
+export const NOT_ARRIVED = "The latest facts didn't arrive.";
+
 /** `required` are the project's own checks, and `fresh` says the latest facts arrived. */
 export function decideProof(input: { checks: CheckRow[]; contentId: string | null; required: string[]; fresh: boolean }): Proof {
   const { contentId, fresh } = input;
@@ -103,7 +119,7 @@ export function decideProof(input: { checks: CheckRow[]; contentId: string | nul
   const unverified = (reason: string, rerun: string | null): Proof => ({ verdict: "unverified", reason, rerun, checks });
   const verified: Proof = { verdict: "verified", reason: "Checks passed on the current code.", rerun: null, checks };
 
-  if (!fresh) return unverified("The latest facts didn't arrive.", null);
+  if (!fresh) return unverified(NOT_ARRIVED, null);
 
   // A command only the project's list knows can't be asked for once it has left the list.
   const gone = (row: CheckRow) => row.kind === "listed" && !required.includes(row.core);

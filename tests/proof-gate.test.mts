@@ -1,0 +1,641 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { startRelay } from "./support/relay.mts";
+import { parseChecks } from "../packages/agent-plugin/src/checks.mjs";
+
+const { handleApi } = await import("../apps/web/src/lib/api.ts");
+const { getDb } = await import("../apps/web/src/db/index.ts");
+const { setStatus } = await import("../apps/web/src/lib/work-status.ts");
+
+type Relay = ReturnType<typeof startRelay>;
+type Row = Record<string, any>;
+const REPO = "https://github.com/acme/app.git";
+const A = "a".repeat(40);
+const REFUSED = /^Nothing was saved: this project requires proof before an agent sets a task to (built|released)\./;
+const CANT = "This agent can't record proof. Ask a person to mark it built.";
+const MAIN = "in the repo's main folder, on its own and without a pipe";
+
+// The script's times never repeat or go back within a session.
+let last = 0;
+const tick = () => (last = Math.max(Date.now(), last + 1));
+
+async function setup() {
+  last = 0;
+  const relay = startRelay();
+  await relay.devSignIn("sam@example.com", "Sam");
+  await relay.addProject();
+  const { token } = await relay.token();
+  return { relay, token };
+}
+
+async function send(token: string, over: Record<string, unknown> = {}) {
+  const res = await handleApi(
+    new Request("https://relay.test/api/agent/report", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ v: "1.0.0", agent: "claude-code", session: "s1", folder: "f1", machine: "studio", sentAt: tick(), ...over }),
+    }),
+    "agent/report",
+  );
+  assert.equal(res.status, 200);
+}
+const state = (contentId: string | null = "content-1") => ({
+  repo: REPO, branch: "main", commit: A, commits: [], files: [], uncommitted: [], unpushed: 0, contentId,
+});
+let runs = 0;
+const check = (over: Record<string, unknown> = {}) => ({
+  toolUseId: `t${++runs}`, checkId: String(over.core ?? "pnpm test"), shown: over.core ?? "pnpm test", core: "pnpm test", subdir: "", kind: "test",
+  full: true, whole: true, result: "passed", why: null, contentId: "content-1", listed: null, ranAt: tick(), ...over,
+});
+const types = (over: Record<string, unknown> = {}) => check({ core: "pnpm typecheck", kind: "types", ...over });
+
+const all = (relay: Relay, sql: string, ...params: any[]) =>
+  relay.sqlite.prepare(sql).all(...params).map((row) => ({ ...(row as Row) })) as Row[];
+const stored = (relay: Relay, work: string) => {
+  const row = all(relay, "SELECT * FROM work_items WHERE id = ?", work)[0];
+  return { ...row, proof: row.proof && JSON.parse(row.proof) } as Row;
+};
+const verdict = (relay: Relay, work: string) => {
+  const { status, proof, built_by } = stored(relay, work);
+  return [status, proof?.verdict ?? null, built_by];
+};
+/** Everything a refused call must leave alone. */
+const everything = (relay: Relay) =>
+  ["work_items", "sessions", "handoffs", "comments", "activity", "notifications", "projects", "revisions", "agent_runs", "run_checks"].map((name) => all(relay, `SELECT * FROM ${name}`));
+
+async function claim(relay: Relay, token: string, over: Record<string, unknown> = {}, work?: string, args: Record<string, unknown> = {}) {
+  work ??= (await relay.call(token, "create_work", { project: "app", type: "task", title: "Search" })).data.id as string;
+  const reply = await relay.call(token, "claim_work", { id: work, agent: "Claude Code", ...args });
+  assert.equal(reply.error, undefined);
+  await send(token, { claimed: { work, session: reply.data.session }, state: state(), ...over });
+  return work;
+}
+const handOff = (relay: Relay, token: string, work: string, args: Record<string, unknown> = {}) =>
+  relay.call(token, "leave_handoff", { id: work, summary: "Done", nextAction: "Ship", ...args });
+/** Marks a task built as the plugin does it: a "before" report, then the call. */
+async function markBuilt(relay: Relay, token: string, work: string, content: string | null = "content-1", over: Record<string, unknown> = {}) {
+  await send(token, { before: work, state: state(content), ...over });
+  return relay.call(token, "mark_built", { id: work });
+}
+/** A claimed task with a handoff, and these checks recorded. They are made after the claim, or they'd be the last task's. */
+async function worked(relay: Relay, token: string, checks: () => unknown[] = () => []) {
+  const work = await claim(relay, token);
+  await send(token, { checks: checks(), state: state() });
+  await handOff(relay, token, work);
+  return work;
+}
+const patch = async (relay: Relay, path: string, body: unknown) => {
+  const res = await relay.api(path, { method: "PATCH", body });
+  return { status: res.status, body: (await res.json()) as any };
+};
+const requireProof = async (relay: Relay, requiredChecks?: string[]) =>
+  assert.equal((await patch(relay, "projects/app", { requireProof: true, requiredChecks })).status, 200);
+
+test("a task marked built after a full pass is Verified, and the reply says so", async () => {
+  const { relay, token } = await setup();
+  const work = await worked(relay, token, () => [check()]);
+  const reply = await markBuilt(relay, token, work);
+  assert.deepEqual(reply.data, { ok: true, status: "built", proof: "Verified. Checks passed on the current code." });
+  assert.deepEqual(verdict(relay, work), ["built", "verified", "agent"]);
+});
+
+test("without a fresh report it is Unverified", async () => {
+  const { relay, token } = await setup();
+  const work = await worked(relay, token, () => [check()]);
+  const { data } = await relay.call(token, "mark_built", { id: work });
+  assert.equal(data.status, "built");
+  assert.equal(
+    data.proof,
+    "Built, but Unverified. The latest facts didn't arrive. To prove it, mark it built again. If this session hasn't claimed the task, claim it and run its checks first.",
+  );
+  assert.equal(stored(relay, work).proof.reason, "The latest facts didn't arrive.");
+});
+
+test("a report counts as fresh for 60 seconds", async (t) => {
+  for (const [seconds, expected] of [[59, "verified"], [61, "unverified"]] as const) {
+    t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+    const { relay, token } = await setup();
+    const work = await worked(relay, token, () => [check()]);
+    await send(token, { before: work, state: state() });
+    t.mock.timers.tick(seconds * 1000);
+    await relay.call(token, "mark_built", { id: work });
+    assert.equal(verdict(relay, work)[1], expected);
+    t.mock.timers.reset();
+  }
+});
+
+test("a report from before the newest claim isn't fresh", async () => {
+  // The session's report about its last task.
+  const { relay, token } = await setup();
+  const first = await worked(relay, token, () => [check()]);
+  await markBuilt(relay, token, first);
+  const second = await claim(relay, token);
+  await send(token, { checks: [check()] });
+  await handOff(relay, token, second, { status: "built" });
+  assert.deepEqual(verdict(relay, second).slice(0, 2), ["built", "unverified"]);
+
+  // Another agent, without the plugin, took the task over since.
+  const work = await claim(relay, token);
+  await send(token, { checks: [check()], before: work, state: state() });
+  await relay.call(token, "claim_work", { id: work, agent: "Codex", takeover: true });
+  const { data } = await handOff(relay, token, work, { status: "built" });
+  assert.equal(data.proof, "Built, but Unverified. The latest facts didn't arrive. This agent can't record proof.");
+});
+
+test("an Unverified reply has the reason and the exact command, and says the task is built", async () => {
+  const cases: Array<[unknown[], string, string]> = [
+    [[check()], "content-2", `Code changed after the last passing check. To prove it, run \`pnpm test\` ${MAIN}. Then mark it built again.`],
+    [[check({ result: "unknown", why: "piped" })], "content-1", `The last pnpm test was piped, so its result is unknown. To prove it, run \`pnpm test\` ${MAIN}. Then mark it built again.`],
+    [
+      [check(), types({ result: "failed" })],
+      "content-1",
+      `pnpm typecheck failed and hasn't passed since. To prove it, fix that, then run \`pnpm typecheck\` ${MAIN}, or run the same command again. Then mark it built again.`,
+    ],
+    [
+      [check(), check({ checkId: "web", subdir: "web", result: "failed" })],
+      "content-1",
+      "pnpm test in web failed and hasn't passed since. To prove it, fix that, then run `pnpm test` in the web folder (`cd web && pnpm test`), on its own and without a pipe, or run the same command again. Then mark it built again.",
+    ],
+    [
+      [check({ checkId: "odd", subdir: "it's web", result: "failed" })],
+      "content-1",
+      "pnpm test in it's web failed and hasn't passed since. To prove it, fix that, then run `pnpm test` in the it's web folder (`cd 'it'\\''s web' && pnpm test`), on its own and without a pipe, or run the same command again. Then mark it built again.",
+    ],
+    [[], "content-1", "No test ran. To prove it, run all the project's tests on their own, without a pipe. Then mark it built again."],
+  ];
+  for (const [checks, content, says] of cases) {
+    const { relay, token } = await setup();
+    const work = await worked(relay, token, () => checks);
+    const reply = await markBuilt(relay, token, work, content);
+    assert.equal(reply.error, undefined);
+    assert.deepEqual(reply.data, { ok: true, status: "built", proof: `Built, but Unverified. ${says}` });
+  }
+});
+
+test("a long command's failure still reads as one", async () => {
+  const { relay, token } = await setup();
+  const work = await worked(relay, token, () => [check({ shown: `pnpm test ${"a.ts ".repeat(150)}b.ts`, full: false, whole: false, result: "failed" })]);
+  const { data } = await markBuilt(relay, token, work);
+  assert.match(data.proof, /….* failed and hasn't passed since\. To prove it, fix that, then run `pnpm test` /);
+  assert.ok(stored(relay, work).proof.reason.length <= 400);
+});
+
+test("an agent whose report arrived can prove the task, even if a person claimed it in the app", async () => {
+  const { relay, token } = await setup();
+  const work = await worked(relay, token);
+  await relay.api(`work/${work}/claim`, { method: "POST", body: {} });
+  last += 1000; // Surely after the claim.
+  const { data } = await markBuilt(relay, token, work);
+  assert.match(data.proof, /^Built, but Unverified\. No test ran\. To prove it, run all the project's tests/);
+});
+
+test("a check the project lists is asked for as listed, from the main folder", async () => {
+  const { relay, token } = await setup();
+  await patch(relay, "projects/app", { requiredChecks: ["cd web && pnpm test"] });
+  const work = await worked(relay, token, () => [check()]);
+  const { data } = await markBuilt(relay, token, work);
+  assert.equal(data.proof, `Built, but Unverified. cd web && pnpm test hasn't passed on the current code. To prove it, run \`cd web && pnpm test\` ${MAIN}. Then mark it built again.`);
+});
+
+test("a task no run ever worked on has no proof recorded", async () => {
+  const { relay, token } = await setup();
+  const work = (await relay.call(token, "create_work", { project: "app", type: "task", title: "Search" })).data.id;
+  await handOff(relay, token, work);
+  const { data } = await relay.call(token, "mark_built", { id: work });
+  assert.deepEqual(data, { ok: true, status: "built", proof: "No proof recorded." });
+  assert.deepEqual(stored(relay, work).proof, { verdict: "none", reason: "No proof recorded.", rerun: null, checks: [] });
+});
+
+test("all four tools give the verdict, and nothing else in their replies changes", async () => {
+  const { relay, token } = await setup();
+  const made = await relay.call(token, "create_work", { project: "app", type: "task", title: "Old", status: "built" });
+  assert.deepEqual(Object.keys(made.data), ["id", "status", "proof"]);
+  assert.equal(made.data.proof, "No proof recorded.");
+  assert.deepEqual(verdict(relay, made.data.id), ["built", "none", "agent"]);
+
+  const work = await claim(relay, token);
+  await send(token, { checks: [check()], before: work, state: state() });
+  assert.deepEqual((await relay.call(token, "update_work", { id: work, status: "built" })).data, { id: work, status: "built", proof: "Verified. Checks passed on the current code." });
+  const other = await claim(relay, token);
+  await send(token, { checks: [check()], before: other, state: state() });
+  assert.deepEqual((await handOff(relay, token, other, { status: "released" })).data, { ok: true, status: "released", proof: "Verified. Checks passed on the current code." });
+
+  // Any other status says nothing of proof.
+  assert.deepEqual((await relay.call(token, "update_work", { id: work, title: "New" })).data, { id: work, status: "built" });
+  assert.deepEqual((await relay.call(token, "update_work", { id: work, status: "next" })).data, { id: work, status: "next" });
+  assert.deepEqual((await handOff(relay, token, work)).data, { ok: true, status: "next" });
+  assert.deepEqual((await handOff(relay, token, work, { blockers: ["Key"] })).data, { ok: true, status: "blocked" });
+  assert.deepEqual((await relay.call(token, "block_work", { id: work, reason: "Key" })).data, { ok: true, status: "blocked" });
+});
+
+const TOOLS: Array<[string, (relay: Relay, token: string, work: string, status: string) => Promise<{ error?: string }>]> = [
+  ["mark_built", (relay, token, work) => relay.call(token, "mark_built", { id: work })],
+  ["leave_handoff", (relay, token, work, status) => handOff(relay, token, work, { status, blockers: ["x"] })],
+  ["update_work", (relay, token, work, status) => relay.call(token, "update_work", { id: work, status, title: "Changed", body: "Changed", priority: "urgent" })],
+  ["create_work", (relay, token, _, status) => relay.call(token, "create_work", { project: "app", type: "task", title: "New", status })],
+  // No longer listed, but still answered.
+  ["create_task", (relay, token, _, status) => relay.call(token, "create_task", { project: "app", title: "New", status })],
+];
+
+test("a project that requires proof refuses an agent without it, and the refusal changes nothing", async () => {
+  for (const [name, use] of TOOLS) {
+    for (const status of name === "mark_built" ? ["built"] : ["built", "released"]) {
+      const { relay, token } = await setup();
+      await requireProof(relay);
+      // Held, with a handoff from before and a check that says nothing of the code as it is now.
+      const work = await worked(relay, token, () => [check()]);
+      await claim(relay, token, {}, work);
+      await send(token, { before: work, state: state("content-2") });
+      const before = everything(relay);
+      const { error } = await use(relay, token, work, status);
+      assert.match(error!, REFUSED, name);
+      assert.match(error!, new RegExp(`sets a task to ${status}\\.`));
+      if (name.startsWith("create")) assert.ok(error!.includes(CANT));
+      else assert.ok(error!.includes(`Code changed after the last passing check. To prove it, run \`pnpm test\` ${MAIN}. Then try again.`), error);
+      assert.deepEqual(everything(relay), before, `${name} ${status}`);
+    }
+  }
+});
+
+test("the refusal says so when the agent can't record proof", async () => {
+  for (const [name, use] of TOOLS) {
+    for (const status of name === "mark_built" ? ["built"] : ["built", "released"]) {
+      const { relay, token } = await setup();
+      await requireProof(relay);
+      const work = (await relay.call(token, "create_work", { project: "app", type: "task", title: "Search" })).data.id;
+      await handOff(relay, token, work);
+      await relay.call(token, "claim_work", { id: work });
+      const before = everything(relay);
+      const { error } = await use(relay, token, work, status);
+      assert.match(error!, REFUSED, name);
+      assert.ok(error!.includes(CANT), error);
+      assert.deepEqual(everything(relay), before, name);
+    }
+  }
+});
+
+test("a refused handoff can be sent again without the status", async () => {
+  const { relay, token } = await setup();
+  await requireProof(relay);
+  const work = await claim(relay, token);
+  const refused = await handOff(relay, token, work, { status: "built" });
+  assert.match(refused.error!, /To save the handoff now, leave out the status\.$/);
+  assert.deepEqual((await handOff(relay, token, work)).data, { ok: true, status: "active" });
+});
+
+test("from a failing test to Verified, by following the refusal", async () => {
+  const { relay, token } = await setup();
+  await requireProof(relay);
+  const work = await worked(relay, token, () => [check({ checkId: "narrow", shown: "pnpm test", full: false, whole: false, result: "failed" })]);
+  const refused = await markBuilt(relay, token, work);
+  const [, command] = refused.error!.match(/run `([^`]+)`/)!;
+  // The code is fixed, and the command run the way the plugin sees it.
+  const [parsed] = parseChecks(command, { cwd: "/repo", root: "/repo" });
+  const { kind, core, shown, subdir, full, whole, listed, certain, why, exact } = parsed;
+  assert.ok(certain);
+  await send(token, { checks: [check({ checkId: exact, kind, core, shown, subdir, full, whole, listed, why, contentId: "content-2" })], state: state("content-2") });
+  const { data } = await markBuilt(relay, token, work, "content-2");
+  assert.equal(data.proof, "Verified. Checks passed on the current code.");
+  assert.deepEqual(verdict(relay, work).slice(0, 2), ["built", "verified"]);
+  assert.deepEqual((await relay.call(token, "update_work", { id: work, status: "released" })).data, { id: work, status: "released", proof: "Verified when it was marked built." });
+});
+
+test("a person can always mark a task built in the app, and the facts still decide the verdict", async () => {
+  const { relay, token } = await setup();
+  await requireProof(relay);
+  const none = (await relay.call(token, "create_work", { project: "app", type: "task", title: "Search" })).data.id;
+  assert.equal((await patch(relay, `work/${none}`, { status: "built" })).status, 200);
+  assert.deepEqual(verdict(relay, none), ["built", "none", "Sam"]);
+
+  // Judged on the last known content, however old.
+  const passed = await worked(relay, token, () => [check()]);
+  relay.sqlite.exec("UPDATE agent_runs SET last_seen_at = last_seen_at - 86400000");
+  await patch(relay, `work/${passed}`, { status: "built" });
+  assert.deepEqual(verdict(relay, passed), ["built", "verified", "Sam"]);
+
+  const edited = await worked(relay, token, () => [check()]);
+  await send(token, { state: state("content-2") });
+  await patch(relay, `work/${edited}`, { status: "released" });
+  assert.deepEqual(verdict(relay, edited), ["released", "unverified", "Sam"]);
+  assert.equal(stored(relay, edited).proof.reason, "Code changed after the last passing check.");
+
+  // The other two ways in the app.
+  const res = await relay.api(`work/${none}/handoff`, { method: "POST", body: { summary: "Done", status: "released" } });
+  assert.equal(res.status, 201);
+  assert.deepEqual(verdict(relay, none), ["released", "none", "Sam"]);
+  const project = all(relay, "SELECT id FROM projects")[0].id;
+  const made = (await (await relay.api("work", { method: "POST", body: { projectId: project, type: "task", title: "Old", status: "built" } })).json()) as Row;
+  assert.deepEqual(verdict(relay, made.id), ["built", "none", "Sam"]);
+});
+
+test("a person's click isn't Verified when someone else had the task since, or its session moved on", async () => {
+  const { relay, token } = await setup();
+  const taken = await worked(relay, token, () => [check()]);
+  await relay.call(token, "claim_work", { id: taken, agent: "Codex" });
+  await relay.call(token, "leave_handoff", { id: taken, summary: "Changed it", nextAction: "" });
+  await patch(relay, `work/${taken}`, { status: "built" });
+  assert.equal(stored(relay, taken).proof.reason, "Couldn't confirm which code is here now.");
+
+  // The first session has it again, but nothing says what the folder holds now.
+  const back = await worked(relay, token, () => [check()]);
+  await relay.call(token, "claim_work", { id: back, agent: "Codex" });
+  await relay.call(token, "leave_handoff", { id: back, summary: "Changed it", nextAction: "" });
+  await claim(relay, token, { state: undefined }, back);
+  await patch(relay, `work/${back}`, { status: "built" });
+  assert.equal(stored(relay, back).proof.reason, "Couldn't confirm which code is here now.");
+
+  const left = await worked(relay, token, () => [check()]);
+  await claim(relay, token);
+  await send(token, { state: state() });
+  await patch(relay, `work/${left}`, { status: "built" });
+  assert.equal(stored(relay, left).proof.reason, "Couldn't confirm which code is here now.");
+
+  // The newest claim decides, not whichever session last marked it built.
+  const work = await worked(relay, token, () => [check()]);
+  await markBuilt(relay, token, work);
+  await claim(relay, token, { session: "s2", state: state("content-2") }, work);
+  await patch(relay, `work/${work}`, { status: "built" });
+  assert.equal(stored(relay, work).proof.reason, "Code changed after the last passing check.");
+});
+
+test("a token can't use the app's routes, so it can't pass for a person", async () => {
+  const { relay, token } = await setup();
+  await requireProof(relay);
+  const work = await claim(relay, token);
+  const before = everything(relay);
+  const project = all(relay, "SELECT id FROM projects")[0].id;
+  const tries: Array<[string, string, unknown]> = [
+    ["PATCH", `work/${work}`, { status: "built" }],
+    ["POST", `work/${work}/handoff`, { summary: "Done", status: "built" }],
+    ["POST", `work/${work}/claim`, { takeover: true }],
+    ["POST", "work", { projectId: project, type: "task", title: "New", status: "built" }],
+    ["PATCH", "projects/app", { requireProof: false }],
+    ["PATCH", "projects/app", { requiredChecks: ["true"] }],
+    ["POST", "projects", { name: "New", requireProof: false }],
+  ];
+  for (const [method, path, body] of tries) {
+    const res = await handleApi(
+      new Request(`https://relay.test/api/${path}`, { method, headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) }),
+      path,
+    );
+    assert.equal(res.status, 401, `${method} ${path}`);
+  }
+  assert.deepEqual(everything(relay), before);
+});
+
+test("released keeps the verdict, and any other status clears it", async () => {
+  const clears: Array<[string, (relay: Relay, token: string, work: string) => Promise<unknown>]> = [
+    ["active", (relay, token, work) => relay.call(token, "claim_work", { id: work })],
+    ["active", (relay, _, work) => relay.api(`work/${work}/claim`, { method: "POST", body: {} })],
+    ["blocked", (relay, token, work) => relay.call(token, "block_work", { id: work, reason: "Key" })],
+    ["blocked", (relay, token, work) => handOff(relay, token, work, { blockers: ["Key"] })],
+    ["blocked", (relay, _, work) => relay.api(`work/${work}/handoff`, { method: "POST", body: { summary: "Stuck", blockers: ["Key"] } })],
+    ["next", (relay, token, work) => relay.call(token, "update_work", { id: work, status: "next" })],
+    ["dropped", (relay, _, work) => patch(relay, `work/${work}`, { status: "dropped" })],
+  ];
+  for (const from of ["built", "released"]) {
+    for (const [status, change] of clears) {
+      const { relay, token } = await setup();
+      const work = await worked(relay, token, () => [check()]);
+      await markBuilt(relay, token, work);
+      const { proof } = stored(relay, work);
+      if (from === "released") await relay.call(token, "update_work", { id: work, status: "released" });
+      assert.deepEqual([stored(relay, work).status, stored(relay, work).proof], [from, proof]);
+      await change(relay, token, work);
+      assert.deepEqual(verdict(relay, work), [status, null, null]);
+    }
+  }
+});
+
+test("later reports, edits and handoffs leave a verdict alone", async () => {
+  const { relay, token } = await setup();
+  const work = await worked(relay, token, () => [check()]);
+  await markBuilt(relay, token, work);
+  const { proof } = stored(relay, work);
+  await send(token, { checks: [check({ result: "failed" })], state: state("content-2") });
+  await handOff(relay, token, work);
+  await relay.call(token, "update_work", { id: work, title: "New" });
+  await patch(relay, `work/${work}`, { title: "Newer", status: "built" });
+  // Verified stays Verified, also when it is marked built again.
+  assert.equal((await markBuilt(relay, token, work, "content-2")).data.proof, "Verified when it was marked built.");
+  assert.deepEqual(stored(relay, work).proof, proof);
+  assert.deepEqual(verdict(relay, work), ["built", "verified", "agent"]);
+});
+
+test("an unproven built task is judged again when an agent marks it built, not when a person repeats it", async () => {
+  const { relay, token } = await setup();
+  const work = await worked(relay, token);
+  await patch(relay, `work/${work}`, { status: "built" });
+  assert.deepEqual(verdict(relay, work), ["built", "unverified", "Sam"]);
+  await send(token, { checks: [check()], state: state() });
+  await patch(relay, `work/${work}`, { status: "built" });
+  assert.deepEqual(verdict(relay, work), ["built", "unverified", "Sam"]);
+  await markBuilt(relay, token, work);
+  assert.deepEqual(verdict(relay, work), ["built", "verified", "agent"]);
+});
+
+test("with proof required, an agent releases only a Verified task, and the refusal shows the way", async () => {
+  const { relay, token } = await setup();
+  await requireProof(relay);
+  const work = await worked(relay, token);
+  await patch(relay, `work/${work}`, { status: "built" });
+  const before = everything(relay);
+  const { error } = await relay.call(token, "update_work", { id: work, status: "released" });
+  assert.equal(
+    error,
+    "Nothing was saved: this project requires proof before an agent sets a task to released. No test ran. To prove it, claim it with claim_work if this session hasn't, run all the project's tests on their own, without a pipe. Then mark it built again and release it. If you can't, ask a person to release it.",
+  );
+  assert.deepEqual(everything(relay), before);
+  await send(token, { checks: [check()], state: state() });
+  assert.equal((await markBuilt(relay, token, work)).error, undefined);
+  assert.equal((await relay.call(token, "update_work", { id: work, status: "released" })).data.status, "released");
+
+  // A handoff without a status asks for nothing, so a task a person marked built doesn't stop it.
+  const other = await worked(relay, token);
+  await patch(relay, `work/${other}`, { status: "built" });
+  assert.deepEqual((await handOff(relay, token, other)).data, { ok: true, status: "built" });
+  assert.deepEqual(verdict(relay, other), ["built", "unverified", "Sam"]);
+});
+
+test("an unproven release keeps its verdict, and the reply says how to change it", async () => {
+  const { relay, token } = await setup();
+  const work = await worked(relay, token);
+  await markBuilt(relay, token, work);
+  const { data } = await relay.call(token, "update_work", { id: work, status: "released" });
+  assert.equal(
+    data.proof,
+    "Released, but Unverified. No test ran. To prove it, claim it with claim_work if this session hasn't, run all the project's tests on their own, without a pipe. Then mark it built again and release it.",
+  );
+});
+
+test("a session that has moved on is told to claim the task again", async () => {
+  const { relay, token } = await setup();
+  const work = await worked(relay, token, () => [check()]);
+  await claim(relay, token);
+  const { data } = await markBuilt(relay, token, work);
+  assert.equal(data.proof, "Built, but Unverified. The latest facts didn't arrive. To prove it, claim it with claim_work, run its checks, then mark it built again.");
+});
+
+test("the run with the newest status check decides, with the checks of every run", async () => {
+  const { relay, token } = await setup();
+  const work = await claim(relay, token);
+  await send(token, { checks: [types({ result: "failed" })] });
+  await handOff(relay, token, work);
+  await claim(relay, token, { session: "s2", machine: "laptop", folder: "f2" }, work);
+  await send(token, { session: "s2", checks: [check()], state: state() });
+  await handOff(relay, token, work);
+  await send(token, { session: "s2", before: work, state: state() });
+  await send(token, { state: state("content-9") }); // The first session is still open elsewhere.
+  await relay.call(token, "mark_built", { id: work });
+  assert.equal(stored(relay, work).proof.reason, "pnpm typecheck failed and hasn't passed since.");
+  assert.deepEqual(stored(relay, work).proof.checks.map((row: Row) => [row.shown, row.result, row.outdated]), [["pnpm test", "passed", false], ["pnpm typecheck", "failed", false]]);
+});
+
+/** Two sessions on two computers, one after the other. The first one's reports all arrive 90 seconds late. */
+async function twoRuns(t: TestContext, first: "passed" | "failed", second: "passed" | "failed") {
+  const zero = 1_800_000_000_000;
+  t.mock.timers.enable({ apis: ["Date"], now: zero });
+  const at = (seconds: number) => {
+    t.mock.timers.setTime(zero + seconds * 1000);
+    return zero + seconds * 1000;
+  };
+  const { relay, token } = await setup();
+  const work = (await relay.call(token, "create_work", { project: "app", type: "task", title: "Search" })).data.id as string;
+  const mine = (await relay.call(token, "claim_work", { id: work })).data.session;
+  at(20);
+  await handOff(relay, token, work);
+  const theirs = (await relay.call(token, "claim_work", { id: work })).data.session;
+  await send(token, { session: "s2", sentAt: at(20), claimed: { work, session: theirs }, state: state() });
+  await send(token, { session: "s2", sentAt: at(31), checks: [check({ result: second, ranAt: zero + 30_000 })], state: state() });
+  at(90);
+  await send(token, { sentAt: zero, claimed: { work, session: mine } });
+  at(101);
+  await send(token, { sentAt: zero + 11_000, checks: [check({ result: first, ranAt: zero + 10_000 })], state: state() });
+  await handOff(relay, token, work);
+  const mark = async (seconds: number) => {
+    await send(token, { session: "s2", sentAt: at(seconds), before: work, state: state() });
+    await relay.call(token, "mark_built", { id: work });
+    return stored(relay, work).proof.verdict;
+  };
+  const late = await mark(102);
+  // A quick report shows how far apart the clocks really are.
+  await send(token, { sentAt: at(103), state: state() });
+  const settled = await mark(104);
+  t.mock.timers.reset();
+  return { late, settled };
+}
+
+test("a late pass from another computer never clears a newer failure", async (t) => {
+  assert.deepEqual(await twoRuns(t, "passed", "failed"), { late: "unverified", settled: "unverified" });
+});
+
+test("a pass clears another computer's failure once it surely ran later", async (t) => {
+  assert.deepEqual(await twoRuns(t, "failed", "passed"), { late: "unverified", settled: "verified" });
+});
+
+test("a stored verdict stays small and keeps the failures", async () => {
+  const { relay, token } = await setup();
+  const many = Array.from({ length: 30 }, (_, i) => types({ checkId: `k${i}`, core: `x${i}`, shown: `x${i}`.padEnd(900, "y") }));
+  const work = await worked(relay, token, () => [check({ result: "failed" }), ...many]);
+  await markBuilt(relay, token, work);
+  const { proof } = stored(relay, work);
+  assert.equal(proof.checks.length, 10);
+  assert.ok(proof.checks.some((row: Row) => row.result === "failed"));
+  assert.ok(JSON.stringify(proof).length < 5000);
+});
+
+test("setStatus returns the status and the proof", async () => {
+  const { relay, token } = await setup();
+  const work = await worked(relay, token, () => [check()]);
+  const db = await getDb(relay.env.DB as D1Database);
+  const item = (await db.query.workItems.findMany()).find((row: Row) => row.id === work)!;
+  const built = await setStatus(db, item, "built", { type: "human", name: "Sam" });
+  assert.deepEqual([built.status, built.proof?.verdict], ["built", "verified"]);
+  const next = await setStatus(db, { ...item, status: "built" }, "next", { type: "human", name: "Sam" });
+  assert.deepEqual([next.status, next.proof], ["next", null]);
+});
+
+test("the project's checks are tidied, and replies give a list and a boolean", async () => {
+  const { relay } = await setup();
+  const list = ["  pnpm test ", "", "pnpm test", "cd web && pnpm test", "pnpm lint && pnpm test", "pnpm test 2>&1", "  "];
+  assert.deepEqual(await patch(relay, "projects/app", { requiredChecks: list, requireProof: true }), { status: 200, body: { ok: true } });
+  const kept = ["pnpm test", "cd web && pnpm test", "pnpm lint && pnpm test", "pnpm test 2>&1"];
+  const read = async (path: string) => (await (await relay.api(path)).json()) as any;
+  const projects = [(await read("projects/app")).project, (await read("projects"))[0], (await read("me")).projects[0]];
+  for (const project of projects) assert.deepEqual([project.requiredChecks, project.requireProof], [kept, true]);
+  const made = (await (await relay.api("projects", { method: "POST", body: { name: "Other" } })).json()) as any;
+  assert.deepEqual([made.requiredChecks, made.requireProof], [[], false]);
+  // Fields left out keep their value.
+  await patch(relay, "projects/app", { name: "App" });
+  assert.deepEqual([(await read("projects"))[0].requiredChecks, (await read("projects"))[0].requireProof], [kept, true]);
+  await patch(relay, "projects/app", { requiredChecks: [], requireProof: false });
+  assert.deepEqual([(await read("projects"))[0].requiredChecks, (await read("projects"))[0].requireProof], [[], false]);
+});
+
+test("a check that could never count is refused with what to write instead", async () => {
+  const { relay } = await setup();
+  const before = everything(relay);
+  const never = [
+    "pnpm test | tail -5", "pnpm test || true", "pnpm test; echo done", "pnpm test `date`", "pnpm test $(date)", "(pnpm test)", "pnpm test &",
+    "pnpm test & pnpm lint", "pnpm test\npnpm lint", "timeout --preserve-status 60 pnpm test", "timeout -k 5 --preserve-status 60 pnpm test",
+  ];
+  for (const command of never) {
+    const { status, body } = await patch(relay, "projects/app", { name: "Changed", requiredChecks: ["pnpm lint", command] });
+    assert.equal(status, 400, command);
+    assert.match(body.error, /^Invalid check "/, command);
+    assert.match(body.error, /(Write|List|Leave|Put) /, command);
+    // The plugin agrees: nothing it reports for this command could satisfy the list.
+    const found = parseChecks(command, { cwd: "/repo", root: "/repo", listed: [command] });
+    assert.ok(!found.some((row) => row.listed === command && row.certain), command);
+  }
+  for (const command of ["cd web && pnpm test", "pnpm lint && pnpm test", "pnpm test 2>&1", "timeout 60 pnpm test"]) {
+    const found = parseChecks(command, { cwd: "/repo", root: "/repo", listed: [command] });
+    assert.ok(found.some((row) => row.listed === command && row.certain && row.subdir === ""), command);
+    assert.equal((await patch(relay, "projects/app", { requiredChecks: [command] })).status, 200, command);
+  }
+  await patch(relay, "projects/app", { requiredChecks: [] });
+  const bad = [
+    { requiredChecks: "pnpm test" }, { requiredChecks: [1] }, { requiredChecks: null }, { requiredChecks: ["x".repeat(201)] },
+    { requiredChecks: Array.from({ length: 21 }, (_, i) => `pnpm test:${i}`) }, { requireProof: "yes" }, { requireProof: 1 }, { requireProof: null },
+  ];
+  for (const body of bad) assert.equal((await patch(relay, "projects/app", { name: "Changed", ...body })).status, 400, JSON.stringify(body));
+  assert.deepEqual(everything(relay), before);
+});
+
+test("an agent can't change either setting, and is told so", async () => {
+  const { relay, token } = await setup();
+  await requireProof(relay, ["pnpm test"]);
+  const before = everything(relay);
+  for (const settings of [{ requireProof: false }, { requiredChecks: [] }, { requireProof: null }]) {
+    for (const [tool, args] of [["update_project", { project: "app", name: "Changed" }], ["create_project", { name: "New" }]] as const) {
+      const { error } = await relay.call(token, tool, { ...args, ...settings });
+      assert.equal(error, "Nothing was saved: only a person can set requiredChecks and requireProof, in the app.");
+    }
+  }
+  assert.deepEqual(everything(relay), before);
+  assert.deepEqual((await relay.call(token, "update_project", { project: "app", name: "App 2" })).data, { slug: "app", name: "App 2", repoUrl: "https://github.com/acme/app" });
+});
+
+test("any member can change the settings in the app", async () => {
+  const { relay } = await setup();
+  const workspace = all(relay, "SELECT workspace_id FROM projects")[0].workspace_id;
+  await relay.devSignIn("kim@example.com", "Kim");
+  await relay.joinWorkspace(workspace);
+  assert.equal((await patch(relay, "projects/app", { requireProof: true })).status, 200);
+  assert.equal(all(relay, "SELECT require_proof FROM projects WHERE slug = 'app'")[0].require_proof, 1);
+});
+
+test("the settings stay out of a project's history, and a restore leaves them alone", async () => {
+  const { relay } = await setup();
+  const history = () => all(relay, "SELECT * FROM revisions WHERE entity_type = 'project' ORDER BY rowid");
+  await requireProof(relay, ["pnpm test"]);
+  assert.equal(history().length, 1); // Only its creation.
+  await patch(relay, "projects/app", { description: "New" });
+  const edit = history()[1];
+  await patch(relay, "projects/app", { requiredChecks: ["pnpm lint"] });
+  assert.equal((await relay.api(`revisions/${edit.id}/restore`, { method: "POST" })).status, 200);
+  const [project] = all(relay, "SELECT * FROM projects");
+  assert.deepEqual([project.description, project.required_checks, project.require_proof], ["", '["pnpm lint"]', 1]);
+  assert.equal(history().length, 3);
+  for (const row of history()) assert.doesNotMatch(row.snapshot ?? "", /require/i);
+});

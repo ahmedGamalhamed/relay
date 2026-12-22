@@ -8,6 +8,52 @@ import { recordRevision, type Who } from "./revisions";
 
 export type ProjectRow = typeof projects.$inferSelect;
 
+/** The project's own checks. A broken list counts as none. */
+export function ownChecks(project: ProjectRow): string[] {
+  try {
+    const checks: unknown = JSON.parse(project.requiredChecks);
+    return Array.isArray(checks) && checks.every((check) => typeof check === "string") ? checks : [];
+  } catch {
+    return [];
+  }
+}
+
+/** A project as the app gets it. */
+export const projectReply = (project: ProjectRow) => ({ ...project, requiredChecks: ownChecks(project), requireProof: Boolean(project.requireProof) });
+
+const MOST_CHECKS = 20;
+const LONGEST_CHECK = 200;
+const SCRIPT = "Put it in a script, such as a package script, and list the command that runs the script.";
+// A check with one of these never has a certain result, so it could never count.
+const NEVER_COUNTS: Array<[pattern: RegExp, why: string]> = [
+  [/[\r\n\u2028\u2029]/, "it has a line break. List each command as a check of its own."],
+  [/\|/, 'with "|" the result of the check itself is lost. Write the command without it.'],
+  [/;/, 'with ";" a failure can go unnoticed. Write "&&" instead, or list each command as a check of its own.'],
+  [/`|\$\(/, `the result of a command inside a command is lost. ${SCRIPT}`],
+  [/[()]/, `parentheses hide the result. Leave them out. If the command needs them: ${SCRIPT}`],
+  [/(?<![&>])&(?![&>])|&&\s*$/, 'a single "&", or one at the end, means nobody waits for the result. Leave it out, or write "&&" between two commands.'],
+  [/\btimeout\b.*\s--preserve-status\b/, "with --preserve-status a check that was stopped can look passed. Leave that option out."],
+];
+
+/** A project's own checks as they are saved. Throws for one that could never count. */
+function parseRequiredChecks(value: unknown): string {
+  if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string")) throw new Error("Invalid requiredChecks: it must be a list of commands");
+  const checks = [...new Set(value.map((entry) => entry.trim()).filter(Boolean))];
+  if (checks.length > MOST_CHECKS) throw new Error(`Invalid requiredChecks: a project can list at most ${MOST_CHECKS} checks`);
+  for (const check of checks) {
+    const name = `Invalid check "${check.length > 60 ? `${check.slice(0, 59)}…` : check}"`;
+    if (check.length > LONGEST_CHECK) throw new Error(`${name}: a check can be at most ${LONGEST_CHECK} characters. ${SCRIPT}`);
+    const problem = NEVER_COUNTS.find(([pattern]) => pattern.test(check));
+    if (problem) throw new Error(`${name}: ${problem[1]}`);
+  }
+  return JSON.stringify(checks);
+}
+
+function parseRequireProof(value: unknown): number {
+  if (typeof value !== "boolean") throw new Error("Invalid requireProof: it must be true or false");
+  return Number(value);
+}
+
 const TAKEN = "Another project already uses this repo";
 
 export async function uniqueSlug(db: Db, workspaceId: string, name: string) {
@@ -75,12 +121,14 @@ export async function createProject(
   return project;
 }
 
+export type ProjectChange = { name?: string; description?: string; repoUrl?: string | null; requiredChecks?: unknown; requireProof?: unknown };
+
 // Fields left out keep their value. A null or empty repoUrl clears the repo.
 export async function updateProject(
   db: Db,
   workspaceId: string,
   projectId: string,
-  change: { name?: string; description?: string; repoUrl?: string | null },
+  change: ProjectChange,
   who: Who,
 ): Promise<ProjectRow> {
   const old = await db
@@ -96,6 +144,8 @@ export async function updateProject(
     description: change.description ?? old.description,
     repoUrl,
     repoKey: repoUrl === old.repoUrl && old.repoKey ? old.repoKey : repoKey(repoUrl),
+    requiredChecks: change.requiredChecks === undefined ? old.requiredChecks : parseRequiredChecks(change.requiredChecks),
+    requireProof: change.requireProof === undefined ? old.requireProof : parseRequireProof(change.requireProof),
   };
   if (next.repoKey && next.repoKey !== old.repoKey) {
     const owner = await byKey(db, workspaceId, next.repoKey);
@@ -107,6 +157,8 @@ export async function updateProject(
     if (isRepoConflict(error)) throw new Error(TAKEN);
     throw error;
   }
+  const onlySettings = change.name === undefined && change.description === undefined && change.repoUrl === undefined;
+  if (onlySettings && (change.requiredChecks !== undefined || change.requireProof !== undefined)) return { ...old, ...next };
   // After the write, so a refused change leaves no revision behind.
   await recordRevision(db, {
     workspaceId,

@@ -111,7 +111,8 @@ export async function openSession(
   const started = sql`EXISTS (SELECT 1 FROM sessions WHERE id = ${session.id})`;
   const [opened] = await db.batch([
     insertIf(db, sessions, session, sql`${free} AND ${only}`).returning({ id: sessions.id }),
-    db.update(workItems).set({ status, updatedAt: now() }).where(and(eq(workItems.id, item.id), started)),
+    // Work goes on, so an earlier verdict no longer holds.
+    db.update(workItems).set({ status, proof: null, builtBy: null, updatedAt: now() }).where(and(eq(workItems.id, item.id), started)),
     insertIf(db, activity, activityRow(item, who.actorName, log.kind, log.body), started),
     ...also(session, started),
   ]);

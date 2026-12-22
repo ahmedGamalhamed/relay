@@ -31,6 +31,8 @@ export async function recordRevision(
     reason?: string;
   },
 ): Promise<void> {
+  // A project's proof settings are rules, not content: they aren't kept here, and a restore leaves them alone.
+  const { requiredChecks: _, requireProof: __, ...before } = input.before ?? {};
   await db.insert(revisions).values({
     id: id("rev"),
     workspaceId: input.workspaceId,
@@ -39,7 +41,7 @@ export async function recordRevision(
     entityId: input.entityId,
     action: input.action,
     title: input.title,
-    snapshot: input.before ? JSON.stringify(input.before) : null,
+    snapshot: input.before ? JSON.stringify(before) : null,
     reason: input.reason ?? null,
     changedBy: input.who.name,
     machine: input.who.machine,

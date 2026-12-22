@@ -5,9 +5,10 @@ import { members, projects, users, workItems } from "../db/schema";
 import { recordActivity } from "./activity";
 import { id, now } from "./ids";
 import { notifyUser } from "./notify";
+import { firstVerdict, setStatus, type By } from "./work-status";
 
 export type WorkRow = typeof workItems.$inferSelect;
-type Actor = { userId: string; name: string };
+type Actor = By & { userId: string };
 type Fields = {
   title?: string;
   body?: string;
@@ -71,6 +72,7 @@ export async function createWorkItem(
   if (input.parentId) await assertParent(db, workspaceId, input.parentId);
   await assertAssignee(db, workspaceId, input.assigneeId);
   const created = now();
+  const status = input.status || "inbox";
   const item: WorkRow = {
     id: id("wrk"),
     workspaceId,
@@ -79,15 +81,14 @@ export async function createWorkItem(
     type: input.type,
     title,
     body: input.body || "",
-    status: input.status || "inbox",
+    status,
     priority: input.priority || "medium",
     severity: input.severity || (input.type === "issue" ? "medium" : null),
     assigneeId: input.assigneeId || null,
     createdBy: actor.userId,
     createdAt: created,
     updatedAt: created,
-    proof: null,
-    builtBy: null,
+    ...firstVerdict(project, status, actor),
   };
   await db.insert(workItems).values(item);
   await recordActivity(db, {
@@ -106,7 +107,7 @@ export async function updateWorkItem(
   itemId: string,
   actor: Actor,
   change: Fields,
-): Promise<WorkRow> {
+): Promise<{ status: string; says?: string }> {
   const item = await db
     .select()
     .from(workItems)
@@ -119,18 +120,19 @@ export async function updateWorkItem(
     await assertParent(db, workspaceId, change.parentId);
   }
   await assertAssignee(db, workspaceId, change.assigneeId);
-  const next = {
+  const fields = {
     title: change.title?.trim() || item.title,
     body: change.body ?? item.body,
-    status: change.status || item.status,
     priority: change.priority || item.priority,
     severity: change.severity || item.severity,
     assigneeId: change.assigneeId === undefined ? item.assigneeId : change.assigneeId,
     parentId: change.parentId === undefined ? item.parentId : change.parentId || null,
     type: change.type || item.type,
-    updatedAt: now(),
   };
-  await db.update(workItems).set(next).where(eq(workItems.id, item.id));
+  const { status, says } = change.status
+    ? await setStatus(db, item, change.status, actor, { fields })
+    : { status: item.status, says: undefined };
+  if (!change.status) await db.update(workItems).set({ ...fields, updatedAt: now() }).where(eq(workItems.id, item.id));
   if (change.status && change.status !== item.status) {
     await recordActivity(db, {
       workspaceId,
@@ -168,5 +170,5 @@ export async function updateWorkItem(
       href: `/app/work/${item.id}`,
     });
   }
-  return { ...item, ...next };
+  return { status, says };
 }

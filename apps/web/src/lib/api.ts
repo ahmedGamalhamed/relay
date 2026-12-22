@@ -53,8 +53,9 @@ import { googleKeys, verifyFirebaseToken } from "./firebase-token";
 import { parseGithubRepo, repoKey } from "./github-url";
 import { json, readJson, readText, redirect } from "./http";
 import { id, now, slugify } from "./ids";
-import { createProject, updateProject } from "./projects";
+import { createProject, projectReply, updateProject, type ProjectChange } from "./projects";
 import { createWorkItem, updateWorkItem } from "./work";
+import { setStatus, type By } from "./work-status";
 import { sessionBrief } from "./brief-text";
 import { parseReport, parseStart, reportRun } from "./runs";
 import { sendEmail } from "./email";
@@ -118,6 +119,8 @@ function matchesQuery(item: WorkRow, query: string) {
 }
 
 const who = (user: { name: string }): Who => ({ name: user.name, machine: null });
+// Work and project routes take the app's own sign-in and no token, so whoever uses them is a person.
+const person = (user: { name: string }): By => ({ type: "human", name: user.name });
 
 // Turns the errors the writers throw on purpose into the right status.
 async function writeAs(run: () => Promise<Response>): Promise<Response> {
@@ -481,7 +484,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         name: row.name,
         role: memberships.find((item) => item.workspaceId === row.id)?.role || "member",
       })),
-      projects: projectRows,
+      projects: projectRows.map(projectReply),
       members: memberRows.map((row) => ({
         ...row,
         user: memberUsers.find((item) => item.id === row.userId) || null,
@@ -567,13 +570,14 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "projects" && method === "GET") {
-    return json(await db.select().from(projects).where(eq(projects.workspaceId, user.workspaceId)));
+    const rows = await db.select().from(projects).where(eq(projects.workspaceId, user.workspaceId));
+    return json(rows.map(projectReply));
   }
 
   if (route === "projects" && method === "POST") {
     const body = await readJson<{ name: string; description?: string; repoUrl?: string }>(request);
     if (!body.name?.trim()) return json({ error: "Name is required" }, 400);
-    return writeAs(async () => json(await createProject(db, user.workspaceId, body, who(user)), 201));
+    return writeAs(async () => json(projectReply(await createProject(db, user.workspaceId, body, who(user))), 201));
   }
 
   const projectMatch = route.match(/^projects\/([^/]+)(?:\/(.*))?$/);
@@ -590,11 +594,11 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!rest && method === "GET") {
       const items = await db.select().from(workItems).where(eq(workItems.projectId, project.id));
       const brief = await getWorkspaceBrief(db, user.workspaceId, project.id);
-      return json({ project, items: await withLatestHandoffs(db, items), brief });
+      return json({ project: projectReply(project), items: await withLatestHandoffs(db, items), brief });
     }
 
     if (!rest && method === "PATCH") {
-      const body = await readJson<{ name?: string; description?: string; repoUrl?: string | null }>(request);
+      const body = await readJson<ProjectChange>(request);
       return writeAs(async () => {
         await updateProject(db, user.workspaceId, project.id, body, who(user));
         return json({ ok: true });
@@ -763,7 +767,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "work" && method === "POST") {
     const body = await readJson<Parameters<typeof createWorkItem>[3]>(request);
     return writeAs(async () =>
-      json(await createWorkItem(db, user.workspaceId, { userId: user.id, name: user.name }, body), 201),
+      json(await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, body), 201),
     );
   }
 
@@ -828,7 +832,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!rest && method === "PATCH") {
       const body = await readJson<Parameters<typeof updateWorkItem>[4]>(request);
       return writeAs(async () => {
-        await updateWorkItem(db, user.workspaceId, item.id, { userId: user.id, name: user.name }, body);
+        await updateWorkItem(db, user.workspaceId, item.id, { ...person(user), userId: user.id }, body);
         return json({ ok: true });
       });
     }
@@ -889,13 +893,9 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         status?: WorkStatus;
       }>(request);
       const handoff = await saveHandoff(db, item, { ...body, agent: user.name });
-      const nextStatus =
-        body.status && WORK_STATUSES.includes(body.status)
-          ? body.status
-          : body.blockers?.length
-            ? "blocked"
-            : item.status;
-      await db.update(workItems).set({ status: nextStatus, updatedAt: now() }).where(eq(workItems.id, item.id));
+      const nextStatus = body.status && WORK_STATUSES.includes(body.status) ? body.status : body.blockers?.length ? "blocked" : null;
+      if (nextStatus) await setStatus(db, item, nextStatus, person(user));
+      else await db.update(workItems).set({ updatedAt: now() }).where(eq(workItems.id, item.id));
       await notifyUser(db, {
         workspaceId: user.workspaceId,
         userId: item.assigneeId,

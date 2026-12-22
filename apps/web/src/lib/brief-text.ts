@@ -14,7 +14,7 @@ import { factsReply, short } from "./mcp-replies";
 import { READ_ONLY_RULES } from "./mcp-tools";
 import { listNotes, notesForBrief } from "./notes";
 import { clip, hasBreaks, LONGEST_TITLE, oneLine, person, quote, shortTitle } from "./plain-text";
-import { pickProject, projectsByAge, type ProjectRow } from "./projects";
+import { ownChecks, pickProject, projectsByAge, type ProjectRow } from "./projects";
 import { startRun, startWrites, type Start } from "./runs";
 
 const LONGEST = 8000; // Claude Code cuts what a hook returns at 10,000.
@@ -275,16 +275,6 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
   pages("## Notes", "note", `search_notes (project: "${slug}") finds them.`, notesForBrief(notes, Infinity).full);
   pages("## Context", "page", `get_workspace_brief (project: "${slug}") has the text.`, brief.context);
   return { sections, held: held[0] };
-}
-
-/** The project's own checks. A broken list counts as none. */
-function ownChecks(project: ProjectRow): string[] {
-  try {
-    const checks: unknown = JSON.parse(project.requiredChecks);
-    return Array.isArray(checks) && checks.every((check) => typeof check === "string") ? checks : [];
-  } catch {
-    return [];
-  }
 }
 
 /** Saves that a session started and returns its brief. A read-only connection gets the brief and stores nothing. */

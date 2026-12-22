@@ -9,6 +9,12 @@ type Effect = "reads" | "adds" | "changes";
 
 type ToolDef = { name: string; title: string; effect: Effect; description: string; inputSchema: Record<string, unknown> };
 
+const STATUS = {
+  type: "string",
+  enum: [...WORK_STATUSES],
+  description: "For built and released, the reply says whether recorded checks prove the work. A project can require proof; unproven work is then refused.",
+};
+
 export const TOOL_DEFS: ToolDef[] = [
   {
     name: "open_project",
@@ -157,7 +163,7 @@ export const TOOL_DEFS: ToolDef[] = [
         gitCommit: { type: "string" },
         machine: { type: "string" },
         agent: { type: "string" },
-        status: { type: "string", enum: [...WORK_STATUSES] },
+        status: STATUS,
       },
       required: ["id", "summary", "nextAction"],
     },
@@ -181,7 +187,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "mark_built",
     title: "Mark work built",
     effect: "changes",
-    description: "Mark work built but not released.",
+    description: "Mark work built but not released. The reply says whether recorded checks prove it, and if not, why and what to run. A project can require proof; unproven work is then refused.",
     inputSchema: {
       type: "object",
       properties: { id: { type: "string" } },
@@ -221,7 +227,7 @@ export const TOOL_DEFS: ToolDef[] = [
         title: { type: "string" },
         body: { type: "string" },
         type: { type: "string", enum: [...WORK_TYPES] },
-        status: { type: "string", enum: [...WORK_STATUSES] },
+        status: STATUS,
         priority: { type: "string", enum: [...PRIORITIES] },
         severity: { type: "string", enum: [...SEVERITIES] },
         parentId: { type: "string" },
