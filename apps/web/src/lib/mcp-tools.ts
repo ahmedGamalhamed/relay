@@ -15,7 +15,7 @@ export const TOOL_DEFS: ToolDef[] = [
     title: "Open project",
     effect: "adds",
     description:
-      "Call first in every repo. Finds this repo's project from its git remote, or creates it, and returns its rules, context, notes, open work and in-flight sessions. No remote: pass folder, then project or create: true.",
+      "Call first in every repo. Finds this repo's project from its git remote, or creates it, and returns its rules, context, notes, open work and in-flight sessions. No repo, as in a chat: call it without repoUrl to get the projects to choose from.",
     inputSchema: {
       type: "object",
       properties: {

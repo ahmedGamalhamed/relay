@@ -60,6 +60,28 @@ test("a folder with no remote isn't guessed", async () => {
   assert.equal((await json(await relay.api("projects"))).length, 2);
 });
 
+test("with no repo, as in a chat, every project is offered, and a new one only if none fits", async () => {
+  const { relay, json, open } = await setup();
+  await relay.addProject("acme/app");
+  await relay.api("projects", { method: "POST", body: { name: "Notes" } });
+  const asked = await open({});
+  assert.deepEqual(asked.choose, [
+    { slug: "app", name: "App", repoUrl: "https://github.com/acme/app" },
+    { slug: "notes", name: "Notes", repoUrl: null },
+  ]);
+  assert.match(asked.next, /project set to one of these.*ask the person.*none fits.*create: true/s);
+  assert.equal((await open({ project: "app" })).project.slug, "app");
+  assert.equal((await json(await relay.api("projects"))).length, 2);
+});
+
+test("with no repo and no projects, the reply says so and how to make one", async () => {
+  const { open } = await setup();
+  const asked = await open({});
+  assert.deepEqual(asked.choose, []);
+  assert.match(asked.next, /no projects yet.*folder.*create: true/s);
+  assert.doesNotMatch(asked.next, /one of these/);
+});
+
 test("an older duplicate keeps the repo", async () => {
   const { relay, open } = await setup();
   await relay.api("projects", { method: "POST", body: { name: "Seed" } });
