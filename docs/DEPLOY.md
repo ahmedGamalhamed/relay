@@ -87,7 +87,7 @@ All of these are Worker secrets, added like the ones in step 4.
 
 | Name | What it adds |
 | --- | --- |
-| `GITHUB_TOKEN` | Fallback for syncing public or shared repos and for seeing their merged pull requests |
+| `GITHUB_TOKEN` | Fallback for syncing public or shared repos, and for seeing their merged pull requests. With `RELAY_HOSTED` or Paddle set up, merges are looked up only with members' own GitHub access, or without a token |
 | `EMAIL_FROM` | Invite and notification email, sent through Cloudflare Email Service, from this address (`support@example.com` or `Versolle <support@example.com>`). Its domain must be set up to send first: see below. Without it, Versolle still creates the invite link |
 | `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID` and `FIREBASE_APP_ID` | Sign-in with Google and with email and password, through Firebase Authentication. Set all four, from the web app's `firebaseConfig` in the Firebase console |
 

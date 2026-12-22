@@ -3,6 +3,7 @@ ALTER TABLE work_items ADD COLUMN merged_at INTEGER;
 ALTER TABLE work_items ADD COLUMN merged_pr INTEGER;
 ALTER TABLE work_items ADD COLUMN merged_url TEXT;
 ALTER TABLE work_items ADD COLUMN merge_acted TEXT;
+ALTER TABLE work_items ADD COLUMN merge_basis TEXT;
 ALTER TABLE work_items ADD COLUMN merge_checked_at INTEGER;
 ALTER TABLE projects ADD COLUMN merge_releases TEXT;
 ALTER TABLE projects ADD COLUMN merges_checked_at INTEGER;

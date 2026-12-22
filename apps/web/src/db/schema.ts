@@ -97,6 +97,8 @@ export const workItems = sqliteTable("work_items", {
   mergedUrl: text("merged_url"),
   // Where this merge moved the ticket: null, "built" or "released".
   mergeActed: text("merge_acted"),
+  // What the recorded merge was judged by. While that is the same, GitHub isn't asked about it again.
+  mergeBasis: text("merge_basis"),
   mergeCheckedAt: integer("merge_checked_at"),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),

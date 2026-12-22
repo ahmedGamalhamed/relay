@@ -81,7 +81,7 @@ test("a database from the previous version gains the new columns and tables", as
   assert.ok(tokenColumns.includes("machine"));
   for (const column of ["oauth_client_id", "refresh_hash", "expires_at", "refresh_expires_at", "access"]) assert.ok(tokenColumns.includes(column), column);
   for (const column of ["registered_from", "last_token_at"]) assert.ok(columns(relay.sqlite, "oauth_clients").includes(column), column);
-  for (const column of ["follows_id", "merged_at", "merged_pr", "merged_url", "merge_acted", "merge_checked_at"]) assert.ok(columns(relay.sqlite, "work_items").includes(column), column);
+  for (const column of ["follows_id", "merged_at", "merged_pr", "merged_url", "merge_acted", "merge_basis", "merge_checked_at"]) assert.ok(columns(relay.sqlite, "work_items").includes(column), column);
   for (const column of ["merge_releases", "merges_checked_at", "merges_problem"]) assert.ok(columns(relay.sqlite, "projects").includes(column), column);
   const tables = objects(relay.sqlite, "table");
   assert.ok(tables.includes("notes"));

@@ -5,29 +5,35 @@ export const GITHUB_TIMEOUT = 10_000;
 
 export class GithubError extends Error {
   status: number;
+  /** 429 for every rate limit. */
   constructor(status: number) {
     super(`GitHub request failed (${status})`);
     this.status = status;
   }
 }
 
-export async function githubGet<T>(path: string, token?: string | null) {
+// GitHub also answers 403 when it is rate limiting, and that says nothing about access.
+function isRateLimit({ status, headers }: Response) {
+  return status === 429 || (status === 403 && (headers.get("x-ratelimit-remaining") === "0" || headers.has("retry-after")));
+}
+
+export async function githubGet<T>(path: string, token: string | null) {
   const headers: Record<string, string> = {
     accept: "application/vnd.github+json",
     "user-agent": "relay-app",
   };
-  const auth = token || env.GITHUB_TOKEN;
-  if (auth) headers.authorization = `Bearer ${auth}`;
+  if (token) headers.authorization = `Bearer ${token}`;
   const res = await fetch(`https://api.github.com${path}`, { headers, signal: AbortSignal.timeout(GITHUB_TIMEOUT) });
   if (!res.ok) {
-    throw new GithubError(res.status);
+    throw new GithubError(isRateLimit(res) ? 429 : res.status);
   }
   return res.json() as Promise<T>;
 }
 
-export async function getGithubOverview(repoUrl: string | null | undefined, token?: string | null) {
+export async function getGithubOverview(repoUrl: string | null | undefined, userToken?: string | null) {
   const parsed = parseGithubRepo(repoUrl);
   if (!parsed) return null;
+  const token = userToken || env.GITHUB_TOKEN || null;
   const repo = await githubGet<{
     full_name: string;
     html_url: string;

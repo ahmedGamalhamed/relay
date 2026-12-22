@@ -1,5 +1,6 @@
 // When to ask GitHub about merges, whose access to use, and what a merge does to a ticket.
 // Whenever something is unclear nothing moves: a wrong move marks unfinished work as finished or released.
+import { env } from "cloudflare:workers";
 import { DrizzleQueryError, and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import type { Db } from "../db";
 import { checkpoints, handoffs, members, projects, sessions, users, workItems } from "../db/schema";
@@ -8,6 +9,7 @@ import { findMerges, isSpent, type Budget, type Candidate, type Merge } from "./
 import { withGithubToken } from "./github-token";
 import { parseGithubRepo } from "./github-url";
 import { inBatches, now, parseJsonArray } from "./ids";
+import { hostedBillingEnabled } from "./paddle";
 import type { ProjectRow } from "./projects";
 import { WorkChanged, updateWorkItem, type WorkRow } from "./work";
 
@@ -16,9 +18,13 @@ const TURN = 2 * 60_000;
 const REQUESTS = 40;
 // Also for all of them. Workers stop 30 seconds after the reply, and the last request and saving take time too.
 const TIME = 15_000;
+// The most that one ticket can take, with the repo itself. A project started with less could use up its turn every
+// time and never get an answer.
+const ONE_TICKET = 4;
 const OTHER_MEMBERS = 2;
 // Someone else's access may still work after these.
 const REFUSED = [401, 403, 404];
+const RATE_LIMITED = 429;
 
 type Move = "built" | "released";
 type Ticket = Candidate & {
@@ -49,7 +55,10 @@ export function mergeMove(input: {
   return releases === "yes" ? "released" : "built";
 }
 
-/** Finds merges for these projects and moves their tickets, at most every 2 minutes per project. Never throws. */
+/**
+ * Finds merges for these projects and moves their tickets. Never throws. GitHub is asked at most every 2 minutes per
+ * project: "at once" only skips the wait for merges already on record, so answering again and again can't press GitHub.
+ */
 export async function checkMerges(db: Db, workspaceId: string, userId: string, projectIds: string[], when?: "at once"): Promise<void> {
   const budget = { left: REQUESTS, until: now() + TIME };
   try {
@@ -59,10 +68,10 @@ export async function checkMerges(db: Db, workspaceId: string, userId: string, p
       .sort((a, b) => (a.mergesCheckedAt ?? 0) - (b.mergesCheckedAt ?? 0));
     const tickets = await readTickets(db, workspaceId, due.map((project) => project.id));
     for (const project of due) {
-      const asked = tickets.filter((ticket) => ticket.row.projectId === project.id);
-      if (!asked.length) continue;
-      if (isSpent(budget)) return;
-      await checkProject(db, project, asked, userId, budget, when).catch((error) => logFailure(project.id, error));
+      const inProject = tickets.filter((ticket) => ticket.row.projectId === project.id);
+      if (!inProject.length) continue;
+      if (budget.left < ONE_TICKET || isSpent(budget)) return;
+      await checkProject(db, project, inProject, userId, budget).catch((error) => logFailure(project.id, error));
     }
   } catch (error) {
     logFailure(workspaceId, error);
@@ -154,30 +163,44 @@ async function readTickets(db: Db, workspaceId: string, projectIds: string[]): P
     .sort((a, b) => (a.row.mergeCheckedAt ?? 0) - (b.row.mergeCheckedAt ?? 0));
 }
 
-async function checkProject(db: Db, before: ProjectRow, tickets: Ticket[], userId: string, budget: Budget, when?: "at once") {
-  const project = await takeTurn(db, before.id, when);
+async function checkProject(db: Db, before: ProjectRow, tickets: Ticket[], userId: string, budget: Budget) {
+  const recorded = new Map<string, Merge>();
+  for (const ticket of tickets) {
+    const merge = recordedMerge(ticket, before);
+    if (merge) recorded.set(ticket.id, merge);
+  }
+  const moving = tickets.filter((ticket) => recorded.has(ticket.id) && moveOf(ticket, ticket.row.mergeActed, before));
+  await save(db, before, moving, recorded, userId);
+
+  // Also with nothing to ask, or every page refresh would read these tickets again.
+  const project = await takeTurn(db, before.id);
   if (!project) return;
-  // Unless the check gets further, the turn is given back.
-  const end = { mergesCheckedAt: before.mergesCheckedAt, mergesProblem: project.mergesProblem };
+  // Only an answer clears the problem, so while there is one, merges on record are asked about too.
+  const asked = tickets.filter((ticket) => (project.mergesProblem ? !moving.includes(ticket) : !recorded.has(ticket.id)));
+  if (!asked.length) return;
+  const end = { mergesCheckedAt: project.mergesCheckedAt, mergesProblem: project.mergesProblem };
+  const { left } = budget;
   try {
-    const { merges, answered, stopped } = await askGithub(db, project, tickets, userId, budget);
+    const { merges, answered, stopped } = await askGithub(db, project, asked, userId, budget);
     await save(db, project, answered, merges, userId);
     const refused = stopped !== null && REFUSED.includes(stopped);
-    if (answered.length) end.mergesProblem = null;
-    else if (refused) end.mergesProblem = "no_access";
-    // With no answer and no refusal, the budget ran out before this project's first ticket.
-    if (refused || (stopped === null && answered.length)) end.mergesCheckedAt = project.mergesCheckedAt;
+    if (stopped !== RATE_LIMITED) {
+      if (answered.length) end.mergesProblem = null;
+      else if (refused) end.mergesProblem = "no_access";
+    }
     if (stopped !== null && !refused) throw new GithubError(stopped);
   } finally {
-    // Only while the turn is still this check's: another repo or a check at once starts a new one.
+    // The time ran out before the first request, so the turn is given back.
+    if (budget.left === left && isSpent(budget)) end.mergesCheckedAt = before.mergesCheckedAt;
+    // Only while the turn is still this check's: another repo starts a new one.
     await db.update(projects).set(end).where(and(eq(projects.id, project.id), eq(projects.mergesCheckedAt, project.mergesCheckedAt!)));
   }
 }
 
 /** One statement, so of two pages opened at the same moment only one gets the turn. */
-async function takeTurn(db: Db, projectId: string, when?: "at once") {
+async function takeTurn(db: Db, projectId: string) {
   const at = now();
-  const free = when === "at once" ? undefined : or(isNull(projects.mergesCheckedAt), lte(projects.mergesCheckedAt, at - TURN));
+  const free = or(isNull(projects.mergesCheckedAt), lte(projects.mergesCheckedAt, at - TURN));
   return db.update(projects).set({ mergesCheckedAt: at }).where(and(eq(projects.id, projectId), free)).returning().get();
 }
 
@@ -198,6 +221,8 @@ async function askGithub(db: Db, project: ProjectRow, tickets: Ticket[], userId:
     answered.push(...left.filter((ticket) => reply.checked.includes(ticket.id)));
     left = left.filter((ticket) => !reply.checked.includes(ticket.id));
     stopped = reply.stopped;
+    // The other projects of this page view aren't asked about either.
+    if (stopped === RATE_LIMITED) budget.left = 0;
     if (stopped === null || !REFUSED.includes(stopped)) break;
   }
   return { merges, answered, stopped };
@@ -205,11 +230,12 @@ async function askGithub(db: Db, project: ProjectRow, tickets: Ticket[], userId:
 
 type Reply = Awaited<ReturnType<typeof findMerges>>;
 
-/** Asks with this member's access, or with none: public repos, and GITHUB_TOKEN when self-hosted. */
+/** Asks with this member's access. Without a member: with GITHUB_TOKEN when self-hosted, else as anyone could. */
 async function askAs(db: Db, userId: string | null, ask: (token: string | null) => Promise<Reply>): Promise<Reply> {
   const nothing = (stopped: number): Reply => ({ merges: new Map(), checked: [], stopped });
   try {
-    const reply = userId ? await withGithubToken(db, userId, ask) : await ask(null);
+    const serverToken = hostedBillingEnabled() ? null : env.GITHUB_TOKEN || null;
+    const reply = userId ? await withGithubToken(db, userId, ask) : await ask(serverToken);
     return "signInRequired" in reply ? nothing(401) : reply;
   } catch (error) {
     if (error instanceof GithubError) return nothing(error.status);
@@ -229,21 +255,35 @@ async function linkedMembers(db: Db, workspaceId: string, viewerId: string) {
   return [...ids.filter((id) => id === viewerId), ...ids.filter((id) => id !== viewerId).slice(0, OTHER_MEMBERS)];
 }
 
+/** What findMerges judges a ticket's merge by, apart from GitHub's side. */
+const basisOf = (ticket: Ticket, project: ProjectRow) =>
+  JSON.stringify([project.repoUrl, ticket.branch, ticket.commit, ticket.handoffAt, ticket.shared]);
+
+/** The ticket's merge on record, unless GitHub has to be asked. */
+function recordedMerge(ticket: Ticket, project: ProjectRow): Merge | null {
+  const { mergedAt, mergedPr, mergedUrl, mergeActed, mergeBasis } = ticket.row;
+  if (mergedAt === null || !mergedUrl || mergeBasis !== basisOf(ticket, project)) return null;
+  // Someone took the ticket back, so only a newer merge can move it.
+  if (mergeActed && mergeActed !== ticket.status) return null;
+  return { at: mergedAt, pr: mergedPr, url: mergedUrl };
+}
+
+const moveOf = (ticket: Ticket, acted: string | null, project: ProjectRow) =>
+  mergeMove({
+    status: ticket.status,
+    acted: acted as Move | null,
+    held: ticket.holder !== null,
+    todosLeft: 0, // Tickets have no todo lists yet.
+    remaining: ticket.remaining,
+    releases: project.mergeReleases as "yes" | "no" | null,
+  });
+
 async function save(db: Db, project: ProjectRow, tickets: Ticket[], merges: Map<string, Merge>, userId: string) {
   const staying = [];
   for (const ticket of tickets) {
     const merge = merges.get(ticket.id);
-    const fields = mergeFields(ticket.row, merge);
-    const to =
-      merge &&
-      mergeMove({
-        status: ticket.status,
-        acted: fields.mergeActed as Move | null,
-        held: ticket.holder !== null,
-        todosLeft: 0, // Tickets have no todo lists yet.
-        remaining: ticket.remaining,
-        releases: project.mergeReleases as "yes" | "no" | null,
-      });
+    const fields = mergeFields(ticket.row, merge, basisOf(ticket, project));
+    const to = merge && moveOf(ticket, fields.mergeActed, project);
     const onlyIf = unchanged(ticket, project);
     if (!to) {
       staying.push(db.update(workItems).set(fields).where(and(eq(workItems.id, ticket.id), onlyIf)));
@@ -260,13 +300,14 @@ async function save(db: Db, project: ProjectRow, tickets: Ticket[], merges: Map<
   if (first) await db.batch([first, ...rest]);
 }
 
-function mergeFields(row: WorkRow, merge: Merge | undefined) {
+function mergeFields(row: WorkRow, merge: Merge | undefined, mergeBasis: string) {
   const { mergedAt, mergedPr, mergedUrl, mergeActed } = row;
   const mergeCheckedAt = now();
-  // A merge that moved the ticket stays recorded. Forgotten, it would look new and move the ticket again.
-  if (!merge && mergeActed) return { mergedAt, mergedPr, mergedUrl, mergeActed, mergeCheckedAt };
-  if (!merge) return { mergedAt: null, mergedPr: null, mergedUrl: null, mergeActed: null, mergeCheckedAt };
-  return { mergedAt: merge.at, mergedPr: merge.pr, mergedUrl: merge.url, mergeActed: isSame(row, merge) ? mergeActed : null, mergeCheckedAt };
+  // A merge that moved the ticket stays recorded. Forgotten, it would look new and move the ticket again. Its basis
+  // stays too: judged by the new one, it doesn't count.
+  if (!merge && mergeActed) return { mergedAt, mergedPr, mergedUrl, mergeActed, mergeBasis: row.mergeBasis, mergeCheckedAt };
+  if (!merge) return { mergedAt: null, mergedPr: null, mergedUrl: null, mergeActed: null, mergeBasis: null, mergeCheckedAt };
+  return { mergedAt: merge.at, mergedPr: merge.pr, mergedUrl: merge.url, mergeActed: isSame(row, merge) ? mergeActed : null, mergeBasis, mergeCheckedAt };
 }
 
 /** Not by the whole URL, which changes when the repo is renamed. */

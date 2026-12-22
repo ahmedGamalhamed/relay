@@ -7,7 +7,7 @@ import { id, now } from "./ids";
 import { notifyUser } from "./notify";
 
 export type WorkRow = typeof workItems.$inferSelect;
-type MergeFields = Pick<WorkRow, "mergedAt" | "mergedPr" | "mergedUrl" | "mergeActed" | "mergeCheckedAt">;
+type MergeFields = Pick<WorkRow, "mergedAt" | "mergedPr" | "mergedUrl" | "mergeActed" | "mergeBasis" | "mergeCheckedAt">;
 type Actor = { userId: string; name: string };
 type Fields = {
   title?: string;
@@ -24,7 +24,7 @@ type Fields = {
 export class WorkChanged extends Error {}
 
 /** For the app: without what only the merge check needs, which would make every check look like a change. */
-export const publicWork = <T extends WorkRow>({ mergeActed, mergeCheckedAt, ...item }: T) => item;
+export const publicWork = <T extends WorkRow>({ mergeActed, mergeBasis, mergeCheckedAt, ...item }: T) => item;
 
 /**
  * What to write when someone gives an item a status. Taking a merged item out of built or released is a decision that
@@ -110,6 +110,7 @@ export async function createWorkItem(
     mergedPr: null,
     mergedUrl: null,
     mergeActed: null,
+    mergeBasis: null,
     mergeCheckedAt: null,
     createdAt: created,
     updatedAt: created,

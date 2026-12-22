@@ -76,7 +76,7 @@ export class FakeGithub {
   // Who can see acme/app, by token; null is asking without one. Everyone when not set.
   readers: Set<string | null> | null = null;
   // Repo requests with `part` in their address get this status, or no reply for 0.
-  failing: { part: string; status: number } | null = null;
+  failing: { part: string; status: number; headers?: Record<string, string> } | null = null;
 
   // GitHub takes a short hash, or the name of a tag or branch for its newest commit.
   find(ref: string) {
@@ -173,7 +173,7 @@ export class FakeGithub {
     }
     if (this.failing && url.pathname.startsWith("/repos/") && String(url).includes(this.failing.part)) {
       if (!this.failing.status) throw new TypeError("fetch failed");
-      return reply({ message: "Failed" }, this.failing.status);
+      return new Response(JSON.stringify({ message: "Failed" }), this.failing);
     }
     if (token && !this.access.has(token)) return reply({ message: "Bad credentials" }, 401);
     if (url.pathname === "/user") return reply(this.user, this.userStatus);
