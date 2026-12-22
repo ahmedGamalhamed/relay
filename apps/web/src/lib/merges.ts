@@ -181,14 +181,11 @@ async function checkProject(db: Db, before: ProjectRow, tickets: Ticket[], userI
   const end = { mergesCheckedAt: project.mergesCheckedAt, mergesProblem: project.mergesProblem };
   const { left } = budget;
   try {
-    const { merges, answered, stopped } = await askGithub(db, project, asked, userId, budget);
+    const { merges, answered, stopped, refused } = await askGithub(db, project, asked, userId, budget);
     await save(db, project, answered, merges, userId);
-    const refused = stopped !== null && REFUSED.includes(stopped);
-    if (stopped !== RATE_LIMITED) {
-      if (answered.length) end.mergesProblem = null;
-      else if (refused) end.mergesProblem = "no_access";
-    }
-    if (stopped !== null && !refused) throw new GithubError(stopped);
+    if (!answered.length && refused) end.mergesProblem = "no_access";
+    else if (answered.length && stopped !== RATE_LIMITED) end.mergesProblem = null;
+    if (stopped !== null && !REFUSED.includes(stopped)) throw new GithubError(stopped);
   } finally {
     // The time ran out before the first request, so the turn is given back.
     if (budget.left === left && isSpent(budget)) end.mergesCheckedAt = before.mergesCheckedAt;
@@ -204,16 +201,22 @@ async function takeTurn(db: Db, projectId: string) {
   return db.update(projects).set({ mergesCheckedAt: at }).where(and(eq(projects.id, projectId), free)).returning().get();
 }
 
-/** Tries one access after the other until every ticket is answered. `stopped` is the status that ended the last try. */
+/**
+ * Tries one access after the other until every ticket is answered. `stopped` is the status that ended the last try, and
+ * `refused` says that nobody's access works.
+ */
 async function askGithub(db: Db, project: ProjectRow, tickets: Ticket[], userId: string, budget: Budget) {
   const merges = new Map<string, Merge>();
   const answered: Ticket[] = [];
   let left = tickets;
   let stopped: number | null = null;
-  for (const accessOf of [...(await linkedMembers(db, project.workspaceId, userId)), null]) {
+  let refused = false;
+  const linked = await linkedMembers(db, project.workspaceId, userId);
+  for (const accessOf of [...linked, null]) {
     if (isSpent(budget)) {
       // Not refused: the ones not tried may have worked.
       stopped = null;
+      refused = false;
       break;
     }
     const reply = await askAs(db, accessOf, (token) => findMerges(project.repoUrl!, left, token, budget));
@@ -221,21 +224,27 @@ async function askGithub(db: Db, project: ProjectRow, tickets: Ticket[], userId:
     answered.push(...left.filter((ticket) => reply.checked.includes(ticket.id)));
     left = left.filter((ticket) => !reply.checked.includes(ticket.id));
     stopped = reply.stopped;
-    // The other projects of this page view aren't asked about either.
-    if (stopped === RATE_LIMITED) budget.left = 0;
+    refused = stopped !== null && REFUSED.includes(stopped);
+    if (stopped === RATE_LIMITED) {
+      // The other projects of this page view aren't asked about either.
+      budget.left = 0;
+      // Without a token, Workers share a small limit. That try only comes after every member was refused, which is enough.
+      refused = accessOf === null && linked.length > 0 && !serverToken();
+    }
     if (stopped === null || !REFUSED.includes(stopped)) break;
   }
-  return { merges, answered, stopped };
+  return { merges, answered, stopped, refused };
 }
 
 type Reply = Awaited<ReturnType<typeof findMerges>>;
+
+const serverToken = () => (hostedBillingEnabled() ? null : env.GITHUB_TOKEN || null);
 
 /** Asks with this member's access. Without a member: with GITHUB_TOKEN when self-hosted, else as anyone could. */
 async function askAs(db: Db, userId: string | null, ask: (token: string | null) => Promise<Reply>): Promise<Reply> {
   const nothing = (stopped: number): Reply => ({ merges: new Map(), checked: [], stopped });
   try {
-    const serverToken = hostedBillingEnabled() ? null : env.GITHUB_TOKEN || null;
-    const reply = userId ? await withGithubToken(db, userId, ask) : await ask(serverToken);
+    const reply = userId ? await withGithubToken(db, userId, ask) : await ask(serverToken());
     return "signInRequired" in reply ? nothing(401) : reply;
   } catch (error) {
     if (error instanceof GithubError) return nothing(error.status);

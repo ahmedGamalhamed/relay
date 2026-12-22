@@ -335,6 +335,28 @@ test("mark_built sees a release that lands while it runs", async () => {
   assert.deepEqual([row(id).status, row(id).merge_acted], ["released", null]);
 });
 
+test("a handoff without a status leaves alone a release that lands while it is saved", async () => {
+  const { relay, token, run, row, ticket, rightBefore } = await setup();
+  const leave: Record<string, (id: string, more?: object) => Promise<string>> = {
+    leave_handoff: async (id, more) => (await relay.call(token, "leave_handoff", { id, summary: "S", ...more })).data.status,
+    "the app's handoff": async (id, more) => {
+      assert.equal((await relay.api(`work/${id}/handoff`, { method: "POST", body: { summary: "S", ...more } })).status, 201);
+      return row(id).status;
+    },
+  };
+  for (const [name, send] of Object.entries(leave)) {
+    const id = await ticket({ status: "built" });
+    run("UPDATE work_items SET updated_at = 1 WHERE id = ?", id);
+    rightBefore(/^update "work_items"/, () => run("UPDATE work_items SET status = 'released', merged_at = 5, merge_acted = 'built' WHERE id = ?", id));
+    assert.equal(await send(id), "released", name);
+    assert.deepEqual([row(id).status, row(id).merge_acted], ["released", "built"], name);
+    assert.ok(row(id).updated_at > 1, name);
+    // A status that was given, or that blockers decide, is still written.
+    assert.equal(await send(id, { status: "next" }), "next", name);
+    assert.equal(await send(id, { blockers: ["Key"] }), "blocked", name);
+  }
+});
+
 test("a merge and a person's edit at the same moment both stay", async () => {
   const { relay, run, row, ticket, merge, patch, open, rightBefore, moves, all } = await setup();
   await patch({ mergeReleases: "yes" });
@@ -786,6 +808,35 @@ test("a rate limit ends the whole check and says nothing about access", async (t
       assert.equal(project().merges_problem, problem);
       assert.deepEqual(turns(), ["app"]);
     }
+  }
+});
+
+test("when every member was refused, a rate limit on the try without a token still says no access", async (t) => {
+  hushErrors(t);
+  // What each try gets, by token. "none" is the try without one.
+  const cases: Array<[string, Record<string, object>, { linked?: boolean; server?: boolean }, string | null]> = [
+    ["both refused", { gho_1: { status: 404 }, gho_ann: { status: 403 }, none: LIMITS[1] }, {}, "no_access"],
+    ["both refused, 429", { gho_1: { status: 401 }, gho_ann: { status: 404 }, none: LIMITS[0] }, {}, "no_access"],
+    ["a member is limited", { gho_1: { status: 404 }, gho_ann: LIMITS[1], none: LIMITS[1] }, {}, null],
+    ["nobody linked GitHub", { none: LIMITS[1] }, { linked: false }, null],
+    ["the server's own token is limited", { gho_1: { status: 404 }, gho_ann: { status: 404 }, gho_server: LIMITS[1] }, { server: true }, null],
+  ];
+  for (const [what, answers, { linked = true, server = false }, expected] of cases) {
+    const { relay, github, project, member, ticket, open, turns } = await setup();
+    await ticket();
+    if (linked) member("ann");
+    else relay.setUser({ github_access_token: null });
+    if (server) relay.env.GITHUB_TOKEN = "gho_server";
+    const asked: string[] = [];
+    globalThis.fetch = (async (_input: string, init?: RequestInit) => {
+      const token = new Headers(init?.headers).get("authorization")?.replace("Bearer ", "") ?? "none";
+      asked.push(token);
+      return new Response("{}", answers[token]);
+    }) as typeof fetch;
+    await open();
+    assert.equal(project().merges_problem, expected, what);
+    assert.deepEqual(asked, what === "a member is limited" ? ["gho_1", "gho_ann"] : Object.keys(answers), what);
+    assert.deepEqual([turns(), Boolean(project().merges_checked_at)], [["app"], true], what);
   }
 });
 

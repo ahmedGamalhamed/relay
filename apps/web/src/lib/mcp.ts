@@ -403,10 +403,15 @@ async function callTool(
       machine: text(args.machine),
       agent: text(args.agent),
     });
-    const nextStatus = text(args.status) || ((args.blockers as string[])?.length ? "blocked" : item.status);
-    await db.update(workItems).set(givenStatus(nextStatus)).where(eq(workItems.id, item.id));
+    const nextStatus = text(args.status) || ((args.blockers as string[])?.length ? "blocked" : undefined);
+    const { status } = await db
+      .update(workItems)
+      .set(givenStatus(nextStatus))
+      .where(eq(workItems.id, item.id))
+      .returning({ status: workItems.status })
+      .get();
     const finished = args.status === "built" || args.status === "released";
-    return { ok: true, status: nextStatus, ...(finished ? await unfiled(db, workspaceId, item.id, remaining) : {}) };
+    return { ok: true, status, ...(finished ? await unfiled(db, workspaceId, item.id, remaining) : {}) };
   }
   if (name === "block_work") {
     if (!item) throw new Error("Work item not found");

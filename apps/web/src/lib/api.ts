@@ -903,7 +903,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
           ? body.status
           : body.blockers?.length
             ? "blocked"
-            : item.status;
+            : undefined;
       await db.update(workItems).set(givenStatus(nextStatus)).where(eq(workItems.id, item.id));
       await notifyUser(db, {
         workspaceId: user.workspaceId,
