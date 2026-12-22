@@ -214,3 +214,29 @@ test("a link copied from the app works wherever an id does", async () => {
   const opened = await relay.call(token, "open_project", { project });
   assert.equal(opened.data?.project.slug, "app");
 });
+
+const UNLISTED = ["create_issue", "create_task", "capture_idea", "resume_work", "update_progress"];
+
+test("tools that repeat another tool are not listed", async () => {
+  const { relay, token } = await setup();
+  const { body } = await relay.mcp(token, "tools/list");
+  const names = body.result.tools.map((tool: any) => tool.name);
+  assert.deepEqual(names.filter((name: string) => UNLISTED.includes(name)), []);
+  for (const name of ["create_work", "claim_work", "comment_work"]) assert.ok(names.includes(name), name);
+});
+
+test("a client that still calls an unlisted tool gets the same result as before", async () => {
+  const { relay, token } = await setup();
+  await relay.addProject();
+  for (const [name, type] of [["create_issue", "issue"], ["create_task", "task"], ["capture_idea", "idea"]]) {
+    const made = await relay.call(token, name, { project: "app", title: name });
+    const got = await relay.call(token, "get_work", { id: made.data.id });
+    assert.equal(got.data.work.type, type);
+  }
+  const { data } = await relay.call(token, "create_task", { project: "app", title: "Search" });
+  assert.deepEqual((await relay.call(token, "update_progress", { id: data.id, body: "Use FTS" })).data, { ok: true });
+  await relay.call(token, "claim_work", { id: data.id });
+  await relay.call(token, "leave_handoff", { id: data.id, summary: "Half done", nextAction: "Finish" });
+  const resumed = await relay.call(token, "resume_work", { id: data.id });
+  assert.equal(resumed.data.resume.summary, "Half done");
+});

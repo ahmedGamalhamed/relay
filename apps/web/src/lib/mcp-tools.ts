@@ -80,64 +80,8 @@ export const TOOL_DEFS = [
     },
   },
   {
-    name: "create_issue",
-    description: "Create an issue in a project.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project: { type: "string" },
-        title: { type: "string" },
-        body: { type: "string" },
-        severity: { type: "string" },
-      },
-      required: ["project", "title"],
-    },
-  },
-  {
-    name: "create_task",
-    description: "Create a task in a project.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project: { type: "string" },
-        title: { type: "string" },
-        body: { type: "string" },
-        priority: { type: "string" },
-      },
-      required: ["project", "title"],
-    },
-  },
-  {
-    name: "capture_idea",
-    description: "Capture an idea in a project inbox.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project: { type: "string" },
-        title: { type: "string" },
-        body: { type: "string" },
-      },
-      required: ["project", "title"],
-    },
-  },
-  {
-    name: "resume_work",
-    description: "Start a session on work that has a handoff. Returns the task, the handoff, the rules and the context.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-        agent: { type: "string" },
-        machine: { type: "string", description: "This computer's hostname" },
-        accountHint: { type: "string" },
-        takeover: { type: "boolean" },
-      },
-      required: ["id"],
-    },
-  },
-  {
     name: "claim_work",
-    description: "Start a session on a work item. Returns the task, the rules, the context and the latest handoff if there is one.",
+    description: "Start a session on a work item, or pick up where the last one stopped. Returns the task, the rules, the context and the latest handoff if there is one.",
     inputSchema: {
       type: "object",
       properties: {
@@ -151,21 +95,8 @@ export const TOOL_DEFS = [
     },
   },
   {
-    name: "update_progress",
-    description: "Record a decision that changes the plan. Do not use it for routine progress: the handoff covers that.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-        body: { type: "string" },
-        agent: { type: "string" },
-      },
-      required: ["id", "body"],
-    },
-  },
-  {
     name: "comment_work",
-    description: "Add a comment to a work item.",
+    description: "Comment on a work item, such as a decision that changes the plan. Not routine progress: the handoff covers that.",
     inputSchema: {
       type: "object",
       properties: {
