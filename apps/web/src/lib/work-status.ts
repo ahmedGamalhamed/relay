@@ -15,7 +15,6 @@ type Change = Partial<Omit<typeof workItems.$inferInsert, "id" | "status" | "pro
 const DONE = ["built", "released"];
 const FRESH_FOR = 60_000;
 const NONE: Proof = { verdict: "none", reason: "No proof recorded.", rerun: null, checks: [] };
-const CANT_PROVE = "This agent can't record proof.";
 
 /** What is known about a task: its runs, everything they checked, and who has claimed it, newest first. */
 async function readTask(db: Db, item: WorkRow) {
@@ -112,12 +111,24 @@ function small(proof: Proof): Proof {
   };
 }
 
+/** Whether the task's last claim came from a session that reports to us. */
+const lastClaimReports = ({ runs, claims }: Task) => runs.some((run) => claimIn(run, claims[0]));
+
+/** Whom to ask instead. An agent can't release what a person marked built without proof. */
+const askPerson = (status: string) => `Otherwise ask a person to mark it built.${status === "released" ? " They also have to release it." : ""}`;
+
+/** What to do when the plugin says nothing about the task: this session may have it and have forgotten to claim. */
+function claimFirst({ runs }: Task, status: string, then: string): string {
+  const lead = runs.length
+    ? "The last claim on this task didn't come from a session with the Versolle plugin."
+    : "No session with the Versolle plugin has claimed this task.";
+  const steps = `claim the task with claim_work, run its checks${then.includes(" and ") ? "," : " and"} ${then}`;
+  return `${lead} If this session started with a Versolle brief, ${steps}. ${askPerson(status)}`;
+}
+
 /** What an agent can do to prove the task, ending with `then`. `kept` says the verdict is from earlier. */
-function howTo({ project, runs, claims }: Task, item: WorkRow, proof: Proof, then: string, kept: boolean): string {
-  const missing = !kept && proof.reason === NOT_ARRIVED;
-  // Nothing arrived from whoever had the task last, so it doesn't have the plugin.
-  if (!runs.length || ((kept || missing) && !runs.some((run) => claimIn(run, claims[0])))) return CANT_PROVE;
-  if (missing) {
+function howTo({ project, runs }: Task, item: WorkRow, proof: Proof, then: string, kept: boolean): string {
+  if (!kept && proof.reason === NOT_ARRIVED) {
     return runs.some((run) => run.workItemId === item.id)
       ? `To prove it, ${then}. If this session hasn't claimed the task, claim it and run its checks first.`
       : `To prove it, claim it with claim_work, run its checks, then ${then}.`;
@@ -134,16 +145,15 @@ function howTo({ project, runs, claims }: Task, item: WorkRow, proof: Proof, the
 const refusal = (status: string, ...why: string[]) =>
   new Error([`Nothing was saved: this project requires proof before an agent sets a task to ${status}.`, ...why].filter(Boolean).join(" "));
 
-function cantProve(status: string) {
-  return `${CANT_PROVE} Ask a person to mark it built.${status === "released" ? " They also have to release it." : ""}`;
-}
-
 /** What to tell an agent about the verdict of a task that is now built or released. */
 function says(status: string, proof: Proof, how: string, kept: boolean): string {
   if (proof.verdict === "none") return proof.reason;
   if (proof.verdict === "verified") return kept ? "Verified when it was marked built." : `Verified. ${proof.reason}`;
   return `${status === "built" ? "Built" : "Released"}, but Unverified. ${proof.reason} ${how}`;
 }
+
+/** Only a person's name is kept with a verdict. */
+const marker = (by: By) => (by.type === "human" ? by.name : null);
 
 type Options = {
   fields?: Change; // other columns to change with it
@@ -182,19 +192,30 @@ export async function setStatus(
 
   const task = await readTask(db, item);
   const proof = kept ? before : small(judge(task, item, by));
+  // Without a report for this verdict, it matters whether the last claim could bring one.
+  const unclaimed = (kept || proof.verdict === "none" || proof.reason === NOT_ARRIVED) && !lastClaimReports(task);
   if (by.type === "agent" && task.project.requireProof && proof.verdict !== "verified" && !(kept && item.status === status)) {
-    const how = howTo(task, item, proof, kept ? "mark it built again and release it" : "try again", kept);
-    if (how === CANT_PROVE) throw refusal(status, cantProve(status), instead);
-    throw refusal(status, proof.reason, how, `If you can't, ask a person to ${status === "built" ? "mark it built" : "release it"}.`, instead);
+    const then = kept ? "mark it built again and release it" : "try again";
+    if (unclaimed) throw refusal(status, claimFirst(task, status, then), instead);
+    throw refusal(status, proof.reason, howTo(task, item, proof, then, kept), `If you can't, ask a person to ${status === "built" ? "mark it built" : "release it"}.`, instead);
   }
-  await save(kept ? {} : { proof: JSON.stringify(proof), builtBy: by.name });
+  await save(kept ? {} : { proof: JSON.stringify(proof), builtBy: marker(by) });
   const again = status === "built" ? "mark it built again" : "mark it built again and release it";
-  return { status, proof, says: says(status, proof, howTo(task, item, proof, again, kept), kept) };
+  const how = unclaimed ? claimFirst(task, status, again) : howTo(task, item, proof, again, kept);
+  return { status, proof, says: says(status, proof, how, kept) };
 }
 
 /** The verdict a new task starts with. No run has worked on it, so a built one has no proof. */
 export function firstVerdict(project: ProjectRow, status: string, by: By) {
   if (!DONE.includes(status)) return { proof: null, builtBy: null };
-  if (by.type === "agent" && project.requireProof) throw refusal(status, cantProve(status), "You can still create it with another status.");
-  return { proof: JSON.stringify(NONE), builtBy: by.name };
+  if (by.type === "agent" && project.requireProof) {
+    const then = `mark it built${status === "released" ? " and release it" : ""}`;
+    throw refusal(
+      status,
+      "A new task has no proof yet, so create it with another status.",
+      `Then, if this session started with a Versolle brief, claim it with claim_work, run its checks and ${then}.`,
+      askPerson(status),
+    );
+  }
+  return { proof: JSON.stringify(NONE), builtBy: marker(by) };
 }

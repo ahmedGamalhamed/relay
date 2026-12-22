@@ -12,7 +12,10 @@ type Row = Record<string, any>;
 const REPO = "https://github.com/acme/app.git";
 const A = "a".repeat(40);
 const REFUSED = /^Nothing was saved: this project requires proof before an agent sets a task to (built|released)\./;
-const CANT = "This agent can't record proof. Ask a person to mark it built.";
+const NO_SESSION = "No session with the Versolle plugin has claimed this task.";
+const LAST_CLAIM = "The last claim on this task didn't come from a session with the Versolle plugin.";
+const claimFirst = (then: string) =>
+  `If this session started with a Versolle brief, claim the task with claim_work, run its checks${then}. Otherwise ask a person to mark it built.`;
 const MAIN = "in the repo's main folder, on its own and without a pipe";
 
 // The script's times never repeat or go back within a session.
@@ -96,7 +99,7 @@ test("a task marked built after a full pass is Verified, and the reply says so",
   const work = await worked(relay, token, () => [check()]);
   const reply = await markBuilt(relay, token, work);
   assert.deepEqual(reply.data, { ok: true, status: "built", proof: "Verified. Checks passed on the current code." });
-  assert.deepEqual(verdict(relay, work), ["built", "verified", "agent"]);
+  assert.deepEqual(verdict(relay, work), ["built", "verified", null]);
 });
 
 test("without a fresh report it is Unverified", async () => {
@@ -139,7 +142,7 @@ test("a report from before the newest claim isn't fresh", async () => {
   await send(token, { checks: [check()], before: work, state: state() });
   await relay.call(token, "claim_work", { id: work, agent: "Codex", takeover: true });
   const { data } = await handOff(relay, token, work, { status: "built" });
-  assert.equal(data.proof, "Built, but Unverified. The latest facts didn't arrive. This agent can't record proof.");
+  assert.equal(data.proof, `Built, but Unverified. The latest facts didn't arrive. ${LAST_CLAIM} ${claimFirst(" and mark it built again")}`);
 });
 
 test("an Unverified reply has the reason and the exact command, and says the task is built", async () => {
@@ -211,7 +214,7 @@ test("all four tools give the verdict, and nothing else in their replies changes
   const made = await relay.call(token, "create_work", { project: "app", type: "task", title: "Old", status: "built" });
   assert.deepEqual(Object.keys(made.data), ["id", "status", "proof"]);
   assert.equal(made.data.proof, "No proof recorded.");
-  assert.deepEqual(verdict(relay, made.data.id), ["built", "none", "agent"]);
+  assert.deepEqual(verdict(relay, made.data.id), ["built", "none", null]);
 
   const work = await claim(relay, token);
   await send(token, { checks: [check()], before: work, state: state() });
@@ -228,6 +231,9 @@ test("all four tools give the verdict, and nothing else in their replies changes
   assert.deepEqual((await relay.call(token, "block_work", { id: work, reason: "Key" })).data, { ok: true, status: "blocked" });
 });
 
+// It isn't a task yet, so it can't be claimed, and trying again would be refused again.
+const HOW_TO_CREATE =
+  /\. A new task has no proof yet, so create it with another status\. Then, if this session started with a Versolle brief, claim it with claim_work, run its checks and mark it built( and release it)?\. Otherwise ask a person to mark it built\.( They also have to release it\.)?$/;
 const TOOLS: Array<[string, (relay: Relay, token: string, work: string, status: string) => Promise<{ error?: string }>]> = [
   ["mark_built", (relay, token, work) => relay.call(token, "mark_built", { id: work })],
   ["leave_handoff", (relay, token, work, status) => handOff(relay, token, work, { status, blockers: ["x"] })],
@@ -250,14 +256,14 @@ test("a project that requires proof refuses an agent without it, and the refusal
       const { error } = await use(relay, token, work, status);
       assert.match(error!, REFUSED, name);
       assert.match(error!, new RegExp(`sets a task to ${status}\\.`));
-      if (name.startsWith("create")) assert.ok(error!.includes(CANT));
+      if (name.startsWith("create")) assert.match(error!, HOW_TO_CREATE);
       else assert.ok(error!.includes(`Code changed after the last passing check. To prove it, run \`pnpm test\` ${MAIN}. Then try again.`), error);
       assert.deepEqual(everything(relay), before, `${name} ${status}`);
     }
   }
 });
 
-test("the refusal says so when the agent can't record proof", async () => {
+test("the refusal says how to go on when no session with the plugin has claimed the task", async () => {
   for (const [name, use] of TOOLS) {
     for (const status of name === "mark_built" ? ["built"] : ["built", "released"]) {
       const { relay, token } = await setup();
@@ -268,7 +274,9 @@ test("the refusal says so when the agent can't record proof", async () => {
       const before = everything(relay);
       const { error } = await use(relay, token, work, status);
       assert.match(error!, REFUSED, name);
-      assert.ok(error!.includes(CANT), error);
+      const release = status === "released" ? " They also have to release it." : "";
+      if (name.startsWith("create")) assert.match(error!, HOW_TO_CREATE);
+      else assert.ok(error!.includes(` ${NO_SESSION} ${claimFirst(" and try again")}${release}`), error);
       assert.deepEqual(everything(relay), before, name);
     }
   }
@@ -298,6 +306,55 @@ test("from a failing test to Verified, by following the refusal", async () => {
   assert.equal(data.proof, "Verified. Checks passed on the current code.");
   assert.deepEqual(verdict(relay, work).slice(0, 2), ["built", "verified"]);
   assert.deepEqual((await relay.call(token, "update_work", { id: work, status: "released" })).data, { id: work, status: "released", proof: "Verified when it was marked built." });
+});
+
+test("a session that forgot to claim gets to Verified by following the refusal", async () => {
+  const { relay, token } = await setup();
+  await requireProof(relay);
+  // One task nobody had, and one that an agent without the plugin had after one with it.
+  const fresh = (await relay.call(token, "create_work", { project: "app", type: "task", title: "Search" })).data.id as string;
+  await handOff(relay, token, fresh);
+  const later = await worked(relay, token);
+  await relay.call(token, "claim_work", { id: later, agent: "Codex" });
+  await relay.call(token, "leave_handoff", { id: later, summary: "Changed it", nextAction: "" });
+
+  for (const [work, session, lead] of [[fresh, "s2", NO_SESSION], [later, "s3", LAST_CLAIM]]) {
+    await send(token, { session, checks: [check()], state: state() });
+    const refused = await markBuilt(relay, token, work, "content-1", { session });
+    assert.equal(refused.error, `Nothing was saved: this project requires proof before an agent sets a task to built. ${lead} ${claimFirst(" and try again")}`);
+    await claim(relay, token, { session }, work);
+    await send(token, { session, checks: [check()], state: state() });
+    assert.equal((await markBuilt(relay, token, work, "content-1", { session })).data.proof, "Verified. Checks passed on the current code.");
+    assert.deepEqual(verdict(relay, work), ["built", "verified", null]);
+  }
+});
+
+test("checks from before the first claim count once the task is claimed", async () => {
+  const { relay, token } = await setup();
+  await requireProof(relay);
+  const work = (await relay.call(token, "create_work", { project: "app", type: "task", title: "Search" })).data.id as string;
+  await handOff(relay, token, work);
+  await send(token, { checks: [check()], state: state() });
+  assert.ok((await markBuilt(relay, token, work)).error!.includes(NO_SESSION));
+  await claim(relay, token, {}, work);
+  assert.equal((await markBuilt(relay, token, work)).data.proof, "Verified. Checks passed on the current code.");
+});
+
+test("a person's mark stays through a release, by anyone, and never names an agent", async () => {
+  const { relay, token } = await setup();
+  for (const release of [
+    (work: string) => relay.call(token, "update_work", { id: work, status: "released" }),
+    (work: string) => patch(relay, `work/${work}`, { status: "released" }),
+  ]) {
+    const mine = await worked(relay, token);
+    await patch(relay, `work/${mine}`, { status: "built" });
+    await release(mine);
+    assert.deepEqual(verdict(relay, mine), ["released", "unverified", "Sam"]);
+    const theirs = await worked(relay, token);
+    await markBuilt(relay, token, theirs);
+    await release(theirs);
+    assert.deepEqual(verdict(relay, theirs), ["released", "unverified", null]);
+  }
 });
 
 test("a person can always mark a task built in the app, and the facts still decide the verdict", async () => {
@@ -334,7 +391,7 @@ test("a person's click isn't Verified when someone else had the task since, or i
   await relay.call(token, "claim_work", { id: taken, agent: "Codex" });
   await relay.call(token, "leave_handoff", { id: taken, summary: "Changed it", nextAction: "" });
   await patch(relay, `work/${taken}`, { status: "built" });
-  assert.equal(stored(relay, taken).proof.reason, "Couldn't confirm which code is here now.");
+  assert.equal(stored(relay, taken).proof.reason, "Couldn't confirm what the code looks like now.");
 
   // The first session has it again, but nothing says what the folder holds now.
   const back = await worked(relay, token, () => [check()]);
@@ -342,13 +399,13 @@ test("a person's click isn't Verified when someone else had the task since, or i
   await relay.call(token, "leave_handoff", { id: back, summary: "Changed it", nextAction: "" });
   await claim(relay, token, { state: undefined }, back);
   await patch(relay, `work/${back}`, { status: "built" });
-  assert.equal(stored(relay, back).proof.reason, "Couldn't confirm which code is here now.");
+  assert.equal(stored(relay, back).proof.reason, "Couldn't confirm what the code looks like now.");
 
   const left = await worked(relay, token, () => [check()]);
   await claim(relay, token);
   await send(token, { state: state() });
   await patch(relay, `work/${left}`, { status: "built" });
-  assert.equal(stored(relay, left).proof.reason, "Couldn't confirm which code is here now.");
+  assert.equal(stored(relay, left).proof.reason, "Couldn't confirm what the code looks like now.");
 
   // The newest claim decides, not whichever session last marked it built.
   const work = await worked(relay, token, () => [check()]);
@@ -419,7 +476,7 @@ test("later reports, edits and handoffs leave a verdict alone", async () => {
   // Verified stays Verified, also when it is marked built again.
   assert.equal((await markBuilt(relay, token, work, "content-2")).data.proof, "Verified when it was marked built.");
   assert.deepEqual(stored(relay, work).proof, proof);
-  assert.deepEqual(verdict(relay, work), ["built", "verified", "agent"]);
+  assert.deepEqual(verdict(relay, work), ["built", "verified", null]);
 });
 
 test("an unproven built task is judged again when an agent marks it built, not when a person repeats it", async () => {
@@ -431,7 +488,7 @@ test("an unproven built task is judged again when an agent marks it built, not w
   await patch(relay, `work/${work}`, { status: "built" });
   assert.deepEqual(verdict(relay, work), ["built", "unverified", "Sam"]);
   await markBuilt(relay, token, work);
-  assert.deepEqual(verdict(relay, work), ["built", "verified", "agent"]);
+  assert.deepEqual(verdict(relay, work), ["built", "verified", null]);
 });
 
 test("with proof required, an agent releases only a Verified task, and the refusal shows the way", async () => {

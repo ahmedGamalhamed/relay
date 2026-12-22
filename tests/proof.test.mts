@@ -184,7 +184,7 @@ const cases: Case[] = [
     reason: "The last pnpm test:e2e was piped, so its result is unknown.",
     rerun: "pnpm test",
   },
-  { name: "a suffix script with unknown current content", runs: [e2e("passed")], contentId: null, reason: "Couldn't confirm which code is here now.", rerun: "pnpm test" },
+  { name: "a suffix script with unknown current content", runs: [e2e("passed")], contentId: null, reason: "Couldn't confirm what the code looks like now.", rerun: "pnpm test" },
 
   // The project's list changes.
   { name: "a listed check that isn't listed any more doesn't stay stuck", runs: [listed("./ci.sh", "failed"), pass()], reason: OK },
@@ -194,8 +194,8 @@ const cases: Case[] = [
   { name: "once unlisted, it can't verify alone", runs: [listed("pnpm test:unit", "passed", { kind: "test", full: false, whole: true })], reason: PARTIAL, rerun: "pnpm test" },
 
   // Unknown current content.
-  { name: "the current content is unknown", runs: [pass()], contentId: null, reason: "Couldn't confirm which code is here now.", rerun: "pnpm test" },
-  { name: "unknown current content, unknown pass content", runs: [pass("pnpm test", { contentId: null })], contentId: null, reason: "Couldn't confirm which code is here now.", rerun: "pnpm test" },
+  { name: "the current content is unknown", runs: [pass()], contentId: null, reason: "Couldn't confirm what the code looks like now.", rerun: "pnpm test" },
+  { name: "unknown current content, unknown pass content", runs: [pass("pnpm test", { contentId: null })], contentId: null, reason: "Couldn't confirm what the code looks like now.", rerun: "pnpm test" },
   { name: "a failure comes before unknown content", runs: [fail()], contentId: null, reason: failed("pnpm test"), rerun: "pnpm test" },
 
   // Subfolders.
@@ -253,7 +253,7 @@ const cases: Case[] = [
     reason: failed("pnpm lint"),
     rerun: "pnpm lint",
   },
-  { name: "required, and the current content is unknown", runs: [], required: ["pnpm test"], contentId: null, reason: "Couldn't confirm which code is here now.", rerun: "pnpm test" },
+  { name: "required, and the current content is unknown", runs: [], required: ["pnpm test"], contentId: null, reason: "Couldn't confirm what the code looks like now.", rerun: "pnpm test" },
 ];
 
 for (const c of cases) {

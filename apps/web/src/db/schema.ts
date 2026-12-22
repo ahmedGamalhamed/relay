@@ -90,7 +90,7 @@ export const workItems = sqliteTable("work_items", {
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
   proof: text("proof"), // JSON, the verdict from when the item was marked built. Null means none recorded.
-  builtBy: text("built_by"),
+  builtBy: text("built_by"), // the person who marked it built, null when an agent did
 });
 
 export const comments = sqliteTable("comments", {

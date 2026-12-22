@@ -131,7 +131,7 @@ export function decideProof(input: { checks: CheckRow[]; contentId: string | nul
     return unverified(`${inFolder(failure.shown, failure.subdir)} ${says}.`, again({ ...failure, core }));
   }
 
-  if (contentId === null) return unverified("Couldn't confirm which code is here now.", required[0] ?? allTests(rows));
+  if (contentId === null) return unverified("Couldn't confirm what the code looks like now.", required[0] ?? allTests(rows));
 
   const passes = rows.filter((row) => row.result === "passed" && row.contentId === contentId);
   if (required.length) {
