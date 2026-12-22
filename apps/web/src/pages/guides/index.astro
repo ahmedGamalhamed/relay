@@ -8,7 +8,8 @@ import "../../styles/theme.css";
 
 const absolute = (to: string) => siteUrl(to, env.PUBLIC_APP_URL, Astro.url);
 const groups = [
-  { title: "Get a job done", text: "Switch agents, hand off a session, recover lost work.", items: guides.filter((guide) => guide.kind === "use-case") },
+  { title: "Keep the work going", text: "Switch agents, computers and accounts, hand off a session, or get lost work back.", items: guides.filter((guide) => guide.kind === "continue") },
+  { title: "Get agents to follow the rules and finish the job", text: "Make instructions stick, check that done means done, and run several agents at once.", items: guides.filter((guide) => guide.kind === "control") },
   { title: "Compare your options", text: "What each kind of tool keeps, and where it falls short.", items: guides.filter((guide) => guide.kind === "compare") },
 ];
 const jsonLd = {

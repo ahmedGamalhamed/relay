@@ -1,6 +1,6 @@
 Claude Code runs on as many computers as you like with one subscription, but most of what it knows stays on the machine where it learned it. Your settings, global CLAUDE.md, MCP servers, saved sessions and auto memory are local files. Sign in on your desktop and none of your laptop's setup or conversations come with you.
 
-This guide shows what lives where, what syncs on its own (very little), how to carry the rest across, and how to pick up a task on another computer where it stopped.
+So Claude Code doesn't sync across devices the way claude.ai chats do. People have asked for it ([an open request on GitHub](https://github.com/anthropics/claude-code/issues/22648)). This guide shows what lives where, the little that syncs on its own, how to carry the rest across, and how to pick up a task on another computer where it stopped.
 
 ## What stays on each computer
 
@@ -60,7 +60,7 @@ The handoff is the part people forget, because it has to happen at the end of a 
 - a task can only be held by one session at a time, and a second session is told which agent on which computer has it;
 - with the optional git hook, if a session stops without a handoff, the next one is told how many commits it made, the branch to read, and that uncommitted changes may still be on the other computer.
 
-It works the same for Codex ([using Claude Code and Codex together](/guides/claude-code-and-codex)) and across accounts ([Claude Code with a work and a personal account](/guides/claude-code-multiple-accounts)). Using it alone is free.
+It works the same for Codex, which has [the same gap between computers](/guides/sync-codex-between-computers), and across accounts ([Claude Code with a work and a personal account](/guides/claude-code-multiple-accounts)). Using it alone is free.
 
 ## Questions
 
@@ -71,6 +71,10 @@ Yes. Sign in on each one. Usage from all of them counts against the same plan li
 ### Does Claude Code sync settings between computers?
 
 No. Only skills and plugins you turn on at claude.ai sync, one way, to the terminal. Settings, CLAUDE.md, MCP servers, sessions and auto memory stay on each computer.
+
+### Can I sync Claude Code sessions across devices?
+
+Not local ones. Session files stay in `~/.claude/projects/` on the computer that made them. To find an old one there, see [how to search your Claude Code history](/guides/claude-code-search-history).
 
 ### How do I move a Claude Code session to another computer?
 

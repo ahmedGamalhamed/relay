@@ -1,17 +1,19 @@
 import { Menu } from "lucide-react";
 import type { ReactNode } from "react";
-import { guidePath, guides } from "../../lib/guides";
+import { featuredGuides, guidePath } from "../../lib/guides";
 import { repoUrl } from "../../lib/site";
+import { useCasePath, useCases } from "../../lib/use-cases";
 import { LinkButton } from "../ui/Button";
 import { Logo } from "../ui/Logo";
 
 export const shell = "mx-auto w-full max-w-[1160px] px-5 sm:px-8";
 export const selfHostUrl = `${repoUrl}/blob/main/docs/SELF_HOST.md`;
-const links: [string, string][] = [["Docs", "/docs"], ["Guides", "/guides"], ["Pricing", "/pricing"], ["GitHub", repoUrl]];
+const links: [string, string][] = [["Use cases", "/use-cases"], ["Docs", "/docs"], ["Guides", "/guides"], ["Pricing", "/pricing"], ["GitHub", repoUrl]];
 const footer: [string, [string, string][]][] = [
   ["Product", [["Pricing", "/pricing"], ["Open workspace", "/login"]]],
+  ["Use cases", [...useCases.map((item): [string, string] => [item.short, useCasePath(item.slug)]), ["All use cases", "/use-cases"]]],
   ["Developers", [["Docs", "/docs"], ["Self-hosting", selfHostUrl], ["GitHub", repoUrl]]],
-  ["Guides", [...guides.map((guide): [string, string] => [guide.short, guidePath(guide.slug)]), ["All guides", "/guides"]]],
+  ["Guides", [...featuredGuides.map((guide): [string, string] => [guide.short, guidePath(guide.slug)]), ["All guides", "/guides"]]],
   ["Legal", [["Terms", "/terms"], ["Privacy", "/privacy"]]],
 ];
 

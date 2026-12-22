@@ -1,0 +1,16 @@
+---
+import type { MarkdownInstance } from "astro";
+import Article from "../../components/site/Article.astro";
+import { guidePath, guides } from "../../lib/guides";
+import { useCaseImage, useCasePath, useCases, useCasesHub } from "../../lib/use-cases";
+
+const bodies = import.meta.glob<MarkdownInstance<Record<string, never>>>("../../use-cases/*.md", { eager: true });
+const useCase = useCases.find((item) => item.slug === Astro.params.slug);
+const body = useCase && bodies[`../../use-cases/${useCase.slug}.md`];
+if (!useCase || !body) return new Response("Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+
+const links = guides.filter((guide) => useCase.guides.includes(guide.slug)).map((guide) => ({ path: guidePath(guide.slug), title: guide.h1, text: guide.summary }));
+---
+<Article page={useCase} path={useCasePath(useCase.slug)} image={useCaseImage(useCase.slug)} hub={{ name: "Use cases", path: useCasesHub.path }} next={{ title: "Guides that go with this", links }}>
+  <body.Content />
+</Article>
