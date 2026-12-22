@@ -62,6 +62,67 @@ export class FakeGithub {
   userStatus = 200;
   emails: unknown = [{ email: "sam@example.com", primary: true, verified: true }];
   emailsStatus = 200;
+  // acme/app's history. A pull request with no mergedAt was closed without merging.
+  pulls: Array<{ number: number; branch: string; base: string; mergedAt: string | null; commits: string[] }> = [];
+  commits: Record<string, { date: string; onMain: boolean }> = {};
+  requests: string[] = [];
+
+  // GitHub takes a short hash, or a branch name for its newest commit.
+  find(ref: string) {
+    const all = Object.entries(this.commits);
+    if (ref === "main" || ref === "HEAD") {
+      return all.filter(([, commit]) => commit.onMain).sort(([, a], [, b]) => Date.parse(b.date) - Date.parse(a.date))[0];
+    }
+    return all.find(([sha]) => sha.startsWith(ref.toLowerCase()));
+  }
+
+  history(url: URL) {
+    const path = url.pathname.slice("/repos/acme/app/".length);
+    const query = url.searchParams;
+    const page = <T>(list: T[]) => list.slice(0, Number(query.get("per_page") ?? 30));
+    const notFound = () => reply({ message: "Not Found" }, 404);
+    if (path === "pulls") {
+      // Every pull request here is closed, and GitHub lists open ones unless asked otherwise.
+      if ((query.get("state") ?? "open") === "open") return reply([]);
+      const head = query.get("head");
+      const base = query.get("base");
+      const found = this.pulls
+        .filter((pull) => !head?.includes(":") || head === `acme:${pull.branch}`)
+        .filter((pull) => !base || pull.base === base)
+        .sort((a, b) => b.number - a.number);
+      return reply(
+        page(found).map((pull) => ({
+          number: pull.number,
+          html_url: `https://github.com/acme/app/pull/${pull.number}`,
+          merged_at: pull.mergedAt,
+          head: { ref: pull.branch },
+          base: { ref: pull.base },
+        })),
+      );
+    }
+    const commitsOfPull = path.match(/^pulls\/(\d+)\/commits$/);
+    if (commitsOfPull) {
+      const pull = this.pulls.find((one) => one.number === Number(commitsOfPull[1]));
+      return pull ? reply(page(pull.commits).map((sha) => ({ sha }))) : notFound();
+    }
+    const one = path.match(/^commits\/(.+)$/);
+    if (one) {
+      const found = this.find(decodeURIComponent(one[1]));
+      if (!found) return notFound();
+      const [sha, commit] = found;
+      return reply({ sha, html_url: `https://github.com/acme/app/commit/${sha}`, commit: { committer: { date: commit.date } } });
+    }
+    const compare = path.match(/^compare\/main\.\.\.(.+)$/);
+    if (compare) {
+      const found = this.find(decodeURIComponent(compare[1]));
+      if (!found) return notFound();
+      const [sha, commit] = found;
+      const head = this.find("main");
+      if (commit.onMain) return reply({ status: head?.[0] === sha ? "identical" : "behind" });
+      return reply({ status: !head || Date.parse(commit.date) > Date.parse(head[1].date) ? "ahead" : "diverged" });
+    }
+    return reply([]);
+  }
 
   issue() {
     const n = ++this.issued;
@@ -89,6 +150,7 @@ export class FakeGithub {
       return valid ? reply(this.issue()) : reply({ error: "bad_refresh_token", error_description: "Expired." });
     }
     const token = new Headers(init.headers).get("authorization")?.replace("Bearer ", "") ?? null;
+    this.requests.push(url.pathname + url.search);
     if (url.pathname.startsWith("/repos/")) {
       this.onSync?.();
       this.synced.push(token);
@@ -99,7 +161,7 @@ export class FakeGithub {
     if (url.pathname === "/repos/acme/app") {
       return reply({ full_name: "acme/app", html_url: "https://github.com/acme/app", default_branch: "main", description: null, private: true });
     }
-    if (url.pathname.startsWith("/repos/acme/app/")) return reply([]);
+    if (url.pathname.startsWith("/repos/acme/app/")) return this.history(url);
     return reply({ message: "Not Found" }, 404);
   };
 }

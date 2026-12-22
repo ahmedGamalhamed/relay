@@ -9,7 +9,7 @@ export class GithubError extends Error {
   }
 }
 
-async function githubGet<T>(path: string, token?: string | null) {
+export async function githubGet<T>(path: string, token?: string | null) {
   const headers: Record<string, string> = {
     accept: "application/vnd.github+json",
     "user-agent": "relay-app",
