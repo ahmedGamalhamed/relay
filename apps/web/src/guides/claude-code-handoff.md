@@ -13,7 +13,7 @@ Both free up context. They differ in what survives.
 | Continues the same session | Yes | No, it starts clean |
 | Can reach another agent or computer | No | Yes, if the note is somewhere both can read |
 
-Use `/compact` when you're in the middle of one task and only need room. Claude Code also compacts on its own as the context fills. Write a handoff when:
+Use `/compact` when you're in the middle of one task and only need room. Claude Code also compacts on its own as the context fills; [Claude Code compact vs clear](/guides/claude-code-compact-vs-clear) covers why, and how to change it. Write a handoff when:
 
 - the task is changing, and the old conversation would only distract;
 - the session has started repeating itself or forgetting decisions, which a summary of that same conversation tends to carry along;

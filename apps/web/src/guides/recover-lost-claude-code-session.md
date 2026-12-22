@@ -48,7 +48,7 @@ Asking for a summary before any edits lets you catch a wrong guess while it's ch
 
 - Put lasting rules in CLAUDE.md, not in chat.
 - Compact before it happens on its own, and say what to keep: `/compact keep the list of failing tests and the migration plan`.
-- For a long task, write a handoff and start fresh. See [how to write a Claude Code handoff](/guides/claude-code-handoff).
+- For a long task, write a handoff and start fresh. See [when to compact, clear or start a new session](/guides/claude-code-compact-vs-clear).
 
 ## Make the next crash cheap
 

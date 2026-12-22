@@ -81,7 +81,7 @@
   .guide ol { list-style: decimal; }
   .guide li + li { margin-top: 0.5em; }
   .guide li::marker { color: var(--faint); }
-  .guide code { border-radius: 0.25rem; background: var(--raised); padding: 0.1em 0.4em; font-family: var(--font-mono); font-size: 0.86em; color: var(--fg); }
+  .guide code { border-radius: 0.25rem; background: var(--raised); padding: 0.1em 0.4em; font-family: var(--font-mono); font-size: 0.86em; color: var(--fg); overflow-wrap: break-word; }
   .guide pre { overflow-x: auto; border: 1px solid var(--line); border-radius: 0.75rem; background: var(--surface) !important; padding: 1rem 1.25rem; font-size: 14px; line-height: 1.6; }
   .guide pre code { background: none; padding: 0; font-size: inherit; }
   .guide blockquote { border-left: 2px solid var(--handoff-line); padding-left: 1.1em; }
