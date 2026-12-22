@@ -358,6 +358,65 @@ test("a repo inside the folder counts only when its content is committed", () =>
   assert.equal(id(repo.path), null);
 });
 
+test("a worktree of the same repo inside the folder counts for nothing", () => {
+  const repo = newRepo("busy");
+  repo.write("a.ts", "one");
+  const first = repo.commit("First");
+  const start = known(repo.path);
+  const inside = repoAt(join(repo.path, ".claude/worktrees/task"));
+  repo.git("worktree", "add", "-q", inside.path, "-b", "task");
+  assert.equal(id(repo.path), start, "added");
+  inside.write("a.ts", "edited there");
+  inside.write("new.ts", "new");
+  assert.equal(id(repo.path), start, "edited");
+  inside.commit("Second, there");
+  assert.equal(id(repo.path), start, "committed");
+  repo.write("b.ts", "two");
+  const edited = known(repo.path);
+  assert.notEqual(edited, start, "an edit outside it still counts");
+  const { files, uncommitted, contentId: inState } = state(repo.path);
+  assert.deepEqual({ files, uncommitted, inState }, { files: ["b.ts"], uncommitted: ["b.ts"], inState: edited });
+  // From the worktree, its own files are the content.
+  assert.notEqual(known(inside.path), edited);
+
+  // Someone committed it by accident.
+  repo.commit("Second, with the worktree");
+  assert.equal(id(repo.path), edited);
+  inside.write("new.ts", "changed again");
+  inside.commit("Third, there");
+  const now = state(repo.path, first);
+  assert.deepEqual([now.files, now.uncommitted, now.contentId], [["b.ts"], [], edited]);
+
+  // A worktree of another repo, in a folder with the same name, is still an inner repo.
+  const other = newRepo("busy-other");
+  other.write("c.ts", "one");
+  other.commit("First");
+  const foreign = repoAt(join(repo.path, ".claude/worktrees/other"));
+  other.git("worktree", "add", "-q", foreign.path, "-b", "side");
+  assert.notEqual(known(repo.path), edited);
+  foreign.write("c.ts", "edited");
+  assert.equal(id(repo.path), null);
+});
+
+test("the state works out the id first, and gives it even when git can't say the rest", () => {
+  const start = known(app.path);
+  const trace = join(folder, "trace");
+  process.env.GIT_TRACE = trace;
+  try {
+    state(app.path);
+  } finally {
+    delete process.env.GIT_TRACE;
+  }
+  const order = [...readFileSync(trace, "utf8").matchAll(/built-in: git (\S+)/g)].map(([, name]) => name);
+  assert.deepEqual(order.filter((name) => name !== "hash-object"), ["add", "ls-files", "status", "remote"]);
+  assert.ok(order.indexOf("status") > order.lastIndexOf("hash-object"));
+
+  app.git("config", "status.short", "broken"); // "git status" stops on this.
+  const { branch, commit, files, contentId: inState } = state(app.path);
+  app.git("config", "--unset", "status.short");
+  assert.deepEqual({ branch, commit, files, inState }, { branch: "", commit: null, files: [], inState: start });
+});
+
 test("stops when time runs out, and leaves nothing behind", () => {
   const repo = newRepo("slow");
   const done = join(folder, "slow-done");
