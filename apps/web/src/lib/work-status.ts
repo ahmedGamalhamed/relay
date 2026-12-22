@@ -92,6 +92,12 @@ function lastContent({ runs, claims }: Task, workItemId: string): string | null 
   return others.every(({ endedAt }) => endedAt !== null && endedAt <= run.earliest(idAt)) ? contentId : null;
 }
 
+/** The run an agent's call is judged on: the one on the task with the newest status check. */
+const judgedRun = ({ item, runs }: Task): TaskRun | undefined =>
+  runs
+    .filter((entry) => entry.workItemId === item.id)
+    .sort((a, b) => (b.statusCheckAt ?? 0) - (a.statusCheckAt ?? 0) || b.lastSeenAt - a.lastSeenAt)[0];
+
 function judge(task: Task, by: By): Proof {
   const { item, project, runs } = task;
   if (!runs.length) return NONE;
@@ -101,10 +107,8 @@ function judge(task: Task, by: By): Proof {
   });
   const required = ownChecks(project);
   if (by.type === "human") return decideProof({ checks, contentId: lastContent(task, item.id), required, fresh: true });
-  const [run] = runs
-    .filter((entry) => entry.workItemId === item.id)
-    .sort((a, b) => (b.statusCheckAt ?? 0) - (a.statusCheckAt ?? 0) || b.lastSeenAt - a.lastSeenAt);
-  return decideProof({ checks, contentId: run?.state?.contentId ?? null, required, fresh: Boolean(run) && isFresh(task, run) });
+  const run = judgedRun(task);
+  return decideProof({ checks, contentId: run?.state?.contentId ?? null, required, fresh: run !== undefined && isFresh(task, run) });
 }
 
 const MOST_CHECKS = 10;
@@ -173,9 +177,9 @@ const marker = (by: By) => (by.type === "human" ? by.name : null);
 
 /**
  * What a status change does to the verdict, and what to tell an agent about it. `keep` leaves the stored one as it is.
- * Throws when an agent needs proof it doesn't have.
+ * `refused` is for an agent that needs proof it doesn't have.
  */
-function decide(task: Task, status: string, by: By, instead: string): { proof: Proof | null; keep: boolean; says?: string } {
+function decide(task: Task, status: string, by: By, instead: string): { proof: Proof | null; keep: boolean; says?: string; refused?: Error } {
   if (!DONE.includes(status)) return { proof: null, keep: false };
   const { item } = task;
   const before: Proof = item.proof ? JSON.parse(item.proof) : NONE;
@@ -189,8 +193,10 @@ function decide(task: Task, status: string, by: By, instead: string): { proof: P
   const unclaimed = (kept || nothingNew) && !lastClaimReports(task);
   if (by.type === "agent" && task.project.requireProof && proof.verdict !== "verified" && !(kept && item.status === status)) {
     const then = kept ? "mark it built again and release it" : "try again";
-    if (unclaimed) throw refusal(status, noReport(task), claimFirst(then), askPerson(status, kept), instead);
-    throw refusal(status, proof.reason, howTo(task, proof, then, kept), `If you can't, ask a person to ${status === "built" ? "mark it built" : "release it"}.`, instead);
+    const why = unclaimed
+      ? [noReport(task), claimFirst(then), askPerson(status, kept)]
+      : [proof.reason, howTo(task, proof, then, kept), `If you can't, ask a person to ${status === "built" ? "mark it built" : "release it"}.`];
+    return { proof: before, keep: true, refused: refusal(status, ...why, instead) };
   }
   const again = status === "built" ? "mark it built again" : "mark it built again and release it";
   const lead = proof.verdict === "none" ? "" : `${noReport(task)} `;
@@ -198,6 +204,19 @@ function decide(task: Task, status: string, by: By, instead: string): { proof: P
   // Marking a built task again without new facts says nothing against what was found before.
   const keep = kept || (nothingNew && item.status === "built" && status === "built");
   return { proof: keep ? before : proof, keep, says: says(status, proof, how, kept) };
+}
+
+/**
+ * A refusal uses up the status check that came with it, or another session could pass with it later. A newer one stays.
+ * They are told apart by the computer's own time, which stays the same when a report moves the check onto our clock.
+ */
+async function useUpCheck(db: Db, task: Task) {
+  const run = judgedRun(task);
+  if (!run || run.statusCheckAt === null) return;
+  await db
+    .update(agentRuns)
+    .set({ statusCheckAt: null })
+    .where(and(eq(agentRuns.id, run.id), sql`${agentRuns.statusCheckAt} - coalesce(${agentRuns.clockOffset}, 0) = ${run.onComputer(run.statusCheckAt)}`));
 }
 
 /** `adds` are inserts, held to the condition they are given. `ends` are written after them and need one of their own. */
@@ -226,7 +245,11 @@ export async function setStatus(
 ): Promise<{ status: string; proof: Proof | null; says?: string; was: string }> {
   for (let tries = 0; tries < TRIES; tries++) {
     const task = await readTask(db, item);
-    const { proof, keep, says } = decide(task, status, by, instead);
+    const { proof, keep, says, refused } = decide(task, status, by, instead);
+    if (refused) {
+      await useUpCheck(db, task);
+      throw refused;
+    }
     const still = sql`${asRead(item.id)} IS ${task.was}`;
     const { adds, ends = [] }: Writes = (await also?.(still, task.item)) ?? { adds: [] };
     const updatedAt = now();
@@ -236,7 +259,7 @@ export async function setStatus(
       .set({ ...fields, ...verdict, status, updatedAt })
       .where(and(eq(workItems.id, item.id), still))
       .returning({ id: workItems.id });
-    // A status check is good for one change. After the update, which no longer finds the task as it was read.
+    // A status check is good for one call. After the update, which no longer finds the task as it was read.
     const useCheck = db
       .update(agentRuns)
       .set({ statusCheckAt: null })

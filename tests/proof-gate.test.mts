@@ -67,6 +67,9 @@ const verdict = (relay: Relay, work: string) => {
 const everything = (relay: Relay) =>
   ["work_items", "sessions", "handoffs", "comments", "activity", "notifications", "projects", "revisions", "agent_runs", "run_checks"].map((name) => all(relay, `SELECT * FROM ${name}`));
 
+/** The same without the status check, which a refusal for lack of proof uses up. */
+const butCheck = (relay: Relay) => everything(relay).map((rows) => rows.map(({ status_check_at: _, ...row }) => row));
+
 async function claim(relay: Relay, token: string, over: Record<string, unknown> = {}, work?: string, args: Record<string, unknown> = {}) {
   work ??= (await relay.call(token, "create_work", { project: "app", type: "task", title: "Search" })).data.id as string;
   const reply = await relay.call(token, "claim_work", { id: work, agent: "Claude Code", ...args });
@@ -253,13 +256,13 @@ test("a project that requires proof refuses an agent without it, and the refusal
       const work = await worked(relay, token, () => [check()]);
       await claim(relay, token, {}, work);
       await send(token, { before: work, state: state("content-2") });
-      const before = everything(relay);
+      const before = butCheck(relay);
       const { error } = await use(relay, token, work, status);
       assert.match(error!, REFUSED, name);
       assert.match(error!, new RegExp(`sets a task to ${status}\\.`));
       if (name.startsWith("create")) assert.match(error!, HOW_TO_CREATE);
       else assert.ok(error!.includes(`Code changed after the last passing check. To prove it, run \`pnpm test\` ${MAIN}. Then try again.`), error);
-      assert.deepEqual(everything(relay), before, `${name} ${status}`);
+      assert.deepEqual(butCheck(relay), before, `${name} ${status}`);
     }
   }
 });
@@ -797,16 +800,82 @@ test("a status check proves one status change", async () => {
   }
 });
 
-test("a refusal leaves the status check, and a change to another task does too", async () => {
+const checkedAt = (relay: Relay, work: string) => all(relay, "SELECT status_check_at FROM agent_runs WHERE work_item_id = ?", work)[0].status_check_at;
+
+test("a refusal uses up its status check, so another session can't borrow it", async () => {
+  const { relay, token } = await setup();
+  await requireProof(relay);
+  const work = await claim(relay, token, { session: "s2", machine: "laptop", folder: "f2" });
+  await handOff(relay, token, work);
+  await claim(relay, token, {}, work);
+  await handOff(relay, token, work);
+  assert.match((await markBuilt(relay, token, work)).error!, /No test ran\./);
+  await send(token, { checks: [check()], state: state() });
+  // The other session's own report was lost.
+  const before = everything(relay);
+  assert.match((await relay.call(token, "mark_built", { id: work })).error!, /The latest facts didn't arrive\./);
+  assert.deepEqual(everything(relay), before);
+  // The first one ran what the refusal asked for, and the plugin reports before each call.
+  assert.match((await markBuilt(relay, token, work)).data.proof, /^Verified/);
+});
+
+test("a refused release uses up the status check sent for it too", async () => {
+  const { relay, token } = await setup();
+  await requireProof(relay);
+  const work = await worked(relay, token);
+  await patch(relay, `work/${work}`, { status: "built" });
+  await send(token, { before: work, state: state() });
+  assert.match((await relay.call(token, "update_work", { id: work, status: "released" })).error!, REFUSED);
+  await send(token, { checks: [check()], state: state() });
+  assert.match((await relay.call(token, "mark_built", { id: work })).error!, /The latest facts didn't arrive\./);
+});
+
+test("a status check that arrives while an older one is judged stays, also when the clocks move", async () => {
+  for (const [newer, moved] of [[true, 0], [false, 5000]] as const) {
+    const { relay, token } = await setup();
+    await requireProof(relay);
+    const work = await worked(relay, token);
+    await send(token, { before: work, state: state() });
+    // Between the refusal and its write. A quicker report moves the stored check, which is still the same one.
+    const real = relay.env.DB as any;
+    let landed = false;
+    const wrap = (sql: string, statement: any): any => ({
+      ...statement,
+      sql,
+      bind: (...values: any[]) => wrap(sql, statement.bind(...values)),
+      run: async () => {
+        if (/^update "agent_runs"/i.test(sql) && !landed) {
+          landed = true;
+          relay.env.DB = real;
+          if (newer) await send(token, { before: work, state: state(), sentAt: (last += 50) });
+          if (moved) relay.sqlite.exec(`UPDATE agent_runs SET status_check_at = status_check_at - ${moved}, clock_offset = clock_offset - ${moved}`);
+        }
+        return statement.run();
+      },
+    });
+    relay.env.DB = { ...real, prepare: (sql: string) => wrap(sql, real.prepare(sql)) };
+    assert.match((await relay.call(token, "mark_built", { id: work })).error!, /No test ran\./);
+    relay.env.DB = real;
+    assert.ok(landed);
+    assert.equal(checkedAt(relay, work) !== null, newer);
+  }
+});
+
+test("a call refused for another reason, or about another task, leaves the status check", async () => {
   const { relay, token } = await setup();
   await requireProof(relay);
   const other = await worked(relay, token);
-  const work = await worked(relay, token);
+  const work = await claim(relay, token);
+  await send(token, { checks: [check()], state: state() });
   await send(token, { before: work, state: state() });
-  assert.match((await relay.call(token, "mark_built", { id: work })).error!, /No test ran\./);
+  const before = everything(relay);
+  assert.match((await relay.call(token, "mark_built", { id: work })).error!, /Leave a handoff before/);
+  assert.match((await relay.call(token, "update_work", { id: work, status: "finished" })).error!, /^Invalid status/);
+  assert.match((await handOff(relay, token, work, { status: "finished" })).error!, /^Invalid status/);
+  assert.match((await relay.call(token, "mark_built", { id: other })).error!, REFUSED);
+  assert.deepEqual(everything(relay), before);
   await relay.call(token, "update_work", { id: other, status: "next" });
-  await send(token, { checks: [check()] });
-  assert.match((await relay.call(token, "mark_built", { id: work })).data.proof, /^Verified/);
+  assert.match((await handOff(relay, token, work, { status: "built" })).data.proof, /^Verified/);
 });
 
 /** Runs `act` just before the next call writes anything about a task: after it has read and judged. */
