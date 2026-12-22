@@ -123,7 +123,7 @@ For local development, put the same names in `apps/web/.dev.vars`.
 
 ## Google Analytics (set in Cloudflare)
 
-Add `PUBLIC_GA_ID`, your GA4 measurement id (`G-...`), the same way: in Cloudflare, with the type **Secret**. Without it, Versolle loads nothing from Google. Invite pages never load it, and invite tokens are removed from any address sent to Google. Versolle shows no cookie banner, so check whether the places your visitors come from require one.
+Add `PUBLIC_GA_ID`, your GA4 measurement id (`G-...`), the same way: in Cloudflare, with the type **Secret**. Without it, Versolle loads nothing from Google. Invite pages never load it, and invite tokens are removed from any address sent to Google. On `/app` pages Google gets only the kind of screen (`/app/work/_`, "Ticket"), and its automatic events, such as outside link presses, are stopped there. Versolle shows no cookie banner, so check whether the places your visitors come from require one.
 
 Besides page views, the app sends `sign_up` and `login` (with `method`: `github`, `google` or `email`), `agent_connected` (with `agent`), `begin_checkout` and `purchase` (with the plan, price and Paddle's transaction id). Mark `sign_up` and `purchase` as key events in GA.
 
