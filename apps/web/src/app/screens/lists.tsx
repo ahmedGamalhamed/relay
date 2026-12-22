@@ -1,5 +1,5 @@
 // Home and the screens that are one list.
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { Button, buttonClass } from "../../components/ui/Button";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
@@ -33,21 +33,58 @@ function Sessions({ sessions }: { sessions: HomeData["inFlight"] }) {
   );
 }
 
+/** When a row goes while focus is in it, moves focus on instead of letting it fall to the top of the page. */
+function passFocusOn(box: HTMLElement) {
+  const row = box.closest("li")!;
+  const focused = document.activeElement;
+  if (!row.contains(focused)) return;
+  const same = `[data-decide="${focused?.getAttribute("data-decide") || "next"}"]`;
+  const buttons = Array.from(row.parentElement!.querySelectorAll<HTMLElement>(same));
+  const at = buttons.findIndex((button) => row.contains(button));
+  const heading = row.closest("section")?.querySelector("h2") ?? document.querySelector("h1");
+  const targets = [...buttons.slice(at + 1), ...buttons.slice(0, at).reverse(), heading];
+  // Once React has finished removing what it's removing. Leaving the screen disconnects them all.
+  queueMicrotask(() => {
+    const target = targets.find((element) => element?.isConnected);
+    if (!target) return;
+    if (target === heading) target.tabIndex = -1;
+    target.focus();
+  });
+}
+
 /** A follow-up waits in Inbox until a person accepts or drops it. */
 function Decide({ item }: { item: WorkItem }) {
   const { refresh } = useWorkspace();
   const change = useAction();
+  // Stays set: the row is on screen until the list has loaded again, and mustn't be decided twice.
+  const [sent, setSent] = useState<"next" | "dropped" | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  // A layout effect's cleanup runs while the row is still in the page.
+  useLayoutEffect(() => {
+    const element = box.current;
+    return () => {
+      if (element) passFocusOn(element);
+    };
+  }, []);
   if (!item.follows) return null;
-  const decide = (status: "next" | "dropped") =>
-    change.run(async () => {
+  const off = change.busy || sent !== null;
+  const decide = (status: "next" | "dropped") => {
+    if (off) return;
+    void change.run(async () => {
       await api(`work/${item.id}`, { method: "PATCH", body: { status } });
+      setSent(status);
       await refresh();
     });
+  };
+  // aria-disabled, not disabled: a disabled button loses focus.
+  const dimmed = "aria-disabled:cursor-default aria-disabled:opacity-50";
   return (
     <>
-      <div className="flex gap-2 px-4 pb-3 pl-9 sm:py-3 sm:pl-0">
-        <Button disabled={change.busy} aria-label={`Accept ${item.title}`} onClick={() => void decide("next")}>Accept</Button>
-        <Button kind="quiet" disabled={change.busy} aria-label={`Drop ${item.title}`} onClick={() => void decide("dropped")}>Drop</Button>
+      <div ref={box} className="flex gap-2 px-4 pb-3 pl-9 sm:py-3 sm:pl-0">
+        <Button data-decide="next" className={dimmed} aria-disabled={off} aria-label={`Accept ${item.title}`} onClick={() => decide("next")}>Accept</Button>
+        <Button data-decide="dropped" kind="quiet" className={dimmed} aria-disabled={off} aria-label={`Drop ${item.title}`} onClick={() => decide("dropped")}>Drop</Button>
+        {/* Says it was saved, in case the list can't load again. */}
+        <span role="status" className="self-center text-[13px] text-muted empty:-ml-2">{sent && (sent === "next" ? "Accepted" : "Dropped")}</span>
       </div>
       <ErrorNote message={change.error} className="mx-4 mb-3 basis-full" />
     </>
