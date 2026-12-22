@@ -251,6 +251,8 @@ async function callTool(
     return workReply(item, itemComments, latest, lastSession, count(args.skipComments));
   }
   const actor = { userId, name: whoFor(token, args).name };
+  // create_issue, create_task, capture_idea, resume_work and update_progress are no longer listed: other tools
+  // cover them. They still work for clients that remember the old list.
   if (name === "create_issue") return createWork(db, workspaceId, actor, "issue", args);
   if (name === "create_task") return createWork(db, workspaceId, actor, "task", args);
   if (name === "capture_idea") return createWork(db, workspaceId, actor, "idea", args);

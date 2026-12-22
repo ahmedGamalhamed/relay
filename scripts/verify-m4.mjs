@@ -71,7 +71,7 @@ const handoff = await mcp(token.data.token, "tools/call", {
   },
 });
 const resumed = await mcp(token.data.token, "tools/call", {
-  name: "resume_work",
+  name: "claim_work",
   arguments: { id: work.data.id, agent: "codex", machine: "pc-b", accountHint: "acct-2" },
 });
 const detail = await req(`/api/work/${work.data.id}`);
@@ -81,7 +81,7 @@ function text(result) {
 }
 
 console.log(JSON.stringify({
-  hasResumeTool: tools.result.tools.some((tool) => tool.name === "resume_work"),
+  hasClaimTool: tools.result.tools.some((tool) => tool.name === "claim_work"),
   claimed: !claimed.result?.isError,
   secondClaimBlocked: Boolean(blockedClaim.result?.isError),
   handoffSaved: !handoff.result?.isError,

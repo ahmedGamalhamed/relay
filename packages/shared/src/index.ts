@@ -49,6 +49,7 @@ export type WorkspaceBrief = {
   }>;
 };
 
+// The tools agents see. mcp.ts also answers to the names of tools that are no longer listed.
 export const MCP_TOOLS = [
   "open_project",
   "create_project",
@@ -58,17 +59,12 @@ export const MCP_TOOLS = [
   "list_projects",
   "list_work",
   "get_work",
-  "create_issue",
-  "create_task",
-  "capture_idea",
   "create_work",
   "update_work",
   "write_context",
   "add_rule",
   "update_rule",
   "claim_work",
-  "resume_work",
-  "update_progress",
   "comment_work",
   "leave_handoff",
   "block_work",

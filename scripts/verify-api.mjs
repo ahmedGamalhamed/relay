@@ -124,7 +124,7 @@ const claimed = await mcp(
 );
 await mcp(
   "tools/call",
-  { name: "update_progress", arguments: { id: issue.id, body: "Reproduced missing cookie", agent: "codex" } },
+  { name: "comment_work", arguments: { id: issue.id, body: "Reproduced missing cookie", agent: "codex" } },
   5,
 );
 await mcp(
