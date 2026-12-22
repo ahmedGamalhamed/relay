@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync,
+  chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
-import { contentId, readState } from "../packages/agent-plugin/src/git.mjs";
+import { contentId, publicAddress, readState } from "../packages/agent-plugin/src/git.mjs";
 
 const folder = realpathSync.native(mkdtempSync(join(tmpdir(), "relay-plugin-git-")));
 const temp = join(folder, "temp");
@@ -145,8 +145,7 @@ test("an edit that keeps the size and the modified time is noticed", () => {
   const start = known(repo.path);
   const swapAndBack = () => {
     swapQuietly(file, "bbbb");
-    // Git on Windows doesn't see this edit, so the answer there is null.
-    assert.notEqual(id(repo.path), start);
+    assert.notEqual(known(repo.path), start);
     swapQuietly(file, "aaaa");
     assert.equal(id(repo.path), start);
   };
@@ -155,6 +154,22 @@ test("an edit that keeps the size and the modified time is noticed", () => {
   repo.git("config", "core.trustctime", "false");
   repo.git("config", "core.checkStat", "minimal");
   swapAndBack();
+});
+
+test("a file stored with CRLF doesn't end the ids when git starts converting line endings", () => {
+  const repo = newRepo("crlf");
+  repo.write("a.ts", "one\r\ntwo\r\n");
+  repo.commit("First");
+  const start = known(repo.path);
+  repo.git("config", "core.autocrlf", "true");
+  // An editor saves to a new file and renames it.
+  repo.write("a.tmp", "one\r\ntwo\r\n");
+  utimesSync(join(repo.path, "a.tmp"), 500_000_000, 500_000_000);
+  renameSync(join(repo.path, "a.tmp"), join(repo.path, "a.ts"));
+  repo.git("status");
+  assert.equal(id(repo.path), start);
+  swapQuietly(join(repo.path, "a.ts"), "ONE\r\ntwo\r\n");
+  assert.notEqual(known(repo.path), start);
 });
 
 test("a rename that changes only the case changes the id", () => {
@@ -319,6 +334,61 @@ test("gives null with a changed submodule, an assume-unchanged file, or no time 
   known(app.path);
 });
 
+test("an empty submodule and a filled one get different ids", () => {
+  const withSubmodule = (name: string, from: { path: string }) => {
+    const repo = newRepo(name);
+    repo.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", from.path.replaceAll("\\", "/"), "lib");
+    repo.commit("Add the library");
+    return repo;
+  };
+  const deepest = newRepo("deepest");
+  deepest.write("lib.ts", "aaaa");
+  deepest.commit("First");
+  const repo = withSubmodule("empty-submodule", withSubmodule("middle", deepest));
+  const partly = known(repo.path);
+  repo.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init", "--recursive");
+  const filled = known(repo.path);
+  assert.notEqual(filled, partly, "a submodule in the submodule");
+  // Git leaves submodules empty in a new worktree.
+  const linked = join(folder, "empty-submodule-linked");
+  repo.git("worktree", "add", "-q", linked, "-b", "side");
+  const empty = known(linked);
+  assert.notEqual(empty, filled);
+  repo.git("submodule", "--quiet", "deinit", "-f", "lib");
+  assert.equal(id(repo.path), empty);
+});
+
+test("gives null when the settings name another folder as the content", () => {
+  const repo = newRepo("elsewhere");
+  repo.write("a.ts", "one");
+  repo.commit("First");
+  const start = known(repo.path);
+  const copy = join(folder, "elsewhere-copy");
+  mkdirSync(copy);
+  copyFileSync(join(repo.path, "a.ts"), join(copy, "a.ts"));
+  for (const path of [copy, folder]) {
+    repo.git("config", "core.worktree", path);
+    assert.equal(id(repo.path), null, path);
+  }
+  repo.git("config", "core.worktree", "..");
+  assert.equal(id(repo.path), start, "the folder itself");
+});
+
+test("a program named git in the repo isn't run", () => {
+  const repo = newRepo("own-git");
+  repo.write("a.ts", "one");
+  repo.commit("First");
+  // It fails when it runs, so the id would be null.
+  if (process.platform === "win32") copyFileSync(join(process.env.SystemRoot!, "System32", "whoami.exe"), join(repo.path, "git.exe"));
+  else writeFileSync(join(repo.path, "git"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  // In its own process, because the shell that runs the tests may already protect them from this.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^NoDefaultCurrentDirectory/i.test(name)));
+  const code = `import { contentId } from ${JSON.stringify(new URL("../packages/agent-plugin/src/git.mjs", import.meta.url).href)};
+    console.log(contentId(${JSON.stringify(repo.path)}, ${LIMIT}));`;
+  const output = execFileSync(process.execPath, ["--input-type=module", "-e", code], { env, encoding: "utf8" });
+  assert.equal(output.trim(), known(repo.path));
+});
+
 test("gives null for files git was told to skip", () => {
   app.git("update-index", "--skip-worktree", "a.ts");
   assert.equal(id(app.path), null);
@@ -379,6 +449,20 @@ test("a worktree of the same repo inside the folder counts for nothing", () => {
   // From the worktree, its own files are the content.
   assert.notEqual(known(inside.path), edited);
 
+  // Git can also write the paths between the two folders as relative ones.
+  repo.git("config", "worktree.useRelativePaths", "true");
+  repo.git("worktree", "add", "-q", join(repo.path, "relative"), "-b", "relative");
+  assert.equal(id(repo.path), edited, "relative paths");
+  repo.git("worktree", "remove", "--force", join(repo.path, "relative"));
+  // A copy isn't a worktree, even though it still points to one.
+  const copy = join(repo.path, "vendored");
+  cpSync(inside.path, copy, { recursive: true });
+  const copied = known(repo.path);
+  assert.notEqual(copied, edited);
+  writeFileSync(join(copy, "a.ts"), "edited in the copy");
+  assert.equal(id(repo.path), null);
+  rmSync(copy, { recursive: true, maxRetries: 5 });
+
   // Someone committed it by accident.
   repo.commit("Second, with the worktree");
   assert.equal(id(repo.path), edited);
@@ -426,6 +510,9 @@ test("stops when time runs out, and leaves nothing behind", () => {
   repo.git("config", "filter.slow.clean", `until [ -e '${done.replaceAll("\\", "/")}' ]; do sleep 1; done; cat`);
   assert.equal(contentId(repo.path, 3_000), null);
   assert.deepEqual(readdirSync(temp), []);
+  // The id gets three quarters of the time, so a huge repo still reports its branch.
+  const slow = readState(repo.path, null, 12_000);
+  assert.deepEqual([slow?.branch, slow?.uncommitted, slow?.contentId], ["main", [".gitattributes", "a.big"], null]);
   writeFileSync(done, "");
   // The rest of the state doesn't depend on the id.
   repo.git("config", "filter.slow.clean", "false");
@@ -491,6 +578,35 @@ test("the state says what changed since the session started, and no more", () =>
   assert.equal(state(repo.path).repo, "git@github.com:Acme/App.git");
   repo.git("remote", "remove", "origin");
   assert.equal(state(repo.path).repo, null);
+});
+
+test("an address is sent without its login, or not at all", () => {
+  const rows: [string, string | null][] = [
+    ["https://github.com/Acme/App.git", "https://github.com/Acme/App.git"],
+    ["https://u:p@github.com/Acme/App.git", "https://github.com/Acme/App.git"],
+    ["https://u:p@w@github.com/Acme/App.git", "https://github.com/Acme/App.git"],
+    ["https://u:p#w@github.com/Acme/App.git", "https://github.com/Acme/App.git"],
+    ["https://github.com/Acme/App.git?token=secret", "https://github.com/Acme/App.git"],
+    ["https://github.com/Acme/App.git#secret", "https://github.com/Acme/App.git"],
+    ["ssh://git@github.com:22/Acme/App.git", "ssh://github.com:22/Acme/App.git"],
+    ["git@github.com:Acme/App.git", "git@github.com:Acme/App.git"],
+    ["ahmed@example.com:app.git", "git@example.com:app.git"],
+    ["user:secret@example.com:app.git", "git@example.com:app.git"],
+    ["user:se@cret@example.com:app.git?token=secret", "git@example.com:app.git"],
+    ["/srv/git/app.git", "/srv/git/app.git"],
+    ["C:\\git\\app.git", "C:\\git\\app.git"],
+    ["", null],
+    // What is left could still hold a secret.
+    ["https://u:p/w@h/x.git", null],
+    ["https://u:p?a/w@h/x.git", null],
+    ["https://u:pw://w@h/x.git", null],
+    ["https:/u:pw@h/x", null],
+    ["https:\\\\u:pw@h\\x", null],
+    ["//u:pw@h/share", null],
+    ["u:p/w@h:x.git", null],
+    ["git@h:x@y", null],
+  ];
+  for (const [address, sent] of rows) assert.equal(publicAddress(address), sent, address);
 });
 
 test("lists in the state stop at 50", () => {

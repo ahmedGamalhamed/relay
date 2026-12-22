@@ -12,7 +12,10 @@ import { dirname, join, resolve } from "node:path";
 const LIMIT_MS = 4_000; // The hooks that wait have 5 s, which also has to start Node and send a request.
 const MOST = 50;
 const PREFIX = "versolle-git-";
+const EMPTY = "empty ";
 const windows = process.platform === "win32";
+// Without this, Windows would run a git.exe that lies in the repo itself.
+if (windows) process.env.NoDefaultCurrentDirectoryInExePath = "1";
 
 // Nothing may run or be written in the person's repo: no file monitor, and no hook from a file or from the settings.
 // Git LFS stores files and installs hooks whenever git reads a changed file through it, so both go to the temporary
@@ -64,7 +67,14 @@ function locate(cwd) {
   if (!existsSync(join(dir, "HEAD"))) throw new Error("Not a git folder");
   const shared = join(dir, "commondir");
   const common = existsSync(shared) ? resolve(dir, readFileSync(shared, "utf8").trimEnd()) : dir;
-  const usesLfs = /\[lfs\][^[]*repositoryformatversion/i.test(readFileSync(join(common, "config"), "utf8"));
+  const config = readFileSync(join(common, "config"), "utf8");
+  const usesLfs = /\[lfs\][^[]*repositoryformatversion/i.test(config);
+  // Settings can name another folder as the repo's content. A linked worktree doesn't follow the shared file in this.
+  const own = attempt(() => readFileSync(join(dir, "config.worktree"), "utf8"), "");
+  for (const [, value] of `${dir === common ? config : ""}\n${own}`.matchAll(/^[ \t]*(?:\[.*\])?[ \t]*worktree[ \t]*=(.*)$/gim)) {
+    const path = value.trim().replace(/^"(.*)"$/, "$1").replaceAll("\\\\", "\\");
+    if (realpathSync.native(resolve(dir, path)) !== root) throw new Error("The content is in another folder");
+  }
   return { root, common, index: join(dir, "index"), objects: join(common, "objects"), usesLfs };
 }
 
@@ -74,15 +84,22 @@ function gitFolder(root) {
   return statSync(dir).isFile() ? resolve(root, readFileSync(dir, "utf8").replace(/^gitdir: /, "").trimEnd()) : dir;
 }
 
-/** Claude Code puts linked worktrees inside the folder. They hold other work on the same repo, not this folder's. */
+/**
+ * Claude Code puts linked worktrees inside the folder. They hold other work on the same repo, not this folder's. The
+ * repo has to name the worktree's folder too, because a copy of a worktree still points to the repo.
+ */
 function isOwnWorktree(repo, path) {
   const real = realpathSync.native;
-  const dir = attempt(() => real(gitFolder(join(repo.root, path))));
-  return dir !== null && dirname(dir) === attempt(() => real(join(repo.common, "worktrees")));
+  const folder = join(repo.root, path);
+  return attempt(() => {
+    const dir = real(gitFolder(folder));
+    if (dirname(dir) !== real(join(repo.common, "worktrees"))) return false;
+    return real(resolve(dir, readFileSync(join(dir, "gitdir"), "utf8").trimEnd())) === real(join(folder, ".git"));
+  }, false);
 }
 
 /** Every file in the folder with the hash of its content, as git would commit it. The names are kept as bytes. */
-function listing(repo, job) {
+function listing(repo, job, readAll = false) {
   const own = mkdtempSync(join(job.temp, "repo-"));
   const index = join(own, "index");
   mkdirSync(join(own, "objects", "info"), { recursive: true });
@@ -90,7 +107,7 @@ function listing(repo, job) {
   const options = { settings: EXACT, env: { GIT_INDEX_FILE: index, GIT_OBJECT_DIRECTORY: join(own, "objects") } };
   // Git looks inside the files saved after its index. Rounding the index's time down makes it look at more of them.
   const saved = statSync(repo.index, { throwIfNoEntry: false });
-  const savedAt = saved ? Math.max(1, Math.floor(saved.mtimeMs / 1000)) : 0;
+  const savedAt = saved && !readAll ? Math.max(1, Math.floor(saved.mtimeMs / 1000)) : 1;
   if (saved) {
     copyFileSync(repo.index, index);
     utimesSync(index, savedAt, savedAt);
@@ -99,6 +116,7 @@ function listing(repo, job) {
   const lines = run(repo, job, ["ls-files", "-z", "-v", "-s"], options).toString("latin1").split("\0").filter(Boolean);
 
   const list = [];
+  const inner = [];
   const unsure = [];
   for (const line of lines) {
     if (performance.now() > job.deadline) throw new Error("No time left");
@@ -108,13 +126,20 @@ function listing(repo, job) {
     list.push(line);
     if (tag !== "H") throw new Error("Git was told not to look at this file");
     const file = join(repo.root, path);
-    if (mode === "160000") checkInside(file, hash, job);
-    else if (saved && mode !== "120000" && mayHideEdit(lstatSync(file), savedAt * 1000)) unsure.push({ path, hash });
+    if (mode === "160000") inner.push({ file, name, hash });
+    else if (mode !== "120000" && mayHideEdit(lstatSync(file), savedAt * 1000)) unsure.push({ path, hash });
   }
   if (unsure.length) {
     const input = unsure.map(({ path }) => `${path}\n`).join("");
     const hashes = run(repo, job, ["hash-object", "--stdin-paths"], { ...options, input }).toString();
-    if (hashes !== unsure.map(({ hash }) => `${hash}\n`).join("")) throw new Error("Git missed an edit");
+    if (hashes !== unsure.map(({ hash }) => `${hash}\n`).join("")) {
+      // Git missed an edit, or keeps line endings that hash-object converts. Reading every file settles it.
+      if (readAll) throw new Error("Git missed an edit");
+      return listing(repo, job, true);
+    }
+  }
+  for (const { file, name, hash } of inner) {
+    for (const empty of checkInside(file, hash, job)) list.push(`${EMPTY}${name}/${empty}`);
   }
   return { list, options };
 }
@@ -127,13 +152,17 @@ function mayHideEdit({ mtimeMs, ctimeMs }, savedAtMs) {
   return mtimeMs < savedAtMs && (windows ? ctimeMs > mtimeMs : ctimeMs >= savedAtMs);
 }
 
-/** Git lists a repo inside the folder by its commit only, so its files have to match that commit. */
+/**
+ * Git lists a repo inside the folder by its commit only, so its files have to match that commit. Returns the folders
+ * that are empty instead: git leaves submodules empty in every new worktree and clone.
+ */
 function checkInside(path, commit, job) {
-  if (!readdirSync(path).length) return; // A submodule that was never fetched.
+  if (!readdirSync(path).length) return [""];
   if (!existsSync(join(path, ".git"))) throw new Error("Git doesn't look at these files");
   const repo = locate(path);
-  const { options } = listing(repo, job);
+  const { list, options } = listing(repo, job);
   run(repo, job, ["diff-index", "--cached", "--quiet", "--ignore-submodules=none", commit], options);
+  return list.filter((line) => line.startsWith(EMPTY)).map((line) => line.slice(EMPTY.length));
 }
 
 const identify = (repo, job) => createHash("sha256").update(listing(repo, job).list.join("\0"), "latin1").digest("hex");
@@ -171,8 +200,9 @@ function attempt(read, otherwise = null) {
 }
 
 /**
- * An id for the exact content of a working folder: tracked and new files, not ignored ones. Equal ids mean the same
- * content. Null means it couldn't be worked out, or not in time.
+ * An id for what git would commit from this folder: tracked and new files. Equal ids mean the same commit content. So
+ * these don't count: ignored files, and differences that line-ending settings or clean filters remove. Null means it
+ * couldn't be worked out, or not in time.
  */
 export function contentId(cwd, timeoutMs = LIMIT_MS) {
   return within(timeoutMs, (job) => identify(locate(cwd), job));
@@ -180,24 +210,25 @@ export function contentId(cwd, timeoutMs = LIMIT_MS) {
 
 /**
  * What to report about a folder: names, ids and commit subjects, never content. The content id comes first, because it
- * decides whether a task is Verified. An empty branch means git couldn't say, or not in time, and then the commit and
- * the lists say nothing either. Null outside a git repo, or when nothing could be read.
+ * decides whether a task is Verified. It gets three quarters of the time, so a huge repo still reports its branch. An
+ * empty branch means git couldn't say, or not in time, and then the commit and the lists say nothing either. Null
+ * outside a git repo, or when nothing could be read.
  */
 export function readState(cwd, since, timeoutMs = LIMIT_MS) {
   return within(timeoutMs, (job) => {
     const repo = locate(cwd);
     const git = (...args) => run(repo, job, args).toString();
-    const id = attempt(() => identify(repo, job));
+    const id = attempt(() => identify(repo, { ...job, deadline: job.deadline - timeoutMs / 4 }));
     const status = attempt(() =>
       readStatus(git("status", "--porcelain=v2", "--branch", "--ahead-behind", "-z", "--untracked-files=all", "--no-renames")),
     );
     if (!id && !status) return null;
     const { branch, commit, unpushed, uncommitted } = status ?? { branch: "", commit: null, unpushed: null, uncommitted: [] };
-    const address = attempt(() => git("remote", "get-url", "origin").trim(), "");
+    const address = attempt(() => publicAddress(git("remote", "get-url", "origin").trim()));
     const isNew = /^[0-9a-f]{40,64}$/.test(since ?? "") && commit && since !== commit;
     const commits = isNew ? attempt(() => readCommits(git, since), []) : [];
     return {
-      repo: address.replace(/:\/\/[^/]*@/, "://") || null,
+      repo: address,
       root: repo.root,
       branch,
       commit,
@@ -208,6 +239,13 @@ export function readState(cwd, since, timeoutMs = LIMIT_MS) {
       contentId: id,
     };
   });
+}
+
+/** A remote's address without a login or anything after ? or #. Null when part of a secret could be left. */
+export function publicAddress(address) {
+  const clean = address.replace(/^([^/\\@]*:\/\/)[^/]*@/, "$1").replace(/^[^/\\]*@([^/\\@:]+:)/, "git@$1");
+  if (clean.replace(/^git@/, "").includes("@")) return null;
+  return clean.replace(/[?#].*$/s, "") || null;
 }
 
 function firstFiles(repo, paths) {
