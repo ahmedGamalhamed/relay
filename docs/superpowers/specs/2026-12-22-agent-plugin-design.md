@@ -125,7 +125,7 @@ task's id. That is the link.
 
 - New table **`agent_runs`**: one row per agent session. Workspace, project, agent, the agent's own session id,
   computer, a hash of the folder path, its current task and claim if any, the state above, how it stopped, start
-  and last-seen times. Unique on workspace and agent session id.
+  and last-seen times. Unique on workspace, agent session id and, for a subagent with its own task, its agent id.
 - New table **`run_checks`**: the run, the task held at that moment, the command, result, content id, time.
 - **No task claimed:** the run is saved to the project. When the session later claims a task, its earlier facts move
   with it *(my call: only the first claim takes them)*.
