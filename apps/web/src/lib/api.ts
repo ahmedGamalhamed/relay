@@ -187,6 +187,14 @@ function signedInCookie(created: boolean, method: "github" | "google" | "email" 
   return `relay_signed_in=${created ? "sign_up" : "login"}.${method}; Path=/; SameSite=Lax; Max-Age=300${secure}`;
 }
 
+/** The primary address if GitHub has verified it, else another verified one that can receive mail. */
+function verifiedGithubEmail(emails: Array<{ email: string; primary: boolean; verified: boolean }>): string | null {
+  const verified = emails.filter((item) => item.verified === true);
+  const chosen =
+    verified.find((item) => item.primary) ?? verified.find((item) => !item.email.toLowerCase().endsWith("@users.noreply.github.com"));
+  return chosen?.email.trim().toLowerCase() || null;
+}
+
 export async function handleApi(request: Request, path: string): Promise<Response> {
   const db = await getDb(env.DB);
   const url = new URL(request.url);
@@ -316,44 +324,36 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const tokenJson = await requestGithubToken({ code });
     if (!tokenJson.access_token) return json({ error: "GitHub token exchange failed" }, 400);
 
-    const ghUserRes = await fetch("https://api.github.com/user", {
-      headers: {
-        authorization: `Bearer ${tokenJson.access_token}`,
-        "user-agent": "relay-app",
-        accept: "application/json",
-      },
-    });
-    const ghUser = (await ghUserRes.json()) as {
-      id: number;
-      login: string;
-      name?: string;
-      email?: string;
-      avatar_url?: string;
-    };
-    let email = ghUser.email;
-    if (!email) {
-      const emailsRes = await fetch("https://api.github.com/user/emails", {
+    const askGithub = (path: string) =>
+      fetch(`https://api.github.com${path}`, {
         headers: {
           authorization: `Bearer ${tokenJson.access_token}`,
           "user-agent": "relay-app",
           accept: "application/json",
         },
       });
-      const emails = (await emailsRes.json()) as Array<{ email: string; primary: boolean }>;
-      email = emails.find((item) => item.primary)?.email || emails[0]?.email;
-    }
-    if (!email) return json({ error: "GitHub account has no email" }, 400);
+    const [ghUserRes, emailsRes] = await Promise.all([askGithub("/user"), askGithub("/user/emails")]);
+    const ghUser = ghUserRes.ok
+      ? ((await ghUserRes.json()) as { id: number; login: string; name?: string; avatar_url?: string })
+      : null;
+    const emails: unknown = emailsRes.ok ? await emailsRes.json() : null;
+    if (!ghUser?.id || !Array.isArray(emails)) return json({ error: "GitHub didn't answer as expected. Try signing in again." }, 502);
+    // Accounts are matched by email, so only an address GitHub has verified counts. The email on /user doesn't say.
+    const email = verifiedGithubEmail(emails);
+    if (!email) return json({ error: "Your GitHub account has no verified email. Verify one in GitHub's email settings, then sign in again." }, 403);
 
-    let user = await db.select().from(users).where(eq(users.githubId, String(ghUser.id))).get();
+    const githubId = String(ghUser.id);
+    let user = await db.select().from(users).where(eq(users.githubId, githubId)).get();
     if (!user) {
-      user = await db.select().from(users).where(eq(users.email, email.toLowerCase())).get();
+      user = await db.select().from(users).where(eq(users.email, email)).get();
+      if (user?.githubId) return json({ error: "The account with this email is linked to a different GitHub account. Sign in with that one." }, 409);
     }
     const created = !user;
     if (!user) {
       user = {
         id: id("usr"),
-        githubId: String(ghUser.id),
-        email: email.toLowerCase(),
+        githubId,
+        email,
         name: ghUser.name || ghUser.login,
         avatarUrl: ghUser.avatar_url || null,
         ...githubTokenColumns(tokenJson),
@@ -364,7 +364,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       await db
         .update(users)
         .set({
-          githubId: String(ghUser.id),
+          githubId,
           name: ghUser.name || ghUser.login,
           avatarUrl: ghUser.avatar_url || null,
           ...githubTokenColumns(tokenJson),

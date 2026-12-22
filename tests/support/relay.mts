@@ -58,6 +58,10 @@ export class FakeGithub {
   renewals: Array<Record<string, string>> = [];
   synced: Array<string | null> = [];
   onSync: (() => void) | null = null;
+  user: Record<string, unknown> = { id: 7, login: "sam", name: "Sam", email: "sam@example.com" };
+  userStatus = 200;
+  emails: unknown = [{ email: "sam@example.com", primary: true, verified: true }];
+  emailsStatus = 200;
 
   issue() {
     const n = ++this.issued;
@@ -90,7 +94,8 @@ export class FakeGithub {
       this.synced.push(token);
     }
     if (token && !this.access.has(token)) return reply({ message: "Bad credentials" }, 401);
-    if (url.pathname === "/user") return reply({ id: 7, login: "sam", name: "Sam", email: "sam@example.com" });
+    if (url.pathname === "/user") return reply(this.user, this.userStatus);
+    if (url.pathname === "/user/emails") return reply(this.emails, this.emailsStatus);
     if (url.pathname === "/repos/acme/app") {
       return reply({ full_name: "acme/app", html_url: "https://github.com/acme/app", default_branch: "main", description: null, private: true });
     }
