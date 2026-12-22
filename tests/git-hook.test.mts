@@ -75,6 +75,14 @@ test("a commit sends its branch, hash, message and files", async () => {
   });
 });
 
+test("a password with an @ in it isn't sent", async () => {
+  relay("install");
+  git("remote", "set-url", "origin", "https://someone:se@cret@github.com/Acme/App.git");
+  commit("a.ts", "One");
+  await hookFinished();
+  assert.equal(calls[0].body.repo, "https://github.com/Acme/App.git");
+});
+
 test("a work item named in git config is sent along", async () => {
   relay("install");
   git("config", "relay.work", "wrk_9");

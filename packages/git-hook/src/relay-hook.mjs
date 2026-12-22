@@ -28,7 +28,7 @@ function tryGit(...args) {
 }
 
 function withoutPassword(address) {
-  return address.replace(/^([a-z+]+:\/\/)[^/@]*@/i, "$1");
+  return address.replace(/^([a-z+]+:\/\/)[^/]*@/i, "$1");
 }
 
 function paths() {
