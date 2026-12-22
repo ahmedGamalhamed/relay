@@ -421,10 +421,9 @@ async function callTool(
   }
   if (name === "mark_built") {
     if (!item) throw new Error("Work item not found");
-    await assertHandoffExists(db, item.id);
+    const latest = await assertHandoffExists(db, item.id);
     await db.update(workItems).set({ status: "built", updatedAt: now() }).where(eq(workItems.id, item.id));
-    const latest = await getLatestHandoff(db, item.id);
-    return { ok: true, status: "built", ...(await unfiled(db, item.id, latest?.remaining ?? [])) };
+    return { ok: true, status: "built", ...(await unfiled(db, item.id, latest.remaining)) };
   }
   throw new Error(`Unknown tool: ${name}`);
 }

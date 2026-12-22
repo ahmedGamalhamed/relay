@@ -146,6 +146,15 @@ test("mark_built asks for the leftovers to be filed", async () => {
   });
 });
 
+test("leftovers come only from the latest handoff", async () => {
+  const { relay, call, handoff } = await handedOff();
+  await handoff();
+  // Both can land in the same millisecond, so age the first one.
+  relay.sqlite.prepare("UPDATE handoffs SET created_at = 1").run();
+  await handoff({ remaining: ["Write the docs"] });
+  assert.deepEqual((await call("mark_built")).data.leftovers.left, ["Write the docs"]);
+});
+
 test("a leftover already filed isn't asked for again", async () => {
   const { follow, call, handoff } = await handedOff();
   await handoff();
