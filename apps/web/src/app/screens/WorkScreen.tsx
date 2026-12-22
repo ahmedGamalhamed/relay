@@ -63,7 +63,7 @@ function WorkView({ id }: { id: string }) {
       <ErrorNote message={error?.message} retry={reload} className="mb-6" />
       <ErrorNote message={change.error} className="mb-6" />
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_280px] lg:gap-8">
-        <aside className="grid min-w-0 gap-5 lg:order-2">
+        <aside className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 lg:order-2">
           <Panel>
             <div className="grid grid-cols-2 gap-4 lg:grid-cols-1">
               <Button size="large" className="col-span-full" disabled={change.busy} onClick={() => (held ? setTakingOver(true) : void claim())}>{held ? "Take over" : latestHandoff ? "Resume" : "Claim"}</Button>
@@ -90,14 +90,14 @@ function WorkView({ id }: { id: string }) {
           </Panel>
           <div className="hidden lg:block"><Rules data={data} /></div>
         </aside>
-        <div className="grid min-w-0 gap-6">
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6">
           {stillOpen && <p className="text-sm break-words text-muted">{stillOpen}</p>}
           <ReleaseQuestion project={project} asking={asksAboutReleases(item, project)} />
           {latestHandoff && <HandoffCard handoff={latestHandoff} latest />}
           <SavedText name="body" label="Details" value={item.body} multiline placeholder="What needs to happen, and how you'll know it's done" save={(body) => api(`work/${id}`, { method: "PATCH", body })} />
           {!!followUps.length && (
             <Panel title="Follow-ups">
-              <ul className="grid gap-1 text-sm">
+              <ul className="grid grid-cols-[minmax(0,1fr)] gap-1 text-sm">
                 {followUps.map((entry) => (
                   <li key={entry.id}>
                     <Link to={`/app/work/${entry.id}`} className="-mx-2 flex min-h-9 items-center justify-between gap-4 rounded-lg px-2 py-1.5 hover:bg-raised">
@@ -112,7 +112,7 @@ function WorkView({ id }: { id: string }) {
           <Comments data={data} id={id} />
           <LeaveHandoff id={id} />
           {data.handoffs.length > 1 && (
-            <section className="grid gap-3">
+            <section className="grid grid-cols-[minmax(0,1fr)] gap-3">
               <h2 className="text-sm font-medium">Earlier handoffs</h2>
               {data.handoffs.slice(1).map((handoff) => <HandoffCard key={handoff.id} handoff={handoff} />)}
             </section>
@@ -188,7 +188,7 @@ function Rules({ data }: { data: WorkData }) {
   return (
     <Panel title="Rules agents get">
       {rules.length ? (
-        <ul className="grid gap-3 text-sm">
+        <ul className="grid grid-cols-[minmax(0,1fr)] gap-3 text-sm">
           {rules.map((rule) => <li key={rule.id} className="break-words">{rule.title}{rule.body && <span className="mt-0.5 block text-[13px] text-faint">{rule.body}</span>}</li>)}
         </ul>
       ) : <p className="text-sm text-faint">No rules yet. <Link to="/app/context" className="text-muted underline underline-offset-4">Add one</Link></p>}
