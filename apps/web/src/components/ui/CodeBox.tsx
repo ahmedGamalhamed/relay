@@ -1,12 +1,14 @@
 import { Check, Copy } from "lucide-react";
 import { useState } from "react";
 
-export function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
+/** `failedLabel` is for a page that doesn't show the text, where there is nothing to select. */
+export function CopyButton({ text, label = "Copy", failedLabel = "Select it and copy", onCopied }: { text: string; label?: string; failedLabel?: string; onCopied?: () => void }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   async function copy() {
     try {
       await navigator.clipboard.writeText(text);
       setState("copied");
+      onCopied?.();
     } catch {
       setState("failed");
     }
@@ -15,7 +17,7 @@ export function CopyButton({ text, label = "Copy" }: { text: string; label?: str
   return (
     <button type="button" onClick={copy} className="flex min-h-10 shrink-0 cursor-pointer items-center gap-2 rounded-lg px-3 text-sm text-muted transition-colors hover:bg-raised hover:text-fg">
       {state === "copied" ? <Check aria-hidden className="size-4 text-ok" /> : <Copy aria-hidden className="size-4" />}
-      <span aria-live="polite">{state === "copied" ? "Copied" : state === "failed" ? "Select it and copy" : label}</span>
+      <span aria-live="polite">{state === "copied" ? "Copied" : state === "failed" ? failedLabel : label}</span>
     </button>
   );
 }
