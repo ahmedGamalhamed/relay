@@ -38,7 +38,7 @@
 
 - The script repeats the default `url`, because Claude Code only gives it a setting the person set. Never write `${user_config.…}` in a hook's `args`: it stops every hook.
 - Any reply with `backgroundTaskId` has no result, even in `PostToolUse`. That is also how a timed-out command arrives.
-- A check's folder is the `cwd` from `PreToolUse` plus any `cd` in the command. `cwd` in `PostToolUse` is already the folder after the `cd`.
+- A check's folder is the `cwd` from `PreToolUse` plus any `cd` in the command. Never use `cwd` from `PostToolUse`: it is sometimes the folder after the `cd` and sometimes not. Whether a `cd` carries over to the next call varies too.
 - `SubagentStop` ends a run only if that `agent_id` has one. Claude Code sends it for its own helpers too.
 - `SessionEnd` starts the background sender first, then exits: no git and no file reads before it. Over 1.5 s, Claude Code cancels it and prints a message we can't hide.
 - PowerShell's `ParserError` means the command never ran, so it has no result.
