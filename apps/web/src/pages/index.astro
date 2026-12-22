@@ -4,11 +4,20 @@ import AgentTabs from "../components/site/AgentTabs";
 import HomePage from "../components/site/HomePage";
 import Base from "../layouts/Base.astro";
 import { hostedBillingEnabled, paddlePublicConfig } from "../lib/paddle";
-import { publicPages, siteUrl } from "../lib/site";
+import { publicPages, repoUrl, siteName, siteUrl } from "../lib/site";
 import "../styles/theme.css";
 const mcpUrl = siteUrl("/mcp", env.PUBLIC_APP_URL, Astro.url);
 const billing = { onSale: paddlePublicConfig().enabled, invitesNeedPlan: hostedBillingEnabled() };
+const home = siteUrl("/", env.PUBLIC_APP_URL, Astro.url);
+// Search engines take the site's name and logo from here.
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@graph": [
+    { "@type": "WebSite", "@id": `${home}#website`, name: siteName, url: home, publisher: { "@id": `${home}#organization` } },
+    { "@type": "Organization", "@id": `${home}#organization`, name: siteName, url: home, logo: siteUrl("/apple-touch-icon.png", env.PUBLIC_APP_URL, Astro.url), sameAs: [repoUrl] },
+  ],
+};
 ---
-<Base {...publicPages.home}>
+<Base {...publicPages.home} jsonLd={jsonLd}>
   <HomePage billing={billing}><AgentTabs client:visible mcpUrl={mcpUrl} /></HomePage>
 </Base>

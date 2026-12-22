@@ -27,7 +27,8 @@ const absolute = (to: string) => siteUrl(to, env.PUBLIC_APP_URL, Astro.url);
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />
-    {path ? <link rel="canonical" href={absolute(path)} /> : <meta name="robots" content="noindex" />}
+    {path && <link rel="canonical" href={absolute(path)} />}
+    <meta name="robots" content={path ? "max-image-preview:large" : "noindex"} />
     <meta property="og:site_name" content={siteName} />
     <meta property="og:type" content={article ? "article" : "website"} />
     {article && <meta property="article:published_time" content={article.published} />}

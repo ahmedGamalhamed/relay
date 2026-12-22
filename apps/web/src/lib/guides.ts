@@ -18,8 +18,11 @@ export type Guide = {
   short: string;
   /** One sentence for the guides page. */
   summary: string;
-  /** "use-case" answers a job people are doing; "compare" helps someone choose a tool. */
-  kind: "use-case" | "compare";
+  /** "continue" carries work across sessions, agents and computers; "control" is about what agents follow and check;
+   * "compare" helps someone choose a tool. The guides page shows one group per kind. */
+  kind: "continue" | "control" | "compare";
+  /** Shown on the home page and in the footer. */
+  featured?: true;
   published: string;
   checked: string;
 };
@@ -32,7 +35,8 @@ export const guides: Guide[] = [
     h1: "How to use Claude Code and Codex together on one project",
     short: "Claude Code and Codex",
     summary: "What each agent reads, the built-in ways to move setup and sessions across, and how to keep one shared memory between them.",
-    kind: "use-case",
+    kind: "continue",
+    featured: true,
     published: "2026-12-21",
     checked: "2026-12-21",
   },
@@ -43,7 +47,8 @@ export const guides: Guide[] = [
     h1: "Claude Code usage limit reached: how to keep working",
     short: "Claude Code usage limit",
     summary: "How the 5-hour and weekly limits work, your options when you hit one, and how to carry on in Codex without starting over.",
-    kind: "use-case",
+    kind: "continue",
+    featured: true,
     published: "2026-12-21",
     checked: "2026-12-21",
   },
@@ -54,9 +59,10 @@ export const guides: Guide[] = [
     h1: "How to write a Claude Code handoff for the next session",
     short: "Claude Code handoff",
     summary: "When to hand off instead of compacting, a prompt to paste, and three ways to make the next session read the note.",
-    kind: "use-case",
+    kind: "continue",
+    featured: true,
     published: "2026-12-21",
-    checked: "2026-12-21",
+    checked: "2026-12-22",
   },
   {
     slug: "recover-lost-claude-code-session",
@@ -65,20 +71,21 @@ export const guides: Guide[] = [
     h1: "How to recover a lost Claude Code session",
     short: "Recover a lost session",
     summary: "Reopen the session, find out why it's missing, and recover the work from git and memory files when the chat is gone.",
-    kind: "use-case",
+    kind: "continue",
     published: "2026-12-21",
     checked: "2026-12-21",
   },
   {
     slug: "claude-code-multiple-computers",
-    title: "Claude Code on Multiple Computers: What Syncs | Versolle",
-    description: "Use Claude Code on a laptop and a desktop without losing track: what syncs, what stays on each machine, how to carry setup across, and how to pick up a task.",
+    title: "Claude Code Sync Across Devices: What Syncs | Versolle",
+    description: "Use Claude Code across devices without losing track: which settings, skills and sessions sync, how to carry the rest over, and how to pick up a task elsewhere.",
     h1: "How to use Claude Code on more than one computer",
     short: "Multiple computers",
     summary: "What stays on each machine, what syncs, how to carry your setup across, and how to continue a task on another computer.",
-    kind: "use-case",
+    kind: "continue",
+    featured: true,
     published: "2026-12-21",
-    checked: "2026-12-21",
+    checked: "2026-12-22",
   },
   {
     slug: "claude-code-multiple-accounts",
@@ -87,9 +94,78 @@ export const guides: Guide[] = [
     h1: "How to use Claude Code with a work and a personal account",
     short: "Multiple accounts",
     summary: "Switch with /login, keep both signed in with separate config folders, and see which account or API key is in use.",
-    kind: "use-case",
+    kind: "continue",
     published: "2026-12-21",
     checked: "2026-12-21",
+  },
+  {
+    slug: "sync-codex-between-computers",
+    title: "How to Sync Codex Between Computers: What Works | Versolle",
+    description: "Codex has no built-in sync for chats or settings. See what stays on each computer, which files to carry across, and how to continue a Codex task on another one.",
+    h1: "How to sync Codex between two computers",
+    short: "Sync Codex between computers",
+    summary: "What Codex keeps on each computer, which files are safe to carry across, and how to continue a task on the other one.",
+    kind: "continue",
+    published: "2026-12-22",
+    checked: "2026-12-22",
+  },
+  {
+    slug: "claude-code-search-history",
+    title: "Claude Code History: Search Your Past Sessions | Versolle",
+    description: "Find an old Claude Code conversation: search the session picker, look in the transcript files, keep history past 30 days, and save what you'll need again.",
+    h1: "How to search your Claude Code history and past sessions",
+    short: "Search Claude Code history",
+    summary: "Search the session picker, look inside the transcript files, and keep history longer than 30 days.",
+    kind: "continue",
+    published: "2026-12-22",
+    checked: "2026-12-22",
+  },
+  {
+    slug: "claude-code-ignores-claude-md",
+    title: "Claude Code Ignores CLAUDE.md? How to Fix It | Versolle",
+    description: "Find out why Claude Code ignores your CLAUDE.md rules: check the file loads, rewrite the rules it skips, and turn the ones that matter into hooks that block.",
+    h1: "Claude Code ignores CLAUDE.md: why, and how to fix it",
+    short: "Claude Code ignores CLAUDE.md",
+    summary: "Check that the file loads, fix the rules Claude skips, and turn the ones that matter into hooks.",
+    kind: "control",
+    featured: true,
+    published: "2026-12-22",
+    checked: "2026-12-22",
+  },
+  {
+    slug: "claude-code-verify-work",
+    title: "Make Claude Code Verify Its Work Before Done | Versolle",
+    description: "Stop Claude Code saying done when the tests fail: give it a check it can run, set a goal, and add a tested Stop hook that sends failures back in Codex as well.",
+    h1: "How to make Claude Code verify its work before it says done",
+    short: "Verify work before done",
+    summary: "Give Claude a check it can run, use /goal for one task, and add a Stop hook that sends failing tests back.",
+    kind: "control",
+    featured: true,
+    published: "2026-12-22",
+    checked: "2026-12-22",
+  },
+  {
+    slug: "claude-code-multiple-agents",
+    title: "Run Multiple Claude Code Agents on One Repo | Versolle",
+    description: "Run several Claude Code agents at once without clashes: which built-in way to use, how worktrees keep edits apart, and how to stop two doing the same job.",
+    h1: "How to run multiple Claude Code agents without duplicate work",
+    short: "Run multiple agents",
+    summary: "Subagents, agent view, teams and worktrees: which to use, and how to stop two agents doing the same job.",
+    kind: "control",
+    featured: true,
+    published: "2026-12-22",
+    checked: "2026-12-22",
+  },
+  {
+    slug: "claude-code-memory",
+    title: "Claude Code Memory: How It Works, How to Clean It | Versolle",
+    description: "See what Claude Code remembers between sessions, where the files are, why some of it never loads, and how to clean out old notes before they mislead the agent.",
+    h1: "How Claude Code memory works, and how to clean it up",
+    short: "How Claude Code memory works",
+    summary: "What CLAUDE.md and auto memory each keep, what loads at the start of a session, and how to clear out stale notes.",
+    kind: "control",
+    published: "2026-12-22",
+    checked: "2026-12-22",
   },
   {
     slug: "agents-md-vs-claude-md",
@@ -124,9 +200,30 @@ export const guides: Guide[] = [
     published: "2026-12-21",
     checked: "2026-12-21",
   },
+  {
+    slug: "vibe-kanban-alternatives",
+    title: "Vibe Kanban Alternatives After the Shutdown | Versolle",
+    description: "Vibe Kanban's company closed, but the local app is still maintained. See what stopped working, whether to stay, and four alternatives for the board you used.",
+    h1: "Vibe Kanban alternatives, and whether you need one",
+    short: "Vibe Kanban alternatives",
+    summary: "What the shutdown removed, what still works, and four other boards for coding agents, by the job you need done.",
+    kind: "compare",
+    published: "2026-12-22",
+    checked: "2026-12-22",
+  },
 ];
 
 export const guidePath = (slug: string) => `/guides/${slug}`;
+
+export const featuredGuides = guides.filter((guide) => guide.featured);
+
+/** Three guides to read next: the ones after this in its own group, starting again at the top, so each gets links. */
+export function relatedGuides(slug: string): Guide[] {
+  const guide = guides.find((item) => item.slug === slug);
+  const group = guides.filter((item) => item.kind === guide?.kind);
+  const at = group.findIndex((item) => item.slug === slug);
+  return [...group.slice(at + 1), ...group.slice(0, Math.max(at, 0))].slice(0, 3);
+}
 
 // Share sites keep a picture by its address: bump this when the pictures change, and run scripts/guide-images.mjs.
 export const guideImageVersion = 1;
@@ -141,5 +238,5 @@ export const guidesHub = {
   path: "/guides",
   title: "Guides for Claude Code and Codex Workflows | Versolle",
   description:
-    "Practical guides for working with Claude Code and Codex: hand off between sessions, switch agents at a usage limit, recover lost work and compare memory tools.",
+    "Practical guides for Claude Code and Codex: hand off between sessions, switch at a usage limit, make rules stick, run agents in parallel and compare tools.",
 } satisfies PublicPage;
