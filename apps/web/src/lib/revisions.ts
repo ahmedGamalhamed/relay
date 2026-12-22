@@ -96,7 +96,7 @@ export async function restoreRevision(
   workspaceId: string,
   revisionId: string,
   who: Who,
-): Promise<{ entityType: EntityType; entityId: string }> {
+): Promise<{ entityType: EntityType; entityId: string; mergeReleases?: unknown }> {
   const row = await db
     .select()
     .from(revisions)
@@ -167,6 +167,8 @@ export async function restoreRevision(
           description: snapshot.description ?? null,
           repoUrl,
           repoKey: repoKey(repoUrl),
+          // Undefined, in versions from before there was an answer, leaves the current one.
+          mergeReleases: snapshot.mergeReleases,
           ...(repoUrl !== current.repoUrl && NEVER_CHECKED),
         })
         .where(eq(projects.id, entityId));
@@ -190,5 +192,5 @@ export async function restoreRevision(
     before: current,
     who,
   });
-  return { entityType, entityId };
+  return { entityType, entityId, mergeReleases: snapshot.mergeReleases };
 }

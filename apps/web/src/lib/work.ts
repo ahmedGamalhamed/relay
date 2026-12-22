@@ -147,15 +147,16 @@ export async function updateWorkItem(
     await assertParent(db, workspaceId, change.parentId);
   }
   await assertAssignee(db, workspaceId, change.assigneeId);
+  // Undefined leaves a column out, so what someone else saved since the item was read stays.
   const next = {
-    title: change.title?.trim() || item.title,
-    body: change.body ?? item.body,
-    priority: change.priority || item.priority,
-    severity: change.severity || item.severity,
-    assigneeId: change.assigneeId === undefined ? item.assigneeId : change.assigneeId,
-    parentId: change.parentId === undefined ? item.parentId : change.parentId || null,
-    type: change.type || item.type,
-    ...givenStatus(change.status || item.status),
+    title: change.title?.trim() || undefined,
+    body: change.body ?? undefined,
+    priority: change.priority || undefined,
+    severity: change.severity || undefined,
+    assigneeId: change.assigneeId,
+    parentId: change.parentId === undefined ? undefined : change.parentId || null,
+    type: change.type || undefined,
+    ...(change.status ? givenStatus(change.status) : { updatedAt: now() }),
     ...merge?.fields,
   };
   const written = await db

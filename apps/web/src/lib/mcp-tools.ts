@@ -181,7 +181,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "mark_built",
     title: "Mark work built",
     effect: "changes",
-    description: "Mark work built but not released.",
+    description: "Mark work built but not released. Work that is already released stays released.",
     inputSchema: {
       type: "object",
       properties: { id: { type: "string" } },

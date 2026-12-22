@@ -6,7 +6,7 @@ import { ago } from "../logic";
 import type { Revision } from "../types";
 
 const verbs = { create: "created", update: "changed", remove: "removed", restore: "restored" };
-const fields = ["title", "name", "body", "description", "repoUrl", "enforcement"];
+const fields = ["title", "name", "body", "description", "repoUrl", "mergeReleases", "enforcement"];
 
 export function HistoryDialog({ entityType, entityId, onClose, onRestored }: { entityType: Revision["entityType"]; entityId: string; onClose: () => void; onRestored?: () => void }) {
   const { data, error, reload } = useApi<Revision[]>(`revisions?entityType=${entityType}&entityId=${entityId}`);

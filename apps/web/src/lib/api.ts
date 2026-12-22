@@ -725,8 +725,10 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   const restoreMatch = route.match(/^revisions\/([^/]+)\/restore$/);
   if (restoreMatch && method === "POST") {
     return writeAs(async () => {
-      const restored = await restoreRevision(db, user.workspaceId, restoreMatch[1], who(user));
-      return json({ ok: true, ...restored });
+      const { mergeReleases, ...restored } = await restoreRevision(db, user.workspaceId, restoreMatch[1], who(user));
+      const reply = json({ ok: true, ...restored });
+      if (mergeReleases === "yes") waitUntil(checkMerges(db, user.workspaceId, user.id, [restored.entityId], "at once"));
+      return reply;
     });
   }
 

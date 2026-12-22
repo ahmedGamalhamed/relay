@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { MCP_TOOLS, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import { getDb, type Db } from "../db";
 import { apiTokens, comments, projects, sessions, workItems } from "../db/schema";
@@ -424,8 +424,14 @@ async function callTool(
   if (name === "mark_built") {
     if (!item) throw new Error("Work item not found");
     const latest = await assertHandoffExists(db, item.id);
-    await db.update(workItems).set(givenStatus("built")).where(eq(workItems.id, item.id));
-    return { ok: true, status: "built", ...(await unfiled(db, workspaceId, item.id, latest.remaining)) };
+    // A merge can release the ticket between the handoff and this call, and that is the newer news.
+    const built = await db
+      .update(workItems)
+      .set(givenStatus("built"))
+      .where(and(eq(workItems.id, item.id), ne(workItems.status, "released")))
+      .returning({ status: workItems.status })
+      .get();
+    return { ok: true, status: built?.status ?? "released", ...(await unfiled(db, workspaceId, item.id, latest.remaining)) };
   }
   throw new Error(`Unknown tool: ${name}`);
 }

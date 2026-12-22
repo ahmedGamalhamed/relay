@@ -84,12 +84,24 @@ async function setup() {
     return res.status;
   };
   const check = async (when?: "at once") => checkMerges(await getDb(relay.env.DB as D1Database), workspaceId, userId, [project().id], when);
+  // Runs `change` right before the app's next statement that matches.
+  const rightBefore = (statement: RegExp, change: () => void) => {
+    const db = relay.env.DB as { prepare: (sql: string) => unknown };
+    const { prepare } = db;
+    db.prepare = (sql) => {
+      if (statement.test(sql)) {
+        db.prepare = prepare;
+        change();
+      }
+      return prepare(sql);
+    };
+  };
   const moves = (id: string) => all("SELECT actor_name, body FROM activity WHERE work_item_id = ? AND kind = 'status' ORDER BY rowid", id).map((one) => `${one.actor_name}: ${one.body}`);
   // Tokens the repo itself was asked for with, one for each access tried.
   const tried = () => relay.github.synced.filter((_, i) => relay.github.requests.filter((path) => path.startsWith("/repos/"))[i] === "/repos/acme/app");
   return {
     relay, github: relay.github, token, all, run, row, project, workspaceId, make, handOff, ticket, session, checkpoint, member, merge,
-    open, passTurn, openLater, patch, check, moves, tried, turns,
+    open, passTurn, openLater, patch, check, rightBefore, moves, tried, turns,
   };
 }
 
@@ -266,9 +278,55 @@ test("every way out of built or released uses up the recorded merge", async () =
     await relay.call(token, "leave_handoff", { id, summary: "S" });
     await relay.call(token, "mark_built", { id });
   };
-  assert.deepEqual(await left("released", true, null, markBuilt), ["built", "released"]);
+  assert.deepEqual(await left("released", true, null, markBuilt), ["released", null]);
   assert.deepEqual(await left("built", true, null, markBuilt), ["built", null]);
   assert.deepEqual(await left("built", true, null, app("", "PATCH", { title: "Renamed" })), ["built", null]);
+});
+
+test("mark_built leaves a ticket that was just released where it is", async () => {
+  const { relay, token, row, make, merge, patch, open, openLater, moves } = await setup();
+  await patch({ mergeReleases: "yes" });
+  const id = await make("next");
+  await relay.call(token, "claim_work", { id });
+  merge();
+  // The agent's two calls, with a check between them.
+  await relay.call(token, "leave_handoff", { id, summary: "Merged it", nextAction: "None", gitBranch: "feature", gitCommit: sha("a") });
+  await open();
+  assert.equal(row(id).status, "released");
+  assert.deepEqual((await relay.call(token, "mark_built", { id })).data, { ok: true, status: "released" });
+  await openLater();
+  assert.deepEqual([row(id).status, row(id).merge_acted], ["released", "released"]);
+  assert.deepEqual(moves(id), ["Merge of PR 34: Moved to released"]);
+  // Claimed again, there is new work to mark built.
+  await relay.call(token, "claim_work", { id });
+  assert.equal((await relay.call(token, "mark_built", { id })).data.status, "built");
+  assert.equal(row(id).status, "built");
+});
+
+test("mark_built sees a release that lands while it runs", async () => {
+  const { relay, token, run, row, ticket, rightBefore } = await setup();
+  const id = await ticket();
+  rightBefore(/^update "work_items"/, () => run("UPDATE work_items SET status = 'released', merged_at = 5, merge_acted = NULL WHERE id = ?", id));
+  assert.equal((await relay.call(token, "mark_built", { id })).data.status, "released");
+  assert.deepEqual([row(id).status, row(id).merge_acted], ["released", null]);
+});
+
+test("a merge and a person's edit at the same moment both stay", async () => {
+  const { relay, run, row, ticket, merge, patch, open, rightBefore, moves, all } = await setup();
+  await patch({ mergeReleases: "yes" });
+  const id = await ticket({ status: "built" });
+  merge();
+  rightBefore(/^update "work_items"/, () => run("UPDATE work_items SET title = 'New', body = 'Typed', priority = 'high', assignee_id = 'ann', type = 'issue' WHERE id = ?", id));
+  await open();
+  const { status, title, body, priority, assignee_id, type } = row(id);
+  assert.deepEqual({ status, title, body, priority, assignee_id, type }, { status: "released", title: "New", body: "Typed", priority: "high", assignee_id: "ann", type: "issue" });
+
+  run("UPDATE work_items SET status = 'built', merge_acted = 'built' WHERE id = ?", id);
+  rightBefore(/^update "work_items"/, () => run("UPDATE work_items SET status = 'released', merge_acted = 'released', body = 'Newer' WHERE id = ?", id));
+  await relay.api(`work/${id}`, { method: "PATCH", body: { title: "Renamed", assigneeId: null } });
+  assert.deepEqual([row(id).title, row(id).assignee_id, row(id).status, row(id).merge_acted, row(id).body], ["Renamed", null, "released", "released", "Newer"]);
+  assert.deepEqual(moves(id), ["Merge of PR 34: Moved to released"]);
+  assert.equal(all("SELECT body FROM activity WHERE work_item_id = ? AND kind = 'assign'", id)[0].body, "Unassigned");
 });
 
 test("renaming the repo doesn't make an old merge look new", async () => {
@@ -1038,7 +1096,7 @@ test("no log line contains a GitHub token", async (t) => {
   assert.ok(project().merges_checked_at);
 });
 
-test("another repo starts over, and restoring an older version leaves mergeReleases alone", async () => {
+test("another repo starts over, also by restoring an older version", async () => {
   const { relay, run, project, patch } = await setup();
   const checked = () => run("UPDATE projects SET merges_checked_at = 5, merges_problem = 'no_access'");
   const state = () => [project().merges_checked_at, project().merges_problem];
@@ -1057,6 +1115,35 @@ test("another repo starts over, and restoring an older version leaves mergeRelea
   await restore(versions[1]); // Before the repo changed.
   assert.equal(project().repo_url, "https://github.com/acme/app");
   assert.deepEqual(state(), [null, null]);
+  assert.equal(project().merge_releases, null);
+});
+
+test("restoring a version brings its release answer back, with what a person's answer does", async () => {
+  const { relay, github, run, row, project, ticket, merge, patch, open } = await setup();
+  const id = await ticket({ status: "built" });
+  await patch({ mergeReleases: "yes" });
+  await patch({ mergeReleases: "no" });
+  run("UPDATE projects SET merges_checked_at = NULL");
+  merge();
+  await open();
+  assert.equal(row(id).status, "built");
+  const versions = async () => (await (await relay.api(`revisions?entityType=project&entityId=${project().id}`)).json()) as any[];
+  const restore = async (version: any) => {
+    const res = await relay.api(`revisions/${version.id}/restore`, { method: "POST" });
+    await relay.settled();
+    return [res.status, await res.json()];
+  };
+  const [fromYes, fromNull] = await versions();
+  const asked = github.requests.length;
+  assert.deepEqual(await restore(fromYes), [200, { ok: true, entityType: "project", entityId: project().id }]);
+  assert.deepEqual([project().merge_releases, row(id).status, github.requests.length], ["yes", "released", asked]);
+  await restore(fromNull);
+  assert.equal(project().merge_releases, null);
+  await restore((await versions())[1]); // What the first restore replaced.
+  assert.equal(project().merge_releases, "no");
+  // Versions from before the question existed don't say.
+  run("UPDATE revisions SET snapshot = json_remove(snapshot, '$.mergeReleases')");
+  await restore(fromYes);
   assert.equal(project().merge_releases, "no");
 });
 
