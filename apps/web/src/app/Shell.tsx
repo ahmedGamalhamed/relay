@@ -5,7 +5,7 @@ import Dialog from "../components/ui/Dialog";
 import { Select } from "../components/ui/controls";
 import { ErrorNote, Loading } from "../components/ui/feedback";
 import { LogoMark } from "../components/ui/Logo";
-import { trackSignIn } from "../lib/analytics";
+import { trackScreen, trackSignIn } from "../lib/analytics";
 import { siteName } from "../lib/site";
 import { api, useAction, WorkspaceContext, type ApiError } from "./api";
 import { opensCapture } from "./logic";
@@ -106,6 +106,7 @@ export default function Shell() {
   useEffect(() => {
     if (shownPath.current === pathname) return;
     shownPath.current = pathname;
+    trackScreen();
     setOpen(null);
     window.scrollTo({ top: 0, behavior: "instant" });
     main.current?.focus({ preventScroll: true });

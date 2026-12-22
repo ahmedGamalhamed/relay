@@ -171,14 +171,17 @@ const madeByHand = (rows: ProjectRow[], canonical: string) => {
   return rows.find((row) => !row.repoUrl && (row.name.toLowerCase() === name || row.slug.toLowerCase() === name));
 };
 
-const withoutRepo = (rows: ProjectRow[]) => rows.filter((row) => !row.repoUrl).map(({ slug, name }) => ({ slug, name }));
+type Choice = { slug: string; name: string; repoUrl: string | null };
+
+/** Every project, with its repo to tell them apart. A chat has no repo, and may be about any of them. */
+const choices = (rows: ProjectRow[]): Choice[] => rows.map(({ slug, name, repoUrl }) => ({ slug, name, repoUrl }));
 
 /** Opens what openProject would, but never creates a project or saves anything on one. For read-only connections. */
 export async function findProjectToOpen(
   db: Db,
   workspaceId: string,
   input: { repoUrl?: string; project?: string; create?: boolean },
-): Promise<{ project: ProjectRow; created: boolean } | { choose: Array<{ slug: string; name: string }> }> {
+): Promise<{ project: ProjectRow; created: boolean } | { choose: Choice[] }> {
   const rows = await projectsByAge(db, workspaceId);
   if (input.project) {
     const found = rows.find((row) => row.id === input.project || row.slug === input.project);
@@ -193,7 +196,7 @@ export async function findProjectToOpen(
       madeByHand(rows, canonicalRepoUrl(input.repoUrl)!));
   if (match) return { project: match, created: false };
   if (key || input.create) throw new Error("No project for this repo yet, and this connection is read-only so it can't create one.");
-  return { choose: withoutRepo(rows) };
+  return { choose: choices(rows) };
 }
 
 export async function openProject(
@@ -201,7 +204,7 @@ export async function openProject(
   workspaceId: string,
   input: { repoUrl?: string; folder?: string; project?: string; create?: boolean },
   who: Who,
-): Promise<{ project: ProjectRow; created: boolean } | { choose: Array<{ slug: string; name: string }> }> {
+): Promise<{ project: ProjectRow; created: boolean } | { choose: Choice[] }> {
   const all = () => projectsByAge(db, workspaceId);
 
   if (input.project) {
@@ -236,5 +239,5 @@ export async function openProject(
     if (!name) throw new Error("folder is required to create a project");
     return { project: await createProject(db, workspaceId, { name }, who), created: true };
   }
-  return { choose: withoutRepo(await all()) };
+  return { choose: choices(await all()) };
 }

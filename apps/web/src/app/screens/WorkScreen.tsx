@@ -1,14 +1,17 @@
 import { PRIORITIES, WORK_STATUSES } from "@relay/shared";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Link, useParams } from "react-router";
-import { Button, dimmed } from "../../components/ui/Button";
+import { Button, buttonClass, dimmed } from "../../components/ui/Button";
+import { CopyButton } from "../../components/ui/CodeBox";
 import Dialog from "../../components/ui/Dialog";
 import { Field, Input, Select, Textarea } from "../../components/ui/controls";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
+import { track } from "../../lib/analytics";
 import { splitList } from "../../lib/github-url";
 import { siteName } from "../../lib/site";
+import { claudeLink, startPrompt } from "../../lib/start-link";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { ago, asksAboutReleases, capitalize, mergeLabel, openTicketMerge, releaseNote } from "../logic";
+import { ago, asksAboutReleases, capitalize, mergeLabel, openTicketMerge, releaseNote, tooSoonAfterChange } from "../logic";
 import { HandoffCard, Missing, PageHead, Panel, passFocusTo, SavedText, Status } from "../parts";
 import type { Project, Session, WorkData, WorkItem } from "../types";
 
@@ -24,6 +27,12 @@ function WorkView({ id }: { id: string }) {
   const { data, error, reload } = useApi<WorkData>(`work/${id}`, { live: true, paused: change.busy || savingBody > 0 });
   // The session the dialog asks about. It stays the same when the ticket's own session changes meanwhile.
   const [takingOver, setTakingOver] = useState<Session | null>(null);
+  // New data can add or take away what's above Start and Claim, and put one under a pointer that was aimed at the other.
+  // Claiming by mistake would shut out the agent the person was about to start.
+  const changedAt = useRef(0);
+  useLayoutEffect(() => {
+    changedAt.current = performance.now();
+  }, [data]);
   if (!data) {
     if (error?.status === 404) return <Missing title="This work item doesn't exist"><p>It may be in another workspace.</p></Missing>;
     return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="work" />;
@@ -34,6 +43,9 @@ function WorkView({ id }: { id: string }) {
   const branch = latestHandoff?.gitBranch;
   const merged = mergeLabel(item);
   const stillOpen = openTicketMerge(item, latestHandoff);
+  const canStart = item.status !== "released" && item.status !== "dropped";
+  // Above the buttons while someone holds the ticket, so it's read before Start is pressed.
+  const holder = lastSession && <p className="col-span-full text-[13px] leading-relaxed break-words text-faint">{held ? "Being worked on by" : "Last session:"} <span className="text-muted">{[lastSession.actorName, lastSession.machine, ago(lastSession.startedAt)].filter(Boolean).join(" · ")}</span></p>;
   const patch = (body: Record<string, string | null>) =>
     change.run(async () => {
       await api(`work/${id}`, { method: "PATCH", body });
@@ -77,8 +89,10 @@ function WorkView({ id }: { id: string }) {
         <aside className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 lg:order-2">
           <Panel>
             <div className="grid grid-cols-2 gap-4 lg:grid-cols-1">
-              <Button size="large" className="col-span-full" disabled={change.busy} onClick={() => (held ? setTakingOver(held) : void claim())}>{held ? "Take over" : latestHandoff ? "Resume" : "Claim"}</Button>
-              {lastSession && <p className="col-span-full text-[13px] leading-relaxed break-words text-faint">{held ? "Being worked on by" : "Last session:"} <span className="text-muted">{[lastSession.actorName, lastSession.machine, ago(lastSession.startedAt)].filter(Boolean).join(" · ")}</span></p>}
+              {held && holder}
+              {canStart && <StartWithClaude prompt={startPrompt(item, project?.repoUrl, window.location.origin)} changedAt={changedAt} />}
+              <Button size="large" kind={canStart ? "quiet" : "main"} className="col-span-full" disabled={change.busy} onClick={(event) => { if (!tooSoonAfterChange(event, changedAt.current)) held ? setTakingOver(held) : void claim(); }}>{held ? "Take over" : latestHandoff ? "Resume" : "Claim"}</Button>
+              {!held && holder}
               <Field label="Status">
                 <Select disabled={change.busy} value={item.status} onChange={(event) => void patch({ status: event.target.value })}>
                   {WORK_STATUSES.map((status) => <option key={status} value={status}>{capitalize(status)}</option>)}
@@ -151,6 +165,17 @@ function WorkView({ id }: { id: string }) {
   );
 }
 
+/** When new data takes these buttons away while focus is in them, moves it to the heading, not to the top of the page. */
+function useFocusLeaves(box: RefObject<HTMLElement | null>, done?: RefObject<boolean>) {
+  // A layout effect's cleanup runs while they're still in the page.
+  useLayoutEffect(() => {
+    const element = box.current;
+    return () => {
+      if (!done?.current && element?.contains(document.activeElement)) passFocusTo(document.querySelector("h1"));
+    };
+  }, []);
+}
+
 type Releases = NonNullable<Project["mergeReleases"]>;
 
 /** Stays on the page after the answer, to say what happens next. */
@@ -179,18 +204,31 @@ function ReleaseQuestion({ item, project }: { item: WorkItem; project: Project |
   );
 }
 
+/**
+ * Opens Claude with a message about this ticket. It must not claim the ticket: the agent does, and would be refused.
+ * The clicks stop here because Google's tag, listening on the document, records the address of every outside link pressed,
+ * and this one holds the ticket's title.
+ */
+function StartWithClaude({ prompt, changedAt }: { prompt: string; changedAt: RefObject<number> }) {
+  const box = useRef<HTMLDivElement>(null);
+  useFocusLeaves(box); // A merge can release the ticket, and then it can't be started.
+  return (
+    <div ref={box} className="col-span-full grid gap-2">
+      <a href={claudeLink(prompt)} target="_blank" rel="noreferrer" onClick={(event) => { event.stopPropagation(); if (tooSoonAfterChange(event, changedAt.current)) event.preventDefault(); else track("start_from_ticket", { how: "claude" }); }} onAuxClick={(event) => event.stopPropagation()} className={buttonClass("main", "large")}>Start with Claude</a>
+      <div className="flex justify-center">
+        <CopyButton text={prompt} label="Copy prompt" failedLabel="Couldn't copy" onCopied={() => track("start_from_ticket", { how: "copy" })} />
+      </div>
+      <p className="text-[13px] leading-relaxed text-faint">To run it on your computer, choose the computer in Claude before you send. <a href="/docs#start-from-phone" target="_blank" rel="noreferrer" className="text-muted underline underline-offset-4">How to set this up</a></p>
+    </div>
+  );
+}
+
 function AskAboutReleases({ slug, onAnswer }: { slug: string; onAnswer: (answer: Releases) => void }) {
   const { refresh } = useWorkspace();
   const { run, busy, error } = useAction();
   const buttons = useRef<HTMLDivElement>(null);
   const answered = useRef(false);
-  // A teammate's answer takes the question away. A layout effect's cleanup runs while it's still in the page.
-  useLayoutEffect(() => {
-    const element = buttons.current;
-    return () => {
-      if (!answered.current && element?.contains(document.activeElement)) passFocusTo(document.querySelector("h1"));
-    };
-  }, []);
+  useFocusLeaves(buttons, answered); // A teammate's answer takes the question away.
   const send = (mergeReleases: Releases) => {
     if (busy) return;
     void run(async () => {

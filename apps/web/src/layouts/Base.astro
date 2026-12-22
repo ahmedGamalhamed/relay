@@ -47,7 +47,6 @@ const absolute = (to: string) => siteUrl(to, env.PUBLIC_APP_URL, Astro.url);
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     {jsonLd && <script type="application/ld+json" set:html={JSON.stringify(jsonLd).replace(/</g, "\\u003c")} />}
     {gaId && <meta name="ga-id" content={gaId} />}
-    {gaId && <script is:inline async src={`https://www.googletagmanager.com/gtag/js?id=${gaId}`}></script>}
     <script>
       import { startAnalytics } from "../lib/analytics";
       startAnalytics();

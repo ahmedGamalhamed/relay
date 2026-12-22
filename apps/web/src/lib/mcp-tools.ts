@@ -1,10 +1,21 @@
 import { PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 
-export const TOOL_DEFS = [
+/**
+ * What a tool does to what is stored: only reads it, only adds to it, or can change or remove what is there. Clients
+ * use it to decide when to ask the person first, so a tool that does so for even one of its arguments is "changes".
+ * Filling in something empty is adding: open_project gives a project made by hand its repo.
+ */
+type Effect = "reads" | "adds" | "changes";
+
+type ToolDef = { name: string; title: string; effect: Effect; description: string; inputSchema: Record<string, unknown> };
+
+export const TOOL_DEFS: ToolDef[] = [
   {
     name: "open_project",
+    title: "Open project",
+    effect: "adds",
     description:
-      "Call first in every repo. Finds this repo's project from its git remote, or creates it, and returns its rules, context, notes, open work and in-flight sessions. No remote: pass folder, then project or create: true.",
+      "Open a repo's project at the start of a session. Finds it from the git remote, or creates it the first time, and returns its rules, context, notes, open work and in-flight sessions. Without repoUrl, as in a chat with no repo, it returns the projects to choose from.",
     inputSchema: {
       type: "object",
       properties: {
@@ -19,6 +30,8 @@ export const TOOL_DEFS = [
   },
   {
     name: "create_project",
+    title: "Create project",
+    effect: "adds",
     description: "Create a project when the person asks for one. open_project already creates a repo's project.",
     inputSchema: {
       type: "object",
@@ -28,6 +41,8 @@ export const TOOL_DEFS = [
   },
   {
     name: "update_project",
+    title: "Update project",
+    effect: "changes",
     description: "Rename a project, change its description or repo. A repo belongs to one project.",
     inputSchema: {
       type: "object",
@@ -37,7 +52,9 @@ export const TOOL_DEFS = [
   },
   {
     name: "get_workspace_brief",
-    description: "Load the rules and context without starting work. Skip it if you are about to claim or resume: those return the same.",
+    title: "Read rules and context",
+    effect: "reads",
+    description: "Read the rules and context without starting work. claim_work and open_project return them too.",
     inputSchema: {
       type: "object",
       properties: { project: { type: "string", description: "Project slug or id" } },
@@ -45,17 +62,23 @@ export const TOOL_DEFS = [
   },
   {
     name: "get_now",
+    title: "See what needs attention",
+    effect: "reads",
     description: "See what needs a human, what is in flight, and what is next, across projects.",
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "list_projects",
+    title: "List projects",
+    effect: "reads",
     description: "List projects in the workspace.",
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "list_work",
-    description: "List or search open work, newest first: id, title, type, status, priority. Search before creating work, so you don't add a duplicate. Set status to see released or dropped work.",
+    title: "List or search work",
+    effect: "reads",
+    description: "List or search open work, newest first: id, title, type, status, priority. Useful before creating work, to see if the item exists. Released and dropped work is listed when status asks for it.",
     inputSchema: {
       type: "object",
       properties: {
@@ -69,6 +92,8 @@ export const TOOL_DEFS = [
   },
   {
     name: "get_work",
+    title: "Read work item",
+    effect: "reads",
     description: "Read one work item without starting it: description, newest comments, latest handoff.",
     inputSchema: {
       type: "object",
@@ -81,6 +106,8 @@ export const TOOL_DEFS = [
   },
   {
     name: "claim_work",
+    title: "Start or resume work",
+    effect: "changes",
     description: "Start a session on a work item, or pick up where the last one stopped. Returns the task, the rules, the context and the latest handoff if there is one.",
     inputSchema: {
       type: "object",
@@ -89,14 +116,16 @@ export const TOOL_DEFS = [
         agent: { type: "string" },
         machine: { type: "string", description: "This computer's hostname" },
         accountHint: { type: "string" },
-        takeover: { type: "boolean", description: "Replace a session that died. Only when a refused claim says you may" },
+        takeover: { type: "boolean", description: "Replace a session that died. For use after a refused claim says it is allowed" },
       },
       required: ["id"],
     },
   },
   {
     name: "comment_work",
-    description: "Comment on a work item, such as a decision that changes the plan. Not routine progress: the handoff covers that.",
+    title: "Comment on work",
+    effect: "adds",
+    description: "Comment on a work item, such as a decision that changes the plan. Routine progress goes in the handoff.",
     inputSchema: {
       type: "object",
       properties: {
@@ -109,7 +138,9 @@ export const TOOL_DEFS = [
   },
   {
     name: "leave_handoff",
-    description: "Call once, before stopping. Keep it short: what changed, what remains, the next action. Leave out fields with nothing to add. Branch, commit and files come from the git hook if it is installed.",
+    title: "Leave handoff",
+    effect: "changes",
+    description: "Save what changed, what remains and the next action for whoever continues, and end the session on this item. Used once, when work stops. Optional fields can be left out. Branch, commit and files come from the git hook if it is installed.",
     inputSchema: {
       type: "object",
       properties: {
@@ -133,7 +164,9 @@ export const TOOL_DEFS = [
   },
   {
     name: "block_work",
-    description: "Mark work blocked and record what a human must do.",
+    title: "Mark work blocked",
+    effect: "changes",
+    description: "Mark work blocked and record what a human needs to do.",
     inputSchema: {
       type: "object",
       properties: {
@@ -146,6 +179,8 @@ export const TOOL_DEFS = [
   },
   {
     name: "mark_built",
+    title: "Mark work built",
+    effect: "changes",
     description: "Mark work built but not released.",
     inputSchema: {
       type: "object",
@@ -155,6 +190,8 @@ export const TOOL_DEFS = [
   },
   {
     name: "create_work",
+    title: "Create work item",
+    effect: "adds",
     description: "Create a work item of any type, optionally under a parent.",
     inputSchema: {
       type: "object",
@@ -175,6 +212,8 @@ export const TOOL_DEFS = [
   },
   {
     name: "update_work",
+    title: "Update work item",
+    effect: "changes",
     description: "Change a work item's title, body, type, status, priority, severity or parent.",
     inputSchema: {
       type: "object",
@@ -194,6 +233,8 @@ export const TOOL_DEFS = [
   },
   {
     name: "write_context",
+    title: "Write context page",
+    effect: "changes",
     description: "Write a context page (stack, structure, how things work). A new page needs title, body and scope. To change a page, pass its id with edits; pass body only to replace all of it. The old text is kept in history.",
     inputSchema: {
       type: "object",
@@ -207,7 +248,7 @@ export const TOOL_DEFS = [
           items: {
             type: "object",
             properties: {
-              oldText: { type: "string", description: "Text to replace, exactly as it is in the page. Must be there once." },
+              oldText: { type: "string", description: "Text to replace, exactly as it is in the page. It has to appear there exactly once." },
               newText: { type: "string" },
             },
             required: ["oldText", "newText"],
@@ -222,7 +263,9 @@ export const TOOL_DEFS = [
   },
   {
     name: "add_rule",
-    description: "Only when a person asked for this rule in this session. Adds a rule every agent must follow.",
+    title: "Add rule",
+    effect: "adds",
+    description: "Add a rule that a person asked for in this session. Agents get it with the project's or workspace's other rules.",
     inputSchema: {
       type: "object",
       properties: {
@@ -239,7 +282,9 @@ export const TOOL_DEFS = [
   },
   {
     name: "update_rule",
-    description: "Only when a person asked for this rule in this session. Changes a rule by id; the old text is kept in history.",
+    title: "Update rule",
+    effect: "changes",
+    description: "Change a rule by id, when a person asked for the change in this session. The old text is kept in history.",
     inputSchema: {
       type: "object",
       properties: {
@@ -255,8 +300,10 @@ export const TOOL_DEFS = [
   },
   {
     name: "save_note",
+    title: "Save or correct note",
+    effect: "changes",
     description:
-      "One fact a later session would need. Pass id to correct a note instead of adding a near-duplicate.",
+      "Save one fact a later session would need. With an id, it corrects that note.",
     inputSchema: {
       type: "object",
       properties: {
@@ -273,6 +320,8 @@ export const TOOL_DEFS = [
   },
   {
     name: "remove_note",
+    title: "Remove note",
+    effect: "changes",
     description: "Remove a note that is wrong or stale. It can be restored.",
     inputSchema: {
       type: "object",
@@ -282,6 +331,8 @@ export const TOOL_DEFS = [
   },
   {
     name: "search_notes",
+    title: "Search notes",
+    effect: "reads",
     description: "Find notes whose title or body has every word of the query, in any order.",
     inputSchema: {
       type: "object",
@@ -291,12 +342,23 @@ export const TOOL_DEFS = [
   },
 ];
 
+/**
+ * A tool as tools/list sends it. On a read-only connection every listed tool only reads, open_project too. The title is
+ * sent twice: MCP 2025-03-26 has it in annotations, later versions beside the name.
+ */
+export function describeTool({ name, title, effect, description, inputSchema }: ToolDef, readOnly: boolean) {
+  const hints = readOnly || effect === "reads" ? { readOnlyHint: true } : { readOnlyHint: false, destructiveHint: effect === "changes" };
+  return { name, title, description, inputSchema, annotations: { title, ...hints } };
+}
+
 export const SERVER_INSTRUCTIONS = [
   "Versolle is this user's shared memory and progress tracker for coding agents. Every session: 1) First call open_project with this repo's git remote (git remote get-url origin), the folder name, your agent name and this computer's hostname. 2) Follow its rules, notes and handoff. 3) Save what a later session would need with save_note. 4) Before changing code, claim_work on the item that covers it, or create_work a task for what the user asked and claim it. 5) Before stopping, leave_handoff.",
   "",
   "A note is one fact a later session on another computer would need and couldn't get from the code or git: how to run or test, a gotcha, a decision and why, a person's preference.",
   "Update an existing note instead of adding a near-duplicate. No progress in notes.",
   "Questions and read-only requests get no task, and neither do ideas. Work you found and weren't asked to do, or are leaving undone: create_work with followsId set to the current item.",
+  "Search with list_work before create_work, so you don't add a duplicate.",
+  "Handoffs are short: what changed, what remains, the next action. Leave out fields with nothing to add.",
   "A new project: replace its context page (write_context id=<ctx id>, from the open_project reply) with what you learn from the README and the stack.",
   "No remote: pick a project from the list open_project returns, or ask the person.",
   "Change rules only when a person asked for that rule in this session.",
