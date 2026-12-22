@@ -124,6 +124,15 @@ test("the tag's own start-up and our events still reach it on the app's pages", 
   assert.deepEqual(page.commands().at(-1), ["event", "agent_connected", { agent: "codex" }]);
 });
 
+test("starting a ticket in Claude never tells Google the ticket's title or id", () => {
+  const page = open("/app/work/wrk_1", { referrer: `${site}/app/projects/secret-plan` });
+  for (const how of ["claude", "copy"]) track("start_from_ticket", { how });
+  assert.deepEqual(page.commands().slice(3), [["event", "start_from_ticket", { how: "claude" }], ["event", "start_from_ticket", { how: "copy" }]]);
+  // The event names no page itself, so Google uses what was set for the page. All three fields have to be there.
+  assert.deepEqual(page.commands()[0], ["set", { page_location: `${site}/app/work/_`, page_title: "Ticket", page_referrer: `${site}/app/projects/_` }]);
+  assert.doesNotMatch(page.sent(), /wrk_1|secret/i);
+});
+
 // A tag that loads first sets itself up and sends the page's real address and title before we've said a word.
 test("Google's tag loads only once it has been told what to send", () => {
   const page = open("/app/work/wrk_1");
