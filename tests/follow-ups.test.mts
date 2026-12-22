@@ -126,3 +126,39 @@ test("open_project gives the number of Inbox tickets, not the tickets", async ()
   await drop(made);
   assert.equal("inbox" in (await open()), false);
 });
+
+const REMAINING = ["Fix the typecheck", "Check on a real phone"];
+
+async function handedOff() {
+  const ctx = await setup();
+  const call = (name: string, args: Record<string, unknown> = {}) => ctx.relay.call(ctx.token, name, { id: ctx.first, ...args });
+  const handoff = (args: Record<string, unknown> = {}) =>
+    call("leave_handoff", { summary: "Built it", nextAction: "Ship", remaining: REMAINING, ...args });
+  return { ...ctx, call, handoff };
+}
+
+test("mark_built asks for the leftovers to be filed", async () => {
+  const { first, call, handoff } = await handedOff();
+  await handoff();
+  assert.deepEqual((await call("mark_built")).data.leftovers, {
+    left: REMAINING,
+    next: `Left undone. File each one that is real work with create_work and followsId=${first}. Leave steps only a person can do in the handoff.`,
+  });
+});
+
+test("a leftover already filed isn't asked for again", async () => {
+  const { follow, call, handoff } = await handedOff();
+  await handoff();
+  await follow(" fix the TYPECHECK");
+  assert.deepEqual((await call("mark_built")).data.leftovers.left, ["Check on a real phone"]);
+  await follow("Check on a real phone");
+  assert.deepEqual((await call("mark_built")).data, { ok: true, status: "built" });
+});
+
+test("leave_handoff asks only when it finishes the ticket", async () => {
+  const { handoff } = await handedOff();
+  assert.equal("leftovers" in (await handoff()).data, false);
+  assert.equal("leftovers" in (await handoff({ status: "blocked" })).data, false);
+  assert.deepEqual((await handoff({ status: "built" })).data.leftovers.left, REMAINING);
+  assert.deepEqual((await handoff({ status: "released", remaining: ["Write the docs"] })).data.leftovers.left, ["Write the docs"]);
+});

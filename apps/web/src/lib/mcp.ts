@@ -7,7 +7,7 @@ import { READ_ONLY_REFUSAL, isReadOnly, mayCall } from "./access";
 import { getTokenWorkspace } from "./auth";
 import { recordActivity } from "./activity";
 import { getWorkspaceBrief } from "./brief";
-import { fileFollowUp } from "./follow-ups";
+import { fileFollowUp, followUpsOf, leftovers } from "./follow-ups";
 import {
   assertHandoffExists,
   getLastSession,
@@ -95,6 +95,12 @@ async function createWork(
     ? await fileFollowUp(db, workspaceId, actor, followsId, input)
     : { item: await createWorkItem(db, workspaceId, actor, input), existing: false };
   return { id: item.id, status: item.status, ...(existing ? { existing } : {}) };
+}
+
+// Added to the reply when a ticket is finished.
+async function unfiled(db: Db, workItemId: string, remaining: string[]) {
+  const found = leftovers(remaining, await followUpsOf(db, workItemId), workItemId);
+  return found ? { leftovers: found } : {};
 }
 
 // Pages and rules belong to one project or to the whole workspace.
@@ -380,12 +386,13 @@ async function callTool(
     assertAllowed("status", args.status, WORK_STATUSES);
     const list = (value: unknown) => (Array.isArray(value) ? value.map(String) : []);
     const text = (value: unknown) => (value ? String(value) : undefined);
+    const remaining = list(args.remaining);
     await saveHandoff(db, item, {
       summary: String(args.summary || ""),
       nextAction: text(args.nextAction),
       resumeInstructions: text(args.resumeInstructions),
       done: list(args.done),
-      remaining: list(args.remaining),
+      remaining,
       filesTouched: list(args.filesTouched),
       decisions: list(args.decisions),
       blockers: list(args.blockers),
@@ -396,7 +403,8 @@ async function callTool(
     });
     const nextStatus = text(args.status) || ((args.blockers as string[])?.length ? "blocked" : item.status);
     await db.update(workItems).set({ status: nextStatus, updatedAt: now() }).where(eq(workItems.id, item.id));
-    return { ok: true, status: nextStatus };
+    const finished = args.status === "built" || args.status === "released";
+    return { ok: true, status: nextStatus, ...(finished ? await unfiled(db, item.id, remaining) : {}) };
   }
   if (name === "block_work") {
     if (!item) throw new Error("Work item not found");
@@ -415,7 +423,8 @@ async function callTool(
     if (!item) throw new Error("Work item not found");
     await assertHandoffExists(db, item.id);
     await db.update(workItems).set({ status: "built", updatedAt: now() }).where(eq(workItems.id, item.id));
-    return { ok: true, status: "built" };
+    const latest = await getLatestHandoff(db, item.id);
+    return { ok: true, status: "built", ...(await unfiled(db, item.id, latest?.remaining ?? [])) };
   }
   throw new Error(`Unknown tool: ${name}`);
 }

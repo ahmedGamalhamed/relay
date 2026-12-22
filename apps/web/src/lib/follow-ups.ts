@@ -33,6 +33,15 @@ export async function fileFollowUp(
   return { item: await createWorkItem(db, workspaceId, actor, { ...input, status: "inbox" }, source.id), existing: false };
 }
 
+// What a finished ticket left undone and nobody has filed yet, so it isn't lost in the handoff.
+export function leftovers(remaining: string[], filed: Array<{ title: string }>, workId: string): { left: string[]; next: string } | null {
+  const titles = new Set(filed.map((item) => sameAs(item.title)));
+  const left = remaining.filter((text) => !titles.has(sameAs(text)));
+  if (!left.length) return null;
+  const next = `Left undone. File each one that is real work with create_work and followsId=${workId}. Leave steps only a person can do in the handoff.`;
+  return { left, next };
+}
+
 export async function followUpsOf(db: Db, workItemId: string): Promise<Array<{ id: string; title: string; status: string }>> {
   return db
     .select({ id: workItems.id, title: workItems.title, status: workItems.status })

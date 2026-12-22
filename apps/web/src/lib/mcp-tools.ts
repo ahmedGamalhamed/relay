@@ -296,7 +296,7 @@ export const SERVER_INSTRUCTIONS = [
   "",
   "A note is one fact a later session on another computer would need and couldn't get from the code or git: how to run or test, a gotcha, a decision and why, a person's preference.",
   "Update an existing note instead of adding a near-duplicate. No progress in notes.",
-  "Questions and read-only requests get no task. Never invent tasks.",
+  "Questions and read-only requests get no task, and neither do ideas. Work you found and weren't asked to do, or are leaving undone: create_work with followsId set to the current item.",
   "A new project: replace its context page (write_context id=<ctx id>, from the open_project reply) with what you learn from the README and the stack.",
   "No remote: pick a project from the list open_project returns, or ask the person.",
   "Change rules only when a person asked for that rule in this session.",
