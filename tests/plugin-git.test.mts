@@ -200,7 +200,7 @@ test("a file stored with CRLF doesn't end the ids when git starts converting lin
   assert.notEqual(known(repo.path), start);
 });
 
-test("only a file in doubt is read again", () => {
+test("only a file in doubt is read again", async () => {
   const repo = newRepo("reread");
   const log = join(folder, "reread-log");
   repo.write("a.ts", "one\r\ntwo\r\n");
@@ -217,6 +217,8 @@ test("only a file in doubt is read again", () => {
   // This filter notes each file that git reads.
   repo.write(".git/info/attributes", "*.ts filter=log\n");
   repo.set({ "core.autocrlf": "true", "filter.log.clean": `echo %f >> '${log.replaceAll("\\", "/")}'; cat` });
+  // Git also looks again at files saved in the same second as the index it writes, and on a fast computer all are.
+  await new Promise((done) => setTimeout(done, 1000));
   assert.equal(id(repo.path), start);
   assert.deepEqual([...new Set(readFileSync(log, "utf8").trim().split("\n"))], ["a.ts"]);
 });
@@ -525,7 +527,9 @@ test("stops when time runs out, and leaves nothing behind", () => {
   const done = join(folder, "slow-done");
   repo.write(".gitattributes", "*.big filter=slow\n");
   repo.write("a.big", "x");
-  repo.set({ "filter.slow.required": "true", "filter.slow.clean": `until [ -e '${done.replaceAll("\\", "/")}' ]; do sleep 1; done; cat` });
+  // It gives up after a minute, or it would run for ever when the test is cut off.
+  const wait = `n=0; until [ -e '${done.replaceAll("\\", "/")}' ] || [ $n -ge 60 ]; do sleep 1; n=$((n+1)); done; cat`;
+  repo.set({ "filter.slow.required": "true", "filter.slow.clean": wait });
   assert.equal(contentId(repo.path, 3_000), null);
   assert.deepEqual(readdirSync(temp), []);
   // The id gets three quarters of the time, so a huge repo still reports its branch.
