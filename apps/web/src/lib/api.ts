@@ -50,6 +50,7 @@ import {
 } from "./handoff";
 import { randomToken, sha256 } from "./crypto";
 import { googleKeys, verifyFirebaseToken } from "./firebase-token";
+import { followUpsOf } from "./follow-ups";
 import { parseGithubRepo, repoKey } from "./github-url";
 import { json, readJson, redirect } from "./http";
 import { id, now, slugify } from "./ids";
@@ -72,19 +73,30 @@ import { listRevisions, recentChanges, restoreRevision, type EntityType, type Wh
 
 type WorkRow = typeof workItems.$inferSelect;
 
-function serializeWork(item: WorkRow) {
-  return item;
+// D1 takes at most 100 values in a query.
+function inBatches(ids: string[]) {
+  const batches: string[][] = [];
+  for (let start = 0; start < ids.length; start += 90) batches.push(ids.slice(start, start + 90));
+  return batches;
 }
 
-async function withLatestHandoffs(
+// Looked up apart from the items: an origin can be dropped, released or in another project.
+async function withFollows(db: Awaited<ReturnType<typeof getDb>>, items: WorkRow[]) {
+  const ids = [...new Set(items.flatMap((item) => item.followsId || []))];
+  const found = (
+    await Promise.all(
+      inBatches(ids).map((batch) => db.select({ id: workItems.id, title: workItems.title }).from(workItems).where(inArray(workItems.id, batch))),
+    )
+  ).flat();
+  const origins = new Map(found.map((origin) => [origin.id, origin]));
+  return items.map((item) => ({ ...item, follows: origins.get(item.followsId || "") || null }));
+}
+
+async function withDetails(
   db: Awaited<ReturnType<typeof getDb>>,
   items: WorkRow[],
 ) {
-  // D1 takes at most 100 values in a query, and each item is one.
-  const batches: string[][] = [];
-  for (let start = 0; start < items.length; start += 90) {
-    batches.push(items.slice(start, start + 90).map((item) => item.id));
-  }
+  const batches = inBatches(items.map((item) => item.id));
   const rows = (
     await Promise.all(
       batches.map((ids) => db.select().from(handoffs).where(inArray(handoffs.workItemId, ids)).orderBy(desc(handoffs.createdAt))),
@@ -103,8 +115,8 @@ async function withLatestHandoffs(
   for (const row of sessionRows) {
     if (row.workItemId && !lastSessions.has(row.workItemId)) lastSessions.set(row.workItemId, row);
   }
-  return items.map((item) => ({
-    ...serializeWork(item),
+  return (await withFollows(db, items)).map((item) => ({
+    ...item,
     latestHandoff: latest.get(item.id) || null,
     lastSession: lastSessions.get(item.id) || null,
   }));
@@ -525,7 +537,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "home" && method === "GET") {
-    const items = await withLatestHandoffs(
+    const items = await withDetails(
       db,
       await db.select().from(workItems).where(eq(workItems.workspaceId, user.workspaceId)),
     );
@@ -571,7 +583,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!rest && method === "GET") {
       const items = await db.select().from(workItems).where(eq(workItems.projectId, project.id));
       const brief = await getWorkspaceBrief(db, user.workspaceId, project.id);
-      return json({ project, items: await withLatestHandoffs(db, items), brief });
+      return json({ project, items: await withDetails(db, items), brief });
     }
 
     if (!rest && method === "PATCH") {
@@ -730,7 +742,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (assigneeId) rows = rows.filter((item) => item.assigneeId === assigneeId);
     if (query) rows = rows.filter((item) => matchesQuery(item, query));
     rows.sort((a, b) => b.updatedAt - a.updatedAt);
-    return json(await withLatestHandoffs(db, rows));
+    return json(await withDetails(db, rows));
   }
 
   if (route === "search" && method === "GET") {
@@ -738,7 +750,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const rows = await db.select().from(workItems).where(eq(workItems.workspaceId, user.workspaceId));
     const matches = query ? rows.filter((item) => matchesQuery(item, query)) : rows.slice(0, 20);
     matches.sort((a, b) => b.updatedAt - a.updatedAt);
-    return json(await withLatestHandoffs(db, matches.slice(0, 30)));
+    return json(await withDetails(db, matches.slice(0, 30)));
   }
 
   if (route === "work" && method === "POST") {
@@ -777,7 +789,8 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       const brief = await getWorkspaceBrief(db, user.workspaceId, item.projectId);
       const latestHandoff = itemHandoffs[0] ? serializeHandoff(itemHandoffs[0]) : null;
       return json({
-        item,
+        item: (await withFollows(db, [item]))[0],
+        followUps: await followUpsOf(db, item.id),
         comments: itemComments,
         handoffs: itemHandoffs.map(serializeHandoff),
         sessions: itemSessions,

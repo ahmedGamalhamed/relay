@@ -9,7 +9,7 @@ import { splitList } from "../../lib/github-url";
 import { siteName } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
 import { ago, capitalize } from "../logic";
-import { HandoffCard, Missing, PageHead, Panel, SavedText } from "../parts";
+import { HandoffCard, Missing, PageHead, Panel, SavedText, Status } from "../parts";
 import type { WorkData } from "../types";
 
 export default function WorkScreen() {
@@ -27,7 +27,7 @@ function WorkView({ id }: { id: string }) {
     return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="work" />;
   }
 
-  const { item, latestHandoff, lastSession } = data;
+  const { item, followUps, latestHandoff, lastSession } = data;
   const project = me.projects.find((entry) => entry.id === item.projectId);
   const held = lastSession?.status === "active" ? lastSession : null;
   const branch = latestHandoff?.gitBranch;
@@ -47,11 +47,14 @@ function WorkView({ id }: { id: string }) {
       <PageHead
         title={item.title}
         note={
-          <span className="flex flex-wrap gap-x-2 gap-y-1">
-            {project && <><Link to={`/app/projects/${project.slug}`} className="hover:text-fg">{project.name}</Link><span aria-hidden>·</span></>}
-            <span>{capitalize(item.type)}</span>
-            {project?.repoUrl && <><span aria-hidden>·</span><a href={branch ? `${project.repoUrl.replace(/\/$/, "")}/tree/${branch}` : project.repoUrl} target="_blank" rel="noreferrer" className="min-w-0 break-words hover:text-fg">{branch ? `Branch ${branch}` : "Open repo"}</a></>}
-          </span>
+          <>
+            <span className="flex flex-wrap gap-x-2 gap-y-1">
+              {project && <><Link to={`/app/projects/${project.slug}`} className="hover:text-fg">{project.name}</Link><span aria-hidden>·</span></>}
+              <span>{capitalize(item.type)}</span>
+              {project?.repoUrl && <><span aria-hidden>·</span><a href={branch ? `${project.repoUrl.replace(/\/$/, "")}/tree/${branch}` : project.repoUrl} target="_blank" rel="noreferrer" className="min-w-0 break-words hover:text-fg">{branch ? `Branch ${branch}` : "Open repo"}</a></>}
+            </span>
+            {item.follows && <span className="mt-1 block break-words">From: <Link to={`/app/work/${item.follows.id}`} className="text-fg underline underline-offset-4">{item.follows.title}</Link></span>}
+          </>
         }
       />
       <ErrorNote message={error?.message} retry={reload} className="mb-6" />
@@ -87,6 +90,20 @@ function WorkView({ id }: { id: string }) {
         <div className="grid min-w-0 gap-6">
           {latestHandoff && <HandoffCard handoff={latestHandoff} latest />}
           <SavedText name="body" label="Details" value={item.body} multiline placeholder="What needs to happen, and how you'll know it's done" save={(body) => api(`work/${id}`, { method: "PATCH", body })} />
+          {!!followUps.length && (
+            <Panel title="Follow-ups">
+              <ul className="grid gap-1 text-sm">
+                {followUps.map((entry) => (
+                  <li key={entry.id}>
+                    <Link to={`/app/work/${entry.id}`} className="-mx-2 flex min-h-9 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-lg px-2 py-1.5 hover:bg-raised">
+                      <span className="min-w-0 break-words">{entry.title}</span>
+                      <span className="text-muted"><Status status={entry.status} /></span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </Panel>
+          )}
           <Comments data={data} id={id} />
           <LeaveHandoff id={id} />
           {data.handoffs.length > 1 && (

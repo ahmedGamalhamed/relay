@@ -76,7 +76,8 @@ export function useWho() {
     "Unassigned";
 }
 
-export function WorkList({ items, empty = "Nothing here" }: { items: WorkItem[]; empty?: string }) {
+/** With `actions`, a follow-up also says where it came from. */
+export function WorkList({ items, empty = "Nothing here", actions }: { items: WorkItem[]; empty?: string; actions?: (item: WorkItem) => ReactNode }) {
   const { me } = useWorkspace();
   const who = useWho();
   if (!items.length) return <p className="rounded-xl border border-dashed border-line px-4 py-5 text-sm text-faint">{empty}</p>;
@@ -85,17 +86,20 @@ export function WorkList({ items, empty = "Nothing here" }: { items: WorkItem[];
       {items.map((item) => {
         const project = me.projects.find((entry) => entry.id === item.projectId)?.name;
         const handoff = item.latestHandoff;
+        // The actions sit under the link on a phone and beside it on wider screens.
         return (
-          <li key={item.id}>
-            <Link to={`/app/work/${item.id}`} className="flex gap-3 px-4 py-3 transition-colors hover:bg-raised focus-visible:-outline-offset-2">
+          <li key={item.id} className="flex flex-wrap items-center">
+            <Link to={`/app/work/${item.id}`} className="flex min-w-0 flex-1 basis-full gap-3 px-4 py-3 transition-colors hover:bg-raised focus-visible:-outline-offset-2 sm:basis-0">
               <span className="flex h-5 items-center"><Status status={item.status} hideLabel /></span>
               <span className="min-w-0 flex-1">
                 <span className="block text-sm font-medium break-words">{item.title}</span>
                 <span className="mt-0.5 block text-[13px] text-faint">{[project, capitalize(item.type), item.priority || item.severity].filter(Boolean).join(" · ")}</span>
+                {actions && item.follows && <span className="mt-1 block text-[13px] break-words text-muted">From: {item.follows.title}</span>}
                 {handoff && <span className="mt-1 block text-[13px] break-words text-muted">{handoff.nextAction ? `Next: ${handoff.nextAction}` : handoff.summary}</span>}
               </span>
               <span className="hidden max-w-[150px] shrink-0 truncate text-[13px] text-faint sm:block">{who(item)}</span>
             </Link>
+            {actions?.(item)}
           </li>
         );
       })}

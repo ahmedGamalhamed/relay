@@ -51,3 +51,27 @@ test("home shows each item's handoff and what each open session is working on", 
   assert.equal(home.inFlight.length, 1);
   assert.deepEqual(home.inFlight[0].workItem, { title: "Retry webhooks", status: "active" });
 });
+
+test("Inbox says which ticket a follow-up came from", async () => {
+  const { relay, add, get } = await workspace();
+  const { token } = await relay.token();
+  const origin = await add("Add sign-in", "active");
+  const plain = await add("Write the docs");
+  const made = await relay.call(token, "create_work", { project: "app", type: "task", title: "Fix the typecheck", followsId: origin });
+  const followUp = made.data.id as string;
+  const follows = { id: origin, title: "Add sign-in" };
+  const check = async () => {
+    for (const items of [await get("work?status=inbox"), (await get("home")).inbox]) {
+      assert.deepEqual(items.find((item: any) => item.id === followUp).follows, follows);
+      assert.equal(items.find((item: any) => item.id === plain).follows, null);
+    }
+    assert.deepEqual((await get(`work/${followUp}`)).item.follows, follows);
+  };
+  await check();
+  assert.deepEqual((await get(`work/${origin}`)).followUps, [{ id: followUp, title: "Fix the typecheck", status: "inbox" }]);
+  assert.equal((await get(`work/${origin}`)).item.follows, null);
+  assert.deepEqual((await get(`work/${followUp}`)).followUps, []);
+
+  await relay.api(`work/${origin}`, { method: "PATCH", body: { status: "dropped" } });
+  await check();
+});

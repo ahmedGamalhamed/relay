@@ -28,6 +28,8 @@ export type Session = {
   startedAt: number;
 };
 
+export type WorkLink = { id: string; title: string };
+
 export type WorkItem = {
   id: string;
   projectId: string;
@@ -41,6 +43,8 @@ export type WorkItem = {
   updatedAt: number;
   latestHandoff?: Handoff | null;
   lastSession?: Session | null;
+  /** The ticket this one was filed from, when it's a follow-up. */
+  follows?: WorkLink | null;
 };
 
 export type HomeData = {
@@ -57,6 +61,7 @@ export type Activity = { id: string; actorName: string; kind: string; body: stri
 
 export type WorkData = {
   item: WorkItem;
+  followUps: (WorkLink & { status: string })[];
   comments: Comment[];
   handoffs: Handoff[];
   latestHandoff: Handoff | null;

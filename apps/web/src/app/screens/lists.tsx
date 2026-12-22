@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { Button, buttonClass } from "../../components/ui/Button";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
-import { api, useApi, useWorkspace } from "../api";
+import { api, useAction, useApi, useWorkspace } from "../api";
 import { ago } from "../logic";
 import { NewProjectDialog } from "../Overlays";
 import { PageHead, Panel, WorkList } from "../parts";
@@ -32,6 +32,29 @@ function Sessions({ sessions }: { sessions: HomeData["inFlight"] }) {
     </ul>
   );
 }
+
+/** A follow-up waits in Inbox until a person accepts or drops it. */
+function Decide({ item }: { item: WorkItem }) {
+  const { refresh } = useWorkspace();
+  const change = useAction();
+  if (!item.follows) return null;
+  const decide = (status: "next" | "dropped") =>
+    change.run(async () => {
+      await api(`work/${item.id}`, { method: "PATCH", body: { status } });
+      await refresh();
+    });
+  return (
+    <>
+      <div className="flex gap-2 px-4 pb-3 pl-9 sm:py-3 sm:pl-0">
+        <Button disabled={change.busy} aria-label={`Accept ${item.title}`} onClick={() => void decide("next")}>Accept</Button>
+        <Button kind="quiet" disabled={change.busy} aria-label={`Drop ${item.title}`} onClick={() => void decide("dropped")}>Drop</Button>
+      </div>
+      <ErrorNote message={change.error} className="mx-4 mb-3 basis-full" />
+    </>
+  );
+}
+
+const followUpActions = (item: WorkItem) => <Decide item={item} />;
 
 export function HomeScreen() {
   const { me } = useWorkspace();
@@ -70,7 +93,7 @@ function Dashboard() {
             {groups.map(([title, items]) => (
               <section key={title}>
                 <h2 className="mb-3 text-sm font-medium">{title} <span className="ml-1 font-normal text-faint">{items.length}</span></h2>
-                <WorkList items={items} />
+                <WorkList items={items} actions={title === "Inbox" ? followUpActions : undefined} />
               </section>
             ))}
           </div>
@@ -90,7 +113,7 @@ export function InboxScreen() {
     <>
       <PageHead title="Inbox" note="New work that hasn't been sorted yet." />
       <ErrorNote message={error?.message} retry={reload} className="mb-6" />
-      {data ? <WorkList items={data} empty="Nothing to sort. Press C to capture something." /> : !error && <Loading what="inbox" />}
+      {data ? <WorkList items={data} empty="Nothing to sort. Press C to capture something." actions={followUpActions} /> : !error && <Loading what="inbox" />}
     </>
   );
 }
