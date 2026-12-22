@@ -305,7 +305,7 @@ type Report = {
   - `stopped: "ended"` with no handoff writes one with `automatic: 1`, summary `Recorded automatically. The session ended without a handoff.`, next action empty, and frees the task without a takeover; with a handoff already left, it writes nothing;
   - `stopped: "limit"` keeps the claim, and another session may take over at once; the refusal says `It stopped at a usage limit.`;
   - a crash keeps the two-hour rule, counted from the run's last report, and the takeover's handoff has the facts;
-  - resuming the first session claims the task again if it is free; if someone else holds it, `notice` is `<agent> on <machine> now has "<title>".`;
+  - resuming the first session claims the task again if it is free; if someone else holds it, `notice` names the task and who has it now, and says not to go on with it unless the person says so;
   - two live runs on one computer and folder give `shared: true`;
   - a subagent that claims gets its own run, and ending it leaves the main session's claim alone.
 - [ ] **Step 2: Run.** Expected: FAIL.
