@@ -11,7 +11,7 @@ import {
   assertHandoffExists,
   getLastSession,
   getLatestHandoff,
-  saveHandoff,
+  insertIf,
   startSession,
 } from "./handoff";
 import { id, now } from "./ids";
@@ -23,7 +23,7 @@ import { parseEdits, writeContext, writeRule } from "./pages";
 import type { Proof } from "./proof";
 import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
 import { assertAllowed, createWorkItem, updateWorkItem } from "./work";
-import { setStatus, type By } from "./work-status";
+import { leaveHandoff, setStatus, type By } from "./work-status";
 import { siteName } from "./site";
 import { resourceMetadataUrl } from "./oauth";
 
@@ -402,27 +402,21 @@ async function callTool(
       machine: text(args.machine),
       agent: text(args.agent),
     };
-    const first = () => saveHandoff(db, item, handoff);
     const nextStatus = text(args.status) || ((args.blockers as string[])?.length ? "blocked" : null);
-    if (!nextStatus) {
-      await first();
-      await db.update(workItems).set({ updatedAt: now() }).where(eq(workItems.id, item.id));
-      return { ok: true, status: item.status };
-    }
-    const { status, says } = await setStatus(db, item, nextStatus, by, { first, instead: "To save the handoff now, leave out the status." });
+    const { status, says } = await leaveHandoff(db, item, handoff, nextStatus, by);
     return { ok: true, status, ...(says && { proof: says }) };
   }
   if (name === "block_work") {
     if (!item) throw new Error("Work item not found");
-    await db.insert(comments).values({
+    const comment = {
       id: id("cmt"),
       workItemId: item.id,
       authorType: "agent",
       authorName: whoFor(token, args).name,
       body: `Blocked: ${String(args.reason || "")}`,
       createdAt: now(),
-    });
-    await setStatus(db, item, "blocked", by);
+    };
+    await setStatus(db, item, "blocked", by, { also: (still) => ({ adds: [insertIf(db, comments, comment, still)] }) });
     return { ok: true, status: "blocked" };
   }
   if (name === "mark_built") {

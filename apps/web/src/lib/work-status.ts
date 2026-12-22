@@ -1,8 +1,10 @@
 // The one place a task's status changes, and where a built task is judged as proven or not.
-import { desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql, type SQL } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
 import { agentRuns, projects, runChecks, sessions, workItems } from "../db/schema";
 import { claimsOf } from "./facts";
+import { handoffWrites, type WrittenHandoff } from "./handoff";
 import { now } from "./ids";
 import { ownChecks, type ProjectRow } from "./projects";
 import { decideProof, isFailure, NOT_ARRIVED, placeOf, type Proof } from "./proof";
@@ -16,10 +18,19 @@ const DONE = ["built", "released"];
 const FRESH_FOR = 60_000;
 const NONE: Proof = { verdict: "none", reason: "No proof recorded.", rerun: null, checks: [] };
 
+/** All that a status change is decided from and that another call can change. It is written only while this is the same. */
+const asRead = (workItemId: string) => sql<string>`(
+  SELECT json_array(status, proof,
+    (SELECT id || ' ' || status FROM sessions WHERE workspace_id = work_items.workspace_id AND work_item_id = work_items.id
+      ORDER BY started_at DESC, rowid DESC LIMIT 1),
+    (SELECT max(status_check_at) FROM agent_runs WHERE work_item_id = work_items.id))
+  FROM work_items WHERE id = ${workItemId})`;
+
 /** What is known about a task: its runs, everything they checked, and who has claimed it, newest first. */
-async function readTask(db: Db, item: WorkRow) {
-  const [[project], runs, checks, claims] = await db.batch([
-    db.select().from(projects).where(eq(projects.id, item.projectId)),
+async function readTask(db: Db, { id, projectId, workspaceId }: WorkRow) {
+  const [[current], [project], runs, checks, claims] = await db.batch([
+    db.select({ item: workItems, was: asRead(id).as("as_read") }).from(workItems).where(eq(workItems.id, id)),
+    db.select().from(projects).where(eq(projects.id, projectId)),
     db
       .select({
         run: agentRuns,
@@ -27,13 +38,14 @@ async function readTask(db: Db, item: WorkRow) {
       })
       .from(agentRuns)
       .where(
-        sql`${agentRuns.workspaceId} = ${item.workspaceId}
-          AND EXISTS (SELECT 1 FROM json_each(agent_runs.claims) WHERE json_extract(value, '$.work') = ${item.id})`,
+        sql`${agentRuns.workspaceId} = ${workspaceId}
+          AND EXISTS (SELECT 1 FROM json_each(agent_runs.claims) WHERE json_extract(value, '$.work') = ${id})`,
       ),
-    db.select().from(runChecks).where(eq(runChecks.workItemId, item.id)),
-    db.select().from(sessions).where(eq(sessions.workItemId, item.id)).orderBy(desc(sessions.startedAt), sql`rowid DESC`),
+    db.select().from(runChecks).where(eq(runChecks.workItemId, id)),
+    db.select().from(sessions).where(eq(sessions.workItemId, id)).orderBy(desc(sessions.startedAt), sql`rowid DESC`),
   ]);
-  return { project, runs: runs.map(readRun), checks, claims };
+  if (!current) throw new Error("Work item not found");
+  return { ...current, project, runs: runs.map(readRun), checks, claims };
 }
 
 /**
@@ -80,8 +92,8 @@ function lastContent({ runs, claims }: Task, workItemId: string): string | null 
   return others.every(({ endedAt }) => endedAt !== null && endedAt <= run.earliest(idAt)) ? contentId : null;
 }
 
-function judge(task: Task, item: WorkRow, by: By): Proof {
-  const { project, runs } = task;
+function judge(task: Task, by: By): Proof {
+  const { item, project, runs } = task;
   if (!runs.length) return NONE;
   const checks = task.checks.map((check) => {
     const run = runs.find((entry) => entry.id === check.runId);
@@ -114,20 +126,24 @@ function small(proof: Proof): Proof {
 /** Whether the task's last claim came from a session that reports to us. */
 const lastClaimReports = ({ runs, claims }: Task) => runs.some((run) => claimIn(run, claims[0]));
 
-/** Whom to ask instead. An agent can't release what a person marked built without proof. */
-const askPerson = (status: string) => `Otherwise ask a person to mark it built.${status === "released" ? " They also have to release it." : ""}`;
-
-/** What to do when the plugin says nothing about the task: this session may have it and have forgotten to claim. */
-function claimFirst({ runs }: Task, status: string, then: string): string {
-  const lead = runs.length
-    ? "The last claim on this task didn't come from a session with the Versolle plugin."
-    : "No session with the Versolle plugin has claimed this task.";
-  const steps = `claim the task with claim_work, run its checks${then.includes(" and ") ? "," : " and"} ${then}`;
-  return `${lead} If this session started with a Versolle brief, ${steps}. ${askPerson(status)}`;
+/** Whom to ask instead of trying again. An agent can't release what a person marked built without proof. */
+function askPerson(status: string, built = false): string {
+  if (built) return "Otherwise ask a person to release it.";
+  return `Otherwise ask a person to mark it built.${status === "released" ? " They also have to release it." : ""}`;
 }
 
+/** Why the plugin says nothing about the task. A claim's report can also be lost on its way. */
+const noReport = ({ runs }: Task) =>
+  runs.length
+    ? "The last claim on this task didn't come from a session with the Versolle plugin, or its report hasn't reached Versolle."
+    : "No claim on this task from a session with the Versolle plugin has reached Versolle.";
+
+/** What to do about it: this session may have the plugin and have forgotten to claim. */
+const claimFirst = (then: string) =>
+  `If this session started with a Versolle brief, claim the task with claim_work, run its checks${then.includes(" and ") ? "," : " and"} ${then}.`;
+
 /** What an agent can do to prove the task, ending with `then`. `kept` says the verdict is from earlier. */
-function howTo({ project, runs }: Task, item: WorkRow, proof: Proof, then: string, kept: boolean): string {
+function howTo({ item, project, runs }: Task, proof: Proof, then: string, kept: boolean): string {
   if (!kept && proof.reason === NOT_ARRIVED) {
     return runs.some((run) => run.workItemId === item.id)
       ? `To prove it, ${then}. If this session hasn't claimed the task, claim it and run its checks first.`
@@ -147,7 +163,7 @@ const refusal = (status: string, ...why: string[]) =>
 
 /** What to tell an agent about the verdict of a task that is now built or released. */
 function says(status: string, proof: Proof, how: string, kept: boolean): string {
-  if (proof.verdict === "none") return proof.reason;
+  if (proof.verdict === "none") return `${proof.reason} ${how}`;
   if (proof.verdict === "verified") return kept ? "Verified when it was marked built." : `Verified. ${proof.reason}`;
   return `${status === "built" ? "Built" : "Released"}, but Unverified. ${proof.reason} ${how}`;
 }
@@ -155,54 +171,110 @@ function says(status: string, proof: Proof, how: string, kept: boolean): string 
 /** Only a person's name is kept with a verdict. */
 const marker = (by: By) => (by.type === "human" ? by.name : null);
 
+/**
+ * What a status change does to the verdict, and what to tell an agent about it. `keep` leaves the stored one as it is.
+ * Throws when an agent needs proof it doesn't have.
+ */
+function decide(task: Task, status: string, by: By, instead: string): { proof: Proof | null; keep: boolean; says?: string } {
+  if (!DONE.includes(status)) return { proof: null, keep: false };
+  const { item } = task;
+  const before: Proof = item.proof ? JSON.parse(item.proof) : NONE;
+  // An agent may have proven a built task since, but Verified stays.
+  const kept = status === "built" ? item.status === "built" && (by.type === "human" || before.verdict === "verified") : DONE.includes(item.status);
+  if (kept && by.type === "human") return { proof: before, keep: true };
+
+  const proof = kept ? before : small(judge(task, by));
+  const nothingNew = proof.verdict === "none" || proof.reason === NOT_ARRIVED;
+  // Without a report for this verdict, it matters whether the last claim could bring one.
+  const unclaimed = (kept || nothingNew) && !lastClaimReports(task);
+  if (by.type === "agent" && task.project.requireProof && proof.verdict !== "verified" && !(kept && item.status === status)) {
+    const then = kept ? "mark it built again and release it" : "try again";
+    if (unclaimed) throw refusal(status, noReport(task), claimFirst(then), askPerson(status, kept), instead);
+    throw refusal(status, proof.reason, howTo(task, proof, then, kept), `If you can't, ask a person to ${status === "built" ? "mark it built" : "release it"}.`, instead);
+  }
+  const again = status === "built" ? "mark it built again" : "mark it built again and release it";
+  const lead = proof.verdict === "none" ? "" : `${noReport(task)} `;
+  const how = unclaimed ? lead + claimFirst(again) : howTo(task, proof, again, kept);
+  // Marking a built task again without new facts says nothing against what was found before.
+  const keep = kept || (nothingNew && item.status === "built" && status === "built");
+  return { proof: keep ? before : proof, keep, says: says(status, proof, how, kept) };
+}
+
+/** `adds` are inserts, held to the condition they are given. `ends` are written after them and need one of their own. */
+type Writes = { adds: BatchItem<"sqlite">[]; ends?: BatchItem<"sqlite">[] };
 type Options = {
   fields?: Change; // other columns to change with it
-  first?: () => Promise<unknown>; // runs once the status is allowed, before it is written
+  also?: (still: SQL, item: WorkRow) => Writes | Promise<Writes>; // what to save with it, prepared again on every try
   instead?: string; // for a refusal: what the agent can still do
 };
+const TRIES = 5;
 
 /**
  * Sets a task's status. Built and released come with a verdict: judged when the task gets there, and kept when a built
- * one is released. Any other status clears it. Where the project requires proof, an agent without it is refused before
- * anything is written. `says` tells an agent about the verdict.
+ * one is released. Any other status clears it. Where the project requires proof, an agent without it is refused.
+ *
+ * Another call can change the task between the reading and the writing. So everything is written at once, and only if
+ * the task is still as it was read. If it isn't, it is read and judged again. `says` tells an agent about the verdict,
+ * and `was` is the status it had.
  */
 export async function setStatus(
   db: Db,
   item: WorkRow,
   status: string,
   by: By,
-  { fields, first, instead = "" }: Options = {},
-): Promise<{ status: string; proof: Proof | null; says?: string }> {
-  const save = async (verdict: { proof?: string | null; builtBy?: string | null }) => {
-    await first?.();
-    await db.update(workItems).set({ ...fields, ...verdict, status, updatedAt: now() }).where(eq(workItems.id, item.id));
+  { fields, also, instead = "" }: Options = {},
+): Promise<{ status: string; proof: Proof | null; says?: string; was: string }> {
+  for (let tries = 0; tries < TRIES; tries++) {
+    const task = await readTask(db, item);
+    const { proof, keep, says } = decide(task, status, by, instead);
+    const still = sql`${asRead(item.id)} IS ${task.was}`;
+    const { adds, ends = [] }: Writes = (await also?.(still, task.item)) ?? { adds: [] };
+    const updatedAt = now();
+    const verdict = keep ? {} : { proof: proof && JSON.stringify(proof), builtBy: proof && marker(by) };
+    const update = db
+      .update(workItems)
+      .set({ ...fields, ...verdict, status, updatedAt })
+      .where(and(eq(workItems.id, item.id), still))
+      .returning({ id: workItems.id });
+    // A status check is good for one change. After the update, which no longer finds the task as it was read.
+    const useCheck = db
+      .update(agentRuns)
+      .set({ statusCheckAt: null })
+      .where(
+        and(
+          eq(agentRuns.workItemId, item.id),
+          sql`EXISTS (SELECT 1 FROM work_items WHERE id = ${item.id} AND status = ${status} AND updated_at = ${updatedAt})`,
+        ),
+      );
+    const writes = [...adds, update, useCheck, ...ends] as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]];
+    const written = (await db.batch(writes)) as unknown[][];
+    if (written[adds.length].length) return { status, proof, says, was: task.item.status };
+  }
+  throw new Error("Nothing was saved: this task kept changing at the same moment. Look at it again, then try again.");
+}
+
+/** Saves a handoff, with the status it comes with if any. When the status is refused, the handoff isn't saved either. */
+export async function leaveHandoff(
+  db: Db,
+  item: WorkRow,
+  written: WrittenHandoff,
+  status: string | null,
+  by: By,
+): Promise<{ handoffId: string; status: string; says?: string }> {
+  let handoffId = "";
+  const prepare = async (still?: SQL) => {
+    const { id, ...writes } = await handoffWrites(db, item, written, still);
+    handoffId = id;
+    return writes;
   };
-  if (!DONE.includes(status)) {
-    await save({ proof: null, builtBy: null });
-    return { status, proof: null };
+  if (!status) {
+    const { adds, ends } = await prepare();
+    const touch = db.update(workItems).set({ updatedAt: now() }).where(eq(workItems.id, item.id)).returning({ status: workItems.status });
+    const [[task]] = await db.batch([touch, ...adds, ...ends]);
+    return { handoffId, status: task.status };
   }
-
-  const before: Proof = item.proof ? JSON.parse(item.proof) : NONE;
-  // An agent may have proven a built task since, but Verified stays.
-  const kept = status === "built" ? item.status === "built" && (by.type === "human" || before.verdict === "verified") : DONE.includes(item.status);
-  if (kept && by.type === "human") {
-    await save({});
-    return { status, proof: before };
-  }
-
-  const task = await readTask(db, item);
-  const proof = kept ? before : small(judge(task, item, by));
-  // Without a report for this verdict, it matters whether the last claim could bring one.
-  const unclaimed = (kept || proof.verdict === "none" || proof.reason === NOT_ARRIVED) && !lastClaimReports(task);
-  if (by.type === "agent" && task.project.requireProof && proof.verdict !== "verified" && !(kept && item.status === status)) {
-    const then = kept ? "mark it built again and release it" : "try again";
-    if (unclaimed) throw refusal(status, claimFirst(task, status, then), instead);
-    throw refusal(status, proof.reason, howTo(task, item, proof, then, kept), `If you can't, ask a person to ${status === "built" ? "mark it built" : "release it"}.`, instead);
-  }
-  await save(kept ? {} : { proof: JSON.stringify(proof), builtBy: marker(by) });
-  const again = status === "built" ? "mark it built again" : "mark it built again and release it";
-  const how = unclaimed ? claimFirst(task, status, again) : howTo(task, item, proof, again, kept);
-  return { status, proof, says: says(status, proof, how, kept) };
+  const set = await setStatus(db, item, status, by, { also: prepare, instead: "To save the handoff now, leave out the status." });
+  return { handoffId, ...set };
 }
 
 /** The verdict a new task starts with. No run has worked on it, so a built one has no proof. */

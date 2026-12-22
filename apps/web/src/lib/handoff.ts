@@ -26,12 +26,12 @@ export function serializeHandoff(row: typeof handoffs.$inferSelect) {
  * An insert that does nothing unless the condition holds when it is written. Two requests at the same moment can both
  * read that a task is free, but only one of them can write it.
  */
-function insertIf<T extends SQLiteTable>(db: Db, table: T, row: { [K in keyof T["$inferInsert"]]: T["$inferInsert"][K] | SQL }, condition: SQL) {
+export function insertIf<T extends SQLiteTable>(db: Db, table: T, row: { [K in keyof T["$inferInsert"]]: T["$inferInsert"][K] | SQL }, condition: SQL) {
   const values = Object.keys(getTableColumns(table)).map((name) => sql`${(row as Record<string, unknown>)[name] ?? null}`);
   return db.insert(table).select(sql`SELECT ${sql.join(values, sql`, `)} WHERE ${condition}`);
 }
 
-const activityRow = (item: { id: string; workspaceId: string }, actorName: string, kind: string, body: string) => ({
+export const activityRow = (item: { id: string; workspaceId: string }, actorName: string, kind: string, body: string) => ({
   id: id("act"), workspaceId: item.workspaceId, workItemId: item.id, actorName, kind, body, createdAt: now(),
 });
 
@@ -201,8 +201,15 @@ async function readClaim(db: Db, workItemId: string, sessionId: string, runId?: 
   };
 }
 
-/** Saves a handoff, adds the facts and git details recorded for its session, and ends the open session. */
-export async function saveHandoff(db: Db, item: { id: string; workspaceId: string }, written: WrittenHandoff) {
+export async function getHandoff(db: Db, handoffId: string) {
+  return serializeHandoff((await db.select().from(handoffs).where(eq(handoffs.id, handoffId)).get())!);
+}
+
+/**
+ * What to write for a handoff: the handoff with the facts and git details recorded for its session, its activity, and
+ * the end of the open session. For one batch, `adds` before `ends`. Nothing is written unless `only` holds.
+ */
+export async function handoffWrites(db: Db, item: { id: string; workspaceId: string }, written: WrittenHandoff, only: SQL = sql`1`) {
   const last = await getLastSession(db, item.id);
   const open = last?.status === "active" ? last : null;
   const known = last && (await readClaim(db, item.id, last.id));
@@ -220,15 +227,16 @@ export async function saveHandoff(db: Db, item: { id: string; workspaceId: strin
     known?.facts ?? null,
     0,
   );
-  const [[saved]] = await db.batch([
-    db.insert(handoffs).values(row).returning(),
-    db
-      .update(sessions)
-      .set({ status: "ended", endedAt: now() })
-      .where(and(eq(sessions.id, open?.id ?? ""), eq(sessions.status, "active"))),
-    db.insert(activity).values(activityRow(item, row.agent || "agent", "handoff", row.summary)),
-  ]);
-  return serializeHandoff(saved);
+  return {
+    id: row.id,
+    adds: [insertIf(db, handoffs, row, only), insertIf(db, activity, activityRow(item, row.agent || "agent", "handoff", row.summary), only)],
+    ends: [
+      db
+        .update(sessions)
+        .set({ status: "ended", endedAt: now() })
+        .where(and(eq(sessions.id, open?.id ?? ""), eq(sessions.status, "active"), sql`EXISTS (SELECT 1 FROM handoffs WHERE id = ${row.id})`)),
+    ],
+  };
 }
 
 /**

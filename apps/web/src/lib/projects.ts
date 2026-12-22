@@ -24,9 +24,19 @@ export const projectReply = (project: ProjectRow) => ({ ...project, requiredChec
 const MOST_CHECKS = 20;
 const LONGEST_CHECK = 200;
 const SCRIPT = "Put it in a script, such as a package script, and list the command that runs the script.";
+/** A command without what is quoted or escaped in it. An unclosed quote stays. */
+const unquoted = (check: string) =>
+  check.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\S)#.*/g, (part) => (part.startsWith("#") ? part.replace(/['"]/g, "") : "x"));
+const LINE_BREAK = /[\r\n\u2028\u2029]/;
+// One with these outside its quotes doesn't run as a command of its own.
+const BROKEN: Array<[pattern: RegExp, why: string]> = [
+  [/['"]/, "it has a quote that is never closed. Close it."],
+  [/(?<!<)<<(?!<)/, `"<<" waits for more lines, and a check is a single line. ${SCRIPT}`],
+  [/^#|&&\s*#/, 'after "#" it is only a comment, so nothing runs. Leave out the "#".'],
+];
+const QUOTED = `Versolle doesn't accept "|", ";", "&", "\`" or parentheses, not even in quotes. ${SCRIPT}`;
 // A check with one of these never has a certain result, so it could never count.
 const NEVER_COUNTS: Array<[pattern: RegExp, why: string]> = [
-  [/[\r\n\u2028\u2029]/, "it has a line break. List each command as a check of its own."],
   [/\|/, 'with "|" the result of the check itself is lost. Write the command without it.'],
   [/;/, 'with ";" a failure can go unnoticed. Write "&&" instead, or list each command as a check of its own.'],
   [/`|\$\(/, `the result of a command inside a command is lost. ${SCRIPT}`],
@@ -34,6 +44,16 @@ const NEVER_COUNTS: Array<[pattern: RegExp, why: string]> = [
   [/(?<![&>])&(?![&>])|&&\s*$/, 'a single "&", or one at the end, means nobody waits for the result. Leave it out, or write "&&" between two commands.'],
   [/\btimeout\b.*\s--preserve-status\b/, "with --preserve-status a check that was stopped can look passed. Leave that option out."],
 ];
+
+/** Why a check could never count, and what to write instead. */
+function whyNever(check: string): string | undefined {
+  if (LINE_BREAK.test(check)) return "it has a line break. List each command as a check of its own.";
+  const outside = unquoted(check);
+  const broken = BROKEN.find(([pattern]) => pattern.test(outside));
+  if (broken) return broken[1];
+  const found = NEVER_COUNTS.find(([pattern]) => pattern.test(check));
+  return found && (found[0].test(outside) ? found[1] : QUOTED);
+}
 
 /** A project's own checks as they are saved. Throws for one that could never count. */
 function parseRequiredChecks(value: unknown): string {
@@ -43,8 +63,8 @@ function parseRequiredChecks(value: unknown): string {
   for (const check of checks) {
     const name = `Invalid check "${check.length > 60 ? `${check.slice(0, 59)}…` : check}"`;
     if (check.length > LONGEST_CHECK) throw new Error(`${name}: a check can be at most ${LONGEST_CHECK} characters. ${SCRIPT}`);
-    const problem = NEVER_COUNTS.find(([pattern]) => pattern.test(check));
-    if (problem) throw new Error(`${name}: ${problem[1]}`);
+    const problem = whyNever(check);
+    if (problem) throw new Error(`${name}: ${problem}`);
   }
   return JSON.stringify(checks);
 }

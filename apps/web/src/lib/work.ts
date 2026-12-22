@@ -1,8 +1,9 @@
 import { and, eq } from "drizzle-orm";
 import { PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import type { Db } from "../db";
-import { members, projects, users, workItems } from "../db/schema";
+import { activity, members, projects, users, workItems } from "../db/schema";
 import { recordActivity } from "./activity";
+import { activityRow, insertIf } from "./handoff";
 import { id, now } from "./ids";
 import { notifyUser } from "./notify";
 import { firstVerdict, setStatus, type By } from "./work-status";
@@ -120,28 +121,24 @@ export async function updateWorkItem(
     await assertParent(db, workspaceId, change.parentId);
   }
   await assertAssignee(db, workspaceId, change.assigneeId);
+  // Only what was given: anything else may have changed since it was read.
   const fields = {
-    title: change.title?.trim() || item.title,
-    body: change.body ?? item.body,
-    priority: change.priority || item.priority,
-    severity: change.severity || item.severity,
-    assigneeId: change.assigneeId === undefined ? item.assigneeId : change.assigneeId,
-    parentId: change.parentId === undefined ? item.parentId : change.parentId || null,
-    type: change.type || item.type,
+    title: change.title?.trim() || undefined,
+    body: change.body ?? undefined,
+    priority: change.priority || undefined,
+    severity: change.severity || undefined,
+    assigneeId: change.assigneeId,
+    parentId: change.parentId === undefined ? undefined : change.parentId || null,
+    type: change.type || undefined,
   };
-  const { status, says } = change.status
-    ? await setStatus(db, item, change.status, actor, { fields })
-    : { status: item.status, says: undefined };
-  if (!change.status) await db.update(workItems).set({ ...fields, updatedAt: now() }).where(eq(workItems.id, item.id));
-  if (change.status && change.status !== item.status) {
-    await recordActivity(db, {
-      workspaceId,
-      workItemId: item.id,
-      actorName: actor.name,
-      kind: "status",
-      body: `Moved to ${change.status}`,
-    });
-  }
+  const edited: { status: string; says?: string; was?: string } = change.status
+    ? await setStatus(db, item, change.status, actor, {
+        fields,
+        also: (still, { status: from }) => ({
+          adds: change.status === from ? [] : [insertIf(db, activity, activityRow(item, actor.name, "status", `Moved to ${change.status}`), still)],
+        }),
+      })
+    : (await db.update(workItems).set({ ...fields, updatedAt: now() }).where(eq(workItems.id, item.id)).returning({ status: workItems.status }))[0];
   if (change.assigneeId !== undefined && change.assigneeId !== item.assigneeId) {
     const assignee = change.assigneeId
       ? await db.select().from(users).where(eq(users.id, change.assigneeId)).get()
@@ -161,7 +158,7 @@ export async function updateWorkItem(
       href: `/app/work/${item.id}`,
     });
   }
-  if (change.status === "blocked" && item.status !== "blocked") {
+  if (change.status === "blocked" && edited.was !== "blocked") {
     await notifyUser(db, {
       workspaceId,
       userId: item.assigneeId || actor.userId,
@@ -170,5 +167,5 @@ export async function updateWorkItem(
       href: `/app/work/${item.id}`,
     });
   }
-  return { status, says };
+  return edited;
 }

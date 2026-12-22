@@ -40,11 +40,11 @@ import { recordActivity } from "./activity";
 import { notifyUser } from "./notify";
 import { getWorkspaceBrief } from "./brief";
 import {
+  getHandoff,
   getLastSession,
   getLatestHandoff,
   recordCommit,
   resumePacket,
-  saveHandoff,
   serializeHandoff,
   startSession,
 } from "./handoff";
@@ -55,7 +55,7 @@ import { json, readJson, readText, redirect } from "./http";
 import { id, now, slugify } from "./ids";
 import { createProject, projectReply, updateProject, type ProjectChange } from "./projects";
 import { createWorkItem, updateWorkItem } from "./work";
-import { setStatus, type By } from "./work-status";
+import { leaveHandoff, type By } from "./work-status";
 import { sessionBrief } from "./brief-text";
 import { parseReport, parseStart, reportRun } from "./runs";
 import { sendEmail } from "./email";
@@ -131,6 +131,7 @@ async function writeAs(run: () => Promise<Response>): Promise<Response> {
     if (message.endsWith("not found")) return json({ error: message }, 404);
     if (message.startsWith("Invalid ")) return json({ error: message }, 400);
     if (message === "Another project already uses this repo") return json({ error: message }, 409);
+    if (message.startsWith("Nothing was saved: ")) return json({ error: message }, 409);
     if (message === "Nothing to restore" || message === "Title is required") return json({ error: message }, 400);
     throw error;
   }
@@ -892,18 +893,18 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         machine?: string;
         status?: WorkStatus;
       }>(request);
-      const handoff = await saveHandoff(db, item, { ...body, agent: user.name });
       const nextStatus = body.status && WORK_STATUSES.includes(body.status) ? body.status : body.blockers?.length ? "blocked" : null;
-      if (nextStatus) await setStatus(db, item, nextStatus, person(user));
-      else await db.update(workItems).set({ updatedAt: now() }).where(eq(workItems.id, item.id));
-      await notifyUser(db, {
-        workspaceId: user.workspaceId,
-        userId: item.assigneeId,
-        title: "Handoff ready",
-        body: body.summary,
-        href: `/app/work/${item.id}`,
+      return writeAs(async () => {
+        const { handoffId } = await leaveHandoff(db, item, { ...body, agent: user.name }, nextStatus, person(user));
+        await notifyUser(db, {
+          workspaceId: user.workspaceId,
+          userId: item.assigneeId,
+          title: "Handoff ready",
+          body: body.summary,
+          href: `/app/work/${item.id}`,
+        });
+        return json(await getHandoff(db, handoffId), 201);
       });
-      return json(handoff, 201);
     }
   }
 
