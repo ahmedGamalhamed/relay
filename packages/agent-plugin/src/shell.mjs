@@ -3,6 +3,7 @@
 /**
  * Splits a command into simple commands, each a list of words, and notes anything that can hide a result.
  * A word keeps its `value` without quotes, its `raw` text and position, and `pattern` if it holds an unquoted [ or {.
+ * A segment run with PowerShell's "&" has `called` set.
  * `isCd` says which commands may come before a ";" in PowerShell.
  */
 export function split(command, powershell, isCd) {
@@ -159,6 +160,9 @@ export function split(command, powershell, isCd) {
       i += operator.length;
       redirect = operator === "<<" || operator === "<<-" ? "<<" : ">";
       if (redirect === "<<") hidden = true;
+    } else if (powershell && char === "&" && two !== "&&" && two !== "&>" && !word && !words.length) {
+      words.called = true; // the call operator, not a background job
+      i++;
     } else if ("&|;()".includes(char)) {
       endWord();
       const operator = ["&&", "||", "|&"].includes(two) ? two : char;

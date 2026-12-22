@@ -116,7 +116,7 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     const check = {
       kind: run.kind,
       core: run.core,
-      shown: shownCommand(run.core, args, run.tool, isFile),
+      shown: shownCommand(run.said, args, run.tool, isFile),
       exact: words.map((word) => word.raw).join(" "),
       full: isFull(run, args, env),
       listed: null,
@@ -125,6 +125,8 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
   };
 
   const readSegment = (segment) => {
+    // What "&" runs could be anything.
+    if (segment.called && !activatesVirtualenv(segment.map((word) => word.value), powershell)) masked = true;
     // "time" and "timeout" pass the exit code on. PowerShell's timeout only waits.
     const { words, timed, preserved } = powershell ? { words: segment } : unwrap(segment);
     if (!words.length) return;
@@ -212,10 +214,20 @@ function bashCd(words) {
   return CD.has(words[i]?.value) ? { words: words.slice(i), safe } : null;
 }
 
+/** Turning on a Python virtualenv is how pytest is usually reached. */
+function activatesVirtualenv(values, powershell) {
+  if (powershell) {
+    const script = values[0] === "." ? values.slice(1) : values;
+    return script.length === 1 && /(^|[/\\])(Scripts|bin)[/\\]Activate\.ps1$/i.test(script[0]);
+  }
+  return values.length === 2 && ["source", "."].includes(values[0]) && /\/(bin|Scripts)\/activate$/.test(values[1]);
+}
+
 /** Whether a command that isn't a check leaves the checks after it as they look. */
 function keepsResult(words, powershell) {
   const harmlessSetting = (arg) => HARMLESS_ENV.has(arg.match(ASSIGNMENT)?.[1] ?? arg);
   const values = words.map((word) => word.value);
+  if (activatesVirtualenv(values, powershell)) return true;
   if (powershell) return POWERSHELL_KEEPS.has(values[0].toLowerCase());
   const first = words.findIndex((word) => !ASSIGNMENT.test(word.raw));
   if (first < 0) return values.every(harmlessSetting);
@@ -228,7 +240,10 @@ function keepsResult(words, powershell) {
   return !BASH_BUILTINS.has(name);
 }
 
-/** The check a simple command runs, or null. `args` are the words that aren't part of its name. */
+/**
+ * The check a simple command runs, or null. `core` is what to run it again, `said` is its name as far as this command
+ * wrote it, and `args` are the words that aren't part of the name.
+ */
 function recognise(words) {
   const [name] = words;
   const reader = wordReader(words);
@@ -278,7 +293,8 @@ function wordReader(words) {
         const [option, attached] = rest[j].split(/=(.*)/s);
         if (folderAfter.includes(option)) folder = attached ?? rest[j + 1] ?? "";
       }
-      return { kind, core: core.join(" "), tool, runner, suffix, folder, args: [...args, ...rest.map((value) => ({ value, runner: false }))] };
+      const said = core.join(" ");
+      return { kind, core: said, said, tool, runner, suffix, folder, args: [...args, ...rest.map((value) => ({ value, runner: false }))] };
     },
   };
 }
@@ -345,7 +361,9 @@ function buildToolCheck(name, reader) {
   }
   const sub = reader.take();
   if (!Object.hasOwn(SUBCOMMANDS[name], sub)) return null;
-  return reader.check(SUBCOMMANDS[name][sub], [name, sub], tool, { folderAfter: folderOptions });
+  const check = reader.check(SUBCOMMANDS[name][sub], [name, sub], tool, { folderAfter: folderOptions });
+  // Without ./... go checks one package, so only the full form is the same check.
+  return name === "go" ? { ...check, core: `${check.said} ./...` } : check;
 }
 
 /** What may be sent: the check's name, option names and project files. Never a value. */

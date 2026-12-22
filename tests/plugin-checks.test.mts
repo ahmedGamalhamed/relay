@@ -90,8 +90,8 @@ test("every recognised runner", () => {
     ["uv run pytest", "test", "uv run pytest"],
     ["mypy", "types", "mypy"],
     ["ruff check", "lint", "ruff check"],
-    ["go vet ./...", "lint", "go vet"],
-    ["go build ./...", "build", "go build"],
+    ["go vet ./...", "lint", "go vet ./..."],
+    ["go build ./...", "build", "go build ./..."],
     ["cargo test", "test", "cargo test"],
     ["cargo check", "types", "cargo check"],
     ["cargo clippy", "lint", "cargo clippy"],
@@ -468,7 +468,10 @@ test("only known commands before a check keep its result", () => {
     "false && pnpm test",
     "$SETUP && pnpm test",
     "{exec,true} && pnpm test",
-    "source .venv/bin/activate && pytest",
+    "source env.sh && pytest",
+    "source .venv/bin/activate.sh && pytest",
+    "source activate && pytest",
+    "source a.sh .venv/bin/activate && pytest",
   ]);
   whole([
     "echo start && pnpm test",
@@ -554,4 +557,25 @@ test("clean before a build tool's check", () => {
     ].map(([command, core]) => [command, { core, full: true, certain: true }]),
   );
   none(["mvn clean", "make clean", "cargo clean test"]);
+});
+
+test("turning on a virtualenv keeps the result", () => {
+  whole(["source .venv/bin/activate && pytest", ". .venv/bin/activate && pytest", "source venv/Scripts/activate && pytest", "cd api && . /home/sam/env/bin/activate && pytest"]);
+  const shell = "powershell" as const;
+  for (const how of ["", ". ", "& "])
+    for (const script of [".venv\\Scripts\\Activate.ps1", "venv/bin/Activate.ps1", ".VENV\\scripts\\activate.ps1"]) one(`${how}${script} && pytest`, { certain: true, full: true }, { shell });
+  for (const command of ["& .\\setup.ps1 && pytest", ". .\\profile.ps1 && pytest", ".\\Activate.ps1 && pytest", "& pytest", "& { pytest }"])
+    for (const check of parseChecks(command, { shell })) assert.equal(check.certain, false, command);
+});
+
+test("go's core is the full form, to run again", () => {
+  table([
+    ["go test ./...", { core: "go test ./...", shown: "go test ./...", full: true, trimmed: false }],
+    ["go test ./api", { core: "go test ./...", shown: "go test", full: false, trimmed: true }],
+    ["go test", { core: "go test ./...", shown: "go test", full: false, trimmed: false }],
+    ["go test -v ./...", { core: "go test ./...", shown: "go test -v ./..." }],
+    ["go vet ./pkg", { core: "go vet ./..." }],
+    ["go build", { core: "go build ./..." }],
+  ]);
+  one("go test ./api", { shown: "go test ./api" }, { exists: () => true });
 });
