@@ -58,9 +58,8 @@ test("only a built, merged ticket in a repo that hasn't answered asks about rele
   assert.equal(asksAboutReleases(item, null), false);
 });
 
-test("a click right after its row moved doesn't count, and a key press always does", () => {
+test("a click right after its row appeared or moved doesn't count, and a key press always does", () => {
   const click = (timeStamp: number, detail = 1) => ({ detail, timeStamp });
-  assert.equal(tooSoonAfterMove(click(1000), null), false);
   assert.equal(tooSoonAfterMove(click(1000), 1000), true);
   assert.equal(tooSoonAfterMove(click(1499), 1000), true);
   assert.equal(tooSoonAfterMove(click(1500), 1000), false);

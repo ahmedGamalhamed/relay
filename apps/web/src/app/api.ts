@@ -78,9 +78,8 @@ export function useApi<T>(path: string, { live = false, paused = false }: { live
   useEffect(() => screen.pause(paused), [screen, paused]);
   useEffect(() => void screen.load(), [screen, version]);
   useEffect(() => {
-    // Back or Forward can bring the page back as it was left, with requests that will never be answered.
     const restored = (event: PageTransitionEvent) => {
-      if (live && event.persisted) void screen.load();
+      if (event.persisted) screen.restored();
     };
     document.addEventListener("visibilitychange", screen.seen);
     window.addEventListener("pageshow", restored);
@@ -89,7 +88,7 @@ export function useApi<T>(path: string, { live = false, paused = false }: { live
       window.removeEventListener("pageshow", restored);
       screen.leave();
     };
-  }, [screen, live]);
+  }, [screen]);
   const current = state.path === path;
   return {
     data: current ? state.data : null,

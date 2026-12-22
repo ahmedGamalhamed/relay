@@ -77,6 +77,27 @@ test("a hidden tab doesn't ask, and coming back asks at once", async (t) => {
   assert.equal(kinds(), "load refresh");
 });
 
+test("a page restored by Back or Forward asks quietly", async (t) => {
+  const { screen, asked, shown, kinds } = await open(t);
+  screen.restored();
+  assert.equal(kinds(), "load refresh");
+  await asked[1].fail("Unauthorized");
+  assert.deepEqual(shown, ["first"]);
+});
+
+test("a page restored in the middle of a load loads again, live or not", async (t) => {
+  for (const live of [true, false]) {
+    const { screen, asked, shown, kinds } = await open(t, { live, loaded: false });
+    screen.restored();
+    assert.equal(kinds(), "load load");
+    await asked[1].answer("first");
+    assert.deepEqual(shown, ["first"]);
+    screen.restored();
+    assert.equal(kinds(), live ? "load load refresh" : "load load");
+    t.mock.timers.reset();
+  }
+});
+
 test("coming back while paused doesn't ask", async (t) => {
   const { screen, wait, see, kinds } = await open(t);
   screen.pause(true);

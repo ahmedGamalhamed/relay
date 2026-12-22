@@ -79,14 +79,14 @@ function Decide({ item }: { item: WorkItem }) {
       if (element) passFocusOn(element, decided.current);
     };
   }, []);
-  // New data can move this row, and put its buttons under a pointer that was aimed at another ticket's.
+  // New data can add or move this row, and put its buttons under a pointer that was aimed at another ticket's.
   const place = useRef<number | null>(null);
-  const movedAt = useRef<number | null>(null);
+  const movedAt = useRef(0);
   useLayoutEffect(() => {
     const row = box.current?.closest("li");
     if (!row) return;
     const top = row.getBoundingClientRect().top + window.scrollY;
-    if (place.current !== null && Math.abs(top - place.current) >= 1) movedAt.current = performance.now();
+    if (place.current === null || Math.abs(top - place.current) >= 1) movedAt.current = performance.now();
     place.current = top;
   });
   if (!item.follows) return null;

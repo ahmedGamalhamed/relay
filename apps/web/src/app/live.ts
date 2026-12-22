@@ -74,6 +74,11 @@ export function keepLoaded<T>({ load, refresh, show, fail, visible }: Screen<T>)
       if (visible()) void ask();
       else clearTimeout(timer);
     },
+    /** Back or Forward brought the page back as it was left, so a load that was on its way may never be answered. */
+    restored() {
+      if (loading) void reload();
+      else if (visible()) void ask();
+    },
     leave() {
       left = true;
       turn++;

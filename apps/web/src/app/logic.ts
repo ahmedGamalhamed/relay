@@ -17,11 +17,11 @@ export function opensCapture(event: { key: string; ctrlKey: boolean; metaKey: bo
 }
 
 /**
- * Whether a click on a row's button came so soon after the row moved that it was meant for what was there before.
+ * Whether a click on a row's button came so soon after the row appeared or moved that it was meant for what was there before.
  * A key press (detail 0) always counts, because focus moves with the button.
  */
-export function tooSoonAfterMove(click: { detail: number; timeStamp: number }, movedAt: number | null) {
-  return click.detail !== 0 && movedAt !== null && click.timeStamp - movedAt < 500;
+export function tooSoonAfterMove(click: { detail: number; timeStamp: number }, movedAt: number) {
+  return click.detail !== 0 && click.timeStamp - movedAt < 500;
 }
 
 /** The same text for the same projects, in any order. Only what the sidebar and the lists show of them counts. */
