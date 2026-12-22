@@ -1,0 +1,242 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { decideProof, type CheckRow } from "../apps/web/src/lib/proof.ts";
+
+// "now" is the content in the folder, "old" is what it was before an edit. A row's time is its place in the list.
+type Run = Partial<CheckRow>;
+const run = (command: string, more: Run = {}): Run => ({
+  checkId: `${more.subdir ?? ""}:${command}`,
+  shown: command,
+  core: command,
+  kind: "test",
+  ...more,
+});
+const pass = (command = "pnpm test", more: Run = {}) => run(command, { result: "passed", ...more });
+const fail = (command = "pnpm test", more: Run = {}) => run(command, { result: "failed", ...more });
+const unsure = (why: CheckRow["why"], more: Run = {}) => run("pnpm test", { result: "unknown", why, ...more });
+/** A run of only part of the tests. Two filters look the same once trimmed, and differ only by their id. */
+const part = (filter: string, result: CheckRow["result"], more: Run = {}) =>
+  run("pnpm test", { checkId: `--filter=${filter}`, shown: "pnpm test --filter", full: false, result, ...more });
+const types = (result: CheckRow["result"], more: Run = {}) => run("pnpm typecheck", { kind: "types", result, ...more });
+const lint = (result: CheckRow["result"], more: Run = {}) => run("pnpm lint", { kind: "lint", result, ...more });
+/** A check the project lists, as the plugin reports it. */
+const listed = (command: string, result: CheckRow["result"], more: Run = {}) =>
+  run(command, { kind: "listed", listed: command, result, ...more });
+
+const rows = (runs: Run[]): CheckRow[] =>
+  runs.map(
+    (more, i) =>
+      ({ subdir: "", full: true, why: null, contentId: "now", listed: null, ranAt: (i + 1) * 1000, ...more }) as CheckRow,
+  );
+
+type Case = {
+  name: string;
+  runs: Run[];
+  reason: string;
+  rerun?: string | null;
+  required?: string[];
+  contentId?: string | null;
+  fresh?: boolean;
+};
+
+const OK = "Checks passed on the current code.";
+const CHANGED = "Code changed after the last passing check.";
+const PARTIAL = "Only part of the tests ran.";
+const NO_TEST = "No test ran.";
+const UNCONFIRMED = "Couldn't confirm which code was tested.";
+const failed = (name: string) => `${name} failed and hasn't passed since.`;
+const missing = (name: string) => `${name} hasn't passed on the current code.`;
+const BOTH = ["pnpm test", "pnpm typecheck"];
+
+const cases: Case[] = [
+  // The brief's table.
+  { name: "full test passed on the current content", runs: [pass()], reason: OK },
+  { name: "the content changed after the pass", runs: [pass("pnpm test", { contentId: "old" })], reason: CHANGED, rerun: "pnpm test" },
+  { name: "only a narrowed test passed", runs: [part("a", "passed")], reason: PARTIAL, rerun: "pnpm test" },
+  { name: "only lint passed", runs: [lint("passed")], reason: NO_TEST, rerun: null },
+  {
+    name: "type-check failed earlier and wasn't run again",
+    runs: [types("failed", { contentId: "old" }), pass()],
+    reason: failed("pnpm typecheck"),
+    rerun: "pnpm typecheck",
+  },
+  {
+    name: "one filter failed, another passed, the full test passed before both",
+    runs: [pass(), part("a", "failed"), part("b", "passed")],
+    reason: failed("pnpm test --filter"),
+    rerun: "pnpm test",
+  },
+  { name: "a full pass clears a narrowed failure", runs: [part("a", "failed"), pass()], reason: OK },
+  {
+    name: "a full pass in another folder doesn't clear a failure",
+    runs: [fail("pnpm test", { subdir: "web" }), pass("pnpm test", { subdir: "api" })],
+    reason: failed("pnpm test in web"),
+    rerun: "cd web && pnpm test",
+  },
+  { name: "the test was piped", runs: [unsure("piped")], reason: "The last pnpm test was piped, so its result is unknown.", rerun: "pnpm test" },
+  { name: "the pass has no content id", runs: [pass("pnpm test", { contentId: null })], reason: UNCONFIRMED, rerun: "pnpm test" },
+  { name: "a required check didn't run", runs: [listed("pnpm test", "passed")], required: BOTH, reason: missing("pnpm typecheck"), rerun: "pnpm typecheck" },
+  { name: "both required checks passed", runs: [listed("pnpm test", "passed"), listed("pnpm typecheck", "passed")], required: BOTH, reason: OK },
+  { name: "the facts aren't fresh", runs: [pass()], fresh: false, reason: "The latest facts didn't arrive.", rerun: null },
+
+  // The other ways a result is unknown.
+  { name: "hidden", runs: [unsure("hidden")], reason: "The last pnpm test was part of a longer command, so its result is unknown.", rerun: "pnpm test" },
+  { name: "background", runs: [unsure("background")], reason: "The last pnpm test ran in the background, so its result is unknown.", rerun: "pnpm test" },
+  { name: "changed", runs: [unsure("changed")], reason: "Code changed while pnpm test ran, so its result is unknown.", rerun: "pnpm test" },
+  {
+    name: "a narrowed unknown run is rerun in full",
+    runs: [part("a", "unknown", { why: "piped", subdir: "web" })],
+    reason: "The last pnpm test --filter in web was piped, so its result is unknown.",
+    rerun: "cd web && pnpm test",
+  },
+  { name: "the reason follows the latest test", runs: [pass("pnpm test", { contentId: "old" }), part("a", "passed")], reason: PARTIAL, rerun: "pnpm test" },
+  { name: "nothing ran", runs: [], reason: NO_TEST, rerun: null },
+
+  // What unknown leaves standing.
+  { name: "an unknown run leaves a pass on the same content", runs: [pass(), unsure("piped")], reason: OK },
+  { name: "an unknown run leaves a failure", runs: [fail(), unsure("piped")], reason: failed("pnpm test"), rerun: "pnpm test" },
+  {
+    name: "an unknown run after an edit doesn't carry the old pass over",
+    runs: [pass("pnpm test", { contentId: "old" }), unsure("piped")],
+    reason: "The last pnpm test was piped, so its result is unknown.",
+    rerun: "pnpm test",
+  },
+
+  // Order.
+  { name: "a failure after a pass", runs: [pass(), fail()], reason: failed("pnpm test"), rerun: "pnpm test" },
+  { name: "rows out of order", runs: [fail("pnpm test", { ranAt: 2000 }), pass("pnpm test", { ranAt: 1000 })], reason: failed("pnpm test"), rerun: "pnpm test" },
+  { name: "at the same time a failure beats a pass", runs: [fail("pnpm test", { ranAt: 5 }), pass("pnpm test", { ranAt: 5 })], reason: failed("pnpm test"), rerun: "pnpm test" },
+
+  // Failures that must keep standing.
+  { name: "a narrowed pass doesn't clear a full failure", runs: [fail(), part("a", "passed")], reason: failed("pnpm test"), rerun: "pnpm test" },
+  { name: "a full pass of another check doesn't clear it", runs: [fail("pnpm test:e2e", { full: false }), pass()], reason: failed("pnpm test:e2e"), rerun: "pnpm test:e2e" },
+  {
+    name: "a full pass doesn't clear a failure of every package",
+    runs: [fail("pnpm -r test"), pass()],
+    reason: failed("pnpm -r test"),
+    rerun: "pnpm -r test",
+  },
+  { name: "a pass with no content id clears a failure but can't verify", runs: [fail(), pass("pnpm test", { contentId: null })], reason: UNCONFIRMED, rerun: "pnpm test" },
+  {
+    name: "a pass, then a failure on the same content, fixed only on other content and undone",
+    runs: [pass(), fail(), pass("pnpm test", { contentId: "old" })],
+    reason: failed("pnpm test"),
+    rerun: "pnpm test",
+  },
+  {
+    name: "the same with a narrowed failure and a pass with no content id",
+    runs: [pass(), part("a", "failed"), part("a", "passed", { contentId: null })],
+    reason: failed("pnpm test --filter"),
+    rerun: "pnpm test",
+  },
+  {
+    name: "a failure with no content id after a pass, cleared on other content",
+    runs: [pass(), fail("pnpm test", { contentId: null }), pass("pnpm test", { contentId: "old" })],
+    reason: failed("pnpm test"),
+    rerun: "pnpm test",
+  },
+  { name: "a narrowed failure passing again on the same content", runs: [pass(), part("a", "failed"), part("a", "passed")], reason: OK },
+  { name: "a failure fixed on the current content", runs: [fail("pnpm test", { contentId: "old" }), pass()], reason: OK },
+
+  // Unknown current content.
+  { name: "the current content is unknown", runs: [pass()], contentId: null, reason: "Couldn't confirm which code is here now.", rerun: "pnpm test" },
+  { name: "unknown current content, unknown pass content", runs: [pass("pnpm test", { contentId: null })], contentId: null, reason: "Couldn't confirm which code is here now.", rerun: "pnpm test" },
+  { name: "a failure comes before unknown content", runs: [fail()], contentId: null, reason: failed("pnpm test"), rerun: "pnpm test" },
+
+  // Subfolders.
+  { name: "a full test in a subfolder counts", runs: [pass("pnpm test", { subdir: "web" })], reason: OK },
+  {
+    name: "a folder with a space is quoted",
+    runs: [fail("pnpm test", { subdir: "my app" })],
+    reason: failed("pnpm test in my app"),
+    rerun: "cd 'my app' && pnpm test",
+  },
+  {
+    name: "a folder name can't run anything",
+    runs: [fail("pnpm test", { subdir: "a'$(x)" })],
+    reason: failed("pnpm test in a'$(x)"),
+    rerun: "cd 'a'\\''$(x)' && pnpm test",
+  },
+  { name: "a plain nested folder isn't quoted", runs: [fail("pnpm test", { subdir: "apps/web-2.0_é" })], reason: failed("pnpm test in apps/web-2.0_é"), rerun: "cd apps/web-2.0_é && pnpm test" },
+
+  // Required checks.
+  {
+    name: "a required check in a subfolder doesn't count",
+    runs: [listed("pnpm test", "passed", { subdir: "web" })],
+    required: ["pnpm test"],
+    reason: missing("pnpm test"),
+    rerun: "pnpm test",
+  },
+  { name: "a listed cd counts from the root", runs: [listed("cd web && pnpm test", "passed")], required: ["cd web && pnpm test"], reason: OK },
+  { name: "a full test doesn't stand in for a required check", runs: [pass()], required: ["./ci.sh"], reason: missing("./ci.sh"), rerun: "./ci.sh" },
+  { name: "required checks don't need a full test too", runs: [listed("pnpm lint", "passed")], required: ["pnpm lint"], reason: OK },
+  {
+    name: "a required check passed before an edit",
+    runs: [listed("pnpm test", "passed", { contentId: "old" })],
+    required: ["pnpm test"],
+    reason: missing("pnpm test"),
+    rerun: "pnpm test",
+  },
+  {
+    name: "a required check passed with no content id",
+    runs: [listed("pnpm test", "passed", { contentId: null })],
+    required: ["pnpm test"],
+    reason: missing("pnpm test"),
+    rerun: "pnpm test",
+  },
+  {
+    name: "a required check with an unknown result",
+    runs: [listed("pnpm test", "unknown", { why: "piped" })],
+    required: ["pnpm test"],
+    reason: missing("pnpm test"),
+    rerun: "pnpm test",
+  },
+  {
+    name: "another check's failure still blocks",
+    runs: [lint("failed"), listed("pnpm test", "passed")],
+    required: ["pnpm test"],
+    reason: failed("pnpm lint"),
+    rerun: "pnpm lint",
+  },
+  { name: "required, and the current content is unknown", runs: [], required: ["pnpm test"], contentId: null, reason: "Couldn't confirm which code is here now.", rerun: "pnpm test" },
+];
+
+for (const c of cases) {
+  test(c.name, () => {
+    const proof = decideProof({
+      checks: rows(c.runs),
+      contentId: c.contentId === undefined ? "now" : c.contentId,
+      required: c.required ?? [],
+      fresh: c.fresh ?? true,
+    });
+    assert.deepEqual(
+      { verdict: proof.verdict, reason: proof.reason, rerun: proof.rerun },
+      { verdict: c.reason === OK ? "verified" : "unverified", reason: c.reason, rerun: c.rerun ?? null },
+    );
+  });
+}
+
+test("shows the latest run of each different check, newest first", () => {
+  const checks = rows([
+    part("a", "failed", { contentId: "old" }),
+    part("b", "passed", { contentId: null }),
+    types("passed"),
+    part("a", "passed", { subdir: "" }),
+  ]).reverse();
+  const before = checks.map((row) => row.ranAt);
+  const shown = { shown: "pnpm test --filter", subdir: "", result: "passed", full: false, outdated: false };
+  assert.deepEqual(decideProof({ checks, contentId: "now", required: [], fresh: true }).checks, [
+    { ...shown, ranAt: 4000 },
+    { ...shown, shown: "pnpm typecheck", full: true, ranAt: 3000 },
+    { ...shown, ranAt: 2000 },
+  ]);
+  // The caller's rows are left as they were.
+  assert.deepEqual(checks.map((row) => row.ranAt), before);
+});
+
+test("marks a run on other content as outdated, but not when the current content is unknown", () => {
+  const checks = rows([pass("pnpm test", { contentId: "old" })]);
+  const outdated = (contentId: string | null) => decideProof({ checks, contentId, required: [], fresh: true }).checks[0].outdated;
+  assert.equal(outdated("now"), true);
+  assert.equal(outdated(null), false);
+});
