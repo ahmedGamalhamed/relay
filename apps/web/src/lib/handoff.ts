@@ -173,7 +173,8 @@ export async function addCommits(
   commits: Commit[],
 ) {
   const entries = commits.map((commit) => ({ commit, id: `act_${session.workItemId}_${commit.commit.slice(0, 7).toLowerCase()}` }));
-  // The checkpoint first: a commit logged after this read is one the other writer has already counted.
+  // The checkpoint is read first. Two writers at the same moment can still overwrite each other's, which can lose a
+  // commit from its count or leave it on the older one. The activity keeps both.
   const previous: Checkpoint | null = await getCheckpoint(db, session.id);
   const logged = await db.select({ id: activity.id }).from(activity).where(inArray(activity.id, entries.map((entry) => entry.id)));
   const known = new Set(logged.map((row) => row.id));

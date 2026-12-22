@@ -334,6 +334,17 @@ test("before without a state leaves nothing for an earlier one to cover", async 
   }
 });
 
+test("before without a state clears the check time even when a newer report overtook it", async () => {
+  const { relay, token } = await setup();
+  const t = Date.now() - 30_000;
+  await send(token, report({ sentAt: t }));
+  holding(relay);
+  await send(token, report({ before: "wrk_1", sentAt: t + 10, state: state() }));
+  await send(token, report({ sentAt: t + 20_001 }));
+  await send(token, report({ before: "wrk_1", sentAt: t + 20_000, state: null }));
+  assert.equal(checkedAt(relay), null);
+});
+
 test("a before report that arrives late says when its state was read", async () => {
   const { relay, token } = await setup();
   await send(token, report());

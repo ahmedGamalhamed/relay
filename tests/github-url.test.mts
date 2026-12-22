@@ -58,4 +58,11 @@ test("a password with an @ is all dropped, never partly kept", async () => {
   }
   assert.equal(canonicalRepoUrl("alice:S3CRET@host"), "host");
   assert.equal(canonicalRepoUrl("git@github.com:o/r.git"), "https://github.com/o/r");
+  // An "@" in the path of a scp address is part of the path.
+  for (const path of ["user@corp.com/team/repo", "o@x/r", "@scope/r"]) {
+    assert.equal(canonicalRepoUrl(`git@host:${path}.git`), `https://host/${path}`, path);
+  }
+  assert.equal(canonicalRepoUrl("alice:S3CRET@github.com/acme/app"), "https://github.com/acme/app");
+  // Nor is a Windows drive a user with a password.
+  assert.equal(canonicalRepoUrl("C:\\code\\a@b\\repo"), "C:\\code\\a@b\\repo");
 });

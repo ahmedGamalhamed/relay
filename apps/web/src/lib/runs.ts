@@ -235,7 +235,8 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
           THEN json_set(${stored}, '$.contentId', json_extract(${agentRuns.state}, '$.contentId'), '$.idAt', ${idAt})
           ELSE ${stored} END`);
   // "status_check_at" is when the stored state was read for a status change. It moves with the checks, and a "before"
-  // that brought no state clears it, so that an earlier one can't stand in.
+  // that brought no state clears it, so that an earlier one can't stand in. It does so even when a newer report without
+  // a "before" got here first.
   const movedCheck = sql`CASE WHEN ${agentRuns.clockOffset} > ${offset}
     THEN ${agentRuns.statusCheckAt} - ${agentRuns.clockOffset} + ${offset} ELSE ${agentRuns.statusCheckAt} END`;
   const readAt = state ? sql`${sentAt} + min(coalesce(${agentRuns.clockOffset}, ${offset}), ${offset})` : null;
@@ -260,7 +261,7 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
       }),
       clockOffset: sql`min(coalesce(${agentRuns.clockOffset}, ${offset}), ${offset})`,
       statusCheckAt: report.before
-        ? sql`CASE WHEN ${latest} AND ${idAt} <= ${sentAt} AND ${agentRuns.workItemId} = ${report.before}
+        ? sql`CASE WHEN ${state ? latest : sql`1`} AND ${idAt} <= ${sentAt} AND ${agentRuns.workItemId} = ${report.before}
             THEN ${readAt} ELSE ${movedCheck} END`
         : movedCheck,
     })

@@ -33,8 +33,9 @@ export function repoKey(address: string | null | undefined): string | null {
 
 /** One https address for a repo, whatever form the remote took, with no credentials in it. */
 export function canonicalRepoUrl(remote: string | null | undefined): string | null {
-  // Without a scheme nothing below would take off a login that has a password.
-  const text = remote?.trim().replace(/^(?![a-z][a-z0-9+.-]*:\/\/)[^/:]*:[^/]*@/i, "");
+  // Without a scheme nothing below would take off a login that has a password. An "@" before the first ":" means a
+  // scp address, where a later one is part of the path, and "C:\" starts a Windows path.
+  const text = remote?.trim().replace(/^(?![a-z][a-z0-9+.-]*:\/\/|[a-z]:\\)[^/:@]*:[^/]*@/i, "");
   if (!text) return null;
   const match = text.match(REMOTE);
   const path = match?.[2].replace(/\.git$/i, "").replace(/\/+$/, "");
