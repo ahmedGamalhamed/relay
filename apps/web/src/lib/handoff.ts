@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import type { Db } from "../db";
 import { activity, checkpoints, handoffs, projects, sessions, workItems } from "../db/schema";
 import { recordActivity } from "./activity";
@@ -172,32 +172,36 @@ export async function addCommits(
   session: { id: string; workItemId: string; actorName: string },
   commits: Commit[],
 ) {
-  const [first, ...rest] = commits.map((commit) =>
-    db
-      .insert(activity)
-      .values({
-        id: `act_${session.workItemId}_${commit.commit.slice(0, 7).toLowerCase()}`,
-        workspaceId,
-        workItemId: session.workItemId,
-        actorName: session.actorName,
-        kind: "commit",
-        body: `${commit.commit.slice(0, 7)} ${commit.subject}`,
-        createdAt: now(),
-      })
-      .onConflictDoNothing()
-      .returning({ id: activity.id }),
-  );
-  if (!first) return;
-  const added = await db.batch([first, ...rest]);
-  const fresh = commits.filter((_, i) => added[i].length);
+  const entries = commits.map((commit) => ({ commit, id: `act_${session.workItemId}_${commit.commit.slice(0, 7).toLowerCase()}` }));
+  // The checkpoint first: a commit logged after this read is one the other writer has already counted.
+  const previous: Checkpoint | null = await getCheckpoint(db, session.id);
+  const logged = await db.select({ id: activity.id }).from(activity).where(inArray(activity.id, entries.map((entry) => entry.id)));
+  const known = new Set(logged.map((row) => row.id));
+  const fresh = entries.filter((entry) => !known.has(entry.id));
   if (!fresh.length) return;
-  let next: Checkpoint | null = await getCheckpoint(db, session.id);
-  for (const commit of fresh) next = addCommit(next, commit);
-  const row = { ...next!, filesTouched: JSON.stringify(next!.filesTouched), updatedAt: now() };
-  await db
-    .insert(checkpoints)
-    .values({ sessionId: session.id, workspaceId, ...row })
-    .onConflictDoUpdate({ target: checkpoints.sessionId, set: row });
+  const next = fresh.slice(1).reduce((point, entry) => addCommit(point, entry.commit), addCommit(previous, fresh[0].commit));
+  const row = { ...next, filesTouched: JSON.stringify(next.filesTouched), updatedAt: now() };
+  // Together, so that a failed write leaves the commit to be added next time.
+  await db.batch([
+    db
+      .insert(checkpoints)
+      .values({ sessionId: session.id, workspaceId, ...row })
+      .onConflictDoUpdate({ target: checkpoints.sessionId, set: row }),
+    ...fresh.map(({ commit, id: activityId }) =>
+      db
+        .insert(activity)
+        .values({
+          id: activityId,
+          workspaceId,
+          workItemId: session.workItemId,
+          actorName: session.actorName,
+          kind: "commit",
+          body: `${commit.commit.slice(0, 7)} ${commit.subject}`,
+          createdAt: now(),
+        })
+        .onConflictDoNothing(),
+    ),
+  ]);
 }
 
 export async function assertHandoffExists(db: Db, workItemId: string) {

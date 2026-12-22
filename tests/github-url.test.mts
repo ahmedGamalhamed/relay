@@ -52,4 +52,10 @@ test("a password with an @ is all dropped, never partly kept", async () => {
   assert.equal(repoKey("https://u:p@s/s@github.com"), null);
   assert.equal(canonicalRepoUrl("https://tok:p@SECRET@host/odd"), "https://host/odd");
   assert.equal(canonicalRepoUrl("git+https://tok:p@SECRET@host/o/r"), "git+https://host/o/r");
+  // Without a scheme the login goes too.
+  for (const input of ["alice:S3CRET@github.com/o/r", "alice:S3@CRET@github.com/o/r.git"]) {
+    assert.equal(canonicalRepoUrl(input), "https://github.com/o/r", input);
+  }
+  assert.equal(canonicalRepoUrl("alice:S3CRET@host"), "host");
+  assert.equal(canonicalRepoUrl("git@github.com:o/r.git"), "https://github.com/o/r");
 });

@@ -22,7 +22,7 @@ export type Report = {
   stopped?: "limit" | "error" | "ended";
 };
 
-const MOST = 50; // Entries in a list.
+const MOST = 50; // Commits or files in a list. Checks are all kept: a dropped failure could leave a false Verified.
 const LONGEST = 1000; // A check's command, folder and id.
 
 const invalid = (field: string): never => {
@@ -34,7 +34,8 @@ function object(value: unknown, field: string) {
 const string = (value: unknown, field: string) => (typeof value === "string" ? value : invalid(field));
 const text = (value: unknown, max: number, field: string) => string(value, field).trim().slice(0, max);
 const filled = (value: unknown, max: number, field: string) => text(value, max, field) || invalid(field);
-const list = (value: unknown, field: string): unknown[] => (Array.isArray(value) ? value.slice(0, MOST) : invalid(field));
+const array = (value: unknown, field: string): unknown[] => (Array.isArray(value) ? value : invalid(field));
+const list = (value: unknown, field: string) => array(value, field).slice(0, MOST);
 const number = (value: unknown, field: string) =>
   typeof value === "number" && value >= 0 && value < 1e15 ? Math.round(value) : invalid(field);
 const flag = (value: unknown, field: string) => (typeof value === "boolean" ? value : invalid(field));
@@ -47,15 +48,24 @@ const commitId = (value: unknown, field: string) => {
   const hash = text(value, 64, field);
   return /^[0-9a-f]{7,64}$/i.test(hash) ? hash : invalid(field);
 };
-// A cut id could match other content, so one that is too long is no id at all.
-const contentId = (value: unknown) => nullable(value, (v) => (string(v, "contentId").length > 64 ? null : (v as string)));
+// A cut id could match other content, so one that is too long is no id at all, and neither is an empty one.
+const contentId = (value: unknown) =>
+  nullable(value, (v) => {
+    const hash = string(v, "contentId");
+    return hash && hash.length <= 64 ? hash : null;
+  });
+// The login comes off before the address is cut, or part of a long one would be kept.
+const address = (value: unknown) => {
+  const whole = string(value, "repo");
+  return whole.length > 4000 ? null : (canonicalRepoUrl(whole)?.slice(0, 300) ?? null);
+};
 const files = (value: unknown, field: string) =>
   list(value ?? [], field).map((file) => string(file, field).slice(0, 300)).filter(Boolean);
 
 function parseState(value: unknown): State {
   const state = object(value, "state");
   return {
-    repo: canonicalRepoUrl(nullable(state.repo, (v) => text(v, 300, "repo"))),
+    repo: nullable(state.repo, address),
     branch: text(state.branch, 200, "branch"),
     commit: state.commit === null ? null : commitId(state.commit, "commit"),
     commits: list(state.commits ?? [], "commits").map((entry) => {
@@ -116,7 +126,7 @@ export function parseReport(body: string): Report {
     project: optional(report.project, (v) => text(v, 100, "project")),
     sentAt: number(report.sentAt, "sentAt"),
     state: optional(report.state, parseState),
-    checks: optional(report.checks, (v) => list(v, "checks").map(parseCheck)),
+    checks: optional(report.checks, (v) => array(v, "checks").map(parseCheck)),
     claimed: optional(report.claimed, (v) => {
       const claimed = object(v, "claimed");
       return { work: filled(claimed.work, 100, "claimed"), session: filled(claimed.session, 200, "claimed") };
@@ -173,11 +183,12 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   const offset = received - sentAt;
   // Git didn't answer in time, so only the content id says anything.
   const partial = state?.branch === "" && state.commit === null;
-  // The stored state carries the time it was read, so a later report without one doesn't shut out an earlier state.
+  // The stored state carries the times it was read: "at" for its facts and "idAt" for its content id, which a partial
+  // state renews alone. A later report without a state doesn't shut out an earlier one.
   const previous: (State & { at: number }) | null = run.state ? JSON.parse(run.state) : null;
 
   const project =
-    !run.projectId && (state?.repo || report.project)
+    !elsewhere && !run.projectId && (state?.repo || report.project)
       ? await matchProject(db, workspaceId, { repoUrl: state?.repo ?? undefined, project: report.project })
       : null;
 
@@ -212,35 +223,46 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   const latest = sql`coalesce(${agentRuns.stateAt}, 0) <= ${sentAt}`;
   const ifLatest = (column: SQLWrapper, value: unknown) =>
     sql`CASE WHEN ${latest} THEN ${value} ELSE ${column} END`;
-  const stored = state && JSON.stringify({ ...state, at: sentAt });
+  const factsAt = sql`coalesce(json_extract(${agentRuns.state}, '$.at'), 0)`;
+  const idAt = sql`coalesce(json_extract(${agentRuns.state}, '$.idAt'), 0)`;
+  const stored = state && JSON.stringify({ ...state, at: partial ? 0 : sentAt, idAt: sentAt });
+  const newState =
+    state &&
+    (partial
+      ? sql`CASE WHEN ${agentRuns.state} IS NULL THEN ${stored} WHEN ${idAt} <= ${sentAt}
+          THEN json_set(${agentRuns.state}, '$.contentId', ${state.contentId}, '$.idAt', ${sentAt}) ELSE ${agentRuns.state} END`
+      : sql`CASE WHEN ${factsAt} > ${sentAt} THEN ${agentRuns.state} WHEN ${idAt} > ${sentAt}
+          THEN json_set(${stored}, '$.contentId', json_extract(${agentRuns.state}, '$.contentId'), '$.idAt', ${idAt})
+          ELSE ${stored} END`);
+  // "status_check_at" is when the stored state was read for a status change. It moves with the checks, and a "before"
+  // that brought no state clears it, so that an earlier one can't stand in.
+  const movedCheck = sql`CASE WHEN ${agentRuns.clockOffset} > ${offset}
+    THEN ${agentRuns.statusCheckAt} - ${agentRuns.clockOffset} + ${offset} ELSE ${agentRuns.statusCheckAt} END`;
+  const readAt = state ? sql`${sentAt} + min(coalesce(${agentRuns.clockOffset}, ${offset}), ${offset})` : null;
   const update = db
     .update(agentRuns)
     .set({
       lastSeenAt: received,
-      stateAt: sql`max(coalesce(${agentRuns.stateAt}, 0), ${sentAt})`,
       ...(project && { projectId: project.id }),
-      ...(state && {
-        state: sql`CASE WHEN coalesce(json_extract(${agentRuns.state}, '$.at'), 0) > ${sentAt} THEN ${agentRuns.state} ELSE ${
-          partial
-            ? sql`json_set(coalesce(${agentRuns.state}, ${stored}), '$.contentId', ${state.contentId}, '$.at', ${sentAt})`
-            : stored
-        } END`,
-      }),
+      ...(newState && { state: newState }),
       ...(!borrowed && {
         machine: ifLatest(agentRuns.machine, sql`coalesce(${report.machine || null}, ${agentRuns.machine})`),
         folderHash: ifLatest(agentRuns.folderHash, sql`coalesce(${report.folder || null}, ${agentRuns.folderHash})`),
         scriptVersion: ifLatest(agentRuns.scriptVersion, report.v),
       }),
+      // A helper's ignored "stopped" mustn't count as news either, or it would hide the main run's own.
       ...(!(borrowed && report.stopped) && {
+        stateAt: sql`max(coalesce(${agentRuns.stateAt}, 0), ${sentAt})`,
         stopped: ifLatest(
           agentRuns.stopped,
           report.stopped ?? sql`CASE WHEN ${agentRuns.stopped} IN ('limit', 'error') THEN NULL ELSE ${agentRuns.stopped} END`,
         ),
       }),
       clockOffset: sql`min(coalesce(${agentRuns.clockOffset}, ${offset}), ${offset})`,
-      ...(report.before && !elsewhere && {
-        statusCheckAt: sql`CASE WHEN ${agentRuns.workItemId} = ${report.before} THEN ${received} ELSE ${agentRuns.statusCheckAt} END`,
-      }),
+      statusCheckAt: report.before
+        ? sql`CASE WHEN ${latest} AND ${idAt} <= ${sentAt} AND ${agentRuns.workItemId} = ${report.before}
+            THEN ${readAt} ELSE ${movedCheck} END`
+        : movedCheck,
     })
     .where(eq(agentRuns.id, run.id));
 
@@ -262,7 +284,8 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
         runId: run.id,
         workspaceId,
         workItemId: run.workItemId,
-        ranAt: sql`${check.ranAt} + ${runOffset}`,
+        // A check can't have run after its report was made.
+        ranAt: sql`${Math.min(check.ranAt, sentAt)} + ${runOffset}`,
       })
       .onConflictDoNothing(),
   );

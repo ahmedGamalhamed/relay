@@ -221,7 +221,7 @@ test("claimed is checked and otherwise ignored for now", async () => {
   assert.deepEqual([run(relay).work_item_id, run(relay).session_id], [null, null]);
 });
 
-test("lists are cut at 50 and long text is clamped", async () => {
+test("commits and files are cut at 50, checks never, and long text is clamped", async () => {
   const { relay, token } = await setup();
   const many = <T,>(make: (i: number) => T) => Array.from({ length: 60 }, (_, i) => make(i));
   const res = await send(
@@ -239,7 +239,7 @@ test("lists are cut at 50 and long text is clamped", async () => {
   );
   assert.equal(res.status, 200);
   const kept = saved(relay);
-  assert.deepEqual([kept.commits.length, kept.files.length, kept.uncommitted.length, checks(relay).length], [50, 50, 50, 50]);
+  assert.deepEqual([kept.commits.length, kept.files.length, kept.uncommitted.length, checks(relay).length], [50, 50, 50, 60]);
   assert.deepEqual([kept.branch.length, kept.commits[0].subject.length, kept.files[0].length, run(relay).machine.length], [200, 200, 300, 100]);
 });
 
@@ -303,15 +303,78 @@ test("a partial state keeps the earlier facts and takes only its content id", as
   assert.equal(saved(relay).contentId, null);
 });
 
-test("before notes the time only when the run holds that task", async () => {
+// A run that holds a task, ready for "before" reports.
+const holding = (relay: Relay) => set(relay, { work_item_id: "wrk_1" });
+const checkedAt = (relay: Relay) => run(relay).status_check_at as number | null;
+
+test("before notes when the state was read, only when the run holds that task", async () => {
   const { relay, token } = await setup();
   await send(token, report());
-  set(relay, { work_item_id: "wrk_1" });
-  await send(token, report({ before: "wrk_other" }));
-  assert.equal(run(relay).status_check_at, null);
-  const before = Date.now();
-  await send(token, report({ before: "wrk_1", sentAt: before + 3_600_000 }));
-  assert.ok(run(relay).status_check_at >= before && run(relay).status_check_at <= Date.now());
+  holding(relay);
+  await send(token, report({ before: "wrk_other", state: state() }));
+  assert.equal(checkedAt(relay), null);
+  const sentAt = Date.now() + 3_600_000;
+  await send(token, report({ before: "wrk_1", sentAt, state: state() }));
+  assert.equal(checkedAt(relay), sentAt + run(relay).clock_offset);
+  assert.ok(Math.abs(checkedAt(relay)! - Date.now()) < 1000);
+  // A partial state says what is in the folder, so it counts too.
+  await send(token, report({ before: "wrk_1", sentAt: sentAt + 10, state: state({ branch: "", commit: null }) }));
+  assert.equal(checkedAt(relay), sentAt + 10 + run(relay).clock_offset);
+});
+
+test("before without a state leaves nothing for an earlier one to cover", async () => {
+  const { relay, token } = await setup();
+  await send(token, report());
+  holding(relay);
+  for (const without of [{}, { state: null }]) {
+    await send(token, report({ before: "wrk_1", state: state() }));
+    assert.ok(checkedAt(relay));
+    await send(token, report({ before: "wrk_1", ...without }));
+    assert.equal(checkedAt(relay), null);
+  }
+});
+
+test("a before report that arrives late says when its state was read", async () => {
+  const { relay, token } = await setup();
+  await send(token, report());
+  holding(relay);
+  const read = Date.now() - 300_000;
+  // As after an earlier report that arrived at once.
+  set(relay, { clock_offset: 0, state_at: read - 1000 });
+  await send(token, report({ before: "wrk_1", sentAt: read, state: state() }));
+  assert.ok(Math.abs(checkedAt(relay)! - read) < 1000);
+});
+
+test("an older before report leaves the check time alone", async () => {
+  const { relay, token } = await setup();
+  const t = Date.now();
+  await send(token, report({ sentAt: t }));
+  holding(relay);
+  await send(token, report({ before: "wrk_1", sentAt: t + 10, state: state() }));
+  const checked = checkedAt(relay);
+  await send(token, report({ before: "wrk_1", sentAt: t + 5, state: state() }));
+  await send(token, report({ before: "wrk_1", sentAt: t + 5 }));
+  assert.equal(checkedAt(relay), checked);
+});
+
+test("the check time moves with the checks when the clock offset gets smaller", async () => {
+  const { relay, token } = await setup();
+  const slow = Date.now() - 30_000;
+  await send(token, report({ sentAt: slow }));
+  holding(relay);
+  await send(token, report({ before: "wrk_1", sentAt: slow + 1, state: state(), checks: [check({ ranAt: slow })] }));
+  await send(token, report({ sentAt: Date.now() }));
+  assert.equal(checkedAt(relay)! - ran(relay).toolu_1, 1);
+  assert.ok(Math.abs(checkedAt(relay)! - slow) < 1000);
+});
+
+test("a helper in another folder can't leave an earlier before standing", async () => {
+  const { relay, token } = await setup();
+  await send(token, report({ folder: "main" }));
+  holding(relay);
+  await send(token, report({ folder: "main", before: "wrk_1", state: state() }));
+  await send(token, report({ agentId: "h", folder: "wt", before: "wrk_1", state: state() }));
+  assert.equal(checkedAt(relay), null);
 });
 
 test("new commits go to the claimed task's checkpoint and activity once", async () => {
@@ -437,4 +500,70 @@ test("a helper in another folder adds its checks but none of its facts", async (
   assert.ok(run(relay).status_check_at);
   await send(token, report({ folder: "moved", state: state({ branch: "elsewhere" }) }));
   assert.deepEqual([saved(relay).branch, run(relay).folder_hash], ["elsewhere", "moved"]);
+});
+
+test("a partial state and a late full one each give their newest part", async () => {
+  const { relay, token } = await setup();
+  const t = Date.now();
+  const partial = (sentAt: number, contentId: string | null) =>
+    report({ sentAt, state: state({ repo: null, branch: "", commit: null, unpushed: null, contentId }) });
+  const facts = () => [saved(relay).branch, saved(relay).files, saved(relay).contentId];
+  await send(token, partial(t, "content-Y"));
+  await send(token, report({ sentAt: t - 1000, state: state({ branch: "feat", files: ["a.ts"] }) }));
+  assert.deepEqual(facts(), ["feat", ["a.ts"], "content-Y"]);
+  // Older than the facts and the content id, so it changes neither.
+  await send(token, report({ sentAt: t - 2000, state: state({ branch: "older", contentId: "content-old" }) }));
+  await send(token, partial(t - 500, "content-old"));
+  assert.deepEqual(facts(), ["feat", ["a.ts"], "content-Y"]);
+  await send(token, partial(t + 1, null));
+  await send(token, report({ sentAt: t - 500, state: state({ branch: "later", files: [] }) }));
+  assert.deepEqual(facts(), ["later", [], null]);
+  await send(token, report({ sentAt: t + 2, state: state({ branch: "last", contentId: "content-Z" }) }));
+  assert.deepEqual(facts(), ["last", [], "content-Z"]);
+});
+
+test("a check can't have run after its report was made", async () => {
+  const { relay, token } = await setup();
+  const sentAt = Date.now();
+  await send(token, report({ sentAt, checks: [check({ ranAt: sentAt + 3_600_000 })] }));
+  assert.equal(ran(relay).toolu_1, sentAt + run(relay).clock_offset);
+});
+
+test("a long login is removed before the address is cut, and an empty content id is none", async () => {
+  const { relay, token } = await setup();
+  const repo = `https://oauth2:${"S3CRET".repeat(60)}@github.com/acme/app.git`;
+  await send(token, report({ state: state({ repo, contentId: "" }), checks: [check({ contentId: "" })] }));
+  assert.equal(saved(relay).repo, "https://github.com/acme/app");
+  assert.ok(run(relay).project_id);
+  assert.deepEqual([saved(relay).contentId, checks(relay)[0].content_id], [null, null]);
+});
+
+test("a commit reaches the checkpoint when the first write of it fails", async () => {
+  const { relay, token } = await setup();
+  await send(token, report());
+  await claim(relay, token);
+  relay.sqlite.exec("CREATE TRIGGER boom BEFORE INSERT ON checkpoints BEGIN SELECT RAISE(ABORT, 'boom'); END");
+  const commits = report({ state: state({ commits: [{ id: B, subject: "Two" }] }) });
+  await assert.rejects(send(token, commits));
+  assert.deepEqual(commitsLogged(relay), []);
+  relay.sqlite.exec("DROP TRIGGER boom");
+  await send(token, commits);
+  assert.deepEqual(commitsLogged(relay), [`${B.slice(0, 7)} Two`]);
+  assert.equal(all(relay, "SELECT commits FROM checkpoints")[0].commits, 1);
+});
+
+test("a helper's ignored stop doesn't hide the main run's own", async () => {
+  const { relay, token } = await setup();
+  const t = Date.now();
+  await send(token, report({ sentAt: t - 1000 }));
+  await send(token, report({ sentAt: t, agentId: "h", stopped: "ended" }));
+  await send(token, report({ sentAt: t - 5, stopped: "limit" }));
+  assert.equal(run(relay).stopped, "limit");
+});
+
+test("a helper in another folder doesn't choose the run's project", async () => {
+  const { relay, token } = await setup();
+  await send(token, report({ folder: "main", state: state({ repo: null }) }));
+  await send(token, report({ agentId: "h", folder: "wt", project: "app", state: state() }));
+  assert.equal(run(relay).project_id, null);
 });
