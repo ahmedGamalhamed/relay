@@ -50,7 +50,9 @@ test("commands that only mention a check aren't one", () => {
     "cat test.log",
     "pnpm install",
     "pnpm dev",
-    "vitest",
+    "npm jest",
+    "timeout pnpm test",
+    "timeout --help pnpm test",
     "go run ./...",
     "echo hi # && pnpm test",
     "cat > notes.md <<'EOF'\npnpm test\nEOF",
@@ -254,6 +256,80 @@ test("a word is shown only if it is a file in the project", () => {
     ],
     { exists },
   );
+});
+
+test("exists is asked about the file in the folder the check runs in", () => {
+  for (const [root, app] of [
+    ["D:\\code\\app", "D:/code/app"],
+    ["/home/sam/app", "/home/sam/app"],
+  ]) {
+    const exists = (path: string) => path === `${app}/web/src/a.ts`;
+    one("cd web && pnpm test src/a.ts", { shown: "pnpm test src/a.ts" }, { root, exists });
+    one("pnpm test src/a.ts", { shown: "pnpm test" }, { root, exists });
+    one("pnpm -C web test src/a.ts", { shown: "pnpm test -C src/a.ts" }, { root, exists });
+    one("cd $DIR && pnpm test src/a.ts", { shown: "pnpm test" }, { root, exists: () => true });
+  }
+});
+
+test("a PowerShell cd to a folder that isn't there", () => {
+  const shell = "powershell" as const;
+  const root = "D:\\code\\app";
+  const exists = (path: string) => path === "D:/code/app/web";
+  one("cd web; pnpm test", { subdir: "web", certain: true }, { shell, root, exists });
+  one("cd wbe; pnpm test", { subdir: "", certain: false, why: "hidden" }, { shell, root, exists });
+  one("cd wbe; cd D:\\code\\app\\web; pnpm test", { subdir: "web", certain: false }, { shell, root, exists });
+  one("cd C:\\nope; pnpm test", { subdir: "", certain: false }, { shell, root, exists });
+  one("cd wbe; pnpm test", { subdir: "wbe", certain: true }, { shell, root });
+  one("cd wbe && pnpm test", { subdir: "wbe", certain: true }, { root, exists });
+});
+
+test("a tool straight after a package runner is the same check as through exec", () => {
+  table(
+    [
+      ["pnpm vitest run", "pnpm exec vitest run"],
+      ["pnpm jest", "pnpm exec jest"],
+      ["yarn jest", "yarn exec jest"],
+      ["pnpm tsc", "pnpm exec tsc"],
+      ["pnpm eslint", "pnpm exec eslint"],
+      ["bun vitest run", "bun exec vitest run"],
+      ["bunx jest", "bunx jest"],
+    ].map(([command, core]) => [command, { core, shown: core, full: true, certain: true }]),
+  );
+  one("pnpm --filter web jest", { core: "pnpm exec jest", full: false });
+  one("pnpm jest a.test.ts", { full: false });
+});
+
+test("bare vitest runs once, like vitest run", () => {
+  whole(["vitest", "vitest --run", "pnpm vitest", "pnpm exec vitest", "npx vitest --coverage"]);
+  one("vitest", { core: "vitest run", kind: "test" });
+  narrowed(["vitest watch", "vitest dev", "vitest --watch", "vitest -w", "vitest run --watch", "pnpm vitest watch", "vitest src/a"]);
+});
+
+test("time and timeout are looked through", () => {
+  for (const command of [
+    "time pnpm test",
+    "time -p pnpm test",
+    "timeout 60 pnpm test",
+    "timeout 1.5m pnpm test",
+    "timeout -k 5 -s KILL 300 pnpm test",
+    "timeout -k5 --signal=KILL --foreground 300s pnpm test",
+    "time timeout 60 pnpm test",
+  ])
+    one(command, { core: "pnpm test", shown: "pnpm test", exact: "pnpm test", trimmed: false, full: true, certain: true });
+  one("CI=1 timeout 60 pnpm test", { exact: "CI=1 pnpm test", full: true });
+  one("timeout 60 pnpm test a.ts", { full: false });
+  one("timeout 60 pnpm test | tail", { why: "piped" });
+  one("cd web && timeout 60 ./ci.sh", { kind: "listed", subdir: "web", full: true }, { listed: ["./ci.sh"] });
+  one("timeout 60 ./ci.sh", { kind: "listed", listed: "timeout 60 ./ci.sh" }, { listed: ["timeout 60 ./ci.sh"] });
+  one("time cd web && pnpm test", { subdir: "web" });
+  one("time exit 0 && pnpm test", { why: "hidden" });
+  one("time export ONLY=a && pnpm test", { full: false });
+  none(["timeout 60 pnpm test", "time pnpm test"], { shell: "powershell" });
+});
+
+test("cargo's whole-workspace options keep a run full", () => {
+  whole(["cargo test --workspace", "cargo test --all", "cargo clippy --workspace"]);
+  narrowed(["cargo test --all-features", "pnpm test --workspace", "eslint .", "tsc --noEmit"]);
 });
 
 test("the project's own checks", () => {

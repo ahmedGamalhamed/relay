@@ -41,8 +41,9 @@ const CHANGES_SHELL = new Set(["export", "unset", "source", ".", "eval", "alias"
 // Commands that can turn a failure into a success.
 const HIDES = new Set(["exit", "return", "logout", "trap", "coproc"]);
 const ASSIGNMENT = /^([A-Za-z_]\w*)\+?=/;
+const DURATION = /^\d+(\.\d+)?[smhd]?$/;
 
-export function parseChecks(command, { shell = "bash", cwd, root, listed = [], exists = () => false } = {}) {
+export function parseChecks(command, { shell = "bash", cwd, root, listed = [], exists } = {}) {
   const powershell = shell === "powershell";
   const isCd = (words) => (powershell ? POWERSHELL_CD.has(words[0].value.toLowerCase()) : CD.has(words[0].value));
   const { segments, piped, hidden } = split(command, powershell, isCd);
@@ -52,20 +53,29 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
   const found = [];
   let folder = folders.start;
   let masked = hidden;
+  let lost = false; // a cd failed, so later checks ran somewhere else than they say
 
   const add = (check, at) => {
     const subdir = at === null ? "" : folders.inRepo(at);
     if (subdir === null) return; // it ran outside this repo
     const exact = [...changes, check.exact].join(" && ");
     const full = check.full && changes.length === 0;
-    found.push({ ...check, subdir, exact, trimmed: check.shown !== exact, full, unknownFolder: at === null });
+    found.push({ ...check, subdir, exact, trimmed: check.shown !== exact, full, unknownFolder: at === null || lost });
   };
   const addListed = (text) => add({ kind: "listed", core: text, shown: text, exact: text, full: true, listed: text }, folder);
 
   if (own.has(command.trim())) {
     addListed(command.trim());
   } else {
-    for (const words of segments) {
+    for (const segment of segments) {
+      // "time" and "timeout" pass the exit code on. PowerShell's timeout only waits.
+      const words = powershell ? segment : unwrap(segment);
+      if (!words.length) continue;
+      const whole = command.slice(segment[0].start, segment.at(-1).end);
+      if (own.has(whole)) {
+        addListed(whole);
+        continue;
+      }
       if (words[0].value === "!" || HIDES.has(words[0].value)) masked = true;
       if (words[0].value === "!") words.shift();
       if (!words.length) continue;
@@ -75,7 +85,10 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
         continue;
       }
       if (isCd(words)) {
-        folder = folders.cd(folder, words);
+        const next = folders.cd(folder, words);
+        // PowerShell carries on after a failed cd, in the folder it was in.
+        if (powershell && next !== null && exists && !exists(next)) lost = true;
+        else folder = next;
         continue;
       }
       if (changesShell(words)) {
@@ -87,22 +100,29 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
       const run = recognise(words.slice(first).map((word) => word.value));
       if (!run) continue;
 
-      const harmless = (arg) => HARMLESS.has(arg) || (arg === "-v" && VERBOSE_V.has(run.tool)) || (arg === "./..." && run.tool === "go");
+      const harmless = (arg) =>
+        HARMLESS.has(arg) ||
+        (arg === "-v" && VERBOSE_V.has(run.tool)) ||
+        (arg === "./..." && run.tool === "go") ||
+        ((arg === "--workspace" || arg === "--all") && run.tool === "cargo");
       const full =
         !run.suffix &&
         words.slice(0, first).every((word) => HARMLESS_ENV.has(word.value.match(ASSIGNMENT)[1])) &&
         run.args.every(harmless) &&
         (run.tool !== "go" || run.args.includes("./..."));
+      const at = run.folder === undefined ? folder : folders.join(folder, run.folder);
+      // Words are looked up from the folder the check runs in.
+      const isFile = (word) => at !== null && Boolean(exists?.(folders.join(at, word)));
       add(
         {
           kind: run.kind,
           core: run.core,
-          shown: shownCommand(run, harmless, exists),
+          shown: shownCommand(run, harmless, isFile),
           exact: words.map((word) => word.raw).join(" "),
           full,
           listed: null,
         },
-        run.folder === undefined ? folder : folders.join(folder, run.folder),
+        at,
       );
     }
   }
@@ -260,6 +280,30 @@ function split(command, powershell, isCd) {
   return { segments, piped, hidden };
 }
 
+/** The command without a leading "time" or "timeout 60". */
+function unwrap(words) {
+  let start = 0;
+  while (start < words.length && ASSIGNMENT.test(words[start].raw)) start++;
+  const value = (index) => words[index]?.value ?? "";
+  let end = start;
+  for (;;) {
+    if (value(end) === "time") {
+      end++;
+      while (/^-[pv]$/.test(value(end))) end++;
+    } else if (value(end) === "timeout") {
+      let next = end + 1;
+      for (;;) {
+        if (/^(-k|-s|--kill-after|--signal)$/.test(value(next))) next += 2;
+        else if (/^(-[ks].+|--(kill-after|signal)=.+|--preserve-status|--foreground|--verbose|-v)$/.test(value(next))) next++;
+        else break;
+      }
+      if (!DURATION.test(value(next))) break;
+      end = next + 1;
+    } else break;
+  }
+  return end === start ? words : [...words.slice(0, start), ...words.slice(end)];
+}
+
 function changesShell(words) {
   const [name, ...args] = words.map((word) => word.value);
   const harmless = (arg) => HARMLESS_ENV.has(arg.match(ASSIGNMENT)?.[1]);
@@ -294,13 +338,15 @@ function recognise(words) {
   };
   const check = (kind, core, tool, suffix = false) => ({ kind, core: core.join(" "), tool, suffix, folder, args: [...args, ...words.slice(i)] });
 
-  // vitest run, jest, tsc and eslint, alone or after "pnpm exec" and the like.
+  // vitest, jest, tsc and eslint, alone or after "pnpm exec" and the like.
   const runTool = (prefix) => {
     options();
     const tool = words[i++];
     if (tool === "vitest") {
+      // Without a terminal vitest runs once, with or without "run". "watch" and the like stay as arguments.
       options();
-      return words[i++] === "run" ? check("test", [...prefix, "vitest", "run"], tool) : null;
+      if (words[i] === "run") i++;
+      return check("test", [...prefix, "vitest", "run"], tool);
     }
     return Object.hasOwn(TOOLS, tool) ? check(TOOLS[tool], [...prefix, tool], tool) : null;
   };
@@ -316,6 +362,8 @@ function recognise(words) {
     if (words[i] === "run") {
       i++;
       options(values, folderOptions);
+    } else if (name !== "npm" && (words[i] === "vitest" || Object.hasOwn(TOOLS, words[i]))) {
+      return runTool([name, "exec"]);
     }
     const script = words[i++]?.match(SCRIPT);
     if (!script) return null;
