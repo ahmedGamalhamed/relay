@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decideProof, type CheckRow } from "../apps/web/src/lib/proof.ts";
+import { parseChecks } from "../packages/agent-plugin/src/checks.mjs";
 
 // "now" is the content in the folder, "old" is what it was before an edit. A row's time is its place in the list.
 type Run = Partial<CheckRow>;
@@ -17,6 +18,8 @@ const unsure = (why: CheckRow["why"], more: Run = {}) => run("pnpm test", { resu
 /** A run of only part of the tests. Two filters look the same once trimmed, and differ only by their id. */
 const part = (filter: string, result: CheckRow["result"], more: Run = {}) =>
   run("pnpm test", { checkId: `--filter=${filter}`, shown: "pnpm test --filter", full: false, result, ...more });
+/** A script with a suffix, such as "pnpm test:e2e": only part of the tests, even when nothing is added to it. */
+const e2e = (result: CheckRow["result"], more: Run = {}) => run("pnpm test:e2e", { full: false, whole: true, result, ...more });
 const types = (result: CheckRow["result"], more: Run = {}) => run("pnpm typecheck", { kind: "types", result, ...more });
 const lint = (result: CheckRow["result"], more: Run = {}) => run("pnpm lint", { kind: "lint", result, ...more });
 /** A check the project lists, as the plugin reports it. */
@@ -26,7 +29,7 @@ const listed = (command: string, result: CheckRow["result"], more: Run = {}) =>
 const rows = (runs: Run[]): CheckRow[] =>
   runs.map(
     (more, i) =>
-      ({ subdir: "", full: true, why: null, contentId: "now", listed: null, ranAt: (i + 1) * 1000, ...more }) as CheckRow,
+      ({ subdir: "", full: true, whole: more.full ?? true, why: null, contentId: "now", listed: null, ranAt: (i + 1) * 1000, ...more }) as CheckRow,
   );
 
 type Case = {
@@ -138,6 +141,20 @@ const cases: Case[] = [
   { name: "a narrowed failure passing again on the same content", runs: [pass(), part("a", "failed"), part("a", "passed")], reason: OK },
   { name: "a failure fixed on the current content", runs: [fail("pnpm test", { contentId: "old" }), pass()], reason: OK },
 
+  // Scripts with a suffix.
+  {
+    name: "a bare suffix script clears its failure with arguments",
+    runs: [e2e("failed", { checkId: "login", whole: false }), e2e("passed"), pass()],
+    reason: OK,
+  },
+  {
+    name: "a suffix script with arguments doesn't clear the bare script's failure",
+    runs: [e2e("failed"), e2e("passed", { checkId: "login", whole: false }), pass()],
+    reason: failed("pnpm test:e2e"),
+    rerun: "pnpm test:e2e",
+  },
+  { name: "a suffix script can't verify alone", runs: [e2e("passed")], reason: PARTIAL, rerun: "pnpm test:e2e" },
+
   // Unknown current content.
   { name: "the current content is unknown", runs: [pass()], contentId: null, reason: "Couldn't confirm which code is here now.", rerun: "pnpm test" },
   { name: "unknown current content, unknown pass content", runs: [pass("pnpm test", { contentId: null })], contentId: null, reason: "Couldn't confirm which code is here now.", rerun: "pnpm test" },
@@ -239,4 +256,87 @@ test("marks a run on other content as outdated, but not when the current content
   const outdated = (contentId: string | null) => decideProof({ checks, contentId, required: [], fresh: true }).checks[0].outdated;
   assert.equal(outdated("now"), true);
   assert.equal(outdated(null), false);
+});
+
+/** The rows the plugin would report for a command run from `folder`, in a repo whose own checks are `listed`. */
+function report(command: string, result: CheckRow["result"], ranAt: number, listed: string[], folder: string) {
+  const checks = parseChecks(command, { root: "/repo", cwd: `/repo/${folder}`, listed });
+  assert.ok(checks.length > 0 && checks.every((check) => check.certain), `${command}: ${JSON.stringify(checks)}`);
+  return checks.map(
+    ({ exact, shown, core, subdir, kind, full, whole, listed }): CheckRow => ({
+      checkId: `${subdir}:${exact}`, shown, core, subdir, kind, full, whole, listed, result, why: null, contentId: "now", ranAt,
+    }),
+  );
+}
+
+// Each failure is [the command, the project's own checks, the folder it ran from].
+const failures: [string, string[]?, string?][] = [
+  ["pnpm test"],
+  ["pnpm test one.test.ts"],
+  ["pnpm test --filter=web"],
+  ["ONLY=a pnpm test"],
+  ["cd web && pnpm test"],
+  ["pnpm test", [], "web"],
+  ["cd 'my app' && pnpm test one.test.ts"],
+  ["cd \"a'b\" && pnpm test"],
+  ["pnpm -C web test"],
+  ["npm --prefix web test"],
+  ["npm run lint -- src"],
+  ["yarn test a"],
+  ["bun run test a"],
+  ["pnpm test:e2e"],
+  ["pnpm test:e2e login"],
+  ["ONLY=a pnpm test:e2e"],
+  ["cd web && pnpm run test:e2e --headed"],
+  ["npm run test:e2e -- login"],
+  ["pnpm -r test --bail"],
+  ["pnpm --filter web jest"],
+  ["pnpm exec vitest watch"],
+  ["npx tsc -p web"],
+  ["pytest tests/a.py"],
+  ["python -m pytest -k login"],
+  ["uv run pytest -x"],
+  ["go test ./api"],
+  ["cargo test --workspace one"],
+  ["mvn -pl api clean test"],
+  ["make -C web test"],
+  ["timeout 60 pnpm test a"],
+  ["./ci.sh --all", ["./ci.sh --all"]],
+  ["cd web && ./ci.sh", ["./ci.sh"]],
+  ["pnpm test:e2e", ["pnpm test:e2e"]],
+  ["pnpm test:e2e login", ["pnpm test:e2e"]],
+  ["cd web && pnpm test", ["cd web && pnpm test"]],
+  ["cd web && pnpm test --filter=a", ["cd web && pnpm test"]],
+  ["cd web && ./ci.sh", ["cd web && ./ci.sh", "./ci.sh"]],
+  ["pnpm lint && pnpm test", ["pnpm lint && pnpm test"]],
+];
+
+for (const [command, listed = [], folder = ""] of failures) {
+  test(`the suggested command clears the failure of: ${command}${folder && ` (in ${folder})`}`, () => {
+    const failed = report(command, "failed", 1, listed, folder);
+    const decide = (checks: CheckRow[]) => decideProof({ checks, contentId: "now", required: [], fresh: true });
+    const { reason, rerun } = decide(failed);
+    assert.match(reason, /failed and hasn't passed since/);
+    // Every check that failed has to go, so follow the suggestions until none is left.
+    let rows = failed;
+    let next = rerun;
+    for (let ranAt = 2; next !== null && ranAt <= failed.length + 1; ranAt++) {
+      const before = decide(rows);
+      rows = [...rows, ...report(next, "passed", ranAt, listed, "")];
+      const after = decide(rows);
+      if (!after.reason.includes("failed and")) return;
+      assert.notDeepEqual([after.reason, after.rerun], [before.reason, before.rerun], `${next} passed and changed nothing`);
+      next = after.rerun;
+    }
+    assert.fail(`still failed after ${next}`);
+  });
+}
+
+test("a listed chain's pass clears a narrowed failure in its folder", () => {
+  const listed = ["cd web && pnpm test"];
+  const checks = [
+    ...report("cd web && pnpm test --filter=a", "failed", 1, listed, ""),
+    ...report("cd web && pnpm test", "passed", 2, listed, ""),
+  ];
+  assert.equal(decideProof({ checks, contentId: "now", required: listed, fresh: true }).verdict, "verified");
 });

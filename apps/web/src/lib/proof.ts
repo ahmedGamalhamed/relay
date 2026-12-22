@@ -2,7 +2,7 @@
 
 /** One check as it ran. `contentId` names the folder's content at the time, `listed` the project's own check it was. */
 export type CheckRow = {
-  checkId: string; shown: string; core: string; subdir: string; kind: string; full: boolean;
+  checkId: string; shown: string; core: string; subdir: string; kind: string; full: boolean; whole: boolean;
   result: "passed" | "failed" | "unknown"; why: "piped" | "hidden" | "background" | "changed" | null;
   contentId: string | null; listed: string | null; ranAt: number;
 };
@@ -21,7 +21,7 @@ const UNKNOWN_BECAUSE = {
 };
 
 const clears = (pass: CheckRow, failure: CheckRow) =>
-  pass.checkId === failure.checkId || (pass.full && pass.core === failure.core && pass.subdir === failure.subdir);
+  pass.checkId === failure.checkId || (pass.whole && pass.core === failure.core && pass.subdir === failure.subdir);
 
 /** The failures no later pass has cleared. `rows` are oldest first. */
 function standing(rows: CheckRow[]): CheckRow[] {

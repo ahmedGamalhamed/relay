@@ -103,10 +103,12 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     if (subdir === null) return; // it ran outside this repo
     const exact = [...changes, check.exact].join(" && ");
     const full = check.full && changes.length === 0;
+    const whole = check.whole && changes.length === 0;
     const doubtful = unsure || at === null || lost || changes.length > 0;
-    found.push({ ...check, subdir, exact, trimmed: check.shown !== exact, full, doubtful });
+    found.push({ ...check, subdir, exact, trimmed: check.shown !== exact, full, whole, doubtful });
   };
-  const addListed = (text, unsure) => add({ kind: "listed", core: text, shown: text, exact: text, full: true, listed: text }, folder, unsure);
+  const addListed = (text, unsure) =>
+    add({ kind: "listed", core: text, shown: text, exact: text, full: true, whole: true, listed: text }, folder, unsure);
 
   const followCd = ({ words, safe }, timed) => {
     // "timeout cd" looks for a program called cd, so the shell doesn't move.
@@ -126,12 +128,15 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     const args = judgeArgs(run);
     // Words are looked up from the folder the check runs in.
     const isFile = (word) => at !== null && Boolean(exists?.(folders.join(at, word)));
+    const whole = isWhole(run, args, env);
     const check = {
       kind: run.kind,
       core: run.core,
       shown: shownCommand(run.said, args, run.tool, isFile),
       exact: words.map((word) => word.raw).join(" "),
-      full: isFull(run, args, env),
+      // A script with a suffix, such as "test:e2e", is only part of the work even when it runs whole.
+      full: whole && !run.suffix,
+      whole,
       listed: null,
     };
     add(check, at, preserved);
@@ -167,11 +172,16 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     else if (!keepsResult(words, powershell)) changes.push(text);
   };
 
-  if (own.has(command.trim())) addListed(command.trim());
-  else segments.forEach(readSegment);
+  const all = command.trim();
+  const isListed = own.has(all);
+  if (isListed) addListed(all);
+  // A listed chain also gives the checks inside it, so that its pass clears their failures.
+  if (!isListed || segments.length > 1) segments.forEach(readSegment);
 
-  return found.map(({ doubtful, ...check }) => {
-    const why = masked || doubtful ? "hidden" : piped ? "piped" : null;
+  return found.map(({ doubtful, ...check }, index) => {
+    // The project's own command is judged as a whole, not by what the commands inside it hide.
+    const hides = isListed && index === 0 ? hidden : masked;
+    const why = hides || doubtful ? "hidden" : piped ? "piped" : null;
     return { ...check, certain: why === null, why };
   });
 }
@@ -184,10 +194,9 @@ function judgeArgs(run) {
   }));
 }
 
-/** Whether the run covers everything its command can check. `env` are the settings written before it. */
-function isFull(run, args, env) {
+/** Whether nothing added to the script or tool changes what it covers. `env` are the settings written before it. */
+function isWhole(run, args, env) {
   return (
-    !run.suffix &&
     env.every((word) => HARMLESS_ENV.has(word.value.match(ASSIGNMENT)[1])) &&
     args.every((arg) => arg.harmless) &&
     (run.tool !== "go" || args.some((arg) => arg.value === "./..."))

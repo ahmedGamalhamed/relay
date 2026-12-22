@@ -659,3 +659,52 @@ test('":" is allowed before a check only on its own', () => {
   whole([": && pnpm test"]);
   one(": ${ONLY:=a} && pnpm test", { certain: false, why: "hidden" });
 });
+
+test("a whole run is the bare script or tool, with nothing added that changes what it covers", () => {
+  table(
+    ["pnpm test", "pnpm test:e2e", "cd web && pnpm run test:e2e --silent", "CI=1 pnpm test:e2e", "npm run test:e2e", "go test ./...", "./ci.sh"].map(
+      (command) => [command, { whole: true }],
+    ),
+    { listed: ["./ci.sh"] },
+  );
+  table(
+    [
+      "pnpm test:e2e login",
+      "ONLY=a pnpm test:e2e",
+      "export ONLY=a && pnpm test:e2e",
+      "pnpm --filter web test:e2e",
+      "pnpm test --filter=a",
+      "pnpm test one.test.ts",
+      "go test",
+      "export ONLY=a && ./ci.sh",
+    ].map((command) => [command, { whole: false, full: false }]),
+    { listed: ["./ci.sh"] },
+  );
+  // A suffix script is whole, but still only part of the tests.
+  one("pnpm test:e2e", { whole: true, full: false });
+});
+
+test("a listed chain also gives the checks inside it", () => {
+  const picked = (command: string, listed: string[] = []) =>
+    parseChecks(command, { listed }).map(({ kind, core, subdir, certain, why }) => ({ kind, core, subdir, certain, why }));
+  for (const chain of [
+    "cd web && pnpm test",
+    "pnpm lint && pnpm test",
+    "cd web && pnpm test | tee log",
+    "! grep -q TODO a && pnpm test",
+    "pnpm test\npnpm lint",
+  ]) {
+    const [own, ...inside] = picked(chain, [chain]);
+    assert.deepEqual([own.kind, own.core, own.subdir], ["listed", chain, ""], chain);
+    assert.deepEqual(inside, picked(chain), chain);
+  }
+  // The project's own check keeps its result, whatever is said about the commands inside it.
+  assert.equal(picked("! grep -q TODO a && pnpm test", ["! grep -q TODO a && pnpm test"])[0].certain, true);
+  // A listed check inside a listed chain is still the project's own.
+  assert.deepEqual(
+    picked("cd web && ./ci.sh", ["cd web && ./ci.sh", "./ci.sh"]).map((check) => [check.core, check.subdir]),
+    [["cd web && ./ci.sh", ""], ["./ci.sh", "web"]],
+  );
+  one("./ci.sh --all 2>&1", { kind: "listed" }, { listed: ["./ci.sh --all 2>&1"] });
+  one("pnpm test", { kind: "listed" }, { listed: ["pnpm test"] });
+});
