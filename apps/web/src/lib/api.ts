@@ -52,7 +52,7 @@ import { randomToken, sha256 } from "./crypto";
 import { googleKeys, verifyFirebaseToken } from "./firebase-token";
 import { followUpsOf } from "./follow-ups";
 import { parseGithubRepo, repoKey } from "./github-url";
-import { json, readJson, redirect } from "./http";
+import { json, jsonWithTag, readJson, redirect } from "./http";
 import { id, inBatches, now, slugify } from "./ids";
 import { checkMerges } from "./merges";
 import { createProject, publicProject, updateProject } from "./projects";
@@ -545,7 +545,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       .from(sessions)
       .where(and(eq(sessions.workspaceId, user.workspaceId), eq(sessions.status, "active")))
       .orderBy(desc(sessions.startedAt));
-    const reply = json({
+    const reply = await jsonWithTag(request, {
       needsYou: items.filter((item) => item.status === "blocked" || item.status === "built"),
       inFlight: activeSessions.map((session) => {
         const item = byId.get(session.workItemId || "");
@@ -584,7 +584,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!rest && method === "GET") {
       const items = await db.select().from(workItems).where(eq(workItems.projectId, project.id));
       const brief = await getWorkspaceBrief(db, user.workspaceId, project.id);
-      const reply = json({ project: publicProject(project), items: await withDetails(db, user.workspaceId, items), brief });
+      const reply = await jsonWithTag(request, { project: publicProject(project), items: await withDetails(db, user.workspaceId, items), brief });
       waitUntil(checkMerges(db, user.workspaceId, user.id, [project.id]));
       return reply;
     }
@@ -791,10 +791,16 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         .from(sessions)
         .where(eq(sessions.workItemId, item.id))
         .orderBy(desc(sessions.startedAt));
+      const project = await db
+        .select()
+        .from(projects)
+        .where(and(eq(projects.id, item.projectId), eq(projects.workspaceId, user.workspaceId)))
+        .get();
       const brief = await getWorkspaceBrief(db, user.workspaceId, item.projectId);
       const latestHandoff = itemHandoffs[0] ? serializeHandoff(itemHandoffs[0]) : null;
-      return json({
+      return jsonWithTag(request, {
         item: (await withFollows(db, user.workspaceId, [item]))[0],
+        project: project ? publicProject(project) : null,
         followUps: await followUpsOf(db, user.workspaceId, item.id),
         comments: itemComments,
         handoffs: itemHandoffs.map(serializeHandoff),

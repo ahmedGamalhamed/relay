@@ -1,5 +1,5 @@
 // Pieces several screens share.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { Empty, ErrorNote } from "../components/ui/feedback";
 import { Input, Textarea } from "../components/ui/controls";
@@ -12,6 +12,31 @@ export function usePageTitle(title: string) {
   useEffect(() => {
     document.title = `${title} | ${siteName}`;
   }, [title]);
+}
+
+/** Moves focus to the first of these still on the page, or else to the heading. The page doesn't scroll. */
+export function passFocusTo(heading: HTMLElement | null, first: HTMLElement[] = []) {
+  // Once React has finished removing what it's removing. Leaving the screen disconnects them all.
+  queueMicrotask(() => {
+    const target = [...first, heading].find((element) => element?.isConnected);
+    if (!target) return;
+    if (target === heading) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+  });
+}
+
+/** Keeps focus on a ticket's link when new data moves it to another list or column, which makes it a new element. */
+export function useKeptFocus() {
+  const focused = document.activeElement; // Read while rendering: afterwards the old link is gone.
+  const opened = useRef(false);
+  useLayoutEffect(() => {
+    // The first time, it's the link that opened this screen.
+    const gone = opened.current && focused instanceof HTMLAnchorElement && !focused.isConnected;
+    opened.current = true;
+    if (!gone) return;
+    const links = Array.from(document.querySelectorAll<HTMLElement>("main a"));
+    passFocusTo(document.querySelector("h1"), links.filter((link) => link.getAttribute("href") === focused.getAttribute("href")));
+  });
 }
 
 export function PageHead({ title, note, children }: { title: string; note?: ReactNode; children?: ReactNode }) {
@@ -160,18 +185,24 @@ export function SavedText({ name, label, value, multiline, placeholder, save }: 
   const [text, setText] = useState(value);
   const [done, setDone] = useState(false);
   const saved = useRef(value);
+  const start = useRef(value); // What was in the box before typing.
   const { run, busy, error } = useAction();
+  const showSaved = () => {
+    start.current = saved.current;
+    setText(saved.current);
+  };
   useEffect(() => {
-    // Someone else's edit arrives here. Don't put it over text that isn't saved yet.
-    const before = saved.current;
     saved.current = value;
-    setText((current) => (current === before ? value : current));
+    // Someone else's edit arrives here. Don't put it over text that isn't saved yet.
+    if (text === start.current) showSaved();
   }, [value]);
   async function store() {
-    const change = changedField(name, saved.current, text);
-    if (!change) return;
+    const change = changedField(name, start.current, text);
+    // Nothing typed, or typed and undone. Sending it would put the old text over an edit that arrived meanwhile.
+    if (!change) return showSaved();
     if (await run(() => save(change))) {
       saved.current = text;
+      start.current = text;
       setDone(true);
     }
   }

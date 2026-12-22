@@ -203,11 +203,11 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
   });
   let cookie = "";
 
-  const api = (path: string, init: { method?: string; body?: unknown } = {}) =>
+  const api = (path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) =>
     handleApi(
       new Request(`https://relay.test/api/${path}`, {
         method: init.method,
-        headers: { cookie },
+        headers: { ...init.headers, cookie },
         body: init.body ? JSON.stringify(init.body) : undefined,
       }),
       path.split("?")[0],

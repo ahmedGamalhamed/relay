@@ -1,16 +1,16 @@
 import { PRIORITIES, WORK_STATUSES } from "@relay/shared";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
-import { Button } from "../../components/ui/Button";
+import { Button, dimmed } from "../../components/ui/Button";
 import Dialog from "../../components/ui/Dialog";
 import { Field, Input, Select, Textarea } from "../../components/ui/controls";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { splitList } from "../../lib/github-url";
 import { siteName } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { ago, asksAboutReleases, capitalize, mergeLabel, openTicketMerge } from "../logic";
-import { HandoffCard, Missing, PageHead, Panel, SavedText, Status } from "../parts";
-import type { Project, WorkData } from "../types";
+import { ago, asksAboutReleases, capitalize, mergeLabel, openTicketMerge, releaseNote } from "../logic";
+import { HandoffCard, Missing, PageHead, Panel, passFocusTo, SavedText, Status } from "../parts";
+import type { Project, Session, WorkData, WorkItem } from "../types";
 
 export default function WorkScreen() {
   const { id = "" } = useParams();
@@ -19,16 +19,17 @@ export default function WorkScreen() {
 
 function WorkView({ id }: { id: string }) {
   const { me, refresh } = useWorkspace();
-  const { data, error, reload } = useApi<WorkData>(`work/${id}`);
   const change = useAction();
-  const [takingOver, setTakingOver] = useState(false);
+  const [savingBody, setSavingBody] = useState(false);
+  const { data, error, reload } = useApi<WorkData>(`work/${id}`, { live: true, paused: change.busy || savingBody });
+  // The session the dialog asks about. It stays the same when the ticket's own session changes meanwhile.
+  const [takingOver, setTakingOver] = useState<Session | null>(null);
   if (!data) {
     if (error?.status === 404) return <Missing title="This work item doesn't exist"><p>It may be in another workspace.</p></Missing>;
     return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="work" />;
   }
 
-  const { item, followUps, latestHandoff, lastSession } = data;
-  const project = me.projects.find((entry) => entry.id === item.projectId);
+  const { item, project, followUps, latestHandoff, lastSession } = data;
   const held = lastSession?.status === "active" ? lastSession : null;
   const branch = latestHandoff?.gitBranch;
   const merged = mergeLabel(item);
@@ -38,11 +39,20 @@ function WorkView({ id }: { id: string }) {
       await api(`work/${id}`, { method: "PATCH", body });
       await refresh();
     });
-  const claim = () =>
+  // Agreeing to take over from one session isn't agreeing to take over from the next.
+  const claim = (agreed?: Session) =>
     change.run(async () => {
-      await api(`work/${id}/claim`, { method: "POST", body: { machine: "web app", takeover: Boolean(held) } });
+      await api(`work/${id}/claim`, { method: "POST", body: { machine: "web app", takeover: agreed !== undefined && agreed.id === lastSession?.id } });
       await refresh();
     });
+  const saveBody = async (body: Record<string, string>) => {
+    setSavingBody(true);
+    try {
+      await api(`work/${id}`, { method: "PATCH", body });
+    } finally {
+      setSavingBody(false);
+    }
+  };
 
   return (
     <>
@@ -66,7 +76,7 @@ function WorkView({ id }: { id: string }) {
         <aside className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 lg:order-2">
           <Panel>
             <div className="grid grid-cols-2 gap-4 lg:grid-cols-1">
-              <Button size="large" className="col-span-full" disabled={change.busy} onClick={() => (held ? setTakingOver(true) : void claim())}>{held ? "Take over" : latestHandoff ? "Resume" : "Claim"}</Button>
+              <Button size="large" className="col-span-full" disabled={change.busy} onClick={() => (held ? setTakingOver(held) : void claim())}>{held ? "Take over" : latestHandoff ? "Resume" : "Claim"}</Button>
               {lastSession && <p className="col-span-full text-[13px] leading-relaxed break-words text-faint">{held ? "Being worked on by" : "Last session:"} <span className="text-muted">{[lastSession.actorName, lastSession.machine, ago(lastSession.startedAt)].filter(Boolean).join(" · ")}</span></p>}
               <Field label="Status">
                 <Select disabled={change.busy} value={item.status} onChange={(event) => void patch({ status: event.target.value })}>
@@ -92,9 +102,9 @@ function WorkView({ id }: { id: string }) {
         </aside>
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6">
           {stillOpen && <p className="text-sm break-words text-muted">{stillOpen}</p>}
-          <ReleaseQuestion project={project} asking={asksAboutReleases(item, project)} />
+          <ReleaseQuestion item={item} project={project} />
           {latestHandoff && <HandoffCard handoff={latestHandoff} latest />}
-          <SavedText name="body" label="Details" value={item.body} multiline placeholder="What needs to happen, and how you'll know it's done" save={(body) => api(`work/${id}`, { method: "PATCH", body })} />
+          <SavedText name="body" label="Details" value={item.body} multiline placeholder="What needs to happen, and how you'll know it's done" save={saveBody} />
           {!!followUps.length && (
             <Panel title="Follow-ups">
               <ul className="grid grid-cols-[minmax(0,1fr)] gap-1 text-sm">
@@ -127,12 +137,12 @@ function WorkView({ id }: { id: string }) {
           <div className="lg:hidden"><Rules data={data} /></div>
         </div>
       </div>
-      {takingOver && held && (
-        <Dialog title="Take over this work?" onClose={() => setTakingOver(false)}>
-          <p className="text-sm leading-relaxed text-muted">{held.actorName} is still working on this{held.machine ? ` on ${held.machine}` : ""}. Take over only if that session is gone. {siteName} will continue from its last commit.</p>
+      {takingOver && (
+        <Dialog title="Take over this work?" onClose={() => setTakingOver(null)}>
+          <p className="text-sm leading-relaxed text-muted">{takingOver.actorName} is still working on this{takingOver.machine ? ` on ${takingOver.machine}` : ""}. Take over only if that session is gone. {siteName} will continue from its last commit.</p>
           <div className="mt-6 flex justify-end gap-2">
-            <Button kind="quiet" onClick={() => setTakingOver(false)}>Cancel</Button>
-            <Button onClick={() => { setTakingOver(false); void claim(); }}>Take over</Button>
+            <Button kind="quiet" onClick={() => setTakingOver(null)}>Cancel</Button>
+            <Button onClick={() => { setTakingOver(null); void claim(takingOver); }}>Take over</Button>
           </div>
         </Dialog>
       )}
@@ -140,46 +150,64 @@ function WorkView({ id }: { id: string }) {
   );
 }
 
-const releaseAnswers = {
-  yes: "Merged tickets now move to Released by themselves. This one moves in a moment.",
-  no: "Merged tickets stay in Built until someone releases them.",
-};
+type Releases = NonNullable<Project["mergeReleases"]>;
 
 /** Stays on the page after the answer, to say what happens next. */
-function ReleaseQuestion({ project, asking }: { project: Project | undefined; asking: boolean }) {
+function ReleaseQuestion({ item, project }: { item: WorkItem; project: Project | null }) {
+  const [answer, setAnswer] = useState<Releases | null>(null);
+  const saved = project?.mergeReleases ?? null;
+  const [shown, setShown] = useState(saved);
+  const line = useRef<HTMLParagraphElement>(null);
+  // Compared only when it changes: right after the answer, the page still has the project from before it.
+  if (saved !== shown) {
+    setShown(saved);
+    if (saved !== answer) setAnswer(null); // A teammate answered something else.
+  }
+  useLayoutEffect(() => {
+    // The button that had focus is gone with the question, and later the line can go too.
+    if (answer) line.current?.focus();
+    else if (document.activeElement === line.current) passFocusTo(document.querySelector("h1"));
+  }, [answer]);
+  const asking = asksAboutReleases(item, project);
+  return (
+    <div className={asking || answer ? "min-w-0" : "hidden"}>
+      {project && asking && !answer && <AskAboutReleases slug={project.slug} onAnswer={setAnswer} />}
+      <p ref={line} role="status" tabIndex={-1} className="text-sm text-muted">{project && answer && releaseNote(answer, item, project)}</p>
+    </div>
+  );
+}
+
+function AskAboutReleases({ slug, onAnswer }: { slug: string; onAnswer: (answer: Releases) => void }) {
   const { refresh } = useWorkspace();
   const { run, busy, error } = useAction();
-  const [answer, setAnswer] = useState<keyof typeof releaseAnswers | null>(null);
-  const line = useRef<HTMLParagraphElement>(null);
-  // The button that had focus is gone with the question.
-  useEffect(() => {
-    if (answer) line.current?.focus();
-  }, [answer]);
-  const send = (mergeReleases: keyof typeof releaseAnswers) => {
-    if (busy || !project) return;
+  const buttons = useRef<HTMLDivElement>(null);
+  const answered = useRef(false);
+  // A teammate's answer takes the question away. A layout effect's cleanup runs while it's still in the page.
+  useLayoutEffect(() => {
+    const element = buttons.current;
+    return () => {
+      if (!answered.current && element?.contains(document.activeElement)) passFocusTo(document.querySelector("h1"));
+    };
+  }, []);
+  const send = (mergeReleases: Releases) => {
+    if (busy) return;
     void run(async () => {
-      await api(`projects/${project.slug}`, { method: "PATCH", body: { mergeReleases } });
-      setAnswer(mergeReleases);
+      await api(`projects/${slug}`, { method: "PATCH", body: { mergeReleases } });
+      answered.current = true;
+      onAnswer(mergeReleases);
       await refresh();
     });
   };
-  // aria-disabled, not disabled: a disabled button loses focus.
-  const dimmed = "aria-disabled:cursor-default aria-disabled:opacity-50";
   return (
-    <div className={asking || answer ? "min-w-0" : "hidden"}>
-      {asking && !answer && (
-        <Panel>
-          <h2 className="text-sm font-medium">Does merging to main release this project?</h2>
-          <p className="mt-1 text-[13px] text-muted">You can change this in the project's settings.</p>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <Button className={dimmed} aria-disabled={busy} onClick={() => send("yes")}>Yes, release merged tickets</Button>
-            <Button kind="quiet" className={dimmed} aria-disabled={busy} onClick={() => send("no")}>No</Button>
-          </div>
-          <ErrorNote message={error} className="mt-3" />
-        </Panel>
-      )}
-      <p ref={line} role="status" tabIndex={-1} className="text-sm text-muted">{answer && releaseAnswers[answer]}</p>
-    </div>
+    <Panel>
+      <h2 className="text-sm font-medium">Does merging to main release this project?</h2>
+      <p className="mt-1 text-[13px] text-muted">You can change this in the project's settings.</p>
+      <div ref={buttons} className="mt-4 flex flex-wrap gap-2">
+        <Button className={dimmed} aria-disabled={busy} onClick={() => send("yes")}>Yes, release merged tickets</Button>
+        <Button kind="quiet" className={dimmed} aria-disabled={busy} onClick={() => send("no")}>No</Button>
+      </div>
+      <ErrorNote message={error} className="mt-3" />
+    </Panel>
   );
 }
 

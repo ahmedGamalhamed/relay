@@ -1,0 +1,86 @@
+// When a screen asks for its data, and which answers it drops. It needs no browser, so the tests can run it.
+
+export const REFRESH_EVERY = 15_000;
+
+type Screen<T> = {
+  /** Asks because the screen opened, or because a person did something. */
+  load: () => Promise<T>;
+  /** Asks without anyone noticing, so a failure is ignored. Without it, the screen only loads. */
+  refresh?: () => Promise<T>;
+  show: (data: T) => void;
+  fail: (error: unknown) => void;
+  visible: () => boolean;
+};
+
+export function keepLoaded<T>({ load, refresh, show, fail, visible }: Screen<T>) {
+  let turn = 0; // Goes up when an answer on its way is no longer wanted.
+  let loading = false; // From a load's start until its answer is shown.
+  let refreshing = false;
+  let paused = false;
+  let left = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function wait() {
+    clearTimeout(timer);
+    if (refresh && visible() && !paused && !left) timer = setTimeout(ask, REFRESH_EVERY);
+  }
+
+  async function ask() {
+    if (!refresh || loading || refreshing || paused) return wait();
+    clearTimeout(timer);
+    const mine = turn;
+    refreshing = true;
+    const answer = await refresh().then((data) => ({ data }), () => null);
+    refreshing = false;
+    if (mine !== turn) return; // Whatever ended this turn has started the timer again.
+    if (answer) show(answer.data);
+    wait();
+  }
+
+  async function reload() {
+    if (left) return;
+    const mine = ++turn;
+    loading = true;
+    wait();
+    const showAnswer = await load().then((data) => () => show(data), (error) => () => fail(error));
+    if (mine !== turn || paused) return;
+    loading = false;
+    showAnswer();
+  }
+
+  return {
+    load: reload,
+    /** The person changed the data on screen, so answers asked for before that are old. */
+    changed() {
+      turn++;
+      loading = false;
+      wait();
+    },
+    /** Nothing new is shown during a pause. A load that met one is asked for again when it ends. */
+    pause(on: boolean) {
+      if (on === paused) return;
+      paused = on;
+      turn++;
+      if (loading && !on) void reload();
+      else wait();
+    },
+    /** The tab was hidden, or came back into view. */
+    seen() {
+      if (visible()) void ask();
+      else clearTimeout(timer);
+    },
+    leave() {
+      left = true;
+      turn++;
+      clearTimeout(timer);
+    },
+  };
+}
+
+export type Loaded<T, E> = { path: string; data: T | null; error: E | null };
+
+/** The state with this answer in it. When nothing changed it's the very same state, so nothing renders again. */
+export function withData<T, E>(old: Loaded<T, E>, path: string, data: T): Loaded<T, E> {
+  if (old.path !== path || JSON.stringify(old.data) !== JSON.stringify(data)) return { path, data, error: null };
+  return old.error ? { ...old, error: null } : old;
+}

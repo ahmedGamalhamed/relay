@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterSignIn, asksAboutReleases, changedField, errorText, mergeLabel, opensCapture, openTicketMerge, signInPath } from "../apps/web/src/app/logic.ts";
+import { afterSignIn, asksAboutReleases, changedField, errorText, mergeLabel, opensCapture, openTicketMerge, releaseNote, signInPath } from "../apps/web/src/app/logic.ts";
 
 test("signing in again returns to the same screen", () => {
   const path = signInPath({ pathname: "/app/work/1", search: "?a=1" });
@@ -55,5 +55,13 @@ test("only a built, merged ticket in a repo that hasn't answered asks about rele
   assert.equal(asksAboutReleases({ ...item, mergedAt: null }, project), false);
   assert.equal(asksAboutReleases(item, { ...project, repoUrl: null }), false);
   for (const mergeReleases of ["yes", "no"] as const) assert.equal(asksAboutReleases(item, { ...project, mergeReleases }), false);
-  assert.equal(asksAboutReleases(item, undefined), false);
+  assert.equal(asksAboutReleases(item, null), false);
+});
+
+test("after a yes, the ticket is said to move only while it's going to", () => {
+  const moves = "Merged tickets now move to Released by themselves.";
+  assert.equal(releaseNote("yes", { status: "built" }, { mergesProblem: null }), `${moves} This one moves in a moment.`);
+  assert.equal(releaseNote("yes", { status: "released" }, { mergesProblem: null }), moves);
+  assert.equal(releaseNote("yes", { status: "built" }, { mergesProblem: "no_access" }), moves);
+  assert.equal(releaseNote("no", { status: "built" }, { mergesProblem: null }), "Merged tickets stay in Built until someone releases them.");
 });

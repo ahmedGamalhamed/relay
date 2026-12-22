@@ -54,6 +54,13 @@ export function openTicketMerge(item: { status: string; mergedAt: number | null;
   return `${merged} ${latestHandoff?.remaining.length ? "This ticket stays open because work is left on it." : "This ticket is still open."}`;
 }
 
-export function asksAboutReleases(item: { status: string; mergedAt: number | null }, project: { repoUrl: string | null; mergeReleases: "yes" | "no" | null } | undefined) {
+export function asksAboutReleases(item: { status: string; mergedAt: number | null }, project: { repoUrl: string | null; mergeReleases: "yes" | "no" | null } | null) {
   return item.status === "built" && item.mergedAt !== null && Boolean(project?.repoUrl) && project?.mergeReleases === null;
+}
+
+/** What the ticket page says after someone answers. */
+export function releaseNote(answer: "yes" | "no", item: { status: string }, project: { mergesProblem: string | null }) {
+  if (answer === "no") return "Merged tickets stay in Built until someone releases them.";
+  const moving = item.status === "built" && !project.mergesProblem;
+  return `Merged tickets now move to Released by themselves.${moving ? " This one moves in a moment." : ""}`;
 }

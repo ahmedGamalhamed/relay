@@ -1,12 +1,12 @@
 // Home and the screens that are one list.
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { Button, buttonClass } from "../../components/ui/Button";
+import { Button, buttonClass, dimmed } from "../../components/ui/Button";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useAction, useApi, useWorkspace } from "../api";
 import { ago } from "../logic";
 import { NewProjectDialog } from "../Overlays";
-import { PageHead, Panel, WorkList } from "../parts";
+import { PageHead, Panel, passFocusTo, useKeptFocus, WorkList } from "../parts";
 import ConnectScreen from "./ConnectScreen";
 import type { HomeData, Notification, WorkItem } from "../types";
 
@@ -46,14 +46,7 @@ function passFocusOn(box: HTMLElement, decided: boolean) {
   const at = buttons.findIndex((button) => row.contains(button));
   const heading = row.closest("section")?.querySelector("h2") ?? document.querySelector("h1");
   const neighbours = decided ? [...buttons.slice(at + 1), ...buttons.slice(0, at).reverse()] : [];
-  const targets = [...neighbours, heading];
-  // Once React has finished removing what it's removing. Leaving the screen disconnects them all.
-  queueMicrotask(() => {
-    const target = targets.find((element) => element?.isConnected);
-    if (!target) return;
-    if (target === heading) target.tabIndex = -1;
-    target.focus();
-  });
+  passFocusTo(heading, neighbours);
 }
 
 /** A follow-up waits in Inbox until a person accepts or drops it. */
@@ -83,8 +76,6 @@ function Decide({ item }: { item: WorkItem }) {
       await refresh();
     });
   };
-  // aria-disabled, not disabled: a disabled button loses focus.
-  const dimmed = "aria-disabled:cursor-default aria-disabled:opacity-50";
   return (
     <>
       <div ref={box} className="flex gap-2 px-4 pb-3 pl-9 sm:py-3 sm:pl-0">
@@ -113,7 +104,8 @@ export function HomeScreen() {
 
 function Dashboard() {
   const { me } = useWorkspace();
-  const { data, error, reload } = useApi<HomeData>("home");
+  const { data, error, reload } = useApi<HomeData>("home", { live: true });
+  useKeptFocus();
   const [creating, setCreating] = useState(false);
   const groups: [string, WorkItem[], typeof followUpActions?][] = data ? [["Needs you", data.needsYou], ["Active", data.active], ["Next", data.next], ["Inbox", data.inbox, followUpActions]] : [];
   return (
@@ -163,7 +155,8 @@ export function InboxScreen() {
 }
 
 export function NeedsYouScreen() {
-  const { data, error, reload } = useApi<HomeData>("home");
+  const { data, error, reload } = useApi<HomeData>("home", { live: true });
+  useKeptFocus();
   return (
     <>
       <PageHead title="Needs you" note="Blocked work, and work that's built but not released." />
@@ -174,7 +167,8 @@ export function NeedsYouScreen() {
 }
 
 export function InFlightScreen() {
-  const { data, error, reload } = useApi<HomeData>("home");
+  const { data, error, reload } = useApi<HomeData>("home", { live: true });
+  useKeptFocus();
   return (
     <>
       <PageHead title="In flight" note="Sessions that are open now." />

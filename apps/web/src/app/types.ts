@@ -74,6 +74,7 @@ export type Activity = { id: string; actorName: string; kind: string; body: stri
 
 export type WorkData = {
   item: WorkItem;
+  project: Project | null;
   followUps: (WorkLink & { status: string })[];
   comments: Comment[];
   handoffs: Handoff[];

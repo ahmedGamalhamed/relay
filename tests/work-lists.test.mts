@@ -91,3 +91,62 @@ test("a follow-up link never reaches into another workspace", async () => {
     assert.equal(items.find((item: any) => item.id === mine).follows, null);
   }
 });
+
+test("an unchanged page answers 304 with no body", async () => {
+  const { relay, add } = await workspace();
+  const id = await add("Retry webhooks");
+  for (const path of ["home", "projects/app", `work/${id}`]) {
+    await relay.api(`work/${id}`, { method: "PATCH", body: { priority: "low" } });
+    const ask = (tag: string) => relay.api(path, { headers: { "if-none-match": tag } });
+    const first = await relay.api(path);
+    assert.equal(first.status, 200, path);
+    assert.equal(first.headers.get("cache-control"), "private, no-cache");
+    const etag = first.headers.get("etag")!;
+    assert.match(etag, /^"[0-9a-f]{64}"$/);
+
+    // Compression on the way makes a tag weak, and a cache can hold more than one.
+    for (const tag of [etag, `W/${etag}`, `"other", W/${etag}`, "*"]) {
+      const same = await ask(tag);
+      assert.equal(same.status, 304, `${path} ${tag}`);
+      assert.equal(await same.text(), "");
+      assert.equal(same.headers.get("etag"), etag);
+      assert.equal(same.headers.get("cache-control"), "private, no-cache");
+    }
+    assert.equal((await ask('"other"')).status, 200);
+
+    await relay.api(`work/${id}`, { method: "PATCH", body: { priority: "high" } });
+    const changed = await ask(etag);
+    assert.equal(changed.status, 200, path);
+    assert.notEqual(changed.headers.get("etag"), etag);
+    assert.match(await changed.text(), /"priority":"high"/);
+  }
+});
+
+test("merges are looked for behind an unchanged page, and looking doesn't change it", async () => {
+  const relay = startRelay();
+  await relay.signIn();
+  await relay.addProject();
+  const { token } = await relay.token();
+  const { data } = await relay.call(token, "create_work", { project: "app", type: "task", title: "Ticket", status: "active" });
+  await relay.call(token, "leave_handoff", { id: data.id, summary: "Stopped", remaining: ["Docs"], gitBranch: "feature" });
+  for (const path of ["home", "projects/app"]) {
+    const etag = (await relay.api(path)).headers.get("etag")!;
+    await relay.settled();
+    relay.sqlite.exec("UPDATE projects SET merges_checked_at = NULL");
+    relay.github.requests.length = 0;
+    assert.equal((await relay.api(path, { headers: { "if-none-match": etag } })).status, 304, path);
+    await relay.settled();
+    assert.ok(relay.github.requests.length, path);
+    assert.equal((await relay.api(path, { headers: { "if-none-match": etag } })).status, 304, path);
+  }
+});
+
+test("a ticket comes with its project, without the merge check's own time", async () => {
+  const { relay, add, get } = await workspace();
+  const id = await add("Retry webhooks");
+  await relay.api("projects/app", { method: "PATCH", body: { mergeReleases: "no" } });
+  const { project } = await get(`work/${id}`);
+  assert.equal(project.slug, "app");
+  assert.equal(project.mergeReleases, "no");
+  assert.equal("mergesCheckedAt" in project, false);
+});
