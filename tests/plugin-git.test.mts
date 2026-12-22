@@ -200,6 +200,27 @@ test("a file stored with CRLF doesn't end the ids when git starts converting lin
   assert.notEqual(known(repo.path), start);
 });
 
+test("only a file in doubt is read again", () => {
+  const repo = newRepo("reread");
+  const log = join(folder, "reread-log");
+  repo.write("a.ts", "one\r\ntwo\r\n");
+  repo.write("b.ts", "one\n");
+  repo.write("c.ts", "one\n");
+  repo.commit("First");
+  const start = known(repo.path);
+  repo.write("a.tmp", "one\r\ntwo\r\n");
+  utimesSync(join(repo.path, "a.tmp"), 500_000_000, 500_000_000);
+  renameSync(join(repo.path, "a.tmp"), join(repo.path, "a.ts"));
+  // Git reads every file saved in the same second as its index or later. Here that is none.
+  const later = Date.now() / 1000 + 10;
+  utimesSync(join(repo.path, ".git/index"), later, later);
+  // This filter notes each file that git reads.
+  repo.write(".git/info/attributes", "*.ts filter=log\n");
+  repo.set({ "core.autocrlf": "true", "filter.log.clean": `echo %f >> '${log.replaceAll("\\", "/")}'; cat` });
+  assert.equal(id(repo.path), start);
+  assert.deepEqual([...new Set(readFileSync(log, "utf8").trim().split("\n"))], ["a.ts"]);
+});
+
 test("a rename that changes only the case changes the id", () => {
   renameSync(join(app.path, "a.ts"), join(app.path, "A.ts"));
   assert.notEqual(known(app.path), appId);
@@ -591,9 +612,12 @@ test("an address is sent without its login, or not at all", () => {
     ["git@github.com:Acme/App.git", "git@github.com:Acme/App.git"],
     ["ahmed@example.com:app.git", "git@example.com:app.git"],
     ["user:secret@example.com:app.git", "git@example.com:app.git"],
-    ["user:se@cret@example.com:app.git?token=secret", "git@example.com:app.git"],
+    ["user:se@cret@example.com:app.git", "git@example.com:app.git"],
     ["/srv/git/app.git", "/srv/git/app.git"],
     ["C:\\git\\app.git", "C:\\git\\app.git"],
+    // Only a URL has a part after ? or #. Elsewhere it's in a name.
+    ["D:\\C#\\app", "D:\\C#\\app"],
+    ["git@example.com:c#/app.git", "git@example.com:c#/app.git"],
     ["", null],
     // What is left could still hold a secret.
     ["https://u:p/w@h/x.git", null],

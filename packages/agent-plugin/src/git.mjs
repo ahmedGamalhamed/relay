@@ -98,8 +98,8 @@ function isOwnWorktree(repo, path) {
   }, false);
 }
 
-/** Every file in the folder with the hash of its content, as git would commit it. The names are kept as bytes. */
-function listing(repo, job, readAll = false) {
+/** Every file in the folder with the hash of its content, as git would commit it. */
+function listing(repo, job) {
   const own = mkdtempSync(join(job.temp, "repo-"));
   const index = join(own, "index");
   mkdirSync(join(own, "objects", "info"), { recursive: true });
@@ -107,41 +107,50 @@ function listing(repo, job, readAll = false) {
   const options = { settings: EXACT, env: { GIT_INDEX_FILE: index, GIT_OBJECT_DIRECTORY: join(own, "objects") } };
   // Git looks inside the files saved after its index. Rounding the index's time down makes it look at more of them.
   const saved = statSync(repo.index, { throwIfNoEntry: false });
-  const savedAt = saved && !readAll ? Math.max(1, Math.floor(saved.mtimeMs / 1000)) : 1;
+  const savedAt = saved ? Math.max(1, Math.floor(saved.mtimeMs / 1000)) : 1;
   if (saved) {
     copyFileSync(repo.index, index);
     utimesSync(index, savedAt, savedAt);
   }
-  run(repo, job, ["add", "-A"], options);
-  const lines = run(repo, job, ["ls-files", "-z", "-v", "-s"], options).toString("latin1").split("\0").filter(Boolean);
-
-  const list = [];
-  const inner = [];
-  const unsure = [];
-  for (const line of lines) {
-    if (performance.now() > job.deadline) throw new Error("No time left");
-    const [, tag, mode, hash, name] = /^(.) (\d+) (\w+) 0\t(.*)$/s.exec(line);
-    const path = Buffer.from(name, "latin1").toString();
-    if (mode === "160000" && isOwnWorktree(repo, path)) continue;
-    list.push(line);
-    if (tag !== "H") throw new Error("Git was told not to look at this file");
-    const file = join(repo.root, path);
-    if (mode === "160000") inner.push({ file, name, hash });
-    else if (mode !== "120000" && mayHideEdit(lstatSync(file), savedAt * 1000)) unsure.push({ path, hash });
+  let files = addAll(repo, job, options);
+  const missed = missedEdits(repo, job, options, files.filter(({ mode }) => mode.startsWith("100")), savedAt * 1000);
+  if (missed.length) {
+    // Entered again without their times, git has to read these files. It still knows which are stored with CRLF.
+    const input = Buffer.from(missed.map(({ mode, hash, name }) => `${mode} ${hash}\t${name}\0`).join(""), "latin1");
+    run(repo, job, ["update-index", "-z", "--index-info"], { ...options, input });
+    files = addAll(repo, job, options);
   }
-  if (unsure.length) {
-    const input = unsure.map(({ path }) => `${path}\n`).join("");
-    const hashes = run(repo, job, ["hash-object", "--stdin-paths"], { ...options, input }).toString();
-    if (hashes !== unsure.map(({ hash }) => `${hash}\n`).join("")) {
-      // Git missed an edit, or keeps line endings that hash-object converts. Reading every file settles it.
-      if (readAll) throw new Error("Git missed an edit");
-      return listing(repo, job, true);
-    }
-  }
-  for (const { file, name, hash } of inner) {
-    for (const empty of checkInside(file, hash, job)) list.push(`${EMPTY}${name}/${empty}`);
+  const list = files.map(({ line }) => line);
+  for (const { mode, hash, name, path } of files) {
+    if (mode !== "160000") continue;
+    for (const empty of checkInside(join(repo.root, path), hash, job)) list.push(`${EMPTY}${name}/${empty}`);
   }
   return { list, options };
+}
+
+/** Adds everything to the temporary index and lists it. `line` and `name` hold the bytes as they are. */
+function addAll(repo, job, options) {
+  run(repo, job, ["add", "-A"], options);
+  const lines = run(repo, job, ["ls-files", "-z", "-v", "-s"], options).toString("latin1").split("\0").filter(Boolean);
+  const files = lines.map((line) => {
+    const [, tag, mode, hash, name] = /^(.) (\d+) (\w+) 0\t(.*)$/s.exec(line);
+    return { line, tag, mode, hash, name, path: Buffer.from(name, "latin1").toString() };
+  });
+  const kept = files.filter(({ mode, path }) => mode !== "160000" || !isOwnWorktree(repo, path));
+  if (kept.some(({ tag }) => tag !== "H")) throw new Error("Git was told not to look at a file");
+  return kept;
+}
+
+/** The files whose content may not be what git listed. One process settles it for nearly all of them. */
+function missedEdits(repo, job, options, files, savedAtMs) {
+  const unsure = files.filter(({ path }) => {
+    if (performance.now() > job.deadline) throw new Error("No time left");
+    return mayHideEdit(lstatSync(join(repo.root, path)), savedAtMs);
+  });
+  if (!unsure.length) return [];
+  const input = unsure.map(({ path }) => `${path}\n`).join("");
+  const hashes = run(repo, job, ["hash-object", "--stdin-paths"], { ...options, input }).toString().split("\n");
+  return unsure.filter(({ hash }, i) => hash !== hashes[i]);
 }
 
 /**
@@ -241,11 +250,11 @@ export function readState(cwd, since, timeoutMs = LIMIT_MS) {
   });
 }
 
-/** A remote's address without a login or anything after ? or #. Null when part of a secret could be left. */
+/** A remote's address without a login, or a query in a URL. Null when part of a secret could be left. */
 export function publicAddress(address) {
   const clean = address.replace(/^([^/\\@]*:\/\/)[^/]*@/, "$1").replace(/^[^/\\]*@([^/\\@:]+:)/, "git@$1");
   if (clean.replace(/^git@/, "").includes("@")) return null;
-  return clean.replace(/[?#].*$/s, "") || null;
+  return clean.replace(/^([^/\\]*:\/\/[^?#]*).*$/s, "$1") || null;
 }
 
 function firstFiles(repo, paths) {
