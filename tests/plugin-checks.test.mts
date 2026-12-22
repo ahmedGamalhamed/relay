@@ -280,7 +280,7 @@ test("a PowerShell cd to a folder that isn't there", () => {
   one("cd web; pnpm test", { subdir: "web", certain: true }, { shell, root, exists });
   one("cd wbe; pnpm test", { subdir: "", certain: false, why: "hidden" }, { shell, root, exists });
   one("cd wbe; cd D:\\code\\app\\web; pnpm test", { subdir: "web", certain: false }, { shell, root, exists });
-  none(["cd C:\\nope; pnpm test"], { shell, root, exists });
+  one("cd C:\\nope; pnpm test", { subdir: "", certain: false }, { shell, root, exists });
   one("cd wbe; pnpm test", { subdir: "wbe", certain: true }, { shell, root });
   one("cd wbe && pnpm test", { subdir: "", certain: false }, { root, exists });
 });
@@ -624,8 +624,8 @@ test("Bash's $$ and escaped names hide nothing", () => {
 test("a missing folder outside the repo isn't this repo's check", () => {
   const root = "/home/sam/app";
   const exists = (path: string) => path === root;
-  for (const shell of ["bash", "powershell"] as const)
-    none(["cd /tmp/nothere && pnpm test", "cd ../nope && pnpm test", "npm --prefix /tmp/nothere test", "pnpm -C ../nope test"], { root, exists, shell });
+  for (const shell of ["bash", "powershell"] as const) none(["npm --prefix /tmp/nothere test", "pnpm -C ../nope test"], { root, exists, shell });
+  none(["cd /tmp/nothere && pnpm test", "cd ../nope && pnpm test"], { root, exists });
 });
 
 test("zsh builtins aren't allowed before a check", () => {
@@ -644,4 +644,18 @@ test("more everyday commands before a check", () => {
 test('PowerShell "&>" starts a background job', () => {
   one("pnpm test &> log", { certain: false, why: "hidden" }, { shell: "powershell" });
   one("pnpm test &> log", { certain: true });
+});
+
+test("PowerShell stays where it was after a cd that fails outside the repo", () => {
+  const shell = "powershell" as const;
+  const root = "D:\\code\\repo";
+  const cwd = "D:\\code\\repo\\web";
+  const exists = (path: string) => path === "D:/code/repo" || path === "D:/code/repo/web";
+  one("cd ..\\..\\nope; cd ..\\repo; pnpm test", { subdir: "web", certain: false, why: "hidden" }, { shell, root, cwd, exists });
+  one("cd C:\\nope; pnpm test", { subdir: "", certain: false, why: "hidden" }, { shell, root, exists });
+});
+
+test('":" is allowed before a check only on its own', () => {
+  whole([": && pnpm test"]);
+  one(": ${ONLY:=a} && pnpm test", { certain: false, why: "hidden" });
 });

@@ -95,7 +95,7 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
   let masked = hidden;
   let lost = false; // a folder is missing, so later checks may not have run where they say
   const missing = (path) => path !== null && Boolean(exists) && !exists(path);
-  // A folder outside the repo is followed even if it is missing, so its checks are dropped.
+  // A missing folder outside the repo is followed all the same, so that the checks run there are dropped.
   const missingInRepo = (path) => missing(path) && folders.inRepo(path) !== null;
 
   const add = (check, at, unsure = false) => {
@@ -111,7 +111,8 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
   const followCd = ({ words, safe }, timed) => {
     // "timeout cd" looks for a program called cd, so the shell doesn't move.
     const next = safe && !timed ? folders.cd(folder, words) : null;
-    if (missingInRepo(next)) lost = true;
+    // PowerShell carries on after a failed cd, in the folder it was in.
+    if (powershell ? missing(next) : missingInRepo(next)) lost = true;
     else folder = next;
   };
 
@@ -252,6 +253,8 @@ function keepsResult(words, powershell) {
   // A name from a variable, a pattern or an undecoded escape could be anything.
   if (name !== "[" && name !== "[[" && (words[first].pattern || /[$*?{[]/.test(name))) return false;
   if (name === "command") return args[0] === "-v";
+  // ": ${NAME:=value}" sets a variable.
+  if (name === ":") return !args.length;
   if (name === "export") return args.every(harmlessSetting);
   if (name === "set") return args.every((arg, i) => /^-[eux]+$|^-[eux]*o$/.test(arg) || (arg === "pipefail" && /o$/.test(args[i - 1])));
   // "printf -v" sets a variable.
