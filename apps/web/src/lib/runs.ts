@@ -165,7 +165,12 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   const run = await findRun(db, workspaceId, report);
   // A subagent without a run of its own counts for the main one, but it can't say how that one stopped.
   const borrowed = run.agentId !== (report.agentId || "");
-  const { sentAt, state } = report;
+  const { sentAt } = report;
+  // A helper in another folder, such as its own worktree, says nothing about the folder this run works in.
+  const elsewhere = borrowed && (report.folder || null) !== run.folderHash;
+  const state = elsewhere ? undefined : report.state;
+  // Our clock minus the computer's. A delayed report makes it too big, so the smallest one seen is the closest.
+  const offset = received - sentAt;
   // Git didn't answer in time, so only the content id says anything.
   const partial = state?.branch === "" && state.commit === null;
   // The stored state carries the time it was read, so a later report without one doesn't shut out an earlier state.
@@ -232,11 +237,20 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
           report.stopped ?? sql`CASE WHEN ${agentRuns.stopped} IN ('limit', 'error') THEN NULL ELSE ${agentRuns.stopped} END`,
         ),
       }),
-      ...(report.before && {
+      clockOffset: sql`min(coalesce(${agentRuns.clockOffset}, ${offset}), ${offset})`,
+      ...(report.before && !elsewhere && {
         statusCheckAt: sql`CASE WHEN ${agentRuns.workItemId} = ${report.before} THEN ${received} ELSE ${agentRuns.statusCheckAt} END`,
       }),
     })
     .where(eq(agentRuns.id, run.id));
+
+  // Every check of a run is moved onto our clock by the same amount, so they keep the computer's own order however
+  // late a report arrives. When that amount gets smaller, the stored checks move with it. Runs before the update.
+  const runOffset = sql`(SELECT ${agentRuns.clockOffset} FROM ${agentRuns} WHERE ${agentRuns.id} = ${run.id})`;
+  const move = db
+    .update(runChecks)
+    .set({ ranAt: sql`${runChecks.ranAt} - ${runOffset} + ${offset}` })
+    .where(and(eq(runChecks.runId, run.id), sql`${runOffset} > ${offset}`));
 
   // One insert each, because D1 allows 100 bound values in a query.
   const inserts = (report.checks ?? []).map((check) =>
@@ -248,11 +262,10 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
         runId: run.id,
         workspaceId,
         workItemId: run.workItemId,
-        // The computer's clock can be wrong, so its times are moved onto ours.
-        ranAt: check.ranAt + received - sentAt,
+        ranAt: sql`${check.ranAt} + ${runOffset}`,
       })
       .onConflictDoNothing(),
   );
-  await db.batch([update, ...inserts]);
+  await db.batch([move, update, ...inserts]);
   return { ok: true };
 }

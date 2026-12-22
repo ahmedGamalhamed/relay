@@ -234,6 +234,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   session_id TEXT,
   state TEXT,
   state_at INTEGER,
+  clock_offset INTEGER,
   status_check_at INTEGER,
   stopped TEXT,
   script_version TEXT NOT NULL,

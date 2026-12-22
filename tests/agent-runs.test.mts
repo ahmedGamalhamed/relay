@@ -379,3 +379,62 @@ test("a report takes few round trips, because hooks give up after a few seconds"
   // A new commit adds the claim, the activity and the checkpoint's read and write.
   assert.equal(await count(report({ state: state({ commits: [{ id: B, subject: "Two" }] }) })), 12);
 });
+
+const ran = (relay: Relay) =>
+  Object.fromEntries(all(relay, "SELECT tool_use_id, ran_at FROM run_checks").map((row) => [row.tool_use_id, row.ran_at as number]));
+
+test("a pass delivered late stays older than a failure that came after it", async () => {
+  const { relay, token } = await setup();
+  const failed = Date.now();
+  await send(token, report({ sentAt: failed, checks: [check({ toolUseId: "fail", result: "failed", ranAt: failed })] }));
+  // Run 10 seconds before the failure, and 30 seconds on the way.
+  const passed = Date.now() - 30_000;
+  await send(token, report({ sentAt: passed, checks: [check({ toolUseId: "pass", ranAt: passed })] }));
+  assert.ok(ran(relay).pass < ran(relay).fail);
+});
+
+test("a slow first report followed by a quick one keeps the order", async () => {
+  const { relay, token } = await setup();
+  const first = Date.now() - 30_000;
+  await send(token, report({ sentAt: first, checks: [check({ toolUseId: "first", ranAt: first })] }));
+  const slow = run(relay).clock_offset;
+  await send(token, report({ sentAt: Date.now(), checks: [check({ toolUseId: "second", ranAt: first + 20_000 })] }));
+  assert.equal(ran(relay).second - ran(relay).first, 20_000);
+  assert.ok(Math.abs(ran(relay).first - first) < 1000);
+  assert.ok(slow >= 30_000 && run(relay).clock_offset < 1000);
+  // A slow one again changes nothing that is stored.
+  const stored = ran(relay);
+  await send(token, report({ sentAt: first, checks: [check({ toolUseId: "first", ranAt: first })] }));
+  assert.deepEqual(ran(relay), stored);
+});
+
+test("a subagent's own run keeps its own clock offset", async () => {
+  const { relay, token } = await setup();
+  await send(token, report({ sentAt: Date.now() - 30_000 }));
+  relay.sqlite
+    .prepare("INSERT INTO agent_runs (id, workspace_id, agent, agent_session_id, agent_id, script_version, started_at, last_seen_at) SELECT 'own', workspace_id, agent, agent_session_id, 'sub', script_version, started_at, last_seen_at FROM agent_runs")
+    .run();
+  const sentAt = Date.now() - 60_000;
+  await send(token, report({ agentId: "sub", sentAt, checks: [check({ toolUseId: "sub", ranAt: sentAt })] }));
+  const before = ran(relay).sub;
+  assert.ok(Math.abs(before - Date.now()) < 1000);
+  await send(token, report({ sentAt: Date.now() }));
+  assert.equal(ran(relay).sub, before);
+});
+
+test("a helper in another folder adds its checks but none of its facts", async () => {
+  const { relay, token } = await setup();
+  await send(token, report({ folder: "main", state: state() }));
+  const work = await claim(relay, token);
+  const theirs = state({ branch: "worktree", contentId: "content-2", commits: [{ id: B, subject: "Theirs" }] });
+  await send(token, report({ agentId: "helper", folder: "worktree", state: theirs, before: work, checks: [check()] }));
+  await send(token, report({ agentId: "helper", state: theirs, before: work }));
+  assert.deepEqual([saved(relay).branch, saved(relay).contentId, run(relay).folder_hash], ["main", "content-1", "main"]);
+  assert.deepEqual([run(relay).status_check_at, commitsLogged(relay), checks(relay).length], [null, [], 1]);
+  // From the same folder its facts are the run's, and the main session may move.
+  await send(token, report({ agentId: "helper", folder: "main", state: state({ branch: "same" }), before: work }));
+  assert.equal(saved(relay).branch, "same");
+  assert.ok(run(relay).status_check_at);
+  await send(token, report({ folder: "moved", state: state({ branch: "elsewhere" }) }));
+  assert.deepEqual([saved(relay).branch, run(relay).folder_hash], ["elsewhere", "moved"]);
+});

@@ -266,6 +266,7 @@ export const agentRuns = sqliteTable("agent_runs", {
   sessionId: text("session_id"), // the claim
   state: text("state"), // JSON
   stateAt: integer("state_at"),
+  clockOffset: integer("clock_offset"), // our clock minus the computer's, from the least delayed report
   statusCheckAt: integer("status_check_at"),
   stopped: text("stopped"), // null | limit | error | ended
   scriptVersion: text("script_version").notNull(),
