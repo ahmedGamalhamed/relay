@@ -26,7 +26,8 @@ export function SearchDialog({ onClose }: { onClose: () => void }) {
 
 export function CaptureDialog({ projectId: first, onClose }: { projectId?: string; onClose: () => void }) {
   const { me, refresh } = useWorkspace();
-  const [projectId, setProjectId] = useState(first || me.projects[0]?.id || "");
+  const [chosen, setChosen] = useState(first || me.projects[0]?.id);
+  const projectId = chosen || me.projects[0]?.id; // The first project can arrive while this is open.
   const [type, setType] = useState("idea");
   const [title, setTitle] = useState("");
   const { run, busy, error } = useAction();
@@ -53,7 +54,7 @@ export function CaptureDialog({ projectId: first, onClose }: { projectId?: strin
         <Field label="What needs to happen?"><Input required value={title} onChange={(event) => setTitle(event.target.value)} /></Field>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Project">
-            <Select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
+            <Select value={projectId} onChange={(event) => setChosen(event.target.value)}>
               {me.projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
             </Select>
           </Field>

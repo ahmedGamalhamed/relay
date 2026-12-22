@@ -61,6 +61,7 @@ export type WorkItem = {
 };
 
 export type HomeData = {
+  projects: Project[];
   needsYou: WorkItem[];
   active: WorkItem[];
   next: WorkItem[];

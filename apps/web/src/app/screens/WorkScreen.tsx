@@ -20,8 +20,8 @@ export default function WorkScreen() {
 function WorkView({ id }: { id: string }) {
   const { me, refresh } = useWorkspace();
   const change = useAction();
-  const [savingBody, setSavingBody] = useState(false);
-  const { data, error, reload } = useApi<WorkData>(`work/${id}`, { live: true, paused: change.busy || savingBody });
+  const [savingBody, setSavingBody] = useState(0); // Saves on their way. A second can start before the first ends.
+  const { data, error, reload } = useApi<WorkData>(`work/${id}`, { live: true, paused: change.busy || savingBody > 0 });
   // The session the dialog asks about. It stays the same when the ticket's own session changes meanwhile.
   const [takingOver, setTakingOver] = useState<Session | null>(null);
   if (!data) {
@@ -39,18 +39,19 @@ function WorkView({ id }: { id: string }) {
       await api(`work/${id}`, { method: "PATCH", body });
       await refresh();
     });
-  // Agreeing to take over from one session isn't agreeing to take over from the next.
+  // Covers a session that changed on this page while the dialog was open. The page can be 15 seconds behind, and the
+  // server takes over from whichever session is open by then.
   const claim = (agreed?: Session) =>
     change.run(async () => {
       await api(`work/${id}/claim`, { method: "POST", body: { machine: "web app", takeover: agreed !== undefined && agreed.id === lastSession?.id } });
       await refresh();
     });
   const saveBody = async (body: Record<string, string>) => {
-    setSavingBody(true);
+    setSavingBody((n) => n + 1);
     try {
       await api(`work/${id}`, { method: "PATCH", body });
     } finally {
-      setSavingBody(false);
+      setSavingBody((n) => n - 1);
     }
   };
 
@@ -164,9 +165,10 @@ function ReleaseQuestion({ item, project }: { item: WorkItem; project: Project |
     if (saved !== answer) setAnswer(null); // A teammate answered something else.
   }
   useLayoutEffect(() => {
-    // The button that had focus is gone with the question, and later the line can go too.
-    if (answer) line.current?.focus();
-    else if (document.activeElement === line.current) passFocusTo(document.querySelector("h1"));
+    // Focus that was in the question is on the body now that it's gone. Anywhere else, the person has moved on.
+    if (answer) {
+      if (document.activeElement === document.body) line.current?.focus();
+    } else if (document.activeElement === line.current) passFocusTo(document.querySelector("h1"));
   }, [answer]);
   const asking = asksAboutReleases(item, project);
   return (

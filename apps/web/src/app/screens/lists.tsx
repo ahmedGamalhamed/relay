@@ -1,10 +1,10 @@
 // Home and the screens that are one list.
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { Link } from "react-router";
 import { Button, buttonClass, dimmed } from "../../components/ui/Button";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { ago } from "../logic";
+import { ago, projectsKey, tooSoonAfterMove } from "../logic";
 import { NewProjectDialog } from "../Overlays";
 import { PageHead, Panel, passFocusTo, useKeptFocus, WorkList } from "../parts";
 import ConnectScreen from "./ConnectScreen";
@@ -49,6 +49,20 @@ function passFocusOn(box: HTMLElement, decided: boolean) {
   passFocusTo(heading, neighbours);
 }
 
+/** Home's data, for the screens that show it. */
+function useHome() {
+  const { me, refresh } = useWorkspace();
+  const home = useApi<HomeData>("home", { live: true });
+  useKeptFocus();
+  // The sidebar and the lists take projects from `me`, which doesn't refresh by itself. Runs only when Home's projects
+  // change, so it asks once even if `me` still differs afterwards.
+  const projects = home.data && projectsKey(home.data.projects);
+  useEffect(() => {
+    if (projects && projects !== projectsKey(me.projects)) void refresh();
+  }, [projects]);
+  return home;
+}
+
 /** A follow-up waits in Inbox until a person accepts or drops it. */
 function Decide({ item }: { item: WorkItem }) {
   const { refresh } = useWorkspace();
@@ -65,10 +79,20 @@ function Decide({ item }: { item: WorkItem }) {
       if (element) passFocusOn(element, decided.current);
     };
   }, []);
+  // New data can move this row, and put its buttons under a pointer that was aimed at another ticket's.
+  const place = useRef<number | null>(null);
+  const movedAt = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const row = box.current?.closest("li");
+    if (!row) return;
+    const top = row.getBoundingClientRect().top + window.scrollY;
+    if (place.current !== null && Math.abs(top - place.current) >= 1) movedAt.current = performance.now();
+    place.current = top;
+  });
   if (!item.follows) return null;
   const off = change.busy || sent !== null;
-  const decide = (status: "next" | "dropped") => {
-    if (off) return;
+  const decide = (event: MouseEvent, status: "next" | "dropped") => {
+    if (off || tooSoonAfterMove(event, movedAt.current)) return;
     void change.run(async () => {
       await api(`work/${item.id}`, { method: "PATCH", body: { status } });
       decided.current = true;
@@ -79,8 +103,8 @@ function Decide({ item }: { item: WorkItem }) {
   return (
     <>
       <div ref={box} className="flex gap-2 px-4 pb-3 pl-9 sm:py-3 sm:pl-0">
-        <Button data-decide="next" className={dimmed} aria-disabled={off} aria-label={`Accept ${item.title}`} onClick={() => decide("next")}>Accept</Button>
-        <Button data-decide="dropped" kind="quiet" className={dimmed} aria-disabled={off} aria-label={`Drop ${item.title}`} onClick={() => decide("dropped")}>Drop</Button>
+        <Button data-decide="next" className={dimmed} aria-disabled={off} aria-label={`Accept ${item.title}`} onClick={(event) => decide(event, "next")}>Accept</Button>
+        <Button data-decide="dropped" kind="quiet" className={dimmed} aria-disabled={off} aria-label={`Drop ${item.title}`} onClick={(event) => decide(event, "dropped")}>Drop</Button>
         {/* Says it was saved, in case the list can't load again. */}
         <span role="status" className="self-center text-[13px] text-muted empty:-ml-2">{sent && (sent === "next" ? "Accepted" : "Dropped")}</span>
       </div>
@@ -104,8 +128,7 @@ export function HomeScreen() {
 
 function Dashboard() {
   const { me } = useWorkspace();
-  const { data, error, reload } = useApi<HomeData>("home", { live: true });
-  useKeptFocus();
+  const { data, error, reload } = useHome();
   const [creating, setCreating] = useState(false);
   const groups: [string, WorkItem[], typeof followUpActions?][] = data ? [["Needs you", data.needsYou], ["Active", data.active], ["Next", data.next], ["Inbox", data.inbox, followUpActions]] : [];
   return (
@@ -155,8 +178,7 @@ export function InboxScreen() {
 }
 
 export function NeedsYouScreen() {
-  const { data, error, reload } = useApi<HomeData>("home", { live: true });
-  useKeptFocus();
+  const { data, error, reload } = useHome();
   return (
     <>
       <PageHead title="Needs you" note="Blocked work, and work that's built but not released." />
@@ -167,8 +189,7 @@ export function NeedsYouScreen() {
 }
 
 export function InFlightScreen() {
-  const { data, error, reload } = useApi<HomeData>("home", { live: true });
-  useKeptFocus();
+  const { data, error, reload } = useHome();
   return (
     <>
       <PageHead title="In flight" note="Sessions that are open now." />

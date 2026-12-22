@@ -16,6 +16,19 @@ export function opensCapture(event: { key: string; ctrlKey: boolean; metaKey: bo
   return !typing && event.key.toLowerCase() === "c" && !event.ctrlKey && !event.metaKey && !event.altKey;
 }
 
+/**
+ * Whether a click on a row's button came so soon after the row moved that it was meant for what was there before.
+ * A key press (detail 0) always counts, because focus moves with the button.
+ */
+export function tooSoonAfterMove(click: { detail: number; timeStamp: number }, movedAt: number | null) {
+  return click.detail !== 0 && movedAt !== null && click.timeStamp - movedAt < 500;
+}
+
+/** The same text for the same projects, in any order. Only what the sidebar and the lists show of them counts. */
+export function projectsKey(projects: { id: string; name: string; slug: string; repoUrl: string | null }[]) {
+  return JSON.stringify(projects.map(({ id, name, slug, repoUrl }) => [id, name, slug, repoUrl]).sort(([a], [b]) => (a! < b! ? -1 : 1)));
+}
+
 /** What to save after an edit. Sending other fields too would put their old values back. */
 export function changedField(name: string, before: string, after: string): Record<string, string> | null {
   return before === after ? null : { [name]: after };

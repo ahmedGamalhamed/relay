@@ -1,12 +1,14 @@
 // When a screen asks for its data, and which answers it drops. It needs no browser, so the tests can run it.
 
 export const REFRESH_EVERY = 15_000;
+/** An answer that takes longer counts as failed. One that never came would end the refreshing for good. */
+export const REFRESH_LIMIT = 30_000;
 
 type Screen<T> = {
   /** Asks because the screen opened, or because a person did something. */
   load: () => Promise<T>;
   /** Asks without anyone noticing, so a failure is ignored. Without it, the screen only loads. */
-  refresh?: () => Promise<T>;
+  refresh?: (signal: AbortSignal) => Promise<T>;
   show: (data: T) => void;
   fail: (error: unknown) => void;
   visible: () => boolean;
@@ -30,7 +32,10 @@ export function keepLoaded<T>({ load, refresh, show, fail, visible }: Screen<T>)
     clearTimeout(timer);
     const mine = turn;
     refreshing = true;
-    const answer = await refresh().then((data) => ({ data }), () => null);
+    const limit = new AbortController();
+    const late = setTimeout(() => limit.abort(), REFRESH_LIMIT);
+    const answer = await refresh(limit.signal).then((data) => ({ data }), () => null);
+    clearTimeout(late);
     refreshing = false;
     if (mine !== turn) return; // Whatever ended this turn has started the timer again.
     if (answer) show(answer.data);

@@ -150,3 +150,15 @@ test("a ticket comes with its project, without the merge check's own time", asyn
   assert.equal(project.mergeReleases, "no");
   assert.equal("mergesCheckedAt" in project, false);
 });
+
+test("home lists the workspace's projects, and a new one changes its tag", async () => {
+  const { relay, get } = await workspace();
+  const etag = (await relay.api("home")).headers.get("etag")!;
+  await relay.api("projects", { method: "POST", body: { name: "Site" } });
+  assert.equal((await relay.api("home", { headers: { "if-none-match": etag } })).status, 200);
+  relay.sqlite.exec("INSERT INTO projects (id, workspace_id, name, slug, created_at) VALUES ('theirs', 'ws_other', 'Theirs', 'theirs', 1)");
+  const { projects } = await get("home");
+  assert.deepEqual(projects.map((project: any) => project.name), ["App", "Site"]);
+  assert.deepEqual(projects, (await get("me")).projects);
+  assert.equal("mergesCheckedAt" in projects[0], false);
+});

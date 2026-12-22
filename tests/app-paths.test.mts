@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterSignIn, asksAboutReleases, changedField, errorText, mergeLabel, opensCapture, openTicketMerge, releaseNote, signInPath } from "../apps/web/src/app/logic.ts";
+import { afterSignIn, asksAboutReleases, changedField, errorText, mergeLabel, opensCapture, openTicketMerge, projectsKey, releaseNote, signInPath, tooSoonAfterMove } from "../apps/web/src/app/logic.ts";
 
 test("signing in again returns to the same screen", () => {
   const path = signInPath({ pathname: "/app/work/1", search: "?a=1" });
@@ -56,6 +56,28 @@ test("only a built, merged ticket in a repo that hasn't answered asks about rele
   assert.equal(asksAboutReleases(item, { ...project, repoUrl: null }), false);
   for (const mergeReleases of ["yes", "no"] as const) assert.equal(asksAboutReleases(item, { ...project, mergeReleases }), false);
   assert.equal(asksAboutReleases(item, null), false);
+});
+
+test("a click right after its row moved doesn't count, and a key press always does", () => {
+  const click = (timeStamp: number, detail = 1) => ({ detail, timeStamp });
+  assert.equal(tooSoonAfterMove(click(1000), null), false);
+  assert.equal(tooSoonAfterMove(click(1000), 1000), true);
+  assert.equal(tooSoonAfterMove(click(1499), 1000), true);
+  assert.equal(tooSoonAfterMove(click(1500), 1000), false);
+  // Pressed before the move and handled after it: the button under the pointer is already another one.
+  assert.equal(tooSoonAfterMove(click(990), 1000), true);
+  assert.equal(tooSoonAfterMove(click(1001, 0), 1000), false);
+});
+
+test("projects count as other ones when one is added, gone, renamed or gets another repo", () => {
+  const app = { id: "p1", name: "App", slug: "app", repoUrl: null, mergeReleases: null };
+  const site = { id: "p2", name: "Site", slug: "site", repoUrl: "https://github.com/org/site", mergeReleases: null };
+  const key = projectsKey([app, site]);
+  assert.equal(projectsKey([site, app]), key);
+  assert.equal(projectsKey([{ ...app, mergeReleases: "yes" }, site] as (typeof app)[]), key);
+  for (const other of [[], [app], [{ ...app, id: "p3" }, site], [{ ...app, name: "Apps" }, site], [{ ...app, slug: "apps" }, site], [{ ...app, repoUrl: "https://github.com/org/app" }, site]]) {
+    assert.notEqual(projectsKey(other), key);
+  }
 });
 
 test("after a yes, the ticket is said to move only while it's going to", () => {

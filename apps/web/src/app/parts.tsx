@@ -34,8 +34,11 @@ export function useKeptFocus() {
     const gone = opened.current && focused instanceof HTMLAnchorElement && !focused.isConnected;
     opened.current = true;
     if (!gone) return;
-    const links = Array.from(document.querySelectorAll<HTMLElement>("main a"));
-    passFocusTo(document.querySelector("h1"), links.filter((link) => link.getAttribute("href") === focused.getAttribute("href")));
+    const links = Array.from(document.querySelectorAll<HTMLElement>("main a")).filter((link) => link.getAttribute("href") === focused.getAttribute("href"));
+    // An Inbox row that goes may have passed focus to its section's heading already, which is nearer.
+    queueMicrotask(() => {
+      if (links.length || document.activeElement === document.body) passFocusTo(document.querySelector("h1"), links);
+    });
   });
 }
 
@@ -186,6 +189,7 @@ export function SavedText({ name, label, value, multiline, placeholder, save }: 
   const [done, setDone] = useState(false);
   const saved = useRef(value);
   const start = useRef(value); // What was in the box before typing.
+  const field = useRef<HTMLLabelElement>(null);
   const { run, busy, error } = useAction();
   const showSaved = () => {
     start.current = saved.current;
@@ -193,8 +197,9 @@ export function SavedText({ name, label, value, multiline, placeholder, save }: 
   };
   useEffect(() => {
     saved.current = value;
-    // Someone else's edit arrives here. Don't put it over text that isn't saved yet.
-    if (text === start.current) showSaved();
+    // Someone else's edit arrives here. Don't put it over text that isn't saved yet, or under the cursor: leaving the
+    // box shows it.
+    if (text === start.current && !field.current?.contains(document.activeElement)) showSaved();
   }, [value]);
   async function store() {
     const change = changedField(name, start.current, text);
@@ -217,7 +222,7 @@ export function SavedText({ name, label, value, multiline, placeholder, save }: 
   };
   return (
     <div className="grid gap-1.5">
-      <label className="grid gap-1.5 text-sm text-muted">
+      <label ref={field} className="grid gap-1.5 text-sm text-muted">
         <span className="flex justify-between gap-3">{label}<span role="status" className="text-faint">{busy ? "Saving…" : done && !error ? "Saved" : ""}</span></span>
         {multiline ? <Textarea {...box} /> : <Input {...box} />}
       </label>

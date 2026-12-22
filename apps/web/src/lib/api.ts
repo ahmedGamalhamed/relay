@@ -545,7 +545,9 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       .from(sessions)
       .where(and(eq(sessions.workspaceId, user.workspaceId), eq(sessions.status, "active")))
       .orderBy(desc(sessions.startedAt));
+    const projectRows = await db.select().from(projects).where(eq(projects.workspaceId, user.workspaceId));
     const reply = await jsonWithTag(request, {
+      projects: projectRows.map(publicProject),
       needsYou: items.filter((item) => item.status === "blocked" || item.status === "built"),
       inFlight: activeSessions.map((session) => {
         const item = byId.get(session.workItemId || "");
