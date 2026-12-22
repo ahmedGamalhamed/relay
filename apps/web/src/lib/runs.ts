@@ -3,7 +3,7 @@
 import { and, eq, inArray, isNull, lt, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
-import { agentRuns, apiTokens, runChecks, sessions, workItems } from "../db/schema";
+import { agentRuns, apiTokens, projects, runChecks, sessions, workItems } from "../db/schema";
 import { claimsOf, fingerprint, sawFirst, type Claim, type Run } from "./facts";
 import { canonicalRepoUrl } from "./github-url";
 import { addCommits, openSession, recoverClaim } from "./handoff";
@@ -509,7 +509,8 @@ export function startWrites(db: Db, run: Run, projectId: string | undefined) {
   ] as const;
 }
 
-export async function reportRun(db: Db, workspaceId: string, report: Report): Promise<{ ok: true; notice?: string }> {
+/** A claim is answered with its project, which the plugin remembers for a folder without a remote. */
+export async function reportRun(db: Db, workspaceId: string, report: Report): Promise<{ ok: true; notice?: string; project?: string }> {
   const received = now();
   const { runs, run, main, claim } = await findRun(db, workspaceId, report, received);
   const agentId = report.agentId || "";
@@ -673,9 +674,11 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
     ...before,
     ...inserts,
     ...(ended ? writeEnd(db, { workspaceId, agentSessionId: report.session, agentId }, sentAt) : []),
+    db.select({ slug: projects.slug }).from(projects).where(eq(projects.id, claim?.projectId ?? "")),
     readClaims(db, run),
   ]);
   const claimRows = results.at(-1) as ClaimRow[];
+  const [of] = results.at(-2) as Array<{ slug: string }>;
   // The claims whose checks these are. Only a check that wasn't stored yet is news.
   const checked = (results.slice(before.length, before.length + inserts.length) as Array<Array<{ runId: string }>>).flatMap(([stored], i) => {
     const claims = claimRows.filter((row) => row.runId === stored?.runId);
@@ -687,5 +690,5 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   await recoverAll(db, claimRows, (row) =>
     row.current ? Boolean(row.ended) && row.stopped === "ended" && ((newer && row.runId === run.id) || checked.includes(row)) : checked.includes(row),
   );
-  return { ok: true };
+  return { ok: true, ...(of && { project: of.slug }) };
 }

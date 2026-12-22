@@ -94,6 +94,15 @@ test("a folder with no remote uses the project the script remembered", async () 
   assert.equal(run(relay).project_id, all(relay, "SELECT id FROM projects")[0].id);
 });
 
+test("a reported claim is answered with its project, for a folder with no remote", async () => {
+  const { relay, token } = await setup();
+  const made = await relay.call(token, "create_work", { project: "app", type: "task", title: "Search" });
+  const { data } = await relay.call(token, "claim_work", { id: made.data.id });
+  const claimed = { work: made.data.id, session: data.session };
+  assert.deepEqual((await send(token, report({ claimed }))).body, { ok: true, project: "app" });
+  assert.deepEqual((await send(token, report({ claimed: { ...claimed, session: "ses_unknown" } }))).body, { ok: true });
+});
+
 test("the folder's path and a login in the remote are never stored", async () => {
   const { relay, token } = await setup();
   await send(token, report({ state: state({ root: "C:/Users/sam/app", repo: "https://sam:p@SECRET@github.com/acme/app.git" }) }));
