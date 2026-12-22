@@ -1,0 +1,11 @@
+{
+  "session_id": "0002c0ff-ee12-4456-8890-abcdef123456",
+  "transcript_path": "C:\\Users\\sam\\.claude\\projects\\C--Users-sam-code-demo\\0002c0ff-ee12-4456-8890-abcdef123456.jsonl",
+  "cwd": "C:\\Users\\sam\\code\\demo",
+  "hook_event_name": "SessionStart",
+  "source": "resume",
+  "seconds_since_last_response": 1863,
+  "context_tokens": 105,
+  "prompt_cache_likely_expired": true,
+  "estimated_cache_write_usd": 0.0007
+}

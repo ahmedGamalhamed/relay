@@ -1,0 +1,21 @@
+{
+  "session_id": "0014c0ff-ee12-4456-8890-abcdef123456",
+  "transcript_path": "C:\\Users\\sam\\.claude\\projects\\C--Users-sam-code-demo\\0014c0ff-ee12-4456-8890-abcdef123456.jsonl",
+  "cwd": "C:\\Users\\sam\\code\\demo",
+  "prompt_id": "0015c0ff-ee12-4456-8890-abcdef123456",
+  "permission_mode": "default",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PostToolUseFailure",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "pnpm test:slow",
+    "timeout": 8000,
+    "description": "Run the slow tests"
+  },
+  "tool_use_id": "toolu_010000000000000000000022",
+  "error": "Exit code 143\nCommand timed out after 8s",
+  "is_interrupt": false,
+  "duration_ms": 12910
+}
