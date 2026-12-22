@@ -107,7 +107,9 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     const doubtful = unsure || at === null || lost || changes.length > 0;
     // Narrowed from outside, so the project's own check didn't run.
     const listed = changes.length ? null : check.listed;
-    found.push({ ...check, subdir, exact, trimmed: check.shown !== exact, full, whole, listed, doubtful });
+    // Listing a command doesn't change whether it was trimmed, which its id depends on.
+    const { said = check.shown, ...rest } = check;
+    found.push({ ...rest, subdir, exact, trimmed: said !== exact, full, whole, listed, doubtful });
   };
   const addListed = (text, unsure) =>
     add({ kind: "listed", core: text, shown: text, exact: text, full: true, whole: true, listed: text }, folder, unsure);
@@ -131,10 +133,12 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     // Words are looked up from the folder the check runs in.
     const isFile = (word) => at !== null && Boolean(exists?.(folders.join(at, word)));
     const whole = isWhole(run, args, env);
+    const said = shownCommand(run.said, args, run.tool, isFile);
     const check = {
       kind: run.kind,
       core: run.core,
-      shown: listedAs ?? shownCommand(run.said, args, run.tool, isFile),
+      shown: listedAs ?? said,
+      said,
       exact: words.map((word) => word.raw).join(" "),
       // A script with a suffix, such as "test:e2e", is only part of the work even when it runs whole.
       full: whole && !run.suffix,

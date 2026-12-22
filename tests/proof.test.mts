@@ -423,3 +423,43 @@ test("a suffix script that was listed once can't verify by itself later", () => 
   assert.equal(decide(["pnpm test:unit"]), "verified");
   assert.equal(decide([]), "unverified");
 });
+
+// A project lists a narrower form when the plain one may not work there. [the listed command, the suggestion]
+const narrower: [string, string, string?][] = [
+  ["pnpm test --filter=api", "pnpm test --filter=api"],
+  ["NODE_OPTIONS=--max-old-space-size=4096 pnpm test", "NODE_OPTIONS=--max-old-space-size=4096 pnpm test"],
+  ["pnpm -C web test a.ts", "pnpm -C web test a.ts"],
+  ["cd web && pnpm test a.ts", "cd web && pnpm test a.ts"],
+  ["pnpm test --filter=api", "cd web && pnpm test --filter=api", "web"],
+];
+
+for (const [command, suggested, folder = ""] of narrower) {
+  test(`a failed listed check is suggested as listed: ${command}${folder && ` (in ${folder})`}`, () => {
+    const listed = [command];
+    const failure = report(command, "failed", 1, listed, folder);
+    const decide = (checks: CheckRow[]) => decideProof({ checks, contentId: "now", required: listed, fresh: true });
+    // Whichever way the rows arrive.
+    assert.equal(decide(failure).rerun, suggested);
+    assert.equal(decide([...failure].reverse()).rerun, suggested);
+    const after = decide([...failure, ...report(suggested, "passed", 2, listed, "")]);
+    assert.ok(!after.reason.includes("failed"), after.reason);
+  });
+}
+
+test("a failed check that left the list is suggested in full", () => {
+  const checks = report("pnpm test --filter=api", "failed", 1, ["pnpm test --filter=api"], "");
+  assert.equal(decideProof({ checks, contentId: "now", required: [], fresh: true }).rerun, "pnpm test");
+});
+
+test("a listed check clears its failure from another computer, in the same folder only", () => {
+  // On another computer the id of a trimmed command differs.
+  const elsewhere = (row: CheckRow) => ({ ...row, checkId: `laptop:${row.checkId}` });
+  const listed = ["pnpm test --filter=api"];
+  const failure = report(listed[0], "failed", 1, listed, "").map(elsewhere);
+  const decide = (passes: CheckRow[]) => decideProof({ checks: [...failure, ...passes], contentId: "now", required: listed, fresh: true });
+  assert.equal(decide(report(listed[0], "passed", 2, listed, "")).verdict, "verified");
+  assert.equal(decide(report(listed[0], "passed", 2, listed, "web")).reason, failed("pnpm test --filter=api"));
+  // Rows that aren't listed have nothing in common here.
+  const plain = report(listed[0], "passed", 2, [], "");
+  assert.equal(decide(plain).reason, failed("pnpm test --filter=api"));
+});

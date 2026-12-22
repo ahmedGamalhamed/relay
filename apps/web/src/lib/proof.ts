@@ -20,8 +20,11 @@ const UNKNOWN_BECAUSE = {
   changed: (name: string) => `Code changed while ${name} ran, so its result is unknown.`,
 };
 
+// A listed check is known by its text as well, so that it clears across computers.
 const clears = (pass: CheckRow, failure: CheckRow) =>
-  pass.checkId === failure.checkId || (pass.whole && pass.core === failure.core && pass.subdir === failure.subdir);
+  pass.checkId === failure.checkId ||
+  (pass.subdir === failure.subdir &&
+    ((pass.whole && pass.core === failure.core) || (pass.listed !== null && pass.listed === failure.listed)));
 
 /** The failures no later pass has cleared. `rows` are oldest first. */
 function standing(rows: CheckRow[]): CheckRow[] {
@@ -44,7 +47,8 @@ function blocking(rows: CheckRow[], contentId: string | null): { failure: CheckR
     (failure) => failure.contentId !== null || here.slice(0, here.indexOf(failure)).some((r) => r.result === "passed" && clears(r, failure)),
   );
   const open = standing(rows);
-  const failure = [...open, ...undone].sort((a, b) => a.ranAt - b.ranAt).at(-1);
+  // Of failures at the same time, the project's own check is the one to report.
+  const failure = [...open, ...undone].sort((a, b) => a.ranAt - b.ranAt || Number(a.listed !== null) - Number(b.listed !== null)).at(-1);
   return failure && { failure, says: open.includes(failure) ? "failed and hasn't passed since" : "failed on the current code" };
 }
 
@@ -106,7 +110,9 @@ export function decideProof(input: { checks: CheckRow[]; contentId: string | nul
   const blocked = blocking(rows.filter((row) => !gone(row)), contentId);
   if (blocked) {
     const { failure, says } = blocked;
-    return unverified(`${inFolder(failure.shown, failure.subdir)} ${says}.`, again(failure));
+    // A listed check is run as listed: the plain command may not work in this project.
+    const core = failure.listed !== null && required.includes(failure.listed) ? failure.listed : failure.core;
+    return unverified(`${inFolder(failure.shown, failure.subdir)} ${says}.`, again({ ...failure, core }));
   }
 
   if (contentId === null) return unverified("Couldn't confirm which code is here now.", required[0] ?? allTests(rows));

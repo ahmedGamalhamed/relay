@@ -743,3 +743,12 @@ test("a listed command that names a folder is also the check in that folder", ()
     [["listed", "pnpm -C web test", "", "pnpm -C web test"], ["test", "pnpm test", "web", null]],
   );
 });
+
+test("listing a command doesn't change whether it counts as trimmed", () => {
+  for (const command of ["pnpm test", "pnpm test --filter=api", "API_KEY=x pnpm test --token=y", "pnpm test 2>&1", "CI=1 pnpm test", "export A=1 && pnpm test"]) {
+    const [natural] = parseChecks(command);
+    const written = command.replace("export A=1 && ", "");
+    one(command, { trimmed: natural.trimmed, exact: natural.exact, shown: written }, { listed: [written] });
+  }
+  one("./ci.sh --all", { kind: "listed", trimmed: false }, { listed: ["./ci.sh --all"] });
+});
