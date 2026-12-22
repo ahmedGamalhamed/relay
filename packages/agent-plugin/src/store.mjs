@@ -1,0 +1,303 @@
+// What the script remembers between hooks, in the plugin's data folder: reports that haven't arrived yet, and a few
+// facts about each session. It holds no token, no path, no command as typed and no output. Nothing here throws: a full
+// disk or a broken file must not reach the person.
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import {
+  appendFileSync, closeSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+
+const DAY = 86_400_000;
+const WEEK = 7 * DAY;
+const LONGEST_LOG = 90_000;
+const LOCK_LASTS = 60_000; // Longer than any process of ours lives, so an older lock was left by a killed one.
+const TASK = /^wrk_[0-9a-f-]{36}$/;
+const ITEM = /^item-(start|claimed|check|state|ended)-(\d{1,15})-(\w+)-(\w+)$/;
+// Nobody but the person can read these files, where the system knows such a thing.
+const FILE = { mode: 0o600 };
+const FOLDER = { recursive: true, mode: 0o700 };
+
+// The same as in plugin.json. Claude Code only passes on a setting that the person set.
+export const DEFAULT_URL = "https://versolle.com";
+
+export const settings = (env) => ({
+  data: env.CLAUDE_PLUGIN_DATA,
+  token: env.CLAUDE_PLUGIN_OPTION_TOKEN,
+  // People paste the address of the MCP server too.
+  address: (env.CLAUDE_PLUGIN_OPTION_URL?.trim() || DEFAULT_URL).replace(/\/+$/, "").replace(/\/mcp$/, ""),
+});
+
+function attempt(work, otherwise = null) {
+  try {
+    return work();
+  } catch {
+    return otherwise;
+  }
+}
+const parse = (text) => attempt(() => JSON.parse(text));
+const names = (folder) => attempt(() => readdirSync(folder), []);
+const age = (path) => attempt(() => Date.now() - statSync(path).mtimeMs, 0);
+const remove = (path) => attempt(() => (rmSync(path, { force: true }), true), false);
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** On Windows a file that another process is just reading or replacing refuses for a moment. */
+function patiently(work) {
+  for (let tries = 0; ; tries++) {
+    try {
+      return work();
+    } catch (error) {
+      if (tries === 20 || !["EPERM", "EBUSY", "EACCES"].includes(error.code)) throw error;
+      pause(5);
+    }
+  }
+}
+
+/** The file's text, null if there is none, or undefined if it can't be read. */
+function read(path) {
+  try {
+    return patiently(() => readFileSync(path, "utf8"));
+  } catch (error) {
+    return error.code === "ENOENT" ? null : undefined;
+  }
+}
+
+/** Writes a whole file or nothing: readers never see half of one. Throws. */
+function replace(folder, name, text) {
+  const temporary = join(folder, `${name}.${randomBytes(6).toString("hex")}.tmp`);
+  const write = () => writeFileSync(temporary, text, FILE);
+  try {
+    try {
+      write();
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      mkdirSync(folder, FOLDER);
+      write();
+    }
+    patiently(() => renameSync(temporary, join(folder, name)));
+  } catch (error) {
+    remove(temporary);
+    throw error;
+  }
+}
+
+/** The random key that ids are made with. It never leaves this computer. */
+function readKey(data) {
+  const path = join(data, "key");
+  const isKey = (text) => /^[0-9a-f]{64}$/.test(text ?? "");
+  const found = read(path);
+  if (isKey(found)) return found;
+  if (found === undefined) return null; // It is there, but can't be read just now.
+  mkdirSync(data, FOLDER);
+  if (found !== null) remove(path);
+  const temporary = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(temporary, randomBytes(32).toString("hex"), FILE);
+    try {
+      // This fails if another script made the key first.
+      linkSync(temporary, path);
+    } catch {
+      // Not every disk has links.
+      if (read(path) === null) renameSync(temporary, path);
+    }
+  } finally {
+    remove(temporary);
+  }
+  const made = read(path);
+  return isKey(made) ? made : null;
+}
+
+/** One line for whoever looks into a problem. Only our own words, status codes and error codes. */
+export function log(env, line) {
+  const { data } = settings(env);
+  if (!data) return;
+  const path = join(data, "log");
+  attempt(() => {
+    const entry = `${new Date().toISOString()} ${line.slice(0, 300)}\n`;
+    if ((attempt(() => statSync(path).size) ?? 0) + entry.length > LONGEST_LOG) {
+      replace(data, "log", readFileSync(path, "utf8").slice(-LONGEST_LOG / 2).replace(/^.*\n/, ""));
+    }
+    appendFileSync(path, entry, FILE);
+  });
+}
+
+/** Opens what is kept for one address and token, or null when the folder can't be used. */
+export function openStore(env) {
+  const { data, address, token } = settings(env);
+  const key = data && attempt(() => readKey(data));
+  if (!key) return null;
+  const hash = (text) => createHmac("sha256", key).update(text).digest("hex");
+  // After a change of address or token the old reports stay behind here, and are never sent to the new one.
+  const home = join(data, hash(`owner\0${address}\0${token}`).slice(0, 32));
+  const sessions = join(home, "sessions");
+  const lost = join(home, "lost");
+  const folders = join(home, "folders");
+
+  return {
+    hash,
+    session: (id) => openSession(join(sessions, createHash("sha256").update(id).digest("hex").slice(0, 32)), hash, lost),
+    /** Every session with something unsent. */
+    waiting: () => names(sessions).map((name) => openSession(join(sessions, name), hash, lost)).filter((session) => session.items().length),
+    /** The project a folder without a remote used last. */
+    projectOf: (folder) => read(join(folders, folder)) || undefined,
+    rememberProject: (folder, slug) => attempt(() => replace(folders, folder, slug)),
+    /** Clears what nobody will need: anything untouched for a week, whichever address it was for. */
+    sweep() {
+      for (const owner of names(data).filter((name) => /^[0-9a-f]{32}$/.test(name))) {
+        for (const name of names(join(data, owner, "sessions"))) sweepSession(join(data, owner, "sessions", name));
+        for (const name of names(join(data, owner, "lost"))) forget(join(data, owner, "lost", name), WEEK);
+        attempt(() => rmdirSync(join(data, owner, "sessions")));
+        attempt(() => rmdirSync(join(data, owner, "lost")));
+        if (join(data, owner) === home) continue;
+        for (const name of names(join(data, owner, "folders"))) forget(join(data, owner, "folders", name), WEEK);
+        attempt(() => rmdirSync(join(data, owner, "folders")));
+        attempt(() => rmdirSync(join(data, owner)));
+      }
+      for (const name of names(data)) if (name.endsWith(".tmp")) forget(join(data, name), DAY);
+    },
+  };
+}
+
+const forget = (path, after) => age(path) > after && remove(path);
+
+function sweepSession(folder) {
+  const files = names(folder);
+  if (files.every((name) => age(join(folder, name)) > WEEK)) {
+    for (const name of files) remove(join(folder, name));
+    attempt(() => rmdirSync(folder));
+    return;
+  }
+  // A command that was interrupted never gets a result, so its note stays.
+  for (const name of files) if (name.startsWith("before-") || name.endsWith(".tmp")) forget(join(folder, name), DAY);
+}
+
+/** What is kept of one session, a file for each thing, so that two scripts at once can't undo each other. */
+function openSession(folder, hash, lost) {
+  const path = (name) => join(folder, name);
+  const agentKey = (agentId) => (agentId ? hash(`agent\0${agentId}`).slice(0, 16) : "main");
+  const session = {
+    /** Turns false when something couldn't be written, so nobody can tell what is missing. */
+    healthy: true,
+    agentKey,
+    get: (name) => read(path(name)) ?? null,
+    set(name, text) {
+      try {
+        replace(folder, name, String(text));
+        return true;
+      } catch {
+        session.healthy = false;
+        return false;
+      }
+    },
+    remove: (name) => remove(path(name)),
+    /** Now, but always later than any time this session used before, also when the computer's clock was set back. */
+    tick(clock = Date.now()) {
+      const last = Number(session.get("clock"));
+      const at = last > 0 && last < 1e14 ? Math.max(clock, last + 1) : clock;
+      session.set("clock", at);
+      return at;
+    },
+
+    noteName: (toolUseId) => `before-${hash(`tool\0${toolUseId}`).slice(0, 32)}`,
+    readNote: (toolUseId) => parse(session.get(session.noteName(toolUseId))),
+
+    /** The reports that haven't been confirmed, in no order. Their files' names say what they are. */
+    items: () =>
+      names(folder).flatMap((name) => {
+        const [, kind, at, agent] = ITEM.exec(name) ?? [];
+        return kind ? [{ name, kind, at: Number(at), agent }] : [];
+      }),
+    /** The report, null if it is gone, or undefined if it can't be read. `broken` says it never will be. */
+    readItem(item) {
+      const text = read(path(item.name));
+      if (typeof text !== "string") return { body: text, broken: false };
+      const body = parse(text);
+      return body && typeof body === "object" ? { body, broken: false } : { body: null, broken: true };
+    },
+    /** Keeps a report until it is confirmed. A new state or end takes the place of older ones. False if it can't. */
+    put(kind, at, agentId, body, id = randomBytes(6).toString("hex")) {
+      const name = `item-${kind}-${at}-${agentKey(agentId)}-${id}`;
+      if (!session.set(name, JSON.stringify(body))) return false;
+      if (["start", "state", "ended"].includes(kind)) {
+        const others = session.items().filter((item) => item.kind === kind && item.agent === agentKey(agentId) && item.at < at);
+        for (const item of others) remove(path(item.name));
+      }
+      return true;
+    },
+
+    /** The task an agent of this session claimed last. */
+    taskOf: (agentId) => TASK.exec(session.get(`task-${agentKey(agentId)}`) ?? "")?.[0] ?? null,
+    /**
+     * Notes that a check will never arrive, so that nothing is proven without it. An empty file, because one can often
+     * still be made on a full disk.
+     */
+    markLost(agent) {
+      const [task] = [`task-${agent}`, "task-main"].map(session.get).filter((name) => TASK.test(name ?? ""));
+      const [where, name] = task ? [lost, task] : [folder, "lost"];
+      return attempt(() => {
+        mkdirSync(where, FOLDER);
+        closeSync(openSync(join(where, name), "a", FILE.mode));
+        return true;
+      }, false);
+    },
+    isLost: (task) => read(path("lost")) !== null || read(join(lost, task)) !== null,
+
+    /** Waits for its turn to send for this session. False if that takes too long. `until` is on performance.now(). */
+    async lock(until) {
+      for (;;) {
+        try {
+          writeFileSync(path("lock"), String(process.pid), { ...FILE, flag: "wx" });
+          return true;
+        } catch (error) {
+          if (error.code === "ENOENT" && attempt(() => (mkdirSync(folder, FOLDER), true))) continue;
+          if (!["EEXIST", "EPERM", "EBUSY", "EACCES"].includes(error.code)) {
+            remove(path("lock"));
+            return false;
+          }
+        }
+        if (takeStale(path("lock"))) continue;
+        if (performance.now() >= until) return false;
+        await new Promise((done) => setTimeout(done, 25));
+      }
+    },
+    unlock: () => read(path("lock")) === String(process.pid) && remove(path("lock")),
+
+    /** Whether anything was ever reported of it. Outside a repo and without a project nothing is. */
+    isKnown: () => names(folder).some((name) => /^(started|since|task-|item-)/.test(name)),
+    /** Removes a finished session. A report written meanwhile keeps its folder. */
+    clear() {
+      const files = names(folder);
+      if (session.items().length || files.includes("lost")) return;
+      for (const name of files) if (!ITEM.test(name) && name !== "lock") remove(path(name));
+    },
+    /** After unlocking: an empty folder can go. */
+    tidy: () => attempt(() => rmdirSync(folder)),
+  };
+  return session;
+}
+
+/** Takes away a lock whose process is gone. */
+function takeStale(path) {
+  const owner = read(path);
+  if (owner === null) return true;
+  if (owner === undefined) return false;
+  const pid = Number(owner);
+  const old = Math.abs(age(path));
+  // It is empty for a moment while it is being made.
+  const gone = pid > 0 ? !isRunning(pid) : old > 2_000;
+  if (!gone && old < LOCK_LASTS) return false;
+  // Moved away first: another script may have replaced it since it was read, and then it goes back.
+  const aside = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  if (!attempt(() => (renameSync(path, aside), true))) return false;
+  if (read(aside) !== owner) attempt(() => linkSync(aside, path));
+  remove(aside);
+  return true;
+}
+
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM"; // someone else's process
+  }
+}

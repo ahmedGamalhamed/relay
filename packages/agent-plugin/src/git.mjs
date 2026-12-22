@@ -250,6 +250,25 @@ export function readState(cwd, since, timeoutMs = LIMIT_MS) {
   });
 }
 
+/** The top folder of the repo a folder is in, or null. Starts no process. */
+export const repoRoot = (cwd) => attempt(() => locate(cwd).root);
+
+/** The same, or the folder itself outside a git repo. */
+export const projectFolder = (cwd) => repoRoot(cwd) ?? attempt(() => realpathSync.native(cwd), cwd);
+
+/** Which repo a folder belongs to and its latest commit, without working out its content. Null outside a git repo. */
+export function readPlace(cwd, timeoutMs = LIMIT_MS) {
+  return within(timeoutMs, (job) => {
+    const repo = locate(cwd);
+    const git = (...args) => run(repo, job, args).toString().trim();
+    return {
+      root: repo.root,
+      repo: attempt(() => publicAddress(git("remote", "get-url", "origin"))),
+      commit: attempt(() => git("rev-parse", "--verify", "--quiet", "HEAD")),
+    };
+  });
+}
+
 /** A remote's address without a login, or a query in a URL. Null when part of a secret could be left. */
 export function publicAddress(address) {
   const clean = address.replace(/^([^/\\@]*:\/\/)[^/]*@/, "$1").replace(/^[^/\\]*@([^/\\@:]+:)/, "git@$1");

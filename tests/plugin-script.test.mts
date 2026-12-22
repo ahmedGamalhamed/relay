@@ -1,0 +1,1062 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
+} from "node:fs";
+import { createServer, type Server, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { after, before, describe, test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { outcomeOf } from "../packages/agent-plugin/src/outcome.mjs";
+import { DEFAULT_URL, openStore, settings } from "../packages/agent-plugin/src/store.mjs";
+import { VERSION } from "../packages/agent-plugin/src/sender.mjs";
+import { startRelay } from "./support/relay.mts";
+
+// The real script runs as Claude Code runs it, with recorded hook inputs. Each test has its own server, data folder and
+// repo, so they can run side by side. Most of the time goes to starting processes.
+const here = dirname(fileURLToPath(import.meta.url));
+const SCRIPT = join(here, "../packages/agent-plugin/src/versolle.mjs");
+const TRACE = join(here, "support/hook-trace.cjs").replaceAll("\\", "/");
+const FIXTURES = join(here, "fixtures/claude-hooks");
+const TOKEN = "rly_test_SECRET_TOKEN";
+const TOGETHER = 4;
+const SLOW = 12; // The script's own clock runs this much slower, except where a test is about time.
+
+const folder = realpathSync.native(mkdtempSync(join(tmpdir(), "relay-plugin-script-")));
+const temp = join(folder, "temp");
+mkdirSync(temp);
+writeFileSync(join(folder, "gitconfig"), "[user]\nname = Test\nemail = test@example.com\n[init]\ndefaultBranch = main\n");
+const env: Record<string, string | undefined> = { ...process.env, GIT_CONFIG_GLOBAL: join(folder, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", TMPDIR: temp, TEMP: temp, TMP: temp };
+for (const name of Object.keys(env)) if (/^(CLAUDE_|VERSOLLE_|NODE_|GIT_(?!CONFIG_))/i.test(name)) delete env[name];
+
+type Json = Record<string, any>;
+type Reply = { status?: number; body?: unknown; hang?: boolean; wait?: number };
+type Call = { path: string; auth?: string; raw: string; body: Json; at: number };
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const WORK = `wrk_${uuid(1)}`;
+const CLAIM = `ses_${uuid(2)}`;
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const fixture = (name: string): Json => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), "utf8"));
+const isRunning = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+let blank: string;
+before(() => {
+  blank = join(folder, "blank");
+  mkdirSync(join(blank, "web"), { recursive: true });
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: blank, env: env as NodeJS.ProcessEnv, stdio: "pipe" });
+  writeFileSync(join(blank, "a.ts"), "one\n");
+  writeFileSync(join(blank, "web/b.ts"), "two\n");
+  writeFileSync(join(blank, "package.json"), '{"scripts":{"test":"x","typecheck":"x","build":"x"}}');
+  writeFileSync(join(blank, "web/package.json"), '{"scripts":{"test":"x"}}');
+  git("init", "-q");
+  git("remote", "add", "origin", "https://sam:SECRETPASS@github.com/acme/app.git");
+  git("add", "-A");
+  git("commit", "-qm", "First");
+});
+after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+
+let count = 0;
+/** A computer with the plugin, a repo, and a server to report to. */
+async function world(t: TestContext, { name = "app", answer }: { name?: string; answer?: (call: Call) => Reply | undefined | Promise<Reply> } = {}) {
+  const base = join(folder, `w${++count}`);
+  const repo = join(base, name);
+  const data = join(base, "data");
+  mkdirSync(data, { recursive: true });
+  cpSync(blank, repo, { recursive: true });
+  const calls: Call[] = [];
+  const open = new Set<ServerResponse>();
+  const self = { answer: answer ?? ((): Reply | undefined => undefined) };
+  const server: Server = createServer(async (req, res) => {
+    let raw = "";
+    req.setEncoding("utf8");
+    for await (const chunk of req) raw += chunk;
+    const call = { path: req.url!, auth: req.headers.authorization, raw, body: JSON.parse(raw), at: Date.now() };
+    calls.push(call);
+    const reply = (await self.answer(call)) ?? {};
+    if (reply.hang) return void open.add(res);
+    if (reply.wait) await sleep(reply.wait);
+    res.writeHead(reply.status ?? 200, { "content-type": "application/json" });
+    const usual = call.path === "/api/agent/start" ? { text: "THE BRIEF", project: "app", checks: [] } : { ok: true };
+    res.end(typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body ?? usual));
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const trace = join(base, "trace");
+  writeFileSync(trace, "");
+  const traced = () => readFileSync(trace, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { pid: number; what: string; detail: any });
+
+  /** Runs the script on one hook input, and gives what a person could see of it. */
+  const raw = (text: string, extra: Json = {}, args: string[] = []) =>
+    new Promise<{ code: number | null; out: string; err: string; ms: number }>((done, fail) => {
+      const child = spawn(process.execPath, [SCRIPT, ...args], {
+        env: {
+          ...env, NODE_OPTIONS: `--require "${TRACE}"`, TRACE: trace, SLOW: String(SLOW), CLAUDE_PLUGIN_DATA: data,
+          CLAUDE_PLUGIN_OPTION_URL: url, CLAUDE_PLUGIN_OPTION_TOKEN: TOKEN, ENV_SECRET: "env-SECRET-value", ...extra,
+        } as NodeJS.ProcessEnv,
+        cwd: folder,
+        windowsHide: true,
+      });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (chunk) => (out += chunk));
+      child.stderr.on("data", (chunk) => (err += chunk));
+      child.on("error", fail);
+      child.stdin.on("error", () => {});
+      child.stdin.end(text);
+      // "close" waits for the output to end too, so a background sender that held on to it would show here.
+      child.on("close", (code) => done({ code, out, err, ms: traced().find((entry) => entry.pid === child.pid && entry.what === "exit")?.detail.ms }));
+    });
+  const input = (fix: string, over: Json = {}) => ({ ...fixture(fix), session_id: "s1", cwd: repo, ...over });
+  /** The same, checking that nobody notices it. */
+  const hook = async (fix: string, over: Json = {}, extra: Json = {}) => {
+    const run = await raw(JSON.stringify(input(fix, over)), extra);
+    assert.deepEqual([run.code, run.err], [0, ""], `${fix}: must be silent`);
+    return run;
+  };
+  /** Waits until every background process has ended. */
+  const settled = async () => {
+    for (let i = 0; i < 2400; i++) {
+      if (!traced().some((entry) => entry.what === "spawn" && isRunning(entry.detail.pid))) return;
+      await sleep(50);
+    }
+    assert.fail("a background process didn't end");
+  };
+  const quietly = async (fix: string, over: Json = {}, extra: Json = {}) => {
+    const run = await hook(fix, over, extra);
+    assert.equal(run.out, "", `${fix}: must print nothing`);
+    await settled();
+  };
+  let uses = 0;
+  /** A command from before to after. `during` is what happens while it runs. */
+  const command = async (fix: string, { command: text, during, over = {}, extra = {}, id = `toolu_${++uses}_${count}` }: Json = {}) => {
+    const done = input(fix, { ...over, tool_use_id: id });
+    if (text) done.tool_input = { ...done.tool_input, command: text };
+    const { tool_response, error, duration_ms, is_interrupt, ...start } = done;
+    await quietly("bash-pass-before", { ...start, hook_event_name: "PreToolUse" }, extra);
+    await during?.();
+    await quietly(fix, done, extra);
+    return id as string;
+  };
+  const claim = (over: Json = {}, ids = { work: WORK, session: CLAIM }) =>
+    quietly("mcp-claim", {
+      tool_input: { id: ids.work },
+      tool_response: [{ type: "text", text: JSON.stringify({ work: { id: ids.work, title: "TITLE-SECRET" }, session: ids.session, rules: [] }) }],
+      ...over,
+    });
+  const markBuilt = (over: Json = {}, extra: Json = {}) =>
+    quietly("mcp-claim-before", { tool_name: "mcp__plugin_versolle_relay__mark_built", tool_input: { id: WORK }, ...over }, extra);
+  const reports = () => calls.filter((call) => call.path === "/api/agent/report").map((call) => call.body);
+  const checks = () => reports().flatMap((report) => report.checks ?? []);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env: env as NodeJS.ProcessEnv, encoding: "utf8", stdio: "pipe" }).trim();
+  const files = () => (readdirSync(data, { recursive: true }) as string[]).filter((file) => !/^\w+$/.test(basename(file)) || !readdirSafe(join(data, file)));
+  const stored = () => files().map((file) => `${file}\n${readSafe(join(data, file))}`).join("\n");
+  t.after(async () => {
+    for (const res of open) res.destroy();
+    await settled();
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+    rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+  const letGo = () => {
+    for (const res of open) res.destroy();
+    open.clear();
+  };
+  return {
+    self, repo, data, url, calls, reports, checks, raw, input, hook, settled, quietly, command, claim, markBuilt, git, files, stored, traced, letGo,
+    log: () => readSafe(join(data, "log")),
+    items: () => files().filter((file) => basename(file).startsWith("item-")).map((file) => basename(file)),
+    write: (file: string, text: string) => writeFileSync(join(repo, file), text),
+  };
+}
+type World = Awaited<ReturnType<typeof world>>;
+const readdirSafe = (path: string) => { try { return readdirSync(path); } catch { return null; } };
+const readSafe = (path: string) => { try { return readFileSync(path, "utf8"); } catch { return ""; } };
+const results = (w: World) => w.checks().map((check) => [check.shown, check.subdir, check.result, check.why]);
+const contextOf = (out: string) => JSON.parse(out).hookSpecificOutput;
+const DOWN: Reply = { status: 500, body: { error: "Down" } };
+
+/** Nothing that must stay on the computer is in a request, in a stored file or in a process's arguments. */
+function assertPrivate(w: World, ...secrets: string[]) {
+  const never = ["SECRET", "12 passed", "3 errors", "ELIFECYCLE", ...secrets];
+  const places = { requests: w.calls.map((call) => call.raw).join("\n"), files: w.stored(), args: JSON.stringify(w.traced().filter((entry) => entry.what === "spawn").map((entry) => entry.detail.args)) };
+  for (const [place, text] of Object.entries(places)) {
+    for (const secret of never) assert.ok(!text.includes(secret), `${secret} is in the ${place}`);
+    for (const path of [w.repo, folder]) assert.ok(!text.replaceAll("\\\\", "\\").includes(path), `a path is in the ${place}`);
+  }
+}
+
+describe("the script", { concurrency: TOGETHER }, () => {
+  test("a session start prints the brief and says which session it is", async (t) => {
+    const w = await world(t, { name: "my äpp ✓" });
+    const { out } = await w.hook("session-start-startup");
+    assert.deepEqual(contextOf(out), { hookEventName: "SessionStart", additionalContext: "THE BRIEF" });
+    await w.settled();
+    assert.equal(w.calls[0].path, "/api/agent/start");
+    assert.equal(w.calls[0].auth, `Bearer ${TOKEN}`);
+    const { machine, folder: hash, sentAt, ...rest } = w.calls[0].body;
+    assert.deepEqual(rest, { v: VERSION, agent: "claude-code", session: "s1", source: "startup", repo: "https://github.com/acme/app.git" });
+    assert.match(hash, /^[0-9a-f]{64}$/);
+    assert.ok(Math.abs(sentAt - Date.now()) < 600_000 && machine);
+    assertPrivate(w);
+  });
+
+  test("results: passed, failed, piped, background, timed out, and killed by a time limit", async (t) => {
+    const w = await world(t);
+    await w.command("bash-pass");
+    await w.command("bash-fail");
+    await w.command("bash-piped");
+    await w.command("bash-background");
+    await w.command("bash-timeout");
+    await w.command("bash-timeout-killed");
+    assert.deepEqual(results(w), [
+      ["pnpm test", "", "passed", null],
+      ["pnpm typecheck", "", "failed", null],
+      ["pnpm typecheck", "", "unknown", "piped"],
+      ["pnpm test", "", "unknown", "background"],
+      ["pnpm test:slow", "", "unknown", "background"],
+      ["pnpm test:slow", "", "unknown", null],
+    ]);
+    const [pass, fail, piped] = w.checks();
+    assert.match(pass.contentId, /^[0-9a-f]{64}$/);
+    assert.deepEqual([fail.contentId, piped.contentId], [pass.contentId, null]);
+    assert.deepEqual([pass.kind, pass.core, pass.full, pass.whole, pass.listed], ["test", "pnpm test", true, true, null]);
+    // The same on every computer, as nothing was left out of the command.
+    assert.equal(pass.checkId, createHash("sha256").update('["","pnpm test"]').digest("hex"));
+    assertPrivate(w);
+  });
+
+  test("the same results from PowerShell", async (t) => {
+    const w = await world(t);
+    await w.command("powershell-pass");
+    await w.command("powershell-fail");
+    await w.command("powershell-piped");
+    await w.command("powershell-then-echo");
+    await w.command("powershell-background");
+    await w.command("powershell-timeout");
+    await w.command("powershell-subfolder-fail", { over: { cwd: w.repo } });
+    assert.deepEqual(results(w), [
+      ["pnpm test", "", "passed", null],
+      ["pnpm typecheck", "", "failed", null],
+      ["pnpm typecheck", "", "unknown", "piped"],
+      ["pnpm typecheck", "", "unknown", "hidden"],
+      ["pnpm test", "", "unknown", "background"],
+      ["pnpm test:slow", "", "unknown", "background"],
+      ["pnpm test", "web", "failed", null],
+    ]);
+  });
+
+  test("a failing chain reports every check in it as failed", async (t) => {
+    const w = await world(t);
+    await w.command("bash-fail", { command: "pnpm build && pnpm test" });
+    assert.deepEqual(results(w), [["pnpm build", "", "failed", null], ["pnpm test", "", "failed", null]]);
+    assert.equal(w.reports().length, 1);
+  });
+
+  test("a pass while a file changed is unknown, and a failure stays failed", async (t) => {
+    const w = await world(t);
+    let n = 0;
+    const during = () => w.write("a.ts", `edit ${++n}\n`);
+    await w.command("bash-pass", { during });
+    await w.command("bash-fail", { during });
+    assert.deepEqual(results(w), [["pnpm test", "", "unknown", "changed"], ["pnpm typecheck", "", "failed", null]]);
+    assert.deepEqual(w.checks().map((check) => check.contentId), [null, null]);
+  });
+
+  test("a result without its start has no content id", async (t) => {
+    const w = await world(t);
+    await w.quietly("bash-pass");
+    assert.deepEqual(results(w), [["pnpm test", "", "passed", null]]);
+    assert.equal(w.checks()[0].contentId, null);
+  });
+
+  test("a command that isn't a check sends nothing, and secrets stay here", async (t) => {
+    const w = await world(t);
+    await w.command("bash-exit-1-not-an-error");
+    await w.command("bash-pass", { command: "curl -H 'x: SECRET1' https://example.com" });
+    assert.equal(w.calls.length, 0);
+    assert.deepEqual(w.files().filter((file) => /before-|item-/.test(file)), []);
+    // Down, so that the reports stay in the files too.
+    w.self.answer = () => DOWN;
+    await w.command("bash-pass", { command: "API_KEY=SECRET2 pnpm test --token=SECRET3" });
+    await w.command("bash-pass", { command: "echo SECRET4 && pnpm test --token=SECRET5" });
+    assert.equal(w.checks()[0].shown, "pnpm test --token");
+    const [first, second] = [w.checks()[0], w.checks().at(-1)!];
+    assert.notEqual(first.checkId, second.checkId, "two commands that look the same must stay apart");
+    // Trimmed, so nobody can find the rest by trying.
+    assert.notEqual(first.checkId, createHash("sha256").update('["","API_KEY=SECRET2 pnpm test --token=SECRET3"]').digest("hex"));
+    assertPrivate(w, "curl", "example.com", "API_KEY");
+  });
+
+  test("the folder is the one before the command, wherever the shell is after it", async (t) => {
+    const w = await world(t);
+    const web = join(w.repo, "web");
+    // A "cd web" in an earlier call.
+    await w.command("bash-pass", { over: { cwd: web } });
+    await w.quietly("bash-pass-before", { tool_use_id: "t1", tool_input: { command: "cd web && pnpm test" } });
+    await w.quietly("bash-pass", { tool_use_id: "t1", tool_input: { command: "cd web && pnpm test" }, cwd: web });
+    assert.deepEqual(results(w), [["pnpm test", "web", "passed", null], ["pnpm test", "web", "passed", null]]);
+    assert.ok(w.checks().every((check) => check.contentId));
+  });
+
+  test("a check in an inner repo is held against the repo it began in", async (t) => {
+    const w = await world(t);
+    const inner = join(w.repo, "inner");
+    mkdirSync(inner);
+    execFileSync("git", ["init", "-q"], { cwd: inner, env: env as NodeJS.ProcessEnv });
+    writeFileSync(join(w.repo, ".gitignore"), "inner\n");
+    await w.quietly("bash-pass-before", { tool_use_id: "t1", tool_input: { command: "cd inner && pnpm test" } });
+    await w.quietly("bash-pass", { tool_use_id: "t1", tool_input: { command: "cd inner && pnpm test" }, cwd: inner });
+    assert.equal(w.checks()[0].result, "passed");
+    assert.match(w.checks()[0].contentId, /^[0-9a-f]{64}$/);
+  });
+
+  test("a project reached through a link", async (t) => {
+    const w = await world(t);
+    const link = `${w.repo}-link`;
+    symlinkSync(w.repo, link, "junction");
+    const run = `cd ${link.replaceAll("\\", "/")}/web && pnpm test`;
+    await w.command("bash-fail", { command: run, over: { cwd: link } });
+    assert.deepEqual(results(w), [["pnpm test", "web", "failed", null]]);
+  });
+
+  test("a command that never started has no result", async (t) => {
+    const w = await world(t);
+    const failed = (error: string, text = "pnpm test", over: Json = {}) => w.command("bash-fail", { command: text, over: { error, ...over } });
+    await w.command("powershell-parser-error", { over: { cwd: w.repo } });
+    await failed('Exit code 1\n[ERR_PNPM_NO_SCRIPT] Missing script: lint\n\nCommand "lint" not found.', "pnpm run lint");
+    await failed("Exit code 127\n/usr/bin/bash: line 1: pnpm: command not found");
+    assert.deepEqual([w.calls.length, w.items()], [0, []]);
+    await failed("Exit code 1\n$ pnpm run unit\n[ERR_PNPM_NO_SCRIPT] Missing script: unit");
+    assert.deepEqual(results(w), [["pnpm test", "", "failed", null]]);
+  });
+
+  test("two scripts finishing at once lose neither check", async (t) => {
+    const w = await world(t);
+    const done = ["bash-pass", "bash-fail", "bash-piped", "bash-pass"].map((fix, n) => ({ fix, id: `t${n}` }));
+    await Promise.all(done.map(({ fix, id }) => w.hook(fix, { tool_use_id: id })));
+    await w.settled();
+    assert.deepEqual([...new Set(w.checks().map((check) => check.toolUseId))].sort(), ["t0", "t1", "t2", "t3"]);
+    assert.deepEqual(w.items(), []);
+  });
+
+  test("a commit sends the state, and two turns with nothing new send one report", async (t) => {
+    const w = await world(t);
+    await w.hook("session-start-startup");
+    await w.settled();
+    w.write("a.ts", "two\n");
+    w.git("commit", "-qam", "Second");
+    await w.quietly("bash-pass", { tool_input: { command: 'git add -A && git commit -m "SECRET"' } });
+    const [{ sentAt, machine, folder: hash, ...report }] = w.reports();
+    const { contentId, ...state } = report.state;
+    assert.deepEqual(
+      { ...report, state },
+      {
+        v: VERSION, agent: "claude-code", session: "s1",
+        state: {
+          repo: "https://github.com/acme/app.git", branch: "main", commit: w.git("rev-parse", "HEAD"),
+          commits: [{ id: w.git("rev-parse", "HEAD"), subject: "Second" }], files: ["a.ts"], uncommitted: [], unpushed: null,
+        },
+      },
+    );
+    assert.equal(hash, w.calls[0].body.folder);
+    assert.match(contentId, /^[0-9a-f]{64}$/);
+    await w.quietly("stop");
+    await w.quietly("stop");
+    assert.equal(w.reports().length, 1);
+    w.write("new.ts", "");
+    await w.quietly("stop");
+    await w.quietly("pre-compact");
+    assert.deepEqual(w.reports().slice(1).map((entry) => entry.state.uncommitted), [["new.ts"]]);
+    assertPrivate(w);
+  });
+
+  test("a usage limit and another error are told apart, and the next turn clears them", async (t) => {
+    const w = await world(t);
+    await w.quietly("stop-failure-rate-limit");
+    await w.quietly("stop-failure-overloaded");
+    await w.quietly("stop");
+    assert.deepEqual(w.reports().map((report) => report.stopped), ["limit", "error", undefined]);
+    assertPrivate(w, "429", "Overloaded");
+  });
+
+  test("a claim is linked by the ids in the tool's reply, and comes with the state", async (t) => {
+    const w = await world(t);
+    await w.claim();
+    await w.claim({ tool_name: "mcp__relay__resume_work", tool_input: { id: `https://versolle.com/app/work/${WORK}` } }, { work: WORK, session: `ses_${uuid(3)}` });
+    assert.deepEqual(w.reports().map((report) => report.claimed), [{ work: WORK, session: CLAIM }, { work: WORK, session: `ses_${uuid(3)}` }]);
+    assert.ok(w.reports().every((report) => report.state.contentId && report.folder));
+    // Refused, another service's ids, and a reply that isn't JSON.
+    await w.quietly("mcp-is-error", { tool_name: "mcp__plugin_versolle_relay__claim_work", tool_input: { id: WORK } });
+    await w.quietly("mcp-claim");
+    await w.quietly("mcp-claim", { tool_response: "Working on it" });
+    assert.equal(w.reports().length, 2);
+    assertPrivate(w);
+  });
+
+  test("a claim's reply as JSON in a string is read too", async (t) => {
+    const w = await world(t);
+    await w.quietly("mcp-claim-structured", { tool_name: "mcp__versolle__claim_work", tool_response: JSON.stringify({ work: { id: WORK }, session: CLAIM }) });
+    assert.deepEqual(w.reports()[0].claimed, { work: WORK, session: CLAIM });
+  });
+
+  test("before a task is marked built, unsent checks and a fresh state arrive before the script ends", async (t) => {
+    const w = await world(t);
+    w.self.answer = () => DOWN;
+    await w.claim();
+    await w.command("bash-fail");
+    w.self.answer = () => undefined;
+    const from = w.calls.length;
+    for (const [tool, args] of [["mark_built", {}], ["update_work", { status: "released" }], ["leave_handoff", { status: "built" }]] as const) {
+      await w.hook("mcp-claim-before", { tool_name: `mcp__relay__${tool}`, tool_input: { id: WORK, ...args } });
+      const sent = w.reports().slice(from);
+      assert.equal(sent.at(-1)!.before, WORK);
+      assert.match(sent.at(-1)!.state.contentId, /^[0-9a-f]{64}$/);
+    }
+    const sent = w.reports().slice(from).map((report) => (report.claimed ? "claimed" : report.checks ? "checks" : report.before ? "before" : "state"));
+    assert.deepEqual(sent, ["claimed", "checks", "before", "before", "before"]);
+    // Nothing else is a status change.
+    await w.quietly("mcp-claim-before", { tool_name: "mcp__relay__update_work", tool_input: { id: WORK, status: "active" } });
+    await w.quietly("mcp-claim-before", { tool_name: "mcp__relay__get_work", tool_input: { id: WORK } });
+    assert.equal(w.reports().slice(from).length, 5);
+  });
+
+  test("without the checks or the claim there, no status check is sent", async (t) => {
+    const w = await world(t);
+    w.self.answer = ({ body }) => (body.checks ? DOWN : undefined);
+    await w.command("bash-fail");
+    await w.markBuilt();
+    assert.ok(!w.reports().some((report) => report.before));
+    // Another session in the same folder can't vouch for it either.
+    await w.markBuilt({ session_id: "s2" });
+    assert.ok(!w.reports().some((report) => report.before));
+
+    const other = await world(t, { answer: ({ body }) => (body.claimed ? DOWN : undefined) });
+    await other.claim();
+    await other.markBuilt();
+    assert.ok(other.reports().every((report) => report.claimed));
+  });
+
+  test("a status check that got no answer is never sent again", async (t) => {
+    const w = await world(t);
+    w.self.answer = () => DOWN;
+    await w.markBuilt();
+    w.self.answer = () => undefined;
+    await w.quietly("stop");
+    assert.deepEqual(w.reports().map((report) => Boolean(report.before)), [true, false]);
+  });
+
+  test("a check refused for good is dropped, and then nothing vouches for that task", async (t) => {
+    const w = await world(t);
+    await w.claim();
+    w.self.answer = ({ body }) => (body.checks ? { status: 400, body: { error: "Invalid report: checks" } } : undefined);
+    await w.command("bash-fail");
+    assert.deepEqual(w.items(), []);
+    assert.match(w.log(), /refused/);
+    w.self.answer = () => undefined;
+    await w.markBuilt();
+    assert.ok(!w.reports().some((report) => report.before));
+    // Another task isn't held back.
+    const next = { work: `wrk_${uuid(8)}`, session: `ses_${uuid(9)}` };
+    await w.claim({}, next);
+    await w.markBuilt({ tool_input: { id: next.work } });
+    assert.equal(w.reports().at(-1)!.before, next.work);
+  });
+
+  test("one refused check doesn't take others with it", async (t) => {
+    const w = await world(t, { answer: () => DOWN });
+    const bad = await w.command("bash-fail");
+    const good = await w.command("bash-pass");
+    w.self.answer = ({ body }) => (body.checks?.some((check: Json) => check.toolUseId === bad) ? { status: 400, body: { error: "Invalid report" } } : undefined);
+    const from = w.calls.length;
+    await w.quietly("stop");
+    assert.deepEqual(w.reports().slice(from).map((report) => report.checks?.map((check: Json) => check.toolUseId)), [[bad, good], [bad], [good], undefined]);
+  });
+
+  for (const [what, answer] of [["500", DOWN], ["401", { status: 401, body: { error: "Unauthorized" } }], ["a sign-in page", { body: "<h1>Welcome to our Wi-Fi</h1>" }]] as Array<[string, Reply]>) {
+    test(`checks survive a server that answers ${what}`, async (t) => {
+      const w = await world(t, { answer: () => answer });
+      assert.equal((await w.hook("session-start-startup")).out, "");
+      await w.settled();
+      await w.command("bash-pass");
+      const ranAt = Number(w.items().find((name) => name.startsWith("item-check"))!.split("-")[2]);
+      w.self.answer = () => undefined;
+      const from = w.calls.length;
+      await w.quietly("stop");
+      const sent = w.calls.slice(from);
+      // The start goes first, or a resumed session would still count as ended. A repeated report keeps its time.
+      assert.deepEqual(sent.map(({ path, body }) => [path.split("/").at(-1), Boolean(body.checks), Boolean(body.state)]), [["start", false, false], ["report", true, false], ["report", false, true]]);
+      assert.equal(sent[1].body.sentAt, ranAt);
+      assert.deepEqual(w.items(), []);
+      assertPrivate(w);
+    });
+  }
+
+  test("a server that isn't there: silent, and in time", async (t) => {
+    const w = await world(t);
+    const gone = { CLAUDE_PLUGIN_OPTION_URL: "http://127.0.0.1:9" };
+    assert.equal((await w.hook("session-start-startup", {}, gone)).out, "");
+    await w.settled();
+    await w.quietly("stop", {}, { CLAUDE_PLUGIN_OPTION_URL: "not an address" });
+    assert.match(w.log(), /ECONNREFUSED|no answer/);
+    assertPrivate(w);
+  });
+
+  test("a read-only token: the brief, then quiet for the session", async (t) => {
+    const w = await world(t, { answer: ({ path }) => (path.endsWith("report") ? { status: 403, body: { error: "This connection is read-only. Ask the person." } } : undefined) });
+    assert.match((await w.hook("session-start-startup")).out, /THE BRIEF/);
+    await w.settled();
+    await w.quietly("stop");
+    assert.equal(w.reports().length, 1);
+    await w.quietly("stop");
+    await w.command("bash-pass");
+    await w.claim();
+    await w.markBuilt();
+    await w.quietly("session-end-exit");
+    assert.equal(w.reports().length, 1);
+    assertPrivate(w);
+  });
+
+  test("nothing to do: no token, no repo, broken input", async (t) => {
+    const w = await world(t);
+    const plain = join(dirname(w.repo), "plain");
+    mkdirSync(plain);
+    for (const run of [
+      await w.hook("session-start-startup", {}, { CLAUDE_PLUGIN_OPTION_TOKEN: "" }),
+      await w.hook("session-start-startup", { cwd: plain }),
+      await w.hook("session-start-startup", { cwd: join(plain, "gone") }),
+      await w.hook("user-prompt", { cwd: plain }),
+      await w.hook("bash-pass", { cwd: plain }),
+      await w.hook("stop", { cwd: plain }),
+      await w.hook("stop-failure-rate-limit", { cwd: plain }),
+      await w.hook("session-end-exit", { cwd: plain }),
+      await w.raw("{ not json"),
+      await w.raw(""),
+      await w.raw("null"),
+      await w.raw("[]"),
+      await w.raw(JSON.stringify({ hook_event_name: "PostToolUse", session_id: "s1", cwd: w.repo })),
+      await w.raw(JSON.stringify({ hook_event_name: "PreToolUse", session_id: "s1", cwd: w.repo, tool_name: "Bash", tool_input: null })),
+      await w.raw(JSON.stringify({ hook_event_name: "Unheard of", session_id: "s1", cwd: w.repo })),
+      await w.raw("", { VERSOLLE_JOB: "{" }, ["send"]),
+      await w.raw("", {}, ["send"]),
+    ]) assert.deepEqual([run.code, run.out, run.err], [0, "", ""]);
+    await w.settled();
+    assert.equal(w.calls.length, 0);
+  });
+
+  test("a folder without a remote uses the project it was opened with", async (t) => {
+    const w = await world(t);
+    w.git("remote", "remove", "origin");
+    await w.quietly("mcp-claim", { tool_name: "mcp__plugin_versolle_relay__open_project", tool_input: {}, tool_response: [{ type: "text", text: '{"project":{"slug":"my-app","name":"My app"}}' }] });
+    await w.hook("session-start-startup");
+    await w.settled();
+    assert.equal(w.calls[0].body.project, "my-app");
+    assert.equal(w.calls[0].body.repo, undefined);
+    // Also without a repo at all.
+    const plain = join(dirname(w.repo), "plain");
+    mkdirSync(plain);
+    w.self.answer = () => ({ body: { ok: true, project: "claimed-app" } });
+    await w.claim({ cwd: plain });
+    w.self.answer = () => undefined;
+    await w.hook("session-start-startup", { cwd: plain });
+    await w.settled();
+    assert.equal(w.calls.at(-1)!.body.project, "claimed-app");
+  });
+
+  test("a claim's answer names the project too", async (t) => {
+    const w = await world(t, { answer: ({ body }) => (body.claimed ? { body: { ok: true, project: "claimed-app" } } : undefined) });
+    w.git("remote", "remove", "origin");
+    await w.claim();
+    await w.hook("session-start-startup");
+    await w.settled();
+    assert.equal(w.calls.at(-1)!.body.project, "claimed-app");
+  });
+
+  test("the project's own checks come with the start and don't change a check's id", async (t) => {
+    const w = await world(t);
+    await w.command("bash-pass", { command: "node check.js && pnpm test" });
+    await w.command("bash-pass");
+    w.self.answer = ({ path }) => (path.endsWith("start") ? { body: { text: "B", project: "app", checks: ["pnpm test", "node check.js"] } } : undefined);
+    await w.hook("session-start-startup");
+    await w.settled();
+    await w.command("bash-pass");
+    const [, plain, listed] = w.checks();
+    assert.deepEqual([plain.listed, listed.listed], [null, "pnpm test"]);
+    assert.equal(plain.checkId, listed.checkId);
+  });
+
+  test("someone else has the task: said once, at the next prompt", async (t) => {
+    const notice = 'This session\'s task was "Search". Robin has it now.';
+    const w = await world(t, { answer: () => DOWN });
+    await w.hook("session-start-resume");
+    await w.settled();
+    // The start arrives late, so its answer can't be shown at the start.
+    w.self.answer = ({ path }) => (path.endsWith("start") ? { body: { text: "B", project: "app", checks: [], notice } } : undefined);
+    await w.quietly("stop");
+    const before = w.calls.length;
+    assert.deepEqual(contextOf((await w.hook("user-prompt")).out), { hookEventName: "UserPromptSubmit", additionalContext: notice });
+    assert.equal((await w.hook("user-prompt")).out, "");
+    assert.equal(w.calls.length, before, "a prompt asks nobody");
+  });
+
+  test("a subagent has its own run once it claims, and only then does its stop end one", async (t) => {
+    const w = await world(t);
+    const agent_id = "a002ac0ffee123456";
+    await w.quietly("subagent-stop-compaction");
+    await w.quietly("subagent-stop");
+    assert.equal(w.calls.length, 0);
+    await w.command("subagent-bash-pass");
+    w.self.answer = () => DOWN;
+    await w.claim({ agent_id });
+    await w.command("subagent-bash-pass");
+    w.self.answer = () => undefined;
+    const from = w.calls.length;
+    await w.quietly("subagent-stop");
+    await w.quietly("subagent-stop");
+    assert.ok(w.reports().every((report) => report.agentId === agent_id));
+    const kinds = w.reports().slice(from).map((report) => (report.claimed ? "claimed" : report.checks ? "checks" : report.stopped));
+    assert.deepEqual(kinds, ["claimed", "checks", "ended"]);
+    assert.ok(w.reports().at(-1)!.state.contentId);
+  });
+
+  test("a session's end starts the sender before any git process or file read", async (t) => {
+    const w = await world(t);
+    await w.quietly("stop");
+    const from = w.traced().length;
+    const run = await w.hook("session-end-exit");
+    await w.settled();
+    const [first, ...rest] = w.traced().slice(from).filter((entry) => entry.what !== "exit");
+    assert.equal(first.what, "spawn");
+    assert.deepEqual([first.detail.detached, first.detail.hidden, first.detail.stdio], [true, true, "ignore"]);
+    assert.ok(!rest.some((entry) => entry.pid === first.pid && entry.what === "spawnSync"), "no git at all in the hook");
+    assert.equal(run.out, "");
+    assert.deepEqual(w.reports().slice(1).map(({ stopped, open, state }) => [stopped, open, state]), [["ended", undefined, undefined]]);
+    // Nothing of a finished session stays.
+    assert.deepEqual(w.files().filter((file) => file.includes("sessions")), []);
+    assertPrivate(w);
+  });
+
+  test("an end says if the last turn was still open, or its report is missing", async (t) => {
+    const w = await world(t);
+    await w.quietly("stop");
+    await w.quietly("user-prompt");
+    await w.quietly("session-end-exit");
+    await w.quietly("user-prompt", { session_id: "s2" });
+    await w.quietly("stop", { session_id: "s2" });
+    await w.quietly("session-end-exit", { session_id: "s2" });
+    // Nothing changed in this turn, so there was nothing to report.
+    await w.quietly("user-prompt", { session_id: "s3" });
+    await w.quietly("stop", { session_id: "s3" });
+    await w.quietly("user-prompt", { session_id: "s3" });
+    await w.quietly("stop", { session_id: "s3" });
+    await w.quietly("session-end-exit", { session_id: "s3" });
+    // The state is refused, so it never arrived.
+    w.self.answer = ({ body }) => (body.state ? { status: 400, body: { error: "Invalid report: state" } } : undefined);
+    await w.quietly("user-prompt", { session_id: "s4" });
+    await w.quietly("stop", { session_id: "s4" });
+    await w.quietly("session-end-exit", { session_id: "s4" });
+    assert.deepEqual(w.reports().filter((report) => report.stopped).map((report) => [report.session, report.open]), [["s1", true], ["s2", undefined], ["s3", undefined], ["s4", true]]);
+  });
+
+  test("a start first sends the unconfirmed end of the same folder only", async (t) => {
+    const w = await world(t, { answer: () => DOWN });
+    const other = `${w.repo}-other`;
+    cpSync(w.repo, other, { recursive: true });
+    await w.claim({ session_id: "old" });
+    await w.quietly("session-end-clear", { session_id: "old" });
+    await w.hook("session-start-startup", { session_id: "elsewhere", cwd: other });
+    await w.quietly("session-end-clear", { session_id: "elsewhere", cwd: other });
+    w.self.answer = () => undefined;
+    const from = w.calls.length;
+    await w.hook("session-start-clear", { session_id: "new" });
+    const sent = w.calls.slice(from).map(({ body }) => [body.session, body.claimed ? "claimed" : (body.stopped ?? body.source)]);
+    assert.deepEqual(sent.slice(0, 3), [["old", "claimed"], ["old", "ended"], ["new", "clear"]]);
+    await w.settled();
+    // The rest follows in the background.
+    assert.deepEqual(w.calls.slice(from).slice(3).map(({ body }) => [body.session, body.stopped ?? body.source]), [["elsewhere", "startup"], ["elsewhere", "ended"]]);
+  });
+
+  test("a start that failed long ago isn't sent for a session that is gone", async (t) => {
+    const w = await world(t, { answer: () => DOWN });
+    await w.hook("session-start-resume", { session_id: "gone" });
+    await w.settled();
+    const [name] = w.files().filter((file) => file.includes("item-start"));
+    const old = name.replace(/item-start-\d+/, `item-start-${Date.now() - 3_600_000}`);
+    cpSync(join(w.data, name), join(w.data, old));
+    rmSync(join(w.data, name));
+    w.self.answer = () => undefined;
+    const from = w.calls.length;
+    await w.hook("session-start-startup", { session_id: "new" });
+    await w.settled();
+    assert.deepEqual(w.calls.slice(from).map((call) => call.body.session), ["new"]);
+    assert.deepEqual(w.items(), []);
+  });
+
+  test("times never go back, also when the computer's clock does", async (t) => {
+    const w = await world(t);
+    await w.command("bash-pass");
+    const clock = w.files().find((file) => basename(file) === "clock")!;
+    const ahead = Date.now() + 5_000_000;
+    writeFileSync(join(w.data, clock), String(ahead));
+    await w.command("bash-fail");
+    await w.quietly("stop");
+    const times = w.reports().slice(1).map((report) => report.sentAt);
+    assert.deepEqual([times[0] > ahead, times[1] > times[0]], [true, true]);
+    assert.ok(w.checks()[1].ranAt <= times[0]);
+  });
+
+  test("many unsent checks go in reports of at most 64 KB", async (t) => {
+    const w = await world(t, { answer: () => DOWN });
+    await w.command("bash-pass", { command: Array.from({ length: 400 }, () => "pnpm test").join(" && ") });
+    w.self.answer = () => undefined;
+    const from = w.calls.length;
+    await w.quietly("stop");
+    const sent = w.calls.slice(from);
+    assert.ok(sent.length > 2 && sent.every((call) => Buffer.byteLength(call.raw) <= 64 * 1024));
+    assert.equal(sent.flatMap((call) => call.body.checks ?? []).length, 400);
+  });
+
+  test("a state too big for one report loses file names, not its content id", async (t) => {
+    const w = await world(t);
+    // As long as Windows allows, and three bytes a letter.
+    const name = "日".repeat(Math.min(80, 240 - w.repo.length));
+    for (let i = 0; i < 60; i++) {
+      mkdirSync(join(w.repo, "d", `${i}`), { recursive: true });
+      w.write(`d/${i}/${name}`, "");
+    }
+    await w.quietly("stop");
+    assert.ok(Buffer.byteLength(w.calls[0].raw) <= 64 * 1024);
+    assert.ok(w.reports()[0].state.contentId && w.reports()[0].state.uncommitted.length);
+  });
+
+  test("a new token never gets what the old one didn't", async (t) => {
+    const w = await world(t, { answer: () => DOWN });
+    await w.command("bash-fail");
+    w.self.answer = () => undefined;
+    const from = w.calls.length;
+    await w.quietly("stop", {}, { CLAUDE_PLUGIN_OPTION_TOKEN: "rly_other" });
+    await w.quietly("stop", {}, { CLAUDE_PLUGIN_OPTION_URL: `${w.url}/mcp/` });
+    const sent = w.calls.slice(from).map((call) => [call.auth, Boolean(call.body.checks)]);
+    assert.deepEqual(sent, [["Bearer rly_other", false], [`Bearer ${TOKEN}`, true], [`Bearer ${TOKEN}`, false]]);
+  });
+
+  test("a full disk: silent, and no check goes missing unnoticed", async (t) => {
+    const w = await world(t);
+    await w.claim();
+    await w.quietly("stop", { session_id: "s9" });
+    const full = { DISK_FULL: "1" };
+    await w.quietly("bash-fail", {}, full);
+    await w.quietly("session-end-exit", { session_id: "s9" }, full);
+    await w.hook("session-start-startup", { session_id: "s8" }, full);
+    await w.settled();
+    assert.ok(!w.files().some((file) => file.endsWith(".tmp")));
+    // There is room again, but the failure is lost.
+    await w.markBuilt();
+    assert.ok(!w.reports().some((report) => report.before));
+    assert.ok(w.reports().some((report) => report.session === "s9" && report.stopped === "ended"));
+  });
+
+  test("a data folder that can't be used: only the brief", async (t) => {
+    const w = await world(t);
+    const file = join(dirname(w.data), "a-file");
+    writeFileSync(file, "");
+    for (const CLAUDE_PLUGIN_DATA of ["", join(file, "data")]) {
+      const from = w.calls.length;
+      assert.match((await w.hook("session-start-startup", {}, { CLAUDE_PLUGIN_DATA })).out, /THE BRIEF/);
+      await w.quietly("user-prompt", {}, { CLAUDE_PLUGIN_DATA });
+      await w.command("bash-pass", { extra: { CLAUDE_PLUGIN_DATA } });
+      await w.markBuilt({}, { CLAUDE_PLUGIN_DATA });
+      await w.quietly("stop", {}, { CLAUDE_PLUGIN_DATA });
+      await w.quietly("session-end-exit", {}, { CLAUDE_PLUGIN_DATA });
+      assert.equal(w.calls.length, from + 1);
+    }
+  });
+
+  test("broken files in the data folder: silent, and nothing vouches for a lost check", async (t) => {
+    const w = await world(t, { answer: () => DOWN });
+    await w.claim();
+    await w.command("bash-fail");
+    w.self.answer = () => undefined;
+    for (const file of w.files().filter((name) => !/^(key|log)$/.test(name))) writeFileSync(join(w.data, file), "{ br\0ken");
+    await w.markBuilt();
+    await w.quietly("stop");
+    await w.quietly("user-prompt-background-task-done");
+    assert.ok(!w.reports().some((report) => report.before));
+    assert.deepEqual(w.items(), []);
+    writeFileSync(join(w.data, "key"), "short");
+    await w.command("bash-pass");
+    assert.equal(w.checks().at(-1)!.result, "passed");
+  });
+
+  test("a result that the script can't work out leaves its mark", async (t) => {
+    const w = await world(t);
+    await w.claim();
+    await w.command("bash-fail", {
+      during: () => writeFileSync(join(w.data, w.files().find((file) => basename(file).startsWith("before-"))!), '{"checks":[{}]}'),
+    });
+    await w.markBuilt();
+    assert.deepEqual([w.checks(), w.reports().some((report) => report.before)], [[], false]);
+    assert.match(w.log(), /Something went wrong: TypeError\./);
+  });
+
+  test("a lock left by a killed process doesn't block, and one in use does", async (t) => {
+    const w = await world(t, { answer: () => DOWN });
+    await w.command("bash-pass");
+    const lock = join(w.data, dirname(w.files().find((file) => basename(file).startsWith("item-"))!), "lock");
+    w.self.answer = () => undefined;
+    const from = w.calls.length;
+    writeFileSync(lock, String(process.pid));
+    await w.quietly("stop");
+    assert.equal(w.calls.length, from);
+    for (const left of ["999999999", ""]) {
+      writeFileSync(lock, left);
+      utimesSync(lock, new Date(Date.now() - 10_000), new Date(Date.now() - 10_000));
+      w.write("a.ts", `${left}\n`);
+      await w.quietly("stop");
+    }
+    assert.equal(w.reports().slice(from).length, 3);
+    assert.ok(!existsSync(lock));
+  });
+
+  test("old files are cleared, unsent ones after a week, and the log stays small", async (t) => {
+    const w = await world(t, { answer: () => DOWN });
+    await w.command("bash-fail", { over: { session_id: "old" } });
+    await w.quietly("bash-pass-before", { session_id: "live", tool_use_id: "t1" });
+    const at = (days: number) => new Date(Date.now() - days * 86_400_000);
+    const age = (files: string[], days: number) => files.forEach((file) => utimesSync(join(w.data, file), at(days), at(days)));
+    const sessions = () => w.files().filter((file) => file.includes("sessions"));
+    const live = sessions().filter((file) => basename(file).startsWith("before-"));
+    age(sessions(), 8);
+    age(live, 2);
+    const [check] = sessions().filter((file) => basename(file).startsWith("item-check"));
+    cpSync(join(w.data, check), join(w.data, check.replace(/item-check-\d+/, `item-check-${Number(at(8))}`)));
+    rmSync(join(w.data, check));
+    await w.quietly("user-prompt", { session_id: "live" });
+    writeFileSync(join(w.data, "log"), "x\n".repeat(60_000));
+    w.self.answer = () => undefined;
+    const from = w.calls.length;
+    await w.hook("session-start-startup", { session_id: "new" });
+    await w.settled();
+    assert.deepEqual(w.calls.slice(from).map((call) => call.body.session), ["new"], "the old check is too old to be sent");
+    assert.deepEqual(w.files().filter((file) => /before-|item-/.test(file)), []);
+    // Of the old session only the mark that a check is missing is left, and that goes a week later.
+    const ofOld = sessions().filter((file) => basename(file) === "lost");
+    assert.equal(ofOld.length, 1);
+    age(sessions().filter((file) => dirname(file) === dirname(ofOld[0])), 8);
+    await w.hook("session-start-startup", { session_id: "new" });
+    await w.settled();
+    assert.equal(readdirSync(join(w.data, dirname(live[0]), "..")).length, 2, "only the live and the new session are left");
+    const size = readFileSync(join(w.data, "log")).length;
+    assert.ok(size > 1_000 && size < 100_000, `the log has ${size} bytes`);
+  });
+
+  test("a session's files are for the person only", { skip: process.platform === "win32" }, async (t) => {
+    const w = await world(t, { answer: () => DOWN });
+    await w.command("bash-pass");
+    for (const file of w.files()) assert.equal(statSync(join(w.data, file)).mode & 0o077, 0, file);
+  });
+});
+
+// These measure the script's own time, so they run with its real clock and not next to the others.
+describe("time limits", { concurrency: false }, () => {
+  test("a hanging server holds nobody up, and senders don't pile up", async (t) => {
+    const w = await world(t, { answer: () => ({ hang: true }) });
+    const real = { SLOW: "1" };
+    const within = async (ms: number, fix: string, over: Json = {}) => {
+      const run = await w.hook(fix, over, real);
+      assert.equal(run.out, "");
+      assert.ok(run.ms < ms, `${fix} took ${Math.round(run.ms)} ms`);
+    };
+    await within(5_000, "session-start-startup");
+    await within(5_000, "bash-pass-before", { tool_use_id: "t1" });
+    await within(5_000, "bash-pass", { tool_use_id: "t1" });
+    await within(3_000, "mcp-claim", { tool_response: [{ type: "text", text: JSON.stringify({ work: { id: WORK }, session: CLAIM }) }] });
+    await within(5_000, "mcp-claim-before", { tool_name: "mcp__relay__mark_built", tool_input: { id: WORK } });
+    await within(1_500, "session-end-exit");
+    for (let i = 0; i < 5; i++) await within(2_000, "stop");
+    await w.settled();
+    // One at a time for the session, each with one request, and the hooks' own.
+    assert.ok(w.calls.length <= 12, `${w.calls.length} requests`);
+    w.letGo();
+    w.self.answer = () => undefined;
+    const from = w.calls.length;
+    await w.quietly("stop");
+    const sent = w.reports().slice(-w.calls.slice(from).length);
+    assert.ok(sent.some((report) => report.checks) && sent.some((report) => report.claimed));
+  });
+});
+
+test("with only the token set, requests go to versolle.com", () => {
+  assert.equal(DEFAULT_URL, "https://versolle.com");
+  assert.equal(settings({ CLAUDE_PLUGIN_OPTION_TOKEN: "t" }).address, DEFAULT_URL);
+  assert.equal(settings({ CLAUDE_PLUGIN_OPTION_URL: "https://my.example/mcp/" }).address, "https://my.example");
+  assert.equal(VERSION, JSON.parse(readFileSync(join(here, "../packages/agent-plugin/package.json"), "utf8")).version);
+});
+
+test("what counts as never started, and what is a failure that only says so", () => {
+  const root = join(folder, "outcome");
+  mkdirSync(join(root, "empty"), { recursive: true });
+  writeFileSync(join(root, "package.json"), '{"scripts":{"test":"x"}}');
+  const missing = 'npm error Missing script: "test"\nnpm error\nnpm error To see a list of scripts, run:\nnpm error   npm run';
+  const outcome = (core: string, error: string, { tool = "Bash", subdir = "", shown = core } = {}) =>
+    outcomeOf({ hook_event_name: "PostToolUseFailure", tool_name: tool, tool_input: {}, error }, [{ core, shown, subdir }], (sub: string) => join(root, sub))?.result ?? null;
+  const powershell = (word: string, before = "") =>
+    `Exit code 1\n${before}${word} : The term '${word}' is not recognized as the name of a cmdlet, function, \r\nscript file, or operable program.\r\nAt line:1 char:5\r\n+ ${word} test\r\n+ ~~~~\r\n    + CategoryInfo          : ObjectNotFound: (${word}:String) [], CommandNotFoundException\r\n    + FullyQualifiedErrorId : CommandNotFoundException`;
+  const PS = { tool: "PowerShell" };
+  const cmd = (word: string) => `'${word}' is not recognized as an internal or external command,\r\noperable program or batch file.`;
+  const parser = fixture("powershell-parser-error").error as string;
+  for (const [core, error, over] of [
+    ["npm test", `Exit code 1\n${missing}`],
+    ["npm test", `Exit code 1\n${missing.replaceAll("npm error", "npm ERR!")}`],
+    ["pnpm test", "Exit code 1\n ERR_PNPM_NO_SCRIPT  Missing script: test"],
+    ["pnpm lint", `Exit code 1\n${cmd("lint")}\nundefined\n[ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL] Command "lint" not found`],
+    ["pnpm -r lint", 'Exit code 1\nScope: 2 of 3 workspace projects\n[ERR_PNPM_RECURSIVE_RUN_NO_SCRIPT] None of the selected packages has a "lint" script'],
+    ["pnpm typecheck", "Exit code 1\nAlready up to date\n\nDone in 96ms using pnpm v11.8.0"],
+    ["pnpm typecheck", "Exit code 1"],
+    ["pnpm test", "Exit code 1\n[ERR_PNPM_NO_PKG_MANIFEST] No package.json found in C:\\x\\empty\n[ERROR] Command failed", { subdir: "empty" }],
+    ["npm test", "Exit code 127\nnpm error code ENOENT\nnpm error syscall open\nnpm error path C:\\x\\empty\\package.json", { subdir: "empty" }],
+    ["yarn test", 'Exit code 1\nyarn run v1.22.22\nerror Command "test" not found.\ninfo Visit https://yarnpkg.com'],
+    ["bun run test", 'Exit code 1\nerror: Script not found "test"'],
+    ["pytest", "Exit code 127\n/usr/bin/bash: line 1: pytest: command not found"],
+    ["pytest", "Exit code 127\n/usr/bin/bash: line 1: pytest: command not found\nShell cwd was reset to C:\\Users\\sam\\code"],
+    ["pytest", "Exit code 127\n(eval):1: command not found: pytest"],
+    ["./gradlew test", "Exit code 127\n/bin/bash: line 1: ./gradlew: No such file or directory"],
+    ["pnpm test", `Exit code 1\n${cmd("pnpm")}`],
+    ["pytest", powershell("pytest"), PS],
+    ["pnpm test", parser, PS],
+  ] as Array<[string, string, Json?]>) assert.equal(outcome(core, error, over), null, `${core}: ${error}`);
+  for (const [core, error, over] of [
+    ["npm test", `Exit code 1\n\n> app@1.0.0 test\n> npm run unit\n\n${missing}`],
+    ["npm test", 'Exit code 1\nnpm error Missing script: "unit"'],
+    ["npm test", `Exit code 1\n${missing}`, { shown: "npm test --silent" }],
+    ["pnpm test", "Exit code 1\n$ pnpm run test\n[ERR_PNPM_NO_SCRIPT] Missing script: test"],
+    ["pnpm test", "Exit code 1\n$ vitest\n'vitest' is not recognized as an internal or external command,\noperable program or batch file."],
+    // The script is there, so it ran and said nothing.
+    ["pnpm test", "Exit code 1"],
+    ["pnpm test", "Exit code 1\n[ERR_PNPM_NO_PKG_MANIFEST] No package.json found in C:\\x"],
+    ["pytest", "Exit code 1\n/usr/bin/bash: line 1: pytest: command not found"],
+    ["pytest", "Exit code 127\nE  bash: line 1: pytest: command not found\n1 failed"],
+    ["pnpm test", powershell("vitest"), PS],
+    ["pnpm test", powershell("pnpm", "$ vitest\n1 failed\n"), PS],
+    ["pnpm test", powershell("pnpm")],
+    ["pnpm test", `Exit code 1\n1 failed\n${parser.slice(12)}`, PS],
+    ["pnpm test", `${parser}\n1 failed`, PS],
+    ["pnpm test", parser],
+    ["pnpm test", "Exit code 1\nParserError: 1 failed", PS],
+    ["pnpm test", "Something new"],
+    ["pnpm test", ""],
+  ] as Array<[string, string, Json?]>) assert.equal(outcome(core, error, over), "failed", `${core}: ${error}`);
+});
+
+test("a success that nobody can be sure of is unknown", () => {
+  const passed = (tool_response: unknown, over: Json = {}) =>
+    outcomeOf({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: {}, tool_response, ...over }, [], () => null);
+  assert.equal(passed({ stdout: "" })!.result, "passed");
+  assert.deepEqual(passed({ stdout: "", returnCodeInterpretation: "No matches found" }), { result: "unknown", why: "hidden" });
+  for (const reply of [undefined, "text", { interrupted: true }]) assert.deepEqual(passed(reply), { result: "unknown", why: null });
+  assert.deepEqual(outcomeOf({ hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_input: {}, error: "x", is_interrupt: true }, [], () => null), { result: "unknown", why: null });
+});
+
+describe("with the real API", { concurrency: false }, () => {
+  /** The script's requests go to Versolle's own code. `slow` can hold one back. */
+  async function real(t: TestContext) {
+    const relay = startRelay();
+    const { handleApi } = await import("../apps/web/src/lib/api.ts");
+    await relay.devSignIn();
+    await relay.addProject();
+    const { token } = await relay.token();
+    const w = await world(t);
+    const extra = { CLAUDE_PLUGIN_OPTION_TOKEN: token };
+    const slow = { fn: (_: Json) => 0 };
+    w.self.answer = async (call) => {
+      await sleep(slow.fn(call.body));
+      const route = call.path.replace("/api/", "");
+      const res = await handleApi(new Request(`https://relay.test/api/${route}`, { method: "POST", headers: { authorization: call.auth!, "content-type": "application/json" }, body: call.raw }), route);
+      return { status: res.status, body: await res.json() };
+    };
+    const run = (fix: string, over: Json = {}) => w.quietly(fix, over, extra);
+    const start = async (fix: string, session_id: string) => {
+      const { out } = await w.hook(fix, { session_id }, extra);
+      await w.settled();
+      return contextOf(out).additionalContext as string;
+    };
+    const tool = async (name: string, args: Json, session_id = "s1") => {
+      const ids = { session_id, tool_name: `mcp__plugin_versolle_relay__${name}`, tool_input: args, tool_use_id: `toolu_${Math.random()}` };
+      await run("mcp-claim-before", ids);
+      const { data, error } = await relay.call(token, name, args);
+      if (error) await run("mcp-is-error", { ...ids, error });
+      else await run("mcp-claim", { ...ids, tool_response: [{ type: "text", text: JSON.stringify(data) }] });
+      return data ?? { error };
+    };
+    const command = (fix: string, session_id = "s1") => w.command(fix, { over: { session_id }, extra });
+    const task = async (title: string) => (await relay.call(token, "create_work", { project: "app", type: "task", title })).data.id as string;
+    const status = (id: string) => (relay.sqlite.prepare("SELECT status FROM work_items WHERE id = ?").get(id) as Json).status;
+    const holders = (id: string) => relay.sqlite.prepare("SELECT status FROM sessions WHERE work_item_id = ? ORDER BY started_at, rowid").all(id).map((row) => (row as Json).status);
+    return { relay, token, w, extra, slow, run, start, tool, command, task, status, holders };
+  }
+
+  test("start, claim, a failing test, a fix, a passing test, built: Verified", async (t) => {
+    const { w, relay, start, tool, command, run, task } = await real(t);
+    assert.match(await start("session-start-startup", "s1"), /^Versolle brief for App\./);
+    const id = await task("Search");
+    await run("user-prompt");
+    await tool("claim_work", { id });
+    w.write("a.ts", "broken\n");
+    await command("bash-fail");
+    assert.match((await tool("leave_handoff", { id, summary: "Done", nextAction: "None" })).status, /active|next/);
+    assert.match((await tool("mark_built", { id })).proof, /^Built, but Unverified\. pnpm typecheck failed/);
+    w.write("a.ts", "fixed\n");
+    await w.command("bash-pass", { command: "pnpm typecheck && pnpm test", extra: { CLAUDE_PLUGIN_OPTION_TOKEN: w.calls[0].auth!.slice(7) } });
+    assert.equal((await tool("mark_built", { id })).proof, "Verified. Checks passed on the current code.");
+    // An edit after the last pass, on another task.
+    const next = await task("Next");
+    await tool("claim_work", { id: next });
+    await command("bash-pass");
+    w.write("a.ts", "edited\n");
+    await tool("leave_handoff", { id: next, summary: "Done", nextAction: "None" });
+    assert.match((await tool("mark_built", { id: next })).proof, /Code changed after the last passing check/);
+    await run("stop");
+    await run("session-end-exit");
+    assert.equal((relay.sqlite.prepare("SELECT stopped FROM agent_runs").get() as Json).stopped, "ended");
+    assert.ok(w.calls.every((call) => !call.raw.includes("SECRET")));
+  });
+
+  test("after /clear with a slow end, the new session finds the task free", async (t) => {
+    const { w, extra, slow, start, tool, run, task, holders } = await real(t);
+    await start("session-start-startup", "s1");
+    const id = await task("Search");
+    await tool("claim_work", { id });
+    w.write("a.ts", "half done\n");
+    await run("stop");
+    slow.fn = (body) => (body.stopped === "ended" ? 1_500 : 0);
+    // Not waiting for the sender in between, as Claude Code doesn't either.
+    await w.hook("session-end-clear", { session_id: "s1" }, extra);
+    const brief = await start("session-start-clear", "s2");
+    assert.match(brief, /Written automatically/);
+    assert.match(brief, new RegExp(`Search \\(${id}\\): active, free`));
+    assert.deepEqual(holders(id).includes("active"), false);
+  });
+
+  test("a resumed session gets its task back, or hears who has it", async (t) => {
+    const { relay, token, start, tool, run, task, holders } = await real(t);
+    await start("session-start-startup", "s1");
+    const id = await task("Search");
+    await tool("claim_work", { id });
+    await run("stop");
+    await run("session-end-exit");
+    assert.ok(!holders(id).includes("active"));
+    assert.match(await start("session-start-resume", "s1"), new RegExp(`This session holds its task again: Search \\(${id}\\)`));
+    assert.equal(holders(id).at(-1), "active");
+    await run("session-end-exit");
+    await relay.call(token, "claim_work", { id, agent: "Robin" });
+    assert.match(await start("session-start-resume", "s1"), /has it now, so this session shouldn't go on with it/);
+  });
+});
