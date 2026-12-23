@@ -12,7 +12,7 @@ const List = ({ children }: { children: ReactNode }) => <ul className="list-disc
 
 // What a built task says, in the words the app uses.
 const verdicts: [string, string][] = [
-  ["Verified", "A full test run, or every check your project lists, passed on the code as it was when the task was marked built. No check's latest result was a failure."],
+  ["Verified", "A full test run, or every check your project lists, passed on the code as it was when the task was marked built, or on the code of the pull request whose merge moved it. No check's latest result was a failure."],
   ["Unverified", "Something is missing: no check ran, or one failed, ran on older code, covered only a part or has no clear result. The task's page says which, and the agent is told what to do about it."],
   ["No proof recorded", "No session with the plugin worked on the task. Work done in Codex says this, and so does every task from before you installed the plugin."],
 ];
@@ -38,7 +38,7 @@ const upkeep: [string, ReactNode][] = [
   ["Leftover work waits for your yes", "Your agent is asked to file real work it leaves undone, or finds along the way, as a new task linked to the one it came from. In your Inbox, press Accept to move it to Next, or Drop. Steps only a person can do stay in the handoff."],
   ["Merged work moves on", <>When a pull request from a task's branch merges into the default branch, the task shows <InlineCode>{"Merged\u00a0·\u00a0PR\u00a034"}</InlineCode>. A finished task, one whose last handoff lists nothing left, moves to Built, or to Released if merging to main releases the project. Work committed directly on main, without a pull request, is noticed for Built tasks, which show <InlineCode>On main</InlineCode>.</>],
   ["You decide what a merge releases", "Until you've answered, the page of a merged task in Built asks whether merging to main releases the project. Say yes, and merged tasks in Built move to Released, even if their last handoff still lists work. You can change the answer in the project's Edit dialog, under When a pull request is merged."],
-  ["What stays where it is", "An active task with work left or no handoff, a blocked task, or one an agent still holds. If you move a task back, the same merge doesn't move it again. When Versolle can't tell that a merge was this task's work, the task doesn't move."],
+  ["What stays where it is", "An active task that has work left, or whose last session ended without a handoff from the agent. Also a blocked task, or one an agent still holds. If you move a task back, the same merge doesn't move it again. When Versolle can't tell that a merge was this task's work, the task doesn't move."],
   ["What merges need", <>Add the project's GitHub repo. A task also needs its branch or commit in its handoff, which the <a className={link} href="#git-hook">git hook</a> can fill in. For a private repo, someone in the workspace also has to sign in with GitHub with an account that can open it. When self-hosting, a <InlineCode>GITHUB_TOKEN</InlineCode> works too. Versolle looks for merges while someone has Home or the project open, at most every 2 minutes per project.</>],
 ];
 
@@ -126,7 +126,7 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
               <li>Every listed check has to run from the repo's root. For a subfolder, list it with the move: <InlineCode>cd web && pnpm test</InlineCode>.</li>
               <li>Put a chain such as <InlineCode>pnpm build && pnpm test</InlineCode> on one line. It counts only when the agent runs it exactly as listed. If your tests need the build first, add a rule that says to run the whole chain.</li>
               <li>Checks have to run without a pipe. After <InlineCode>pnpm test | tail</InlineCode>, nobody can tell whether the tests passed.</li>
-              <li>Turn on <span className="text-fg">Require proof before a task is built</span> to stop agents from marking a task built or released until it's Verified. Agents without the plugin, such as Codex, can't meet this. People always can in the app.</li>
+              <li>Turn on <span className="text-fg">Require proof before a task is built</span> to stop agents from marking a task built or released until it's Verified. Agents without the plugin, such as Codex, can't meet this. People always can in the app. A merged pull request also still <a className={link} href="#follow-ups-and-merges">moves finished work</a>, and the task's page then says whether it was proven.</li>
             </List>
           </Part>
           <Part title="Get Verified in a git worktree">
