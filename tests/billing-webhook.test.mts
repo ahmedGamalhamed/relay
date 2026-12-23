@@ -257,3 +257,31 @@ test("the billing button opens the card form while a payment is overdue, and the
     assert.equal(await open(), "https://paddle.test/overview");
   }
 });
+
+test("only an owner can open billing", async () => {
+  const { relay, workspaceId, send } = await startBilling();
+  relay.env.PADDLE_API_KEY = "pdl_test_key";
+  await send();
+  let asked = 0;
+  globalThis.fetch = (async () => {
+    asked += 1;
+    return Response.json({ data: { urls: { general: { overview: "https://paddle.test/overview" } } } });
+  }) as typeof fetch;
+  const open = async () => {
+    const reply = await relay.api("billing/portal", { method: "POST" });
+    return [reply.status, await reply.json()];
+  };
+  assert.deepEqual(await open(), [200, { url: "https://paddle.test/overview" }]);
+
+  await relay.devSignIn("pat@example.com");
+  await relay.joinWorkspace(workspaceId);
+  for (const status of ["active", "past_due"]) {
+    await send({ status });
+    assert.deepEqual(await open(), [403, { error: "Only owners can open billing" }]);
+  }
+  assert.equal(asked, 1);
+
+  // Made an owner, the same person can.
+  relay.sqlite.prepare("UPDATE members SET role = 'owner' WHERE workspace_id = ?").run(workspaceId);
+  assert.equal((await open())[0], 200);
+});
