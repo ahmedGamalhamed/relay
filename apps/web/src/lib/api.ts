@@ -66,6 +66,7 @@ import {
   hostedBillingEnabled,
   paddlePublicConfig,
   workspaceHasHostedPlan,
+  workspacePaymentOverdue,
 } from "./paddle";
 import { siteName } from "./site";
 import { getNote, listNotes, removeNote, saveNote } from "./notes";
@@ -480,6 +481,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       billing: {
         hosted: hostedBillingEnabled(),
         paid: workspace ? workspaceHasHostedPlan(workspace) : false,
+        overdue: workspace ? workspacePaymentOverdue(workspace) : false,
       },
       unreadNotifications: (
         await db
@@ -494,7 +496,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const workspace = await db.select().from(workspaces).where(eq(workspaces.id, user.workspaceId)).get();
     if (!workspace?.paddleCustomerId) return json({ error: "No Paddle customer is linked to this workspace" }, 400);
     try {
-      const url = await createCustomerPortalSession(workspace.paddleCustomerId, workspace.paddleSubscriptionId);
+      const url = await createCustomerPortalSession(workspace.paddleCustomerId, workspace.paddleSubscriptionId, workspacePaymentOverdue(workspace));
       return json({ url });
     } catch (error) {
       return json({ error: error instanceof Error ? error.message : "Could not open billing portal" }, 400);
@@ -931,7 +933,10 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (user.role !== "owner") return json({ error: "Only owners can invite teammates" }, 403);
     const workspace = await db.select().from(workspaces).where(eq(workspaces.id, user.workspaceId)).get();
     if (hostedBillingEnabled() && workspace && !workspaceHasHostedPlan(workspace)) {
-      return json({ error: "Subscribe to the hosted plan before inviting teammates" }, 402);
+      const error = workspacePaymentOverdue(workspace)
+        ? "Your last payment didn't go through. Update your card under Billing in Settings, then invite teammates"
+        : "Subscribe to the hosted plan before inviting teammates";
+      return json({ error }, 402);
     }
     const body = await readJson<{ email: string }>(request);
     const email = (body.email || "").trim().toLowerCase();
