@@ -39,7 +39,7 @@ Claude Code also does part of this itself now. `claude agents` shows your backgr
 
 ## To keep the board in your repo
 
-**[Backlog.md](https://github.com/MrLesk/Backlog.md)** stores tasks, plans and decisions as Markdown files in git, with a board in the terminal and the browser. It has no server or account, is MIT licensed, and is under active development, with version 2.0.5 released on December 21, 2026. Teammates see the board by pulling the repo. Pick it if you want the plan reviewed and versioned beside the code.
+**[Backlog.md](https://github.com/MrLesk/Backlog.md)** stores tasks, plans and decisions as Markdown files in git, with a board in the terminal and the browser. It has no server or account, is MIT licensed, and is under active development, with version 2.0.5 released on December 21, 2026. Teammates see the board by pulling the repo. Pick it if you want the plan reviewed and versioned beside the code. [Beads alternatives](/guides/beads-alternatives) compares it with other trackers that live in the repo.
 
 ## To share work across people, agents and computers
 
