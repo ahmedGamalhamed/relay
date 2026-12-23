@@ -16,6 +16,9 @@ const sizes: Record<Size, string> = {
 export const buttonClass = (kind: Kind = "main", size: Size = "large") =>
   `inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-lg font-medium whitespace-nowrap transition disabled:cursor-default disabled:opacity-50 ${kinds[kind]} ${sizes[size]}`;
 
+/** For a button with aria-disabled. It keeps focus, which a disabled one loses. */
+export const dimmed = "aria-disabled:cursor-default aria-disabled:opacity-50";
+
 export function LinkButton({ href, kind, size, children }: { href: string; kind?: Kind; size?: Size; children: ReactNode }) {
   return <a href={href} className={buttonClass(kind, size)}>{children}</a>;
 }

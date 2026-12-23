@@ -50,6 +50,11 @@ export const projects = sqliteTable("projects", {
   description: text("description"),
   repoUrl: text("repo_url"),
   repoKey: text("repo_key"),
+  // Whether a merge releases this project's tickets. Null until asked, then "yes" or "no".
+  mergeReleases: text("merge_releases"),
+  mergesCheckedAt: integer("merges_checked_at"),
+  // Null, or "no_access" when GitHub won't show this repo's merges.
+  mergesProblem: text("merges_problem"),
   createdAt: integer("created_at").notNull(),
 });
 
@@ -85,6 +90,17 @@ export const workItems = sqliteTable("work_items", {
   severity: text("severity"),
   assigneeId: text("assignee_id"),
   createdBy: text("created_by"),
+  // The ticket this was found or left over in.
+  followsId: text("follows_id"),
+  mergedAt: integer("merged_at"),
+  mergedPr: integer("merged_pr"),
+  mergedUrl: text("merged_url"),
+  // Where this merge moved the ticket: null, "built" or "released".
+  mergeActed: text("merge_acted"),
+  // What the recorded merge was judged by. While that is the same, GitHub isn't asked about it again. After someone
+  // took the ticket out of built or released: when they did, until GitHub is asked.
+  mergeBasis: text("merge_basis"),
+  mergeCheckedAt: integer("merge_checked_at"),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });

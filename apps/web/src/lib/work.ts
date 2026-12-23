@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import { PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import type { Db } from "../db";
 import { members, projects, users, workItems } from "../db/schema";
@@ -7,6 +7,7 @@ import { id, now } from "./ids";
 import { notifyUser } from "./notify";
 
 export type WorkRow = typeof workItems.$inferSelect;
+type MergeFields = Pick<WorkRow, "mergedAt" | "mergedPr" | "mergedUrl" | "mergeActed" | "mergeBasis" | "mergeCheckedAt">;
 type Actor = { userId: string; name: string };
 type Fields = {
   title?: string;
@@ -18,6 +19,29 @@ type Fields = {
   parentId?: string | null;
   assigneeId?: string | null;
 };
+
+/** The item is no longer as the caller read it, so nothing was written. */
+export class WorkChanged extends Error {}
+
+/** For the app: without what only the merge check needs, which would make every check look like a change. */
+export const publicWork = <T extends WorkRow>({ mergeActed, mergeBasis, mergeCheckedAt, ...item }: T) => item;
+
+/**
+ * What to write when someone gives an item a status. Taking a merged item out of built or released is a decision that
+ * its merge mustn't undo, so the merge counts as used, and the time tells the merge check which others came before it.
+ * Worked out in the UPDATE, which sees a merge recorded just before. With no status given, the item keeps the one it has.
+ */
+export function givenStatus(status: string | undefined) {
+  if (!status) return { updatedAt: now() };
+  const mergeActed = sql<string | null>`case
+    when ${workItems.mergedAt} is null or ${workItems.status} = ${status} or ${workItems.mergeActed} is 'released' then ${workItems.mergeActed}
+    when ${workItems.status} in ('built', 'released') then ${workItems.status}
+    else ${workItems.mergeActed} end`;
+  const mergeBasis = sql<string | null>`case
+    when ${workItems.mergedAt} is not null and ${workItems.status} in ('built', 'released') and ${workItems.status} <> ${status} then ${String(now())}
+    else ${workItems.mergeBasis} end`;
+  return { status, mergeActed, mergeBasis, updatedAt: now() };
+}
 
 export function assertAllowed(field: string, value: unknown, allowed: readonly string[]) {
   if (value === undefined || value === null || value === "") return;
@@ -57,6 +81,8 @@ export async function createWorkItem(
   workspaceId: string,
   actor: Actor,
   input: Fields & { projectId: string; type: string; title: string },
+  // Apart from input, which the app's request body fills: only fileFollowUp has checked this.
+  followsId: string | null = null,
 ): Promise<WorkRow> {
   if (!input.type) throw new Error(`Invalid type: ${input.type || "(none)"}. Use one of ${WORK_TYPES.join(", ")}`);
   validate(input);
@@ -84,6 +110,13 @@ export async function createWorkItem(
     severity: input.severity || (input.type === "issue" ? "medium" : null),
     assigneeId: input.assigneeId || null,
     createdBy: actor.userId,
+    followsId,
+    mergedAt: null,
+    mergedPr: null,
+    mergedUrl: null,
+    mergeActed: null,
+    mergeBasis: null,
+    mergeCheckedAt: null,
     createdAt: created,
     updatedAt: created,
   };
@@ -104,6 +137,8 @@ export async function updateWorkItem(
   itemId: string,
   actor: Actor,
   change: Fields,
+  // Apart from change, which the app's request body fills: only a merge moves an item on a condition.
+  merge?: { fields: MergeFields; onlyIf: SQL | undefined },
 ): Promise<WorkRow> {
   const item = await db
     .select()
@@ -117,18 +152,25 @@ export async function updateWorkItem(
     await assertParent(db, workspaceId, change.parentId);
   }
   await assertAssignee(db, workspaceId, change.assigneeId);
+  // Undefined leaves a column out, so what someone else saved since the item was read stays.
   const next = {
-    title: change.title?.trim() || item.title,
-    body: change.body ?? item.body,
-    status: change.status || item.status,
-    priority: change.priority || item.priority,
-    severity: change.severity || item.severity,
-    assigneeId: change.assigneeId === undefined ? item.assigneeId : change.assigneeId,
-    parentId: change.parentId === undefined ? item.parentId : change.parentId || null,
-    type: change.type || item.type,
-    updatedAt: now(),
+    title: change.title?.trim() || undefined,
+    body: change.body ?? undefined,
+    priority: change.priority || undefined,
+    severity: change.severity || undefined,
+    assigneeId: change.assigneeId,
+    parentId: change.parentId === undefined ? undefined : change.parentId || null,
+    type: change.type || undefined,
+    ...givenStatus(change.status),
+    ...merge?.fields,
   };
-  await db.update(workItems).set(next).where(eq(workItems.id, item.id));
+  const written = await db
+    .update(workItems)
+    .set(next)
+    .where(and(eq(workItems.id, item.id), merge?.onlyIf))
+    .returning()
+    .get();
+  if (!written) throw new WorkChanged("Work item changed");
   if (change.status && change.status !== item.status) {
     await recordActivity(db, {
       workspaceId,
@@ -166,5 +208,5 @@ export async function updateWorkItem(
       href: `/app/work/${item.id}`,
     });
   }
-  return { ...item, ...next };
+  return written;
 }

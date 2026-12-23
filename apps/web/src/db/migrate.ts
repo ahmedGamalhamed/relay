@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS projects (
   description TEXT,
   repo_url TEXT,
   repo_key TEXT,
+  merge_releases TEXT,
+  merges_checked_at INTEGER,
+  merges_problem TEXT,
   created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS context_pages (
@@ -76,6 +79,13 @@ CREATE TABLE IF NOT EXISTS work_items (
   severity TEXT,
   assignee_id TEXT,
   created_by TEXT,
+  follows_id TEXT,
+  merged_at INTEGER,
+  merged_pr INTEGER,
+  merged_url TEXT,
+  merge_acted TEXT,
+  merge_basis TEXT,
+  merge_checked_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -223,6 +233,8 @@ CREATE INDEX IF NOT EXISTS idx_context_workspace ON context_pages(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_rules_workspace ON rules(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_handoffs_work ON handoffs(work_item_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id, status);
+CREATE INDEX IF NOT EXISTS idx_sessions_work ON sessions(work_item_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_comments_work ON comments(work_item_id);
 CREATE INDEX IF NOT EXISTS idx_activity_work ON activity(work_item_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_notes_workspace ON notes(workspace_id, project_id);
@@ -239,18 +251,20 @@ const ADDED_COLUMNS: Record<string, string[]> = {
     "github_refresh_token_expires_at INTEGER",
     "github_refresh_lock_until INTEGER",
   ],
-  projects: ["repo_key TEXT"],
+  projects: ["repo_key TEXT", "merge_releases TEXT", "merges_checked_at INTEGER", "merges_problem TEXT"],
+  work_items: ["follows_id TEXT", "merged_at INTEGER", "merged_pr INTEGER", "merged_url TEXT", "merge_acted TEXT", "merge_basis TEXT", "merge_checked_at INTEGER"],
   api_tokens: ["client_name TEXT", "machine TEXT", "oauth_client_id TEXT", "refresh_hash TEXT", "expires_at INTEGER", "refresh_expires_at INTEGER", "access TEXT"],
   oauth_clients: ["registered_from TEXT", "last_token_at INTEGER"],
 };
 
-// Needs the repo_key column, so it runs after the ALTER statements.
+// Indexes on columns that an ALTER may add, so they run after the ALTER statements.
 const AFTER_ALTER_SQL = [
   "CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash)",
   "CREATE INDEX IF NOT EXISTS idx_api_tokens_refresh ON api_tokens(refresh_hash) WHERE refresh_hash IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS idx_api_tokens_client ON api_tokens(oauth_client_id) WHERE oauth_client_id IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS idx_oauth_clients_from ON oauth_clients(registered_from, created_at) WHERE registered_from IS NOT NULL",
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_repo_key ON projects(workspace_id, repo_key) WHERE repo_key IS NOT NULL",
+  "CREATE INDEX IF NOT EXISTS idx_work_follows ON work_items(follows_id) WHERE follows_id IS NOT NULL",
 ];
 
 export async function ensureSchema(db: D1Database) {
@@ -260,7 +274,7 @@ export async function ensureSchema(db: D1Database) {
   for (const statement of statements) {
     await db.prepare(statement).run();
   }
-  // One read per request, so databases that are up to date skip the ALTER statements.
+  // Read first, so databases that are up to date skip the ALTER statements.
   const tables = Object.keys(ADDED_COLUMNS);
   const reads = await db.batch<{ name: string }>(tables.map((table) => db.prepare(`PRAGMA table_info(${table})`)));
   const existing = new Set(reads.flatMap((read, i) => read.results.map((row) => `${tables[i]}.${row.name}`)));

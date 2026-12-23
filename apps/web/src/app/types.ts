@@ -1,4 +1,13 @@
-export type Project = { id: string; name: string; slug: string; description: string | null; repoUrl: string | null };
+export type Project = {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  repoUrl: string | null;
+  /** Whether a merge releases the ticket. Null until someone answers. */
+  mergeReleases: "yes" | "no" | null;
+  mergesProblem: "no_access" | null;
+};
 
 export type Handoff = {
   id: string;
@@ -28,6 +37,8 @@ export type Session = {
   startedAt: number;
 };
 
+export type WorkLink = { id: string; title: string };
+
 export type WorkItem = {
   id: string;
   projectId: string;
@@ -39,11 +50,18 @@ export type WorkItem = {
   severity: string | null;
   assigneeId: string | null;
   updatedAt: number;
+  mergedAt: number | null;
+  /** Null when the work reached main without a pull request. */
+  mergedPr: number | null;
+  mergedUrl: string | null;
   latestHandoff?: Handoff | null;
   lastSession?: Session | null;
+  /** The ticket this one was filed from, when it's a follow-up. */
+  follows?: WorkLink | null;
 };
 
 export type HomeData = {
+  projects: Project[];
   needsYou: WorkItem[];
   active: WorkItem[];
   next: WorkItem[];
@@ -57,6 +75,8 @@ export type Activity = { id: string; actorName: string; kind: string; body: stri
 
 export type WorkData = {
   item: WorkItem;
+  project: Project | null;
+  followUps: (WorkLink & { status: string })[];
   comments: Comment[];
   handoffs: Handoff[];
   latestHandoff: Handoff | null;

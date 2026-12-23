@@ -35,6 +35,43 @@ test("a database from the previous version gains the new columns and tables", as
         redirect_uris TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE work_items (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        parent_id TEXT,
+        type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'inbox',
+        priority TEXT,
+        severity TEXT,
+        assignee_id TEXT,
+        created_by TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE comments (
+        id TEXT PRIMARY KEY,
+        work_item_id TEXT NOT NULL,
+        author_type TEXT NOT NULL,
+        author_name TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT,
+        work_item_id TEXT,
+        actor_type TEXT NOT NULL,
+        actor_name TEXT NOT NULL,
+        machine TEXT,
+        account_hint TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER
+      );
     `);
   });
   await relay.devSignIn();
@@ -44,12 +81,14 @@ test("a database from the previous version gains the new columns and tables", as
   assert.ok(tokenColumns.includes("machine"));
   for (const column of ["oauth_client_id", "refresh_hash", "expires_at", "refresh_expires_at", "access"]) assert.ok(tokenColumns.includes(column), column);
   for (const column of ["registered_from", "last_token_at"]) assert.ok(columns(relay.sqlite, "oauth_clients").includes(column), column);
+  for (const column of ["follows_id", "merged_at", "merged_pr", "merged_url", "merge_acted", "merge_basis", "merge_checked_at"]) assert.ok(columns(relay.sqlite, "work_items").includes(column), column);
+  for (const column of ["merge_releases", "merges_checked_at", "merges_problem"]) assert.ok(columns(relay.sqlite, "projects").includes(column), column);
   const tables = objects(relay.sqlite, "table");
   assert.ok(tables.includes("notes"));
   assert.ok(tables.includes("revisions"));
   assert.ok(tables.includes("oauth_clients"));
   assert.ok(tables.includes("oauth_codes"));
-  for (const index of ["idx_projects_repo_key", "idx_api_tokens_client", "idx_oauth_clients_from"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
+  for (const index of ["idx_projects_repo_key", "idx_api_tokens_client", "idx_oauth_clients_from", "idx_work_follows", "idx_sessions_work", "idx_comments_work"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
 });
 
 test("two projects can't share a repo key in one workspace", async () => {
@@ -63,4 +102,29 @@ test("two projects can't share a repo key in one workspace", async () => {
   assert.throws(() => insert("b", "github.com/acme/app"), /UNIQUE/);
   insert("c", null);
   insert("d", null);
+});
+
+test("the database is set up once, and again only after a setup that failed", async () => {
+  const relay = startRelay();
+  const db = relay.env.DB as { prepare: (sql: string) => unknown };
+  const prepare = db.prepare;
+  let setup: string[] = [];
+  let broken = true;
+  db.prepare = (sql) => {
+    if (/^\s*(CREATE|ALTER|PRAGMA)\b/.test(sql)) setup.push(sql);
+    if (broken && sql.includes("idx_work_follows")) throw new Error("D1 is down");
+    return prepare(sql);
+  };
+  await assert.rejects(relay.api("health"), /D1 is down/);
+  const statements = setup;
+  assert.ok(statements.length > 20);
+
+  broken = false;
+  setup = [];
+  assert.equal((await relay.api("health")).status, 200);
+  assert.deepEqual(setup, statements);
+
+  setup = [];
+  assert.equal((await relay.api("health")).status, 200);
+  assert.deepEqual(setup, []);
 });

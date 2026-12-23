@@ -5,6 +5,7 @@ import { recordActivity } from "./activity";
 import { addCommit, claimRefusal, gitDetails, pickSession, recoveredHandoff, type Commit } from "./checkpoint";
 import { repoKey } from "./github-url";
 import { id, now, parseJsonArray } from "./ids";
+import { givenStatus } from "./work";
 
 export function serializeHandoff(row: typeof handoffs.$inferSelect) {
   return {
@@ -69,7 +70,7 @@ export async function startSession(
     endedAt: null,
   };
   await db.insert(sessions).values(session);
-  await db.update(workItems).set({ status: "active", updatedAt: now() }).where(eq(workItems.id, item.id));
+  await db.update(workItems).set(givenStatus("active")).where(eq(workItems.id, item.id));
   await recordActivity(db, {
     workspaceId: item.workspaceId,
     workItemId: item.id,

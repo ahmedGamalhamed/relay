@@ -4,9 +4,12 @@ import { contextPages, projects } from "../db/schema";
 import { canonicalRepoUrl, repoKey } from "./github-url";
 import { id, now, slugify } from "./ids";
 import { isRepoConflict } from "./repo-conflict";
-import { recordRevision, type Who } from "./revisions";
+import { NEVER_CHECKED, recordRevision, type Who } from "./revisions";
 
 export type ProjectRow = typeof projects.$inferSelect;
+
+/** For the app: without the time of the last merge check, which would make every check look like a change. */
+export const publicProject = ({ mergesCheckedAt, ...project }: ProjectRow) => project;
 
 const TAKEN = "Another project already uses this repo";
 
@@ -44,6 +47,9 @@ export async function createProject(
     description: input.description || "",
     repoUrl,
     repoKey: repoKey(repoUrl),
+    mergeReleases: null,
+    mergesCheckedAt: null,
+    mergesProblem: null,
     createdAt: now(),
   };
   try {
@@ -73,14 +79,15 @@ export async function createProject(
   return project;
 }
 
-// Fields left out keep their value. A null or empty repoUrl clears the repo.
+// Fields left out keep their value. A null or empty repoUrl clears the repo. Agents can't set mergeReleases.
 export async function updateProject(
   db: Db,
   workspaceId: string,
   projectId: string,
-  change: { name?: string; description?: string; repoUrl?: string | null },
+  change: { name?: string; description?: string; repoUrl?: string | null; mergeReleases?: "yes" | "no" | null },
   who: Who,
 ): Promise<ProjectRow> {
+  if (![undefined, null, "yes", "no"].includes(change.mergeReleases)) throw new Error("Invalid mergeReleases: use yes, no or null");
   const old = await db
     .select()
     .from(projects)
@@ -94,6 +101,8 @@ export async function updateProject(
     description: change.description ?? old.description,
     repoUrl,
     repoKey: repoUrl === old.repoUrl && old.repoKey ? old.repoKey : repoKey(repoUrl),
+    ...(change.mergeReleases !== undefined && { mergeReleases: change.mergeReleases }),
+    ...(repoUrl !== old.repoUrl && NEVER_CHECKED),
   };
   if (next.repoKey && next.repoKey !== old.repoKey) {
     const owner = await byKey(db, workspaceId, next.repoKey);

@@ -81,6 +81,16 @@ test("a tool labelled not destructive only adds, and leaves what was there alone
   }
 });
 
+test("create_work with followsId only adds, also when the ticket exists already", async () => {
+  const { relay, full, work } = await setup();
+  const file = () => relay.call(full, "create_work", { project: "app", type: "task", title: "Fix the typecheck", status: "active", followsId: work });
+  for (const existing of [undefined, true]) {
+    const before = rows(relay);
+    assert.equal((await file()).data.existing, existing);
+    assert.deepEqual(before.filter((row) => !stillThere(row, rows(relay))), []);
+  }
+});
+
 test("open_project links a repo to a project that has none, and changes nothing else on it", async () => {
   const { relay, full } = await setup();
   await relay.call(full, "create_project", { name: "Shop", description: "Sells tea" });

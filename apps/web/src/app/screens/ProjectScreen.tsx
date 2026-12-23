@@ -1,6 +1,6 @@
 import { PRIORITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import { ExternalLink } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router";
 import { Button, LinkButton } from "../../components/ui/Button";
 import Dialog from "../../components/ui/Dialog";
@@ -8,8 +8,8 @@ import { Field, Input, Select, Textarea } from "../../components/ui/controls";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { siteName } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { capitalize } from "../logic";
-import { Missing, PageHead, Panel, Status, useWho, WorkList } from "../parts";
+import { capitalize, mergeLabel } from "../logic";
+import { Missing, PageHead, Panel, Status, useKeptFocus, useWho, WorkList } from "../parts";
 import type { GithubData, Project, ProjectData, WorkItem } from "../types";
 import { ContextAndRules } from "./ContextScreen";
 import { NotesPanel } from "./NotesPanel";
@@ -25,7 +25,10 @@ export default function ProjectScreen() {
 
 function ProjectView({ slug }: { slug: string }) {
   const { refresh } = useWorkspace();
-  const { data, error, reload, setData } = useApi<ProjectData>(`projects/${slug}`);
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [saving, setSaving] = useState(0); // Moves on their way. A second card can be dropped before the first is saved.
+  const { data, error, reload, setData } = useApi<ProjectData>(`projects/${slug}`, { live: true, paused: dragging !== null || saving > 0 });
+  useKeptFocus();
   const [params, setParams] = useSearchParams();
   const tab = tabs.find((name) => name === params.get("tab")) || "board";
   const [editing, setEditing] = useState(false);
@@ -45,7 +48,10 @@ function ProjectView({ slug }: { slug: string }) {
 
   async function moveTo(id: string, status: string) {
     setData({ project, items: data!.items.map((item) => (item.id === id ? { ...item, status } : item)) });
-    if (await move.run(() => api(`work/${id}`, { method: "PATCH", body: { status } }))) await refresh();
+    setSaving((n) => n + 1);
+    const moved = await move.run(() => api(`work/${id}`, { method: "PATCH", body: { status } }));
+    setSaving((n) => n - 1);
+    if (moved) await refresh();
     else await reload();
   }
 
@@ -56,6 +62,12 @@ function ProjectView({ slug }: { slug: string }) {
         <Button kind="quiet" onClick={() => setEditing(true)}>Edit</Button>
       </PageHead>
       <ErrorNote message={error?.message} retry={reload} className="mb-6" />
+      {project.repoUrl && project.mergesProblem === "no_access" && (
+        <Panel className="mb-6">
+          <p className="text-sm leading-relaxed text-muted"><span className="text-fg">{siteName} can't see this repo's merges.</span> Sign in with GitHub using an account that can open the repo, and it checks again within a few minutes.</p>
+          <div className="mt-4"><GithubSignIn /></div>
+        </Panel>
+      )}
       <nav aria-label="Project" className="-mx-5 mb-6 flex overflow-x-auto border-b border-line px-5 lg:-mx-9 lg:px-9">
         {tabs.map((name) => (
           <button key={name} type="button" aria-current={tab === name ? "page" : undefined} onClick={() => setParams(name === "board" ? {} : { tab: name })}
@@ -67,7 +79,7 @@ function ProjectView({ slug }: { slug: string }) {
           <AddWork projectId={project.id} issuesOnly={issuesOnly} />
           <Filters filter={filter} onChange={setFilter} issuesOnly={issuesOnly} />
           <ErrorNote message={move.error && `That wasn't moved. ${move.error}`} className="mb-5" />
-          {tab === "board" ? <Board items={items} onMove={moveTo} /> : <WorkList items={items} empty={data.items.length ? "Nothing matches" : "Nothing here yet"} />}
+          {tab === "board" ? <Board items={items} dragging={dragging} onDrag={setDragging} onMove={moveTo} /> : <WorkList items={items} empty={data.items.length ? "Nothing matches" : "Nothing here yet"} />}
         </>
       )}
       {tab === "github" && (project.repoUrl ? <Github slug={slug} /> : (
@@ -143,6 +155,9 @@ function EditProject({ project, onClose }: { project: Project; onClose: () => vo
   const { refresh } = useWorkspace();
   const [description, setDescription] = useState(project.description || "");
   const [repoUrl, setRepoUrl] = useState(project.repoUrl || "");
+  // As the dialog opened. Sent only when changed: "yes" starts a check on GitHub.
+  const [releasesBefore] = useState(project.mergeReleases || "");
+  const [releases, setReleases] = useState(releasesBefore);
   const { run, busy, error } = useAction();
   return (
     <Dialog title={`Edit ${project.name}`} onClose={onClose}>
@@ -150,7 +165,8 @@ function EditProject({ project, onClose }: { project: Project; onClose: () => vo
         className="grid gap-4"
         onSubmit={async (event) => {
           event.preventDefault();
-          if (await run(() => api(`projects/${project.slug}`, { method: "PATCH", body: { description, repoUrl } }))) {
+          const body = { description, repoUrl, ...(releases !== releasesBefore && { mergeReleases: releases || null }) };
+          if (await run(() => api(`projects/${project.slug}`, { method: "PATCH", body }))) {
             onClose();
             await refresh();
           }
@@ -158,6 +174,13 @@ function EditProject({ project, onClose }: { project: Project; onClose: () => vo
       >
         <Field label="Description"><Textarea value={description} onChange={(event) => setDescription(event.target.value)} /></Field>
         <Field label="GitHub repo"><Input value={repoUrl} onChange={(event) => setRepoUrl(event.target.value)} placeholder="https://github.com/org/repo" /></Field>
+        <Field label="When a pull request is merged">
+          <Select value={releases} onChange={(event) => setReleases(event.target.value as typeof releases)}>
+            <option value="">Ask me</option>
+            <option value="yes">Mark its ticket released</option>
+            <option value="no">Leave its ticket built</option>
+          </Select>
+        </Field>
         <ErrorNote message={error} />
         <Button type="submit" disabled={busy} className="justify-self-end">Save project</Button>
       </form>
@@ -165,14 +188,17 @@ function EditProject({ project, onClose }: { project: Project; onClose: () => vo
   );
 }
 
-function Board({ items, onMove }: { items: WorkItem[]; onMove: (id: string, status: string) => void }) {
+type BoardProps = { items: WorkItem[]; dragging: string | null; onDrag: (id: string | null) => void; onMove: (id: string, status: string) => void };
+
+function Board({ items, dragging, onDrag, onMove }: BoardProps) {
   const who = useWho();
-  const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const stop = () => {
-    setDragging(null);
+    onDrag(null);
     setOver(null);
   };
+  // A board that goes in the middle of a drag never hears that it ended.
+  useEffect(() => () => onDrag(null), [onDrag]);
   return (
     <div role="region" aria-label="Board" tabIndex={0} className="-mx-5 overflow-x-auto px-5 pb-4 [scrollbar-width:thin] lg:-mx-9 lg:px-9">
       <div className="grid min-h-[420px] w-max min-w-full auto-cols-[minmax(232px,1fr)] grid-flow-col divide-x divide-line rounded-xl border border-line bg-surface">
@@ -207,12 +233,12 @@ function Board({ items, onMove }: { items: WorkItem[]; onMove: (id: string, stat
                     onDragStart={(event) => {
                       event.dataTransfer.setData("text/plain", item.id);
                       event.dataTransfer.effectAllowed = "move";
-                      setDragging(item.id);
+                      onDrag(item.id);
                     }}
                     onDragEnd={stop}
                     className={`block min-w-0 cursor-grab rounded-lg border border-line bg-raised p-3 transition hover:border-faint ${dragging === item.id ? "opacity-50" : ""}`}
                   >
-                    <span className="block text-xs text-faint">{capitalize(item.type)} · {item.priority || item.severity || "medium"}</span>
+                    <span className="block text-xs break-words text-faint">{[capitalize(item.type), item.priority || item.severity || "medium", mergeLabel(item)].filter(Boolean).join(" · ")}</span>
                     <span className="mt-1 block text-sm leading-snug font-medium break-words">{item.title}</span>
                     {item.latestHandoff && <span className="mt-2 line-clamp-3 text-[13px] leading-snug break-words text-muted">{item.latestHandoff.nextAction ? `Next: ${item.latestHandoff.nextAction}` : item.latestHandoff.summary}</span>}
                     <span className="mt-2.5 block truncate text-xs text-faint">{[who(item), item.lastSession?.machine].filter(Boolean).join(" · ")}</span>
@@ -227,8 +253,13 @@ function Board({ items, onMove }: { items: WorkItem[]; onMove: (id: string, stat
   );
 }
 
-function Github({ slug }: { slug: string }) {
+/** Comes back to this page afterwards. */
+function GithubSignIn() {
   const { pathname, search } = useLocation();
+  return <LinkButton size="small" href={`/api/auth/github?next=${encodeURIComponent(pathname + search)}`}>Sign in with GitHub</LinkButton>;
+}
+
+function Github({ slug }: { slug: string }) {
   const { data, error, reload } = useApi<GithubData>(`projects/${slug}/github`);
   if (error) return <ErrorNote message={error.message} retry={reload} />;
   if (!data) return <Loading what="GitHub" />;
@@ -236,7 +267,7 @@ function Github({ slug }: { slug: string }) {
     return (
       <Empty title="Sign in with GitHub again">
         <p>{siteName}'s access to your GitHub account has ended. Sign in again to see this repo's branches, pull requests and issues.</p>
-        <div className="mt-5"><LinkButton size="small" href={`/api/auth/github?next=${encodeURIComponent(pathname + search)}`}>Sign in with GitHub</LinkButton></div>
+        <div className="mt-5"><GithubSignIn /></div>
       </Empty>
     );
   }

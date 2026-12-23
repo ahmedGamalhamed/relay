@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { MCP_TOOLS, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import { getDb, type Db } from "../db";
 import { apiTokens, comments, projects, sessions, workItems } from "../db/schema";
@@ -7,6 +7,7 @@ import { READ_ONLY_REFUSAL, isReadOnly, mayCall } from "./access";
 import { getTokenWorkspace } from "./auth";
 import { recordActivity } from "./activity";
 import { getWorkspaceBrief } from "./brief";
+import { fileFollowUp, followUpsOf, leftovers } from "./follow-ups";
 import {
   assertHandoffExists,
   getLastSession,
@@ -21,7 +22,7 @@ import type { Who } from "./revisions";
 import { briefReply, listReply, openReply, replyText, startReply, workReply } from "./mcp-replies";
 import { parseEdits, writeContext, writeRule } from "./pages";
 import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
-import { assertAllowed, createWorkItem, updateWorkItem } from "./work";
+import { assertAllowed, createWorkItem, givenStatus, updateWorkItem } from "./work";
 import { siteName } from "./site";
 import { resourceMetadataUrl } from "./oauth";
 
@@ -57,7 +58,7 @@ function count(value: unknown) {
 // People paste links from the app where a tool wants an id or a project slug.
 function idsFromLinks(args: Record<string, unknown>) {
   const out = { ...args };
-  for (const key of ["id", "parentId", "project"]) {
+  for (const key of ["id", "parentId", "followsId", "project"]) {
     const link = typeof out[key] === "string" && (out[key] as string).match(/\/app\/(?:work|projects)\/([^/?#\s]+)/);
     if (link) out[key] = link[1];
   }
@@ -79,7 +80,7 @@ async function createWork(
   const project = await findProject(db, workspaceId, String(args.project || ""));
   if (!project) throw new Error("Project not found");
   const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
-  const item = await createWorkItem(db, workspaceId, actor, {
+  const input = {
     projectId: project.id,
     type,
     title: String(args.title || ""),
@@ -88,8 +89,18 @@ async function createWork(
     priority: text(args.priority),
     severity: text(args.severity),
     parentId: text(args.parentId),
-  });
-  return { id: item.id, status: item.status };
+  };
+  const followsId = text(args.followsId);
+  const { item, existing } = followsId
+    ? await fileFollowUp(db, workspaceId, actor, followsId, input)
+    : { item: await createWorkItem(db, workspaceId, actor, input), existing: false };
+  return { id: item.id, status: item.status, ...(existing ? { existing } : {}) };
+}
+
+// Added to the reply when a ticket is finished.
+async function unfiled(db: Db, workspaceId: string, workItemId: string, remaining: string[]) {
+  const found = leftovers(remaining, await followUpsOf(db, workspaceId, workItemId), workItemId);
+  return found ? { leftovers: found } : {};
 }
 
 // Pages and rules belong to one project or to the whole workspace.
@@ -145,6 +156,7 @@ async function callTool(
       brief: await getWorkspaceBrief(db, workspaceId, project.id),
       notes: notesForBrief(await listNotes(db, workspaceId, project.id)),
       work: open,
+      inbox: items.filter((item) => item.status === "inbox").length,
       inFlight: activeSessions.map(({ workItemId, actorName, machine }) => ({ workItemId, actorName, machine })),
       handoffs,
     });
@@ -376,12 +388,13 @@ async function callTool(
     assertAllowed("status", args.status, WORK_STATUSES);
     const list = (value: unknown) => (Array.isArray(value) ? value.map(String) : []);
     const text = (value: unknown) => (value ? String(value) : undefined);
+    const remaining = list(args.remaining);
     await saveHandoff(db, item, {
       summary: String(args.summary || ""),
       nextAction: text(args.nextAction),
       resumeInstructions: text(args.resumeInstructions),
       done: list(args.done),
-      remaining: list(args.remaining),
+      remaining,
       filesTouched: list(args.filesTouched),
       decisions: list(args.decisions),
       blockers: list(args.blockers),
@@ -390,9 +403,15 @@ async function callTool(
       machine: text(args.machine),
       agent: text(args.agent),
     });
-    const nextStatus = text(args.status) || ((args.blockers as string[])?.length ? "blocked" : item.status);
-    await db.update(workItems).set({ status: nextStatus, updatedAt: now() }).where(eq(workItems.id, item.id));
-    return { ok: true, status: nextStatus };
+    const nextStatus = text(args.status) || ((args.blockers as string[])?.length ? "blocked" : undefined);
+    const { status } = await db
+      .update(workItems)
+      .set(givenStatus(nextStatus))
+      .where(eq(workItems.id, item.id))
+      .returning({ status: workItems.status })
+      .get();
+    const finished = args.status === "built" || args.status === "released";
+    return { ok: true, status, ...(finished ? await unfiled(db, workspaceId, item.id, remaining) : {}) };
   }
   if (name === "block_work") {
     if (!item) throw new Error("Work item not found");
@@ -404,14 +423,20 @@ async function callTool(
       body: `Blocked: ${String(args.reason || "")}`,
       createdAt: now(),
     });
-    await db.update(workItems).set({ status: "blocked", updatedAt: now() }).where(eq(workItems.id, item.id));
+    await db.update(workItems).set(givenStatus("blocked")).where(eq(workItems.id, item.id));
     return { ok: true, status: "blocked" };
   }
   if (name === "mark_built") {
     if (!item) throw new Error("Work item not found");
-    await assertHandoffExists(db, item.id);
-    await db.update(workItems).set({ status: "built", updatedAt: now() }).where(eq(workItems.id, item.id));
-    return { ok: true, status: "built" };
+    const latest = await assertHandoffExists(db, item.id);
+    // A merge can release the ticket between the handoff and this call, and that is the newer news.
+    const built = await db
+      .update(workItems)
+      .set(givenStatus("built"))
+      .where(and(eq(workItems.id, item.id), ne(workItems.status, "released")))
+      .returning({ status: workItems.status })
+      .get();
+    return { ok: true, status: built?.status ?? "released", ...(await unfiled(db, workspaceId, item.id, latest.remaining)) };
   }
   throw new Error(`Unknown tool: ${name}`);
 }

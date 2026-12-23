@@ -18,7 +18,17 @@ const routine: [string, string, string[]][] = [
   ["Before it changes code", "Claims a task, or creates one for what you asked, so another session can't start the same work.", ["create_work", "claim_work"]],
   ["When it learns something", "Saves one fact a later session would need, corrects an old note, or searches the ones already there.", ["save_note", "search_notes", "write_context"]],
   ["When it needs you", "Marks the task blocked and says what it's waiting for.", ["block_work"]],
+  ["When it leaves work undone", "Files each piece of real work, left over or found along the way, as its own task in your Inbox.", ["create_work"]],
   ["Before it stops", "Leaves what changed, what remains and the next action, then marks the task built if it's finished.", ["leave_handoff", "mark_built"]],
+];
+
+// What moves or files tasks without anyone updating them. Matches src/lib/follow-ups.ts and src/lib/merges.ts.
+const upkeep: [string, ReactNode][] = [
+  ["Leftover work waits for your yes", "Your agent is asked to file real work it leaves undone, or finds along the way, as a new task linked to the one it came from. In your Inbox, press Accept to move it to Next, or Drop. Steps only a person can do stay in the handoff."],
+  ["Merged work moves on", <>When a pull request from a task's branch merges into the default branch, the task shows <InlineCode>{"Merged\u00a0·\u00a0PR\u00a034"}</InlineCode>. A finished task, one whose last handoff lists nothing left, moves to Built, or to Released if merging to main releases the project. Work committed directly on main, without a pull request, is noticed for Built tasks, which show <InlineCode>On main</InlineCode>.</>],
+  ["You decide what a merge releases", "Until you've answered, the page of a merged task in Built asks whether merging to main releases the project. Say yes, and merged tasks in Built move to Released, even if their last handoff still lists work. You can change the answer in the project's Edit dialog, under When a pull request is merged."],
+  ["What stays where it is", "An active task with work left or no handoff, a blocked task, or one an agent still holds. If you move a task back, the same merge doesn't move it again. When Versolle can't tell that a merge was this task's work, the task doesn't move."],
+  ["What merges need", <>Add the project's GitHub repo. A task also needs its branch or commit in its handoff, which the <a className={link} href="#git-hook">git hook</a> can fill in. For a private repo, someone in the workspace also has to sign in with GitHub with an account that can open it. When self-hosting, a <InlineCode>GITHUB_TOKEN</InlineCode> works too. Versolle looks for merges while someone has Home or the project open, at most every 2 minutes per project.</>],
 ];
 
 type Boxes = Record<"claude" | "codex" | "signInClaude" | "signInCodex" | "signInUrl" | "allow" | "bridge" | "hook", ReactNode>;
@@ -88,6 +98,21 @@ export default function DocsPage({ claude, codex, signInClaude, signInCodex, sig
           <p>Before you send, check that Claude shows your computer and the right folder. Otherwise the session may run in Claude's cloud, without the files and setup on your computer.</p>
           <p>For Codex or another agent, press Copy prompt on the ticket and paste it into a session yourself.</p>
         </div>
+      ),
+    },
+    {
+      id: "follow-ups-and-merges",
+      title: "Keep tasks current without updating them",
+      text: "Leftover work becomes its own task, and a merged pull request moves finished work along for you. An open Home, project or task page updates about every 15 seconds, and a merge can take a couple of minutes to show.",
+      box: (
+        <dl className="divide-y divide-line border-y border-line">
+          {upkeep.map(([what, how]) => (
+            <div key={what} className="py-4">
+              <dt className="font-medium">{what}</dt>
+              <dd className="mt-1 leading-relaxed text-muted">{how}</dd>
+            </div>
+          ))}
+        </dl>
       ),
     },
     { id: "local-clients", title: "Clients that only run local servers", text: <>Clone <a className={link} href={repoUrl}>the repository</a>, run <InlineCode>pnpm install</InlineCode> in it, then start the bridge there:</>, box: bridge },
