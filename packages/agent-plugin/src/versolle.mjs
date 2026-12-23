@@ -317,10 +317,15 @@ async function afterCommand(input, job) {
     const at = session.tick();
     const task = session.taskNow(agentId);
     // Of a changed command nobody can tell whether what was noted passed. If it failed, both count as failed: what was
-    // noted and what really ran.
+    // noted and what really ran. A check that is in both belongs to what ran, and has failed if either form shows it.
     const UNCLEAR = { result: "unknown", why: "hidden" };
     const isFailed = outcome.result === "failed";
-    const checks = isAsNoted || !isFailed ? first.checks : [...first.checks, ...ran.filter((check) => !first.checks.some(({ checkId }) => checkId === check.checkId))];
+    const sameIn = (list, { checkId }) => list.find((check) => check.checkId === checkId);
+    const both = () => [
+      ...ran.map((check) => (sameIn(first.checks, check)?.why === null ? { ...check, why: null } : check)),
+      ...first.checks.filter((check) => !sameIn(ran, check)),
+    ];
+    const checks = isAsNoted || !isFailed ? first.checks : both();
     const rows = (contentId, changed) =>
       checks.map((check, i) => {
         const { swapped, ...sent } = check;

@@ -1,7 +1,8 @@
 // Turns the checks an agent ran into Verified or Unverified. When in doubt it is Unverified.
 
 /**
- * One check as it ran. `contentId` names the folder's content at the time, `listed` the project's own check it was.
+ * One check as it ran. `contentId` names the folder's content at the time, `listed` the project's own check it was, or the
+ * project's chain it ran inside.
  * Checks of different runs come from different clocks: `ranAt` is then the latest it can have run, `earliest` the
  * earliest, if that is known.
  */
@@ -26,11 +27,15 @@ const UNKNOWN_BECAUSE = {
   changed: (name: string) => `Code changed while ${name} ran, so its result is unknown.`,
 };
 
-// A listed check is known by its text as well, so that it clears across computers.
+/** Whether a check ran inside a chain that the project lists, on files the chain may have swapped. `listed` is that chain. */
+const isInside = (row: CheckRow) => row.listed !== null && row.listed !== row.shown;
+
+// A listed check is known by its text as well, so that it clears across computers. A chain runs from the repo's root and
+// also clears what failed inside it, in any folder.
 const sameCheck = (pass: CheckRow, failure: CheckRow) =>
   pass.checkId === failure.checkId ||
-  (pass.subdir === failure.subdir &&
-    ((pass.whole && pass.core === failure.core) || (pass.listed !== null && pass.listed === failure.listed)));
+  (pass.subdir === failure.subdir && pass.whole && pass.core === failure.core) ||
+  (pass.listed !== null && pass.listed === failure.listed && (pass.subdir === failure.subdir || isInside(failure)));
 
 /** Whether the pass surely came after the failure. */
 const isLater = (pass: CheckRow, failure: CheckRow) =>
@@ -54,7 +59,8 @@ function blocking(rows: CheckRow[], contentId: string | null): { failure: CheckR
   );
   const open = standing(rows);
   // Of failures at the same time, the project's own check is the one to report.
-  const failure = [...open, ...undone].sort((a, b) => a.ranAt - b.ranAt || Number(a.listed !== null) - Number(b.listed !== null)).at(-1);
+  const isOwn = (row: CheckRow) => row.listed !== null && !isInside(row);
+  const failure = [...open, ...undone].sort((a, b) => a.ranAt - b.ranAt || Number(isOwn(a)) - Number(isOwn(b))).at(-1);
   return failure && { failure, says: open.includes(failure) ? "failed and hasn't passed since" : "failed on the current code" };
 }
 
@@ -134,8 +140,9 @@ export function decideProof(input: { checks: CheckRow[]; contentId: string | nul
   if (blocked) {
     const { failure, says } = blocked;
     // A listed check is run as listed: the plain command may not work in this project.
-    const core = failure.listed !== null && required.includes(failure.listed) ? failure.listed : failure.core;
-    return unverified(`${inFolder(failure.shown, failure.subdir)} ${says}.`, again({ ...failure, core }));
+    const listed = failure.listed !== null && required.includes(failure.listed) ? failure.listed : null;
+    const rerun = listed !== null && isInside(failure) ? listed : again({ ...failure, core: listed ?? failure.core });
+    return unverified(`${inFolder(failure.shown, failure.subdir)} ${says}.`, rerun);
   }
 
   // Said before asking for the project's checks: here they would pass on code that nobody changed.

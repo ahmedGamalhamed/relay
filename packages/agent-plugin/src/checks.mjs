@@ -300,6 +300,9 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     own.places = [...visited, ...inside.flatMap((check) => check.places)];
     own.named = [...mentioned, ...inside.flatMap((check) => check.named)];
     own.swapped = movedAgain;
+    // The project vouches for its chain, not for a check inside it that may have run on other files. A failure of that
+    // one belongs to the chain, so that the chain's pass clears it.
+    for (const check of inside) if (check.swapped) check.listed ??= all;
   }
 
   return found.map(({ doubtful, touched, ...check }, index) => {

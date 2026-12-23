@@ -336,12 +336,12 @@ test("marks a run on other content as outdated, but not when the current content
 /** The rows the plugin would report for a command run from `folder`, in a repo whose own checks are `listed`. */
 function report(command: string, result: CheckRow["result"], ranAt: number, listed: string[], folder: string) {
   const checks = parseChecks(command, { root: "/repo", cwd: `/repo/${folder}`, listed });
-  assert.ok(checks.length > 0 && checks.every((check) => check.certain), `${command}: ${JSON.stringify(checks)}`);
-  return checks.map(
-    ({ exact, shown, core, subdir, kind, full, whole, listed }): CheckRow => ({
-      checkId: `${subdir}:${exact}`, shown, core, subdir, kind, full, whole, listed, result, why: null, contentId: "now", ranAt,
-    }),
-  );
+  assert.ok(checks.length > 0 && checks.every((check) => check.why === null), `${command}: ${JSON.stringify(checks)}`);
+  return checks.map(({ exact, shown, core, subdir, kind, full, whole, listed, swapped }): CheckRow => {
+    const row = { checkId: `${subdir}:${exact}`, shown, core, subdir, kind, full, whole, listed, ranAt };
+    // A pass on files that may have been swapped is unknown.
+    return swapped && result === "passed" ? { ...row, result: "unknown", why: "hidden", contentId: null } : { ...row, result, why: null, contentId: "now" };
+  });
 }
 
 // Each failure is [the command, the project's own checks, the folder it ran from].
@@ -385,6 +385,8 @@ const failures: [string, string[]?, string?][] = [
   ["cd web && ./ci.sh", ["cd web && ./ci.sh", "./ci.sh"]],
   ["pnpm lint && pnpm test", ["pnpm lint && pnpm test"]],
   ["cd api && pnpm test", ["cd api && pnpm test"], "web"],
+  ["cp a b && pnpm test && rm b", ["cp a b && pnpm test && rm b"]],
+  ["cp a b && cd web && pnpm test && cd .. && rm b", ["cp a b && cd web && pnpm test && cd .. && rm b"]],
 ];
 
 for (const [command, listed = [], folder = ""] of failures) {
@@ -415,6 +417,60 @@ test("a listed chain's pass clears a narrowed failure in its folder", () => {
     ...report("cd web && pnpm test", "passed", 2, listed, ""),
   ];
   assert.equal(decideProof({ checks, contentId: "now", required: listed, fresh: true }).verdict, "verified");
+});
+
+for (const [subdir, chain] of [["", "cp a b && pnpm test && rm b"], ["web", "cp a b && cd web && pnpm test && cd .. && rm b"]]) {
+  const plain = subdir ? "cd web && pnpm test" : "pnpm test";
+  const name = subdir ? "pnpm test in web" : "pnpm test";
+  const decide = (checks: CheckRow[], required = [chain]) => {
+    const { verdict, reason, rerun } = decideProof({ checks, contentId: "now", required, fresh: true });
+    return verdict === "verified" ? verdict : [reason, rerun];
+  };
+  const inside = report(chain, "failed", 1, [chain], "");
+  const passed = report(chain, "passed", 2, [chain], "");
+
+  test(`a failure inside a listed chain belongs to that chain: ${chain}`, () => {
+    // Whichever way the rows arrive, the chain is the one to report.
+    assert.deepEqual(decide(inside), [failed(chain), chain]);
+    assert.deepEqual(decide([...inside].reverse()), [failed(chain), chain]);
+    assert.equal(decide([...inside, ...passed]), "verified");
+    assert.deepEqual(decide([...passed, ...report(chain, "failed", 3, [chain], "")]), [failed(chain), chain]);
+    // When only the check inside is left, the chain is still what to run, from the root.
+    const [, check] = inside;
+    assert.deepEqual(decide([check]), [failed(name), chain]);
+    // Another chain with the same check in it says nothing about this one.
+    const other = chain.replace("cp a b", "cp c b");
+    assert.deepEqual(decide([check, ...report(other, "passed", 2, [chain, other], "")], [chain, other]), [failed(name), chain]);
+    // Without the chain on the list, the check counts by itself again.
+    assert.deepEqual(decide([...inside, ...passed], []), [failed(name), plain]);
+    assert.equal(decide([...inside, ...passed, ...report(plain, "passed", 3, [], "")], []), "verified");
+  });
+
+  test(`a listed chain's pass clears no failure from outside it: ${chain}`, () => {
+    const outside = report(plain, "failed", 1, [chain], "");
+    assert.deepEqual(decide([...outside, ...passed]), [failed(name), plain]);
+    assert.deepEqual(decide([...outside, ...passed], []), [failed(name), plain]);
+    // Nor for a check that is listed on its own too, wherever it failed.
+    const both = [chain, "pnpm test"];
+    const passedToo = report(chain, "passed", 2, both, "");
+    assert.deepEqual(decide([...report(plain, "failed", 1, both, ""), ...passedToo], both), [failed(name), plain]);
+    assert.deepEqual(decide([...report(chain, "failed", 1, both, ""), ...passedToo], both), [failed(name), plain]);
+    assert.deepEqual(decide(passedToo, both), [missing("pnpm test"), "pnpm test"]);
+    const silent = [chain, "pnpm test --silent"];
+    const runs = [...report(silent[1], "passed", 1, silent, ""), ...report(silent[1], "failed", 2, silent, ""), ...report(chain, "passed", 3, silent, "")];
+    assert.deepEqual(decide(runs, silent), [failed(silent[1]), silent[1]]);
+  });
+}
+
+test("a listed check that isn't a chain clears its failure only in the folder it failed in", () => {
+  for (const command of ["pnpm test", "./check.sh", "pnpm test --filter=api"]) {
+    const listed = [command];
+    for (const [from, to] of [["web", ""], ["", "web"]]) {
+      const checks = [...report(command, "failed", 1, listed, from), ...report(command, "passed", 2, listed, to)];
+      const { reason, rerun } = decideProof({ checks, contentId: "now", required: listed, fresh: true });
+      assert.deepEqual([reason, rerun], from ? [failed(`${command} in web`), `cd web && ${command}`] : [failed(command), command]);
+    }
+  }
 });
 
 // [the list, the command, the list later, what is said then]

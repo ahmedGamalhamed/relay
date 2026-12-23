@@ -723,7 +723,7 @@ test("the settings refuse a check for its git commands exactly when the plugin w
     const { status, body } = await patch(relay, "projects/app", { requiredChecks: [command] });
     if (status === 400) assert.match(body.error, /: between two git commands /, command);
     refused += Number(status === 400);
-    const own = parseChecks(command, { cwd: "/repo", root: "/repo", listed: [command] }).filter((row) => row.listed === command);
+    const own = parseChecks(command, { cwd: "/repo", root: "/repo", listed: [command] }).filter((row) => row.listed === command && row.shown === command);
     assert.ok(own.length > 0 && own.every((row) => row.why === null), command);
     if (own.some((row) => row.certain) !== (status === 200)) wrong.push(`${status} ${command}`);
   }

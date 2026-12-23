@@ -809,6 +809,32 @@ test("a listed chain also gives the checks inside it", () => {
   one("pnpm test", { kind: "test", listed: "pnpm test" }, { listed: ["pnpm test"] });
 });
 
+test("a check between two changes in a listed chain belongs to that chain", () => {
+  const picked = (command: string, listed = [command], cwd = "/repo") =>
+    parseChecks(command, { root: "/repo", cwd, listed }).map(({ shown, subdir, listed, certain, swapped }) => [shown, subdir, listed, certain, swapped]);
+  const chain = "cp .env.test .env && pnpm test && rm .env";
+  // Its pass stays unknown: only the chain passed.
+  assert.deepEqual(picked(chain), [[chain, "", chain, true, false], ["pnpm test", "", chain, false, true]]);
+  const web = "cp .env.test .env && cd web && pnpm test && cd .. && rm .env";
+  assert.deepEqual(picked(web), [[web, "", web, true, false], ["pnpm test", "web", web, false, true]]);
+  // One that is listed itself stays that check.
+  assert.deepEqual(picked(chain, [chain, "pnpm test"])[1], ["pnpm test", "", "pnpm test", false, true]);
+  // One that nothing is doubted about is a plain check.
+  const build = "pnpm build && cp a b && pnpm test && rm b && pnpm lint";
+  assert.deepEqual(picked(build).slice(1), [["pnpm build", "", null, true, false], ["pnpm test", "", build, false, true], ["pnpm lint", "", null, true, false]]);
+  assert.deepEqual(picked("cp a b && pnpm test")[1], ["pnpm test", "", null, true, false]);
+  // Not on the list, or not from the root: today's rules.
+  assert.deepEqual(picked(chain, []), [["pnpm test", "", null, false, true]]);
+  assert.deepEqual(picked(chain, [chain], "/repo/web"), [["pnpm test", "web", null, false, true]]);
+  // A chain that can't count because of git gives no pass for the check inside it either.
+  const git = "git stash && pnpm test && git stash pop";
+  assert.deepEqual(picked(git), [[git, "", git, false, true], ["pnpm test", "", git, false, true]]);
+  // The older reasons for doubt stay.
+  const reasons = (command: string) => parseChecks(command, { listed: [command] }).map(({ why }) => why);
+  assert.deepEqual(reasons("cp a b && pnpm test | tail && rm b"), ["piped", "piped"]);
+  assert.deepEqual(reasons("cp a b; pnpm test; rm b"), ["hidden", "hidden"]);
+});
+
 test("a listed chain is the project's own check only from the repo root", () => {
   const chain = "cd api && pnpm test";
   const picked = (cwd?: string, listed = [chain]) =>

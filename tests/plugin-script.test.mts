@@ -398,8 +398,9 @@ describe("the script", { concurrency: TOGETHER }, () => {
     }
     assert.deepEqual(await rewritten(w, "bash-fail", "pnpm test", "shorten pnpm test"), [["pnpm test", "", "failed", null, false]]);
     assert.deepEqual(await rewritten(w, "bash-fail", "pnpm test", "pnpm test 2>&1 | tail -5"), [["pnpm test", "", "failed", null, false]]);
+    assert.deepEqual(await rewritten(w, "bash-fail", "pnpm test 2>&1 | tail -5", "pnpm test"), [["pnpm test", "", "failed", null, false]]);
     // What really ran failed too.
-    assert.deepEqual(await rewritten(w, "bash-fail", "pnpm test", "pnpm typecheck"), [["pnpm test", "", "failed", null, false], ["pnpm typecheck", "", "failed", null, false]]);
+    assert.deepEqual(await rewritten(w, "bash-fail", "pnpm test", "pnpm typecheck"), [["pnpm typecheck", "", "failed", null, false], ["pnpm test", "", "failed", null, false]]);
     // Nothing that matters is different, also when the shell has moved meanwhile.
     assert.deepEqual(await rewritten(w, "bash-pass", "pnpm test", "pnpm test 2>&1"), [["pnpm test", "", "passed", null, true]]);
     assert.deepEqual(await rewritten(w, "bash-pass", "cd web && pnpm test", "cd web && pnpm test", { cwd: join(w.repo, "web") }), [["pnpm test", "web", "passed", null, true]]);
@@ -1529,6 +1530,86 @@ describe("with the real API", { concurrency: false }, () => {
       assert.match(await verdictOf(r, id), /pnpm build failed on the current code/, command);
       await w.command("bash-pass", { command: "pnpm build", extra });
       assert.equal(await verdictOf(r, id), "Verified. Checks passed on the current code.", command);
+    }
+  });
+
+  /** Each case gets a session of its own, which knows the checks listed then. A step is what happened to a command, or an edit. */
+  const verdictAfter = async (r: Awaited<ReturnType<typeof real>>, name: string, listed: string[], steps: Array<[how: "fail" | "pass" | "edit", what: string]>, later = listed) => {
+    const list = async (requiredChecks: string[]) => assert.equal((await r.relay.api("projects/app", { method: "PATCH", body: { requiredChecks } })).status, 200);
+    await list(listed);
+    await r.start("session-start-startup", name);
+    const id = await r.task(name);
+    await r.tool("claim_work", { id }, name);
+    r.w.write("a.ts", `${name}\n`);
+    for (const [how, what] of steps) {
+      if (how === "edit") r.w.write("a.ts", what);
+      else await r.w.command(`bash-${how}`, { command: what, over: { session_id: name }, extra: r.extra });
+    }
+    if (later !== listed) await list(later);
+    await r.tool("leave_handoff", { id, summary: "Done", nextAction: "None" }, name);
+    return (await r.tool("mark_built", { id }, name)).proof as string;
+  };
+  const VERIFIED = "Verified. Checks passed on the current code.";
+  const ENV_CHAINS = ["cp .env.test .env && pnpm test && rm .env", "cp .env.test .env && cd web && pnpm test && cd .. && rm .env"];
+
+  test("a listed chain that sets up and cleans up clears its own failure once it passes", async (t) => {
+    const r = await real(t);
+    for (const [i, chain] of ENV_CHAINS.entries()) {
+      assert.equal(await verdictAfter(r, `same code ${i}`, [chain], [["fail", chain], ["pass", chain]]), VERIFIED, chain);
+      assert.equal(await verdictAfter(r, `edited ${i}`, [chain], [["fail", chain], ["edit", `fixed ${i}\n`], ["pass", chain]]), VERIFIED, chain);
+      const again = await verdictAfter(r, `fails again ${i}`, [chain], [["fail", chain], ["pass", chain], ["fail", chain]]);
+      assert.ok(again.startsWith(`Built, but Unverified. ${chain} failed and hasn't passed since. To prove it, fix that, then run \`${chain}\` in the repo's main folder`), again);
+      // Once the chain has left the list, the check inside it is asked for where it ran.
+      const [failed, advice] = i ? ["pnpm test in web", "run `pnpm test` in the web folder (`cd web && pnpm test`)"] : ["pnpm test", "run `pnpm test` in the repo's main folder"];
+      const gone = await verdictAfter(r, `left the list ${i}`, [chain], [["fail", chain], ["pass", chain]], []);
+      assert.ok(gone.startsWith(`Built, but Unverified. ${failed} failed and hasn't passed since. To prove it, fix that, then ${advice}`), gone);
+    }
+  });
+
+  test("when another plugin changed the command, a failure belongs to what really ran", async (t) => {
+    const r = await real(t);
+    const { w, relay, start, tool, task, extra } = r;
+    const [chain] = ENV_CHAINS;
+    assert.equal((await relay.api("projects/app", { method: "PATCH", body: { requiredChecks: [chain] } })).status, 200);
+    await start("session-start-startup", "s1");
+    const FAILED = /^Built, but Unverified\. pnpm test failed and hasn't passed since\./;
+    // [what was noted, what ran, what is sent, what is said once the chain has passed]
+    const cases: Array<[noted: string, ran: string, sent: Array<[shown: string, listed: string | null]>, says: RegExp]> = [
+      [chain, "pnpm test", [["pnpm test", null], [chain, chain]], FAILED],
+      // Here the plain check never ran.
+      ["pnpm test", chain, [[chain, chain], ["pnpm test", chain]], /^Verified\./],
+      // What was noted counts too if it isn't among what ran.
+      ["pnpm typecheck", chain, [[chain, chain], ["pnpm test", chain], ["pnpm typecheck", null]], /^Built, but Unverified\. pnpm typecheck failed and hasn't passed since\./],
+    ];
+    for (const [i, [noted, ran, sent, says]] of cases.entries()) {
+      const id = await task(`Rewritten ${i}`);
+      await tool("claim_work", { id });
+      w.write("a.ts", `rewritten ${i}\n`);
+      const from = w.checks().length;
+      await w.hook("bash-pass-before", { tool_input: { command: noted }, tool_use_id: `rewritten ${i}` }, extra);
+      await w.quietly("bash-fail", { tool_input: { command: ran }, tool_use_id: `rewritten ${i}` }, extra);
+      const failures = w.checks().slice(from);
+      assert.deepEqual(failures.map((check) => [check.shown, check.listed]), sent, noted);
+      assert.ok(failures.every((check) => check.result === "failed"), noted);
+      await w.command("bash-pass", { command: chain, extra });
+      assert.match(await verdictOf(r, id), says, noted);
+    }
+  });
+
+  test("a listed chain that swaps files proves nothing about the check on its own", async (t) => {
+    const r = await real(t);
+    const mock = "cp api.mock.ts api.ts && pnpm test && cp api.real.ts api.ts";
+    const FAILED = "Built, but Unverified. pnpm test failed and hasn't passed since. To prove it, fix that, then run `pnpm test` in the repo's main folder";
+    const cases: Array<[name: string, listed: string[], steps: Array<["fail" | "pass", string]>, says: string, later?: string[]]> = [
+      ["both listed, one failed", [mock, "pnpm test"], [["fail", "pnpm test"], ["pass", mock]], FAILED],
+      ["both listed, one never ran", [mock, "pnpm test"], [["pass", mock]], "Built, but Unverified. pnpm test hasn't passed on the current code."],
+      ["only the chain listed", [mock], [["fail", "pnpm test"], ["pass", mock]], FAILED],
+      ["chain left the list after a failure", [mock], [["fail", "pnpm test"], ["pass", mock]], FAILED, []],
+      ["chain left the list", [mock], [["pass", mock]], "Built, but Unverified. The last pnpm test was part of a longer command", []],
+    ];
+    for (const [name, listed, steps, expected, later] of cases) {
+      const says = await verdictAfter(r, name, listed, steps, later);
+      assert.ok(says.startsWith(expected), `${name}: ${says}`);
     }
   });
 
