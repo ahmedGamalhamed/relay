@@ -477,6 +477,22 @@ test("a session with no task that ended after the latest handoff is shown with i
   assert.doesNotMatch(await shown(), /no task claimed/);
 });
 
+test("a pass on code that isn't known, or in another folder, is no plain pass in the brief", async () => {
+  const { relay, token } = await setup();
+  const checks = () => [check("t1", { contentId: null }), check("t2", { shown: "pnpm e2e", contentId: null, why: "elsewhere" })];
+  const words = "Recorded checks: pnpm e2e: passed in another folder; pnpm test: passed, but it isn't known on which code\n";
+  const { work } = await claim(relay, token, "Search", { session: "s0", state: state(), checks: checks() });
+  await must(relay, token, "leave_handoff", { id: work, summary: "Search works" });
+  await settle();
+  await send(token, { state: state(), checks: checks() });
+  await send(token, { stopped: "ended" });
+  const { text } = await start(token, { session: "s2" });
+  assert.equal(`${text}\n`.split(words).length, 3, text); // the handoff's and the last session's
+  // The tools that return a handoff say the same.
+  const { resume } = await must(relay, token, "get_work", { id: work });
+  assert.deepEqual(resume.facts.checks, ["pnpm e2e: passed in another folder", "pnpm test: passed, but it isn't known on which code"]);
+});
+
 test("a session with no task is shown only if it recorded a commit, uncommitted files or a check", async () => {
   const commits = [{ id: B, subject: "One" }];
   const cases: Array<[string, Record<string, unknown>, boolean]> = [

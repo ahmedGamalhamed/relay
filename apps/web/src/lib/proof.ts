@@ -13,10 +13,25 @@ export type CheckRow = {
   contentId: string | null; listed: string | null; ranAt: number;
   runId?: string; earliest?: number;
 };
+/** On which code a check ran. "current" and "older" need both content ids, and "elsewhere" is a folder none of them covers. */
+type RanOn = "current" | "older" | "elsewhere" | "unknown";
 export type Proof = {
   verdict: "verified" | "unverified" | "none"; reason: string; rerun: string | null;
-  checks: Array<{ shown: string; subdir: string; result: CheckRow["result"]; full: boolean; outdated: boolean; ranAt: number }>;
+  checks: Array<{ shown: string; subdir: string; result: CheckRow["result"]; full: boolean; ranOn: RanOn; ranAt: number }>;
 };
+
+
+const ON = { current: "", older: " on older code", elsewhere: " in another folder", unknown: ", but it isn't known on which code" };
+
+/** What a check's result says, in words, for people and agents alike. Only a full pass on the current code is plainly "passed". */
+export function checkWords({ result, full, ranOn }: Pick<Proof["checks"][number], "result" | "full" | "ranOn">): string {
+  if (result === "unknown") return "result unknown";
+  const on = ON[ranOn] ?? ON.unknown;
+  const part = result === "passed" && !full ? `, ${on ? "and" : "but"} only part of it ran` : "";
+  return result + on + part;
+}
+
+export const isClean = (check: Parameters<typeof checkWords>[0]) => check.result === "passed" && check.full && check.ranOn === "current";
 
 /** A stored proof. One that can't be read counts as none, and so do checks in it that can't. A list's has only the verdict. */
 export function readProof(stored: string | null | undefined): Proof | null {
@@ -33,8 +48,8 @@ export function readProof(stored: string | null | undefined): Proof | null {
     verdict: proof.verdict!,
     reason: String(proof.reason ?? ""),
     rerun: proof.rerun ? String(proof.rerun) : null,
-    checks: checks.map(({ shown, subdir, result, full, outdated, ranAt }) => ({
-      shown, subdir: String(subdir ?? ""), result, full: full === true, outdated: outdated !== false, ranAt: new Date(ranAt).getTime() || 0,
+    checks: checks.map(({ shown, subdir, result, full, ranOn, ranAt }) => ({
+      shown, subdir: String(subdir ?? ""), result, full: full === true, ranOn: Object.hasOwn(ON, String(ranOn)) ? ranOn : "unknown", ranAt: new Date(ranAt).getTime() || 0,
     })),
   };
 }
@@ -154,12 +169,18 @@ export function decideProof(input: { checks: CheckRow[]; contentId: string | nul
   const required = input.required.map((text) => text.trim()).filter(Boolean);
 
   const latest = [...new Map(rows.map((row) => [row.checkId, row])).values()].sort((a, b) => b.ranAt - a.ranAt);
-  const checks = latest.map(({ shown, subdir, result, full, contentId: ranOn, ranAt }) => ({
+  const ranOn = (row: Pick<CheckRow, "why" | "contentId">): RanOn => {
+    if (row.why === "elsewhere") return "elsewhere";
+    // Without the latest facts, the code may have changed since the content id that did arrive.
+    if (!fresh || contentId === null || row.contentId === null) return "unknown";
+    return row.contentId === contentId ? "current" : "older";
+  };
+  const checks = latest.map(({ shown, subdir, result, full, ranAt, ...row }) => ({
     shown,
     subdir,
     result,
     full,
-    outdated: ranOn !== null && contentId !== null && ranOn !== contentId,
+    ranOn: ranOn(row),
     ranAt,
   }));
   const unverified = (reason: string, rerun: string | null): Proof => ({ verdict: "unverified", reason, rerun, checks });

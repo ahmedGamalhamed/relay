@@ -218,7 +218,7 @@ test("leave_handoff keeps the agent's words and adds the facts, and a later chec
   const { clock_offset: offset } = run(relay);
   assert.deepEqual(handoff.facts, {
     at: sentAt + offset, branch: "feat", commit: B, commits: [{ id: B, subject: "Two" }], files: ["a.ts", "b.ts"], uncommitted: ["b.ts"], unpushed: 1,
-    checks: [{ shown: "pnpm test", subdir: "", result: "passed", full: true, outdated: false, ranAt: ranAt + offset }],
+    checks: [{ shown: "pnpm test", subdir: "", result: "passed", full: true, ranOn: "current", ranAt: ranAt + offset }],
     shared: false, stopped: null,
   });
   await send(token, { checks: [check("t2", tick())] });
@@ -1146,8 +1146,8 @@ test("a late check for an earlier task reaches the handoff that task got, with t
   assert.equal(more.length, 0);
   assert.deepEqual([after.git_branch, after.git_commit, after.files_touched], ["feat", B, '["a.ts"]']);
   assert.deepEqual([after.facts.branch, after.facts.uncommitted, after.facts.commits.length, after.facts.stopped], ["feat", ["left.ts"], 1, null]);
-  const shown = (row: any) => row.facts.checks.map((entry: any) => [entry.shown, entry.result, entry.outdated]).sort();
-  assert.deepEqual(shown(after), [["pnpm lint", "failed", false], ["pnpm test", "passed", false]]);
+  const shown = (row: any) => row.facts.checks.map((entry: any) => [entry.shown, entry.result, entry.ranOn]).sort();
+  assert.deepEqual(shown(after), [["pnpm lint", "failed", "current"], ["pnpm test", "passed", "current"]]);
   assert.deepEqual([after.summary, after.created_at], [before.summary, before.created_at]);
   // The second task's state says nothing about the first one.
   await send(token, { state: state({ branch: "second", uncommitted: ["second.ts"], contentId: "content-2" }), stopped: "limit" });
@@ -1157,6 +1157,8 @@ test("a late check for an earlier task reaches the handoff that task got, with t
   const [last] = handoffs(relay, first.work);
   assert.deepEqual([last.facts.branch, last.facts.uncommitted, last.facts.checks.length], ["feat", ["left.ts"], 3]);
   assert.deepEqual(shown(last).filter(([name]: any) => name !== "pnpm typecheck"), shown(after));
+  // The code is only known as it was for the second task, so nothing says on which code this one ran.
+  assert.deepEqual(shown(last).filter(([name]: any) => name === "pnpm typecheck"), [["pnpm typecheck", "passed", "unknown"]]);
 });
 
 test("two late reports for an earlier task that cross are both kept", async () => {
@@ -1236,7 +1238,7 @@ test("facts hold only what the privacy section allows", async () => {
   await send(token, { stopped: "ended" });
   const { facts } = handoffs(relay, work)[0];
   assert.deepEqual(Object.keys(facts).sort(), ["at", "branch", "checks", "commit", "commits", "files", "shared", "stopped", "uncommitted", "unpushed"]);
-  assert.deepEqual(Object.keys(facts.checks[0]).sort(), ["full", "outdated", "ranAt", "result", "shown", "subdir"]);
+  assert.deepEqual(Object.keys(facts.checks[0]).sort(), ["full", "ranAt", "ranOn", "result", "shown", "subdir"]);
 });
 
 test("a claim and an end take few round trips", async () => {

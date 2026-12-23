@@ -8,7 +8,7 @@ import { Field, Input, Select, Textarea } from "../../components/ui/controls";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { siteName } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { agentName, ago, capitalize, count, isDone } from "../logic";
+import { agentName, ago, capitalize, count, moved } from "../logic";
 import { Checks, Missing, PageHead, Panel, Status, useWho, Verdict, WorkList } from "../parts";
 import type { GithubData, Project, ProjectData, Untracked, WorkItem } from "../types";
 import { ContextAndRules } from "./ContextScreen";
@@ -44,9 +44,7 @@ function ProjectView({ slug }: { slug: string }) {
     (!filter.assignee || (filter.assignee === "none" ? !item.assigneeId : item.assigneeId === filter.assignee)));
 
   async function moveTo(id: string, status: string) {
-    // The verdict is only known once the move is saved. A built task keeps its own when it's released.
-    const moved = (item: WorkItem) => ({ ...item, status, proof: isDone(status) && isDone(item.status) ? item.proof : undefined });
-    setData({ ...data!, items: data!.items.map((item) => (item.id === id ? moved(item) : item)) });
+    setData({ ...data!, items: data!.items.map((item) => (item.id === id ? moved(item, status) : item)) });
     if (await move.run(() => api(`work/${id}`, { method: "PATCH", body: { status } }))) await refresh();
     else await reload();
   }
@@ -144,6 +142,8 @@ function AddWork({ projectId, issuesOnly }: { projectId: string; issuesOnly: boo
 
 function EditProject({ project, onClose }: { project: Project; onClose: () => void }) {
   const { refresh } = useWorkspace();
+  // As it was when the dialog opened: the page can load newer settings while it's open.
+  const [before] = useState(project);
   const [description, setDescription] = useState(project.description || "");
   const [repoUrl, setRepoUrl] = useState(project.repoUrl || "");
   const [checks, setChecks] = useState(project.requiredChecks.join("\n"));
@@ -152,10 +152,10 @@ function EditProject({ project, onClose }: { project: Project; onClose: () => vo
   const id = useId();
   // Only what was edited, so that nobody else's change since is undone.
   const change = {
-    ...(description !== (project.description || "") && { description }),
-    ...(repoUrl !== (project.repoUrl || "") && { repoUrl }),
-    ...(checks !== project.requiredChecks.join("\n") && { requiredChecks: checks.split("\n") }),
-    ...(requireProof !== project.requireProof && { requireProof }),
+    ...(description !== (before.description || "") && { description }),
+    ...(repoUrl !== (before.repoUrl || "") && { repoUrl }),
+    ...(checks !== before.requiredChecks.join("\n") && { requiredChecks: checks.split("\n") }),
+    ...(requireProof !== before.requireProof && { requireProof }),
   };
   return (
     <Dialog title={`Edit ${project.name}`} onClose={onClose}>

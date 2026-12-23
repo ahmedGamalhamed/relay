@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkWords, clock, reasonWords, verdictWords } from "../apps/web/src/app/logic.ts";
+import { clock, moved, reasonWords, verdictWords } from "../apps/web/src/app/logic.ts";
+import { checkWords, readProof } from "../apps/web/src/lib/proof.ts";
 import { startRelay } from "./support/relay.mts";
 
 const { handleApi } = await import("../apps/web/src/lib/api.ts");
-const { readProof } = (await import("../apps/web/src/lib/proof.ts")) as any;
 
 async function workspace() {
   const relay = startRelay();
@@ -109,7 +109,7 @@ test("a task's page has its verdict with the checks behind it, and who marked it
   assert.equal(item.builtBy, null);
   const proof = readProof(item.proof)!;
   assert.equal(proof.verdict, "verified");
-  assert.deepEqual(proof.checks.map(({ shown, result, outdated }) => [shown, result, outdated]), [["pnpm test", "passed", false]]);
+  assert.deepEqual(proof.checks.map(({ shown, result, ranOn }) => [shown, result, ranOn]), [["pnpm test", "passed", "current"]]);
 
   const byHand = await add("Fix a typo");
   await relay.api(`work/${byHand}`, { method: "PATCH", body: { status: "built" } });
@@ -147,13 +147,14 @@ test("a verdict that can't be read breaks no list and no page, and never counts 
     assert.equal((await get("projects/app")).items[0].proof, null, String(proof));
     assert.equal(readProof((await get(`work/${work}`)).item.proof), null, String(proof));
   }
-  const partly = readProof('{"verdict":"unverified","checks":[null,{"shown":"pnpm test"},{"shown":"pnpm lint","result":"passed","ranAt":5},{"shown":"pnpm test","result":"passed","full":true,"outdated":false,"ranAt":1e20}]}');
+  const partly = readProof('{"verdict":"unverified","checks":[null,{"shown":"pnpm test"},{"shown":"pnpm lint","result":"passed","ranAt":5},{"shown":"pnpm test","result":"passed","full":true,"ranOn":"current","ranAt":1e20},{"shown":"pnpm build","result":"passed","full":true,"ranOn":"here","ranAt":5}]}');
   assert.deepEqual(partly, {
     verdict: "unverified", reason: "", rerun: null,
     // What isn't known about a pass never makes it look like proof.
     checks: [
-      { shown: "pnpm lint", subdir: "", result: "passed", full: false, outdated: true, ranAt: 5 },
-      { shown: "pnpm test", subdir: "", result: "passed", full: true, outdated: false, ranAt: 0 }, // no such date
+      { shown: "pnpm lint", subdir: "", result: "passed", full: false, ranOn: "unknown", ranAt: 5 },
+      { shown: "pnpm test", subdir: "", result: "passed", full: true, ranOn: "current", ranAt: 0 }, // no such date
+      { shown: "pnpm build", subdir: "", result: "passed", full: true, ranOn: "unknown", ranAt: 5 },
     ],
   });
 });
@@ -166,23 +167,95 @@ test("an open task's page lists its checks without a verdict", async () => {
   const shown = async () => {
     const { item, checks } = await get(`work/${work}`);
     assert.equal(item.proof, null);
-    return checks.map((row: any) => [row.shown, row.result, row.outdated]);
+    return checks.map((row: any) => [row.shown, row.result, row.ranOn]);
   };
-  assert.deepEqual(await shown(), [["pnpm lint", "failed", false], ["pnpm test", "passed", false]]);
+  assert.deepEqual(await shown(), [["pnpm lint", "failed", "current"], ["pnpm test", "passed", "current"]]);
   await send({ state: state({ contentId: "content-2" }) });
-  assert.deepEqual(await shown(), [["pnpm lint", "failed", true], ["pnpm test", "passed", true]]);
+  assert.deepEqual(await shown(), [["pnpm lint", "failed", "older"], ["pnpm test", "passed", "older"]]);
 
-  // The session moves on, so only the handoff written for it still knows that these are outdated. A later one doesn't.
+  // The session moves on, so only the handoff written for it still knows that these ran on older code. A later one doesn't.
   await claim("Something else", "s1", "content-2");
   await relay.api(`work/${work}/handoff`, { method: "POST", body: { summary: "Looked at it" } });
   await send({ state: state({ contentId: "content-1" }) });
-  assert.deepEqual(await shown(), [["pnpm lint", "failed", true], ["pnpm test", "passed", true]]);
+  assert.deepEqual(await shown(), [["pnpm lint", "failed", "older"], ["pnpm test", "passed", "older"]]);
 
   // Built, the verdict has them.
   const built = await claim("Built");
   await send({ checks: [check()] });
   await build(built);
   assert.deepEqual((await get(`work/${built}`)).checks, []);
+});
+
+const NOT_KNOWN = "passed, but it isn't known on which code";
+const said = (checks: any[]) => checks.map((entry) => checkWords(entry));
+
+test("no screen shows a pass that can't count as a plain pass", async () => {
+  const { relay, token, get, check, state, send, claim, build } = await reporting();
+  const cases = [
+    { over: { contentId: null }, words: NOT_KNOWN, reason: "Couldn't confirm which code was tested." },
+    { over: { contentId: null, why: "elsewhere" }, words: "passed in another folder", reason: "pnpm test passed in another worktree or an ignored folder, so it says nothing about the code here." },
+  ];
+  for (const { over, words, reason } of cases) {
+    const work = await claim(words);
+    await send({ checks: [check(over)], state: state() });
+    assert.deepEqual(said((await get(`work/${work}`)).checks), [words], "checks so far");
+    await build(work);
+    const { item, latestHandoff } = await get(`work/${work}`);
+    const proof = readProof(item.proof)!;
+    assert.deepEqual([proof.verdict, proof.reason, ...said(proof.checks)], ["unverified", reason, words]);
+    assert.deepEqual(said(latestHandoff.facts.checks), [words], "handoff");
+    await send({ session: words, machine: words, checks: [check(over)], state: state() });
+    assert.deepEqual(said((await get("projects/app")).untracked.find((row: any) => row.machine === words).checks), [words], "without a task");
+  }
+
+  // The check passed, then a file was edited, and what the folder holds now couldn't be read.
+  const edited = state({ contentId: null, uncommitted: ["edited.ts"] });
+  const work = await claim("Edited since");
+  await send({ checks: [check()], state: state() });
+  assert.deepEqual(said((await get(`work/${work}`)).checks), ["passed"]);
+  await send({ state: edited });
+  assert.deepEqual(said((await get(`work/${work}`)).checks), [NOT_KNOWN]);
+  await relay.call(token, "leave_handoff", { id: work, summary: "Edited" });
+  assert.deepEqual(said((await get(`work/${work}`)).latestHandoff.facts.checks), [NOT_KNOWN]);
+  await send({ session: "edited", machine: "edited", checks: [check()], state: state() });
+  await send({ session: "edited", machine: "edited", state: edited });
+  assert.deepEqual(said((await get("projects/app")).untracked.find((row: any) => row.machine === "edited").checks), [NOT_KNOWN]);
+
+  // Git never answered.
+  const silent = await claim("Silent", "silent");
+  relay.sqlite.prepare("UPDATE agent_runs SET state = NULL").run();
+  await send({ session: "silent", checks: [check()] });
+  assert.deepEqual(said((await get(`work/${silent}`)).checks), [NOT_KNOWN]);
+  assert.deepEqual(said((await get("projects/app")).untracked.find((row: any) => row.machine === "edited").checks), [NOT_KNOWN]);
+});
+
+test("a verdict whose latest facts didn't arrive shows no plain pass", async () => {
+  const { relay, token, get, check, state, send, claim } = await reporting();
+  const work = await claim("Late");
+  await send({ checks: [check()], state: state() });
+  await relay.call(token, "leave_handoff", { id: work, summary: "Done" });
+  assert.equal((await relay.call(token, "mark_built", { id: work })).error, undefined);
+  const proof = readProof((await get(`work/${work}`)).item.proof)!;
+  assert.deepEqual([proof.reason, ...said(proof.checks)], ["The latest facts didn't arrive.", NOT_KNOWN]);
+});
+
+test("a moved card keeps its verdict only where the server does", async () => {
+  const { relay, get, check, state, send, claim, build } = await reporting();
+  const work = await claim("Search");
+  await send({ checks: [check()] });
+  await build(work);
+  const card = async () => (await get("projects/app")).items.find((item: any) => item.id === work);
+  const move = async (status: string) => {
+    const shown = verdictWords(moved(await card(), status));
+    await relay.api(`work/${work}`, { method: "PATCH", body: { status } });
+    return [shown, verdictWords(await card())];
+  };
+  assert.deepEqual(await move("released"), ["Verified", "Verified"]);
+  // The code has changed since, and going back to built judges the task again.
+  await send({ state: state({ contentId: "content-2" }) });
+  assert.deepEqual(await move("built"), [null, "Unverified"]);
+  assert.deepEqual(await move("next"), [null, null]);
+  assert.deepEqual(await move("released"), [null, "Unverified"]);
 });
 
 test("a project has its settings and its sessions without a task, newest first", async () => {
@@ -276,17 +349,6 @@ test("a project's page asks D1 no more often when it has more tasks and sessions
   assert.equal((await get("projects/app")).untracked.length, 11);
 });
 
-test("a check says in words what it is", () => {
-  const words = (over: object) => checkWords({ result: "passed", full: true, outdated: false, ...over } as Parameters<typeof checkWords>[0]);
-  assert.equal(words({}), "passed");
-  assert.equal(words({ outdated: true }), "passed on older code");
-  assert.equal(words({ full: false }), "passed, but only part of it ran");
-  assert.equal(words({ full: false, outdated: true }), "passed on older code, and only part of it ran");
-  assert.equal(words({ result: "failed" }), "failed");
-  assert.equal(words({ result: "failed", full: false, outdated: true }), "failed on older code");
-  assert.equal(words({ result: "unknown", outdated: true }), "result unknown");
-});
-
 test("a time has its day unless that is today", () => {
   const at = new Date(2026, 11, 22, 14, 2).getTime();
   assert.equal(clock(at, at + 60_000, "en-GB"), "14:02");
@@ -306,7 +368,7 @@ test("only a built or released task has a label, and one without a readable verd
 
 test("a verified task's reason stays true after the code moves on, and an unverified one's is the server's", async () => {
   const { get, check, send, claim, build } = await reporting();
-  const reason = async (work: string) => reasonWords(readProof((await get(`work/${work}`)).item.proof));
+  const reason = async (work: string) => reasonWords(readProof((await get(`work/${work}`)).item.proof)!);
   const good = await claim("Good");
   await send({ checks: [check()] });
   await build(good);

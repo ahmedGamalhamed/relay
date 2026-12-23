@@ -5,10 +5,10 @@ import { Link } from "react-router";
 import { Empty, ErrorNote } from "../components/ui/feedback";
 import { Input, Textarea } from "../components/ui/controls";
 import type { Facts } from "../lib/facts";
-import { fewChecks, type Proof } from "../lib/proof";
+import { checkWords, fewChecks, isClean, type Proof } from "../lib/proof";
 import { siteName } from "../lib/site";
 import { useAction, useWorkspace } from "./api";
-import { ago, capitalize, changedField, checkWords, clock, count, verdictWords } from "./logic";
+import { ago, capitalize, changedField, clock, count, verdictWords } from "./logic";
 import type { Handoff, WorkItem } from "./types";
 
 export function usePageTitle(title: string) {
@@ -80,7 +80,7 @@ export function Checks({ checks }: { checks: Proof["checks"] }) {
   return (
     <ul className="grid gap-1.5 text-sm">
       {checks.map((check, index) => {
-        const [Icon, tone] = check.result === "failed" ? [X, "text-bad"] : check.result === "unknown" ? [Minus, "text-faint"] : [Check, check.full && !check.outdated ? "text-ok" : "text-faint"];
+        const [Icon, tone] = check.result === "failed" ? [X, "text-bad"] : check.result === "unknown" ? [Minus, "text-faint"] : [Check, isClean(check) ? "text-ok" : "text-faint"];
         return (
           <li key={index} className="flex gap-2.5">
             <Icon aria-hidden className={`mt-0.5 size-4 shrink-0 ${tone}`} />

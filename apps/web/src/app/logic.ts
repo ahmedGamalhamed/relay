@@ -42,6 +42,10 @@ const VERDICTS = { verified: "Verified", unverified: "Unverified", none: "No pro
 export const verdictWords = ({ status, proof }: { status: string; proof?: string | null }) =>
   isDone(status) && proof !== undefined ? VERDICTS[readProof(proof)?.verdict ?? "none"] : null;
 
+/** A card while its move is being saved. Only a built task keeps its verdict, when it is released: the server judges any other move. */
+export const moved = <T extends { status: string; proof?: string | null }>(item: T, status: string): T =>
+  ({ ...item, status, proof: item.status === "built" && status === "released" ? item.proof : undefined });
+
 /** Why a built task has its verdict. The server says "current" when it decides, which stops being true later. */
 export const reasonWords = ({ verdict, reason }: Pick<Proof, "verdict" | "reason">) =>
   verdict === "verified" ? "Checks passed on the code as it was when this was marked built." : reason;
@@ -50,14 +54,6 @@ export const reasonWords = ({ verdict, reason }: Pick<Proof, "verdict" | "reason
 export const agentName = (name: string) => (name === "claude-code" ? "Claude Code" : name);
 
 export const count = (many: number, what: string) => `${many} ${what}${many === 1 ? "" : "s"}`;
-
-/** What a check's result says, in words. Only a full pass on the code as it was last seen is plainly "passed". */
-export function checkWords({ result, full, outdated }: Pick<Proof["checks"][number], "result" | "full" | "outdated">) {
-  if (result === "unknown") return "result unknown";
-  const said = `${result}${outdated ? " on older code" : ""}`;
-  if (result === "failed" || full) return said;
-  return `${said}, ${outdated ? "and" : "but"} only part of it ran`;
-}
 
 /** The time of day, with the date unless that is today. */
 export function clock(time: number, now = Date.now(), locale?: string) {

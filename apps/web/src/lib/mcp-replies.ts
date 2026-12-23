@@ -2,6 +2,7 @@
 // rest of its session, so send what it needs to act on and nothing else.
 import type { WorkspaceBrief } from "@relay/shared";
 import type { Facts } from "./facts";
+import { checkWords } from "./proof.ts";
 import { matchesWords } from "./text-match.ts";
 
 const LIST_LIMIT = 30;
@@ -98,7 +99,7 @@ export function factsReply(facts: Facts, handoff: Pick<Handoff, "filesTouched" |
     unpushed: facts.unpushed || null,
     // Two commands can look the same once trimmed.
     checks: short([
-      ...new Set(checks.map((check) => `${check.shown}${check.subdir ? ` in ${check.subdir}` : ""}: ${check.result}${check.outdated ? ", on older code" : ""}`)),
+      ...new Set(checks.map((check) => `${check.shown}${check.subdir ? ` in ${check.subdir}` : ""}: ${checkWords(check)}`)),
     ]),
     shared: facts.shared ? "May include another session's changes" : null,
     stopped: facts.stopped,

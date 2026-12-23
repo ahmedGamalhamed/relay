@@ -97,8 +97,11 @@ test("a handoff's facts are short, and leave out what is empty or already said",
     at: Date.UTC(2026, 11, 22, 14, 2, 30), branch: "feat/search", commit: "b".repeat(40), commits: [{ id: "b".repeat(40), subject: "Add the menu" }],
     files: ["api.ts", "menu.tsx"], uncommitted: ["menu.tsx"], unpushed: 0, shared: false, stopped: null,
     checks: [
-      { shown: "pnpm test", subdir: "", result: "passed" as const, full: true, outdated: true, ranAt: 2 },
-      { shown: "pnpm lint", subdir: "web", result: "failed" as const, full: true, outdated: false, ranAt: 1 },
+      { shown: "pnpm test", subdir: "", result: "passed" as const, full: true, ranOn: "older" as const, ranAt: 2 },
+      { shown: "pnpm lint", subdir: "web", result: "failed" as const, full: true, ranOn: "current" as const, ranAt: 1 },
+      { shown: "pnpm typecheck", subdir: "", result: "passed" as const, full: true, ranOn: "current" as const, ranAt: 1 },
+      { shown: "pnpm build", subdir: "", result: "passed" as const, full: true, ranOn: "unknown" as const, ranAt: 1 },
+      { shown: "pnpm e2e", subdir: "", result: "passed" as const, full: false, ranOn: "elsewhere" as const, ranAt: 1 },
     ],
   };
   const reply = (over = {}) => startReply(item(), { ...handoff, facts: { ...facts, ...over } }, brief, "ses_1").resume!.facts;
@@ -108,7 +111,13 @@ test("a handoff's facts are short, and leave out what is empty or already said",
     commits: ["bbbbbbb Add the menu"],
     files: ["api.ts"],
     uncommitted: ["menu.tsx"],
-    checks: ["pnpm lint in web: failed", "pnpm test: passed, on older code"],
+    checks: [
+      "pnpm lint in web: failed",
+      "pnpm test: passed on older code",
+      "pnpm typecheck: passed",
+      "pnpm build: passed, but it isn't known on which code",
+      "pnpm e2e: passed in another folder, and only part of it ran",
+    ],
   });
   const many = reply({ uncommitted: Array.from({ length: 50 }, (_, i) => `f${i}`), unpushed: 2, shared: true, stopped: "limit" })!;
   assert.deepEqual([many.uncommitted!.length, many.uncommitted!.at(-1)], [21, "and 30 more"]);

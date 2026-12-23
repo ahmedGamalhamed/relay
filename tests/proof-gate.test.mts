@@ -572,7 +572,7 @@ test("the run with the newest status check decides, with the checks of every run
   await send(token, { state: state("content-9") }); // The first session is still open elsewhere.
   await relay.call(token, "mark_built", { id: work });
   assert.equal(stored(relay, work).proof.reason, "pnpm typecheck failed and hasn't passed since.");
-  assert.deepEqual(stored(relay, work).proof.checks.map((row: Row) => [row.shown, row.result, row.outdated]), [["pnpm test", "passed", false], ["pnpm typecheck", "failed", false]]);
+  assert.deepEqual(stored(relay, work).proof.checks.map((row: Row) => [row.shown, row.result, row.ranOn]), [["pnpm test", "passed", "current"], ["pnpm typecheck", "failed", "current"]]);
 });
 
 /** Two sessions on two computers, one after the other. The first one's reports all arrive 90 seconds late. */

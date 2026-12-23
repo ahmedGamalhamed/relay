@@ -31,7 +31,7 @@ export function ProofPanel({ item, checks, handoff }: { item: WorkItem; checks: 
         {!!proof?.checks.length && <Checks checks={proof.checks} />}
         {words && <p className="wrap-anywhere"><span className="text-muted">{says(words)}:</span> “{words.summary}”</p>}
         {proof?.rerun && (
-          <p className="wrap-anywhere text-muted">To prove it, ask an agent with the plugin to claim this task, get <code className="font-mono text-[12.5px] text-fg">{proof.rerun}</code> to pass and mark it built again.</p>
+          <p className="wrap-anywhere text-muted">Next, ask an agent with the plugin to claim this task, get <code className="font-mono text-[12.5px] text-fg">{proof.rerun}</code> to pass and mark it built again.</p>
         )}
         {item.builtBy && <p className="wrap-anywhere text-muted">Marked built by {item.builtBy}</p>}
       </div>

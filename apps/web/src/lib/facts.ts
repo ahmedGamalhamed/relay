@@ -74,7 +74,7 @@ export function factReads(db: Db, workItemId: string, claim: { sessionId?: strin
   ] as const;
 }
 
-// A run that has something to follow. One that never had a task is the only run of its session, so its commits are its own.
+// The run recorded a commit, an uncommitted file or a check.
 const didWork = sql`(EXISTS (SELECT 1 FROM run_checks WHERE run_id = agent_runs.id) OR (json_extract(agent_runs.state, '$.at') > 0
   AND (json_array_length(agent_runs.state, '$.commits') > 0 OR json_array_length(agent_runs.state, '$.uncommitted') > 0)))`;
 
@@ -131,10 +131,10 @@ export function readFacts(
   checks: Check[],
   sessionId = found?.run.sessionId ?? null,
 ): Facts | null {
-  const state: (State & { at: number }) | null = found?.run.state ? JSON.parse(found.run.state) : null;
+  const state: (State & { at: number; idAt: number }) | null = found?.run.state ? JSON.parse(found.run.state) : null;
   if (!found || !state?.at) return null;
   const { run } = found;
-  const mine = held(found, sessionId).commits;
+  const { commits: mine, to } = held(found, sessionId);
   const commits = state.commits.filter((commit) => mine.has(commit.id));
   return {
     at: state.at + (run.clockOffset ?? 0),
@@ -145,7 +145,8 @@ export function readFacts(
     files: commits.length ? state.files : state.uncommitted,
     uncommitted: state.uncommitted,
     unpushed: state.unpushed,
-    checks: decideProof({ checks, contentId: state.contentId, required: [], fresh: true }).checks,
+    // Read after the next claim, the content is that task's.
+    checks: decideProof({ checks, contentId: state.idAt <= to ? state.contentId : null, required: [], fresh: true }).checks,
     shared: Boolean(found.shared),
     stopped: found.stoppedNow,
   };
@@ -161,7 +162,7 @@ export function withLate(before: Facts, now: Facts, found: FoundRun, sessionId: 
   // The same run of a check. Its time can only have moved back, when a faster report corrected the clock.
   const known = ({ shown, subdir, ranAt }: Facts["checks"][number]) =>
     before.checks.find((check) => check.shown === shown && check.subdir === subdir && check.ranAt >= ranAt);
-  return { ...before, checks: now.checks.map((check) => ({ ...check, outdated: known(check)?.outdated ?? check.outdated })) };
+  return { ...before, checks: now.checks.map((check) => ({ ...check, ranOn: known(check)?.ranOn ?? check.ranOn })) };
 }
 
 /** The facts of the run that last worked on a task. */
@@ -172,7 +173,7 @@ export async function factsForWork(db: Db, workItemId: string): Promise<Facts | 
 
 /**
  * The checks recorded for a task that has no verdict yet. `handedOver` are the facts of its handoffs: once the run has
- * moved on to another task, only those still say which checks are outdated.
+ * moved on to another task, only those still say on which code its checks ran.
  */
 export async function checksForWork(db: Db, workItemId: string, handedOver: Facts | undefined): Promise<Proof["checks"]> {
   const [runs, checks] = await db.batch(factReads(db, workItemId));
@@ -184,7 +185,8 @@ const MOST_UNTRACKED = 20;
 
 /**
  * The sessions of a project seen since a time that did some work but never had a task, newest first. One whose subagent
- * has a task isn't one.
+ * has a task isn't one. A subagent only gets a run of its own with a claim, so each is the only run of its session and
+ * its commits are its own.
  */
 export async function untrackedRuns(db: Db, workspaceId: string, projectId: string, since: number) {
   const which = and(

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decideProof, type CheckRow } from "../apps/web/src/lib/proof.ts";
+import { checkWords, decideProof, isClean, type CheckRow } from "../apps/web/src/lib/proof.ts";
 import { parseChecks } from "../packages/agent-plugin/src/checks.mjs";
 
 // "now" is the content in the folder, "old" is what it was before an edit. A row's time is its place in the list.
@@ -316,21 +316,48 @@ test("shows the latest run of each different check, newest first", () => {
     part("a", "passed", { subdir: "" }),
   ]).reverse();
   const before = checks.map((row) => row.ranAt);
-  const shown = { shown: "pnpm test --filter", subdir: "", result: "passed", full: false, outdated: false };
+  const shown = { shown: "pnpm test --filter", subdir: "", result: "passed", full: false, ranOn: "current" };
   assert.deepEqual(decideProof({ checks, contentId: "now", required: [], fresh: true }).checks, [
     { ...shown, ranAt: 4000 },
     { ...shown, shown: "pnpm typecheck", full: true, ranAt: 3000 },
-    { ...shown, ranAt: 2000 },
+    { ...shown, ranOn: "unknown", ranAt: 2000 },
   ]);
   // The caller's rows are left as they were.
   assert.deepEqual(checks.map((row) => row.ranAt), before);
 });
 
-test("marks a run on other content as outdated, but not when the current content is unknown", () => {
-  const checks = rows([pass("pnpm test", { contentId: "old" })]);
-  const outdated = (contentId: string | null) => decideProof({ checks, contentId, required: [], fresh: true }).checks[0].outdated;
-  assert.equal(outdated("now"), true);
-  assert.equal(outdated(null), false);
+test("says on which code a check ran, and only knows it when both contents are known and up to date", () => {
+  const ranOn = (more: Run, contentId: string | null, fresh = true) =>
+    decideProof({ checks: rows([pass("pnpm test", more)]), contentId, required: [], fresh }).checks[0].ranOn;
+  assert.equal(ranOn({}, "now"), "current");
+  assert.equal(ranOn({ contentId: "old" }, "now"), "older");
+  assert.equal(ranOn({ contentId: null }, "now"), "unknown");
+  assert.equal(ranOn({}, null), "unknown");
+  assert.equal(ranOn({ contentId: null }, null), "unknown");
+  // The code may have changed since the facts that did arrive.
+  assert.equal(ranOn({}, "now", false), "unknown");
+  for (const contentId of ["now", null]) assert.equal(ranOn({ contentId: null, why: "elsewhere" }, contentId), "elsewhere");
+});
+
+test("a check says in words what it is, and only a full pass on the current code is plainly passed", () => {
+  const seen = (over: object) => {
+    const check = { shown: "pnpm test", subdir: "", result: "passed", full: true, ranOn: "current", ranAt: 1, ...over } as Parameters<typeof isClean>[0];
+    assert.equal(isClean(check), checkWords(check) === "passed", JSON.stringify(over));
+    return checkWords(check);
+  };
+  assert.equal(seen({}), "passed");
+  assert.equal(seen({ ranOn: "older" }), "passed on older code");
+  assert.equal(seen({ ranOn: "elsewhere" }), "passed in another folder");
+  assert.equal(seen({ ranOn: "unknown" }), "passed, but it isn't known on which code");
+  assert.equal(seen({ ranOn: undefined }), "passed, but it isn't known on which code");
+  assert.equal(seen({ full: false }), "passed, but only part of it ran");
+  assert.equal(seen({ full: false, ranOn: "older" }), "passed on older code, and only part of it ran");
+  assert.equal(seen({ full: false, ranOn: "elsewhere" }), "passed in another folder, and only part of it ran");
+  assert.equal(seen({ full: false, ranOn: "unknown" }), "passed, but it isn't known on which code, and only part of it ran");
+  assert.equal(seen({ result: "failed" }), "failed");
+  assert.equal(seen({ result: "failed", full: false, ranOn: "older" }), "failed on older code");
+  assert.equal(seen({ result: "failed", ranOn: "unknown" }), "failed, but it isn't known on which code");
+  assert.equal(seen({ result: "unknown", ranOn: "older" }), "result unknown");
 });
 
 /** The rows the plugin would report for a command run from `folder`, in a repo whose own checks are `listed`. */
