@@ -224,7 +224,7 @@ test("every page that says what the plugin sends also says what it sends from a 
     assert.ok(start.includes(words), words);
   }
   assert.match(start, /branch, commits, file names and checks aren't sent/);
-  assert.match(plugin, /ids of the task and of the claim/);
+  assert.match(plugin, /ids of the task and of the claim, and the subagent's id/);
   assert.match(plugin, /any other repository that session works in/);
   const pages = ["apps/web/src/components/site/DocsPage.tsx", "apps/web/src/components/site/HomePage.tsx", "apps/web/src/app/screens/ConnectScreen.tsx", "apps/web/src/use-cases/client-projects.md", "README.md", "docs/SELF_HOST.md"];
   for (const file of pages) {
@@ -232,7 +232,12 @@ test("every page that says what the plugin sends also says what it sends from a 
     for (const fact of ["session started", "address", "your computer's name", "ids"]) assert.ok(words.includes(fact), `${file}: ${fact}`);
     assert.doesNotMatch(repo(file), /every git repo/, file);
   }
-  for (const text of [plugin, repo(pages[0]), repo(pages[3])]) assert.match(text, /Claude can add a repo(sitory)? too/);
+  for (const text of [plugin, repo(pages[0]), repo(pages[3])]) {
+    assert.match(text, /Claude can add a repo(sitory)? too/);
+    // Turning the plugin off stops neither of these.
+    assert.match(text, /Codex[^.]* can still add (it|the repo)/);
+    assert.match(text, /connected (Claude Code|it) (without the plugin|with <InlineCode>claude mcp add)/);
+  }
 });
 
 test("the docs name the test commands that the plugin recognizes, and no other", async () => {
@@ -277,7 +282,7 @@ test("the docs say what the plugin's words mean, which checks count and what it 
   for (const words of ["Verified", "Unverified", "No proof recorded", "Checks that prove a task", "Require proof before a task is built", "worktree", "mcp__plugin_versolle_relay", "HTTPS_PROXY", "/reload-plugins"]) {
     assert.ok(docs.includes(words), words);
   }
-  assert.ok(repo("apps/web/src/app/screens/ConnectScreen.tsx").includes('href="/docs#plugin-privacy"'), "the Connect page says what is sent");
+  for (const id of ["plugin-privacy", "plugin-off"]) assert.ok(repo("apps/web/src/app/screens/ConnectScreen.tsx").includes(`href="/docs#${id}"`), `the Connect page links to ${id}`);
   const project = repo("apps/web/src/app/screens/ProjectScreen.tsx");
   for (const label of ["Checks that prove a task", "Require proof before a task is built"]) assert.ok(project.includes(label), label);
 });

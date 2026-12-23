@@ -16,13 +16,13 @@ This policy covers the hosted Versolle at versolle.com, run by Ahmed Gamal, an i
 
 ## The Claude Code plugin
 
-This applies only if you install the plugin. It reports what happens in sessions that have a project in Versolle, and only the start of others. You can [turn it off in a repository](/docs#plugin-off).
+This applies only if you install the plugin. It reports what happens in sessions that have a project in Versolle, and normally only the start of others. You can [turn it off in a repository](/docs#plugin-off).
 
-**Repositories you haven't added.** From a git repository without a project in Versolle, the plugin reports only that a session started, resumed, was cleared or was compacted there. That report holds the computer's name, the agent's name, the plugin's version, Claude Code's id for the session, how it started, the time, the address of the git remote, without any login in it, and the hash of the folder's path described below. The branch, commits, file names and checks aren't sent. Check results wait on your computer.
+**Repositories you haven't added.** From a git repository without a project in Versolle, the plugin normally reports only that a session started, resumed, was cleared or was compacted there. That report holds the computer's name, the agent's name, the plugin's version, Claude Code's id for the session, how it started, the time, the address of the git remote, without any login in it, and the hash of the folder's path described below. The branch, commits, file names and checks aren't sent. Check results wait on your computer.
 
-It sends a little more in two cases. If Claude claims a task there, the plugin sends the ids of the task and of the claim, so that Versolle can say whether the task belongs to one of your projects. If Claude opens or creates a project in a folder without a remote, it sends that project's short name for the same reason.
+It sends a little more in two cases. If Claude claims a task there, the plugin sends the ids of the task and of the claim, and the subagent's id if a subagent claimed it, so that Versolle can say whether the task belongs to one of your projects. If Claude opens or creates a project in a folder without a remote, it sends that project's short name for the same reason.
 
-Claude can add a repository too, by opening it in Versolle. To be sure a repository stays out, turn the plugin off there.
+Claude can add a repository too, by opening it in Versolle. To prevent that, turn the plugin off there. Other agents you have connected, such as Codex, can still add it. So can Claude Code, if you also connected it without the plugin.
 
 **Sessions with a project.** A session has a project when its repository or folder has one in Versolle, or when Claude opens or creates a project or claims a task in it. From then on the plugin sends everything listed here, including the commits and check results from earlier in that session. It also does so for any other repository that session works in. It sends:
 

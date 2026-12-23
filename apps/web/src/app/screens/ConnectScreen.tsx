@@ -137,7 +137,7 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
             </>
           ),
           gets: "With the plugin, a new session on any computer also picks up where the last one stopped, even after a crash or a usage limit, and finished work shows whether your checks passed on the current code.",
-          sends: <>From a repo you haven't added, the plugin reports only that a session started: the repo's address, your computer's name and a few technical ids. Once a session has a project, it also reports the branch, commits, file names and checks. These reports never contain code or command output. <a className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg" href="/docs#plugin-privacy">What it sends, and how to turn it off in one repo</a>.</>,
+          sends: <>From a repo you haven't added, the plugin reports only that a session started: the repo's address, your computer's name and a few technical ids. Once a session has a project, it also reports the branch, commits, file names and checks. These reports never contain code or command output. <a className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg" href="/docs#plugin-privacy">What it sends</a>. <a className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg" href="/docs#plugin-off">Turn it off in one repo</a>.</>,
           signIn: {
             by: "Run this in a terminal once on each computer:",
             command: signIn.claude,

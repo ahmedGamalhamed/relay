@@ -25,7 +25,7 @@ const recover = guides.find((guide) => guide.slug === "recover-lost-claude-code-
 
 // The MCP tools an agent calls in a normal session, in order. Names match src/lib/mcp-tools.ts.
 const routine: [string, string, string[]][] = [
-  ["When a session starts", "Opens the project that matches the repo's git remote, or creates it the first time, and reads its rules, notes, context, open work and latest handoff. With the Claude Code plugin, a repo that already has a project gets this by itself.", ["open_project"]],
+  ["When a session starts", "Opens the project that matches the repo's git remote, or creates it the first time, and reads its rules, notes, context, open work and latest handoff. With the Claude Code plugin, a session in a repo that already has a project starts with all of this, without a call.", ["open_project"]],
   ["Before it changes code", "Claims a task, or creates one for what you asked, so another session can't start the same work.", ["create_work", "claim_work"]],
   ["When it learns something", "Saves one fact a later session would need, corrects an old note, or searches the ones already there.", ["save_note", "search_notes", "write_context"]],
   ["When it needs you", "Marks the task blocked and says what it's waiting for.", ["block_work"]],
@@ -126,8 +126,14 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
     {
       id: "plugin-off",
       title: "Keep a repo out of Versolle",
-      text: <>Claude can add a repo too, by opening it in Versolle. To be sure a repo stays out, turn the plugin off there. This also takes away its tools. Run this in the repo:</>,
-      box: turnOffHere,
+      text: <>Claude can add a repo too, by opening it in Versolle. To keep Claude Code from doing that, turn the plugin off there, with its tools. Run this in the repo:</>,
+      box: (
+        <div className="space-y-5 leading-relaxed text-muted">
+          <div>{turnOffHere}</div>
+          <p>If you also connected Claude Code with <InlineCode>claude mcp add</InlineCode> or through claude.ai, that connection stays on. Type <InlineCode>/mcp</InlineCode> in Claude Code in that repo and turn it off there too.</p>
+          <p>Codex and other agents you connected can still add the repo, so don't use them there while they're connected to Versolle.</p>
+        </div>
+      ),
     },
     {
       id: "plugin-updates",
