@@ -20,8 +20,12 @@ const runsFor = (event: string, tool: string) => json("hooks/hooks.json").hooks[
 test("the plugin runs its script with node at every event, and waits for each", () => {
   const { hooks } = json("hooks/hooks.json");
   assert.deepEqual(Object.keys(hooks).sort(), [...EVENTS].sort());
+  const MATCHED = ["PreToolUse", "PostToolUse", "PostToolUseFailure"];
   for (const event of EVENTS) {
+    assert.ok(hooks[event].length, `${event} has no group`);
     for (const group of hooks[event]) {
+      assert.equal("matcher" in group, MATCHED.includes(event), `${event} matcher`);
+      assert.ok(group.hooks.length, `${event} has no hook`);
       for (const hook of group.hooks) {
         assert.deepEqual(hook, { type: "command", command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/src/versolle.mjs"], timeout: WAITING.includes(event) ? 5 : 3 }, event);
       }

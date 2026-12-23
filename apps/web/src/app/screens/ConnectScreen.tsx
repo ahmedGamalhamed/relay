@@ -125,12 +125,14 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
           name: "Claude Code",
           prompt: prompts.claude,
           command: commands.claudePlugin,
-          by: "Or run these in a terminal yourself. The plugin needs Node.js 18 or later.",
+          by: "Or run these in a terminal yourself. The plugin needs Node.js 18 or later and Claude Code 2.1.139 or later.",
           more: (
             <>
-              <p className="mt-4">If you added Versolle before, remove the old server so that every tool isn't there twice:</p>
-              <Command text="claude mcp remove --scope user relay" />
-              <p className="mt-4">No Node.js? Run this instead. You get the memory and tasks, without automatic handoffs or proof of passed checks.</p>
+              <p className="mt-4">Once both commands worked, if you added Versolle before, remove the old server so that every tool isn't there twice:</p>
+              <Command text={commands.removeOld} />
+              <p className="mt-2">Permission rules for <InlineCode>mcp__relay</InlineCode> no longer match: rename them to <InlineCode>mcp__plugin_versolle_relay</InlineCode>.</p>
+              <p className="mt-4">To get fixes and improvements without reinstalling, type <InlineCode>/plugin</InlineCode> in Claude Code, open Marketplaces, choose versolle and turn on auto-update.</p>
+              <p className="mt-4">No Node.js, or an older Claude Code? Run this instead. You get the memory and tasks, without automatic handoffs or proof of passed checks.</p>
               <Command key={commands.claude} text={commands.claude} />
             </>
           ),
@@ -197,7 +199,7 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
           </details>
         </div>
       )}
-      <p className="mt-4 text-sm leading-relaxed text-muted">After this, every session in every repo finds its project, reads what earlier sessions learned and records its progress. {agent?.gets} You don't set anything up.</p>
+      <p className="mt-4 text-sm leading-relaxed text-muted">After this, every session in every repo finds its project, reads what earlier sessions learned and records its progress. You don't set anything up. {agent?.gets}</p>
       {token && (
         <p role="status" className={`mt-6 flex items-center gap-2.5 text-sm ${connected ? "text-fg" : "text-muted"}`}>
           <span aria-hidden className={`size-2 rounded-full ${connected ? "bg-ok" : "animate-pulse bg-faint"}`} />

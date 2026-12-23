@@ -104,11 +104,25 @@ test("the Claude Code prompt installs the plugin, and keeps the old server until
   assert.ok(at("node --version") < at(commands.claudePlugin));
   assert.ok(at(commands.claudePlugin) < at("claude mcp remove --scope user relay"));
   assert.match(claude, /Only if both commands worked/);
+  assert.equal(commands.removeOld, "claude mcp remove --scope user relay");
+  // Hooks with args need this version; an older Claude Code prints an error on each.
+  assert.ok(at("claude --version") < at(commands.claudePlugin));
+  at("Claude Code 2.1.139 or later");
+  at("updating Claude Code and pasting this prompt again");
+  // When to fall back, and when not even then.
+  at("e. Only if Node.js or Claude Code is missing or too old, or a command in b failed.");
+  assert.ok(at("claude plugin list shows versolle@versolle") < at(commands.claude));
+  at("If that command fails too, tell me that this computer isn't connected, and why.");
+  assert.ok(!claude.includes("\nThen tell me the project's name. From the next session on"), "claims no more than what worked");
+  at("Only if b or e worked, also tell me that from the next session on");
+  at("Only if b worked, also tell me how to get fixes and improvements without reinstalling");
+  at("turn on auto-update");
   assert.match(claude, /no such server, that's fine/);
   assert.ok(claude.includes("mcp__relay__") && claude.includes("mcp__plugin_versolle_relay__"));
-  assert.match(claude, /Don't edit (them|my permission)/);
+  assert.match(claude, /Don't edit them/);
   // Without Node, today's command, and what is missed with it.
   assert.ok(at("claude mcp remove --scope user relay") < at(commands.claude));
   assert.match(claude, /without automatic handoffs or proof/);
   assert.ok(!codex.includes("plugin"), "Codex stays as it is");
+  assert.ok(codex.endsWith("Then tell me the project's name. From the next session on, every repo on this computer uses Versolle on its own."));
 });

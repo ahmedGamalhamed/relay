@@ -8,6 +8,8 @@ export function connectCommands(mcpUrl: string, token = "rly_...") {
   return {
     // The Claude Code plugin, from this repo's marketplace file. `claude` is the connection without it.
     claudePlugin: `claude plugin marketplace add ahmedGamalhamed/relay\nclaude plugin install versolle@versolle ${address}--config token=${token}`,
+    // Takes away the server that the plugin replaces.
+    removeOld: "claude mcp remove --scope user relay",
     claude: `claude mcp add --scope user --transport http relay ${mcpUrl} --header "Authorization: Bearer ${token}"`,
     codex: `[mcp_servers.relay]\nurl = "${mcpUrl}"\nhttp_headers = { Authorization = "Bearer ${token}" }`,
     bridge: `RELAY_TOKEN=${token} RELAY_MCP_URL=${mcpUrl} pnpm run mcp-stdio`,
@@ -44,7 +46,7 @@ export function connectPrompts(mcpUrl: string, token: string) {
         params: { name: "open_project", arguments: { repoUrl: "<git remote get-url origin>", folder: "<this folder's name>", agent, machine: "<this computer's hostname>" } },
       },
     ]);
-  const prompt = (agent: string, install: string) =>
+  const prompt = (agent: string, install: string, closing = `From the next session on, every repo on this computer uses Versolle on its own.`) =>
     [
       `Connect this computer to Versolle, the shared memory and task tracker for my coding agents, and set up this repo's project in it. Do every step yourself; I won't do anything by hand.`,
       ``,
@@ -56,25 +58,28 @@ export function connectPrompts(mcpUrl: string, token: string) {
       ``,
       `3. Follow the reply. If it says the project is new, call write_context the same way (method "tools/call", name "write_context", with the id it gives) to replace the context page with what you learn from the README and the stack.`,
       ``,
-      `Then tell me the project's name. From the next session on, every repo on this computer uses Versolle on its own.`,
+      `Then tell me the project's name. ${closing}`,
     ].join("\n");
-  const remove = "claude mcp remove --scope user relay";
   const plugin = [
     `Use the Versolle plugin for Claude Code. With it, my next session, on any computer, picks up where this one stopped, even after a crash or a usage limit, and finished work shows whether my checks passed on the current code.`,
-    `a. Run: node --version`,
-    `The plugin needs Node.js 18 or later. If Node.js is missing or older, go to e.`,
+    `a. Run: node --version and claude --version`,
+    `The plugin needs Node.js 18 or later and Claude Code 2.1.139 or later. If either is missing or older, go to e.`,
     `b. Run these two commands, one after the other:`,
     commands.claudePlugin,
     `c. Only if both commands worked, remove the server I may have added before, so that every tool isn't there twice:`,
-    remove,
+    commands.removeOld,
     `If it says there is no such server, that's fine.`,
     `d. Also only if both worked: look in ~/.claude/settings.json, .claude/settings.json and .claude/settings.local.json for permission rules that start with mcp__relay. The tools have new names, so those rules no longer match. Don't edit them. Tell me each rule, its file, and what to change it to: mcp__plugin_versolle_relay in place of mcp__relay (mcp__relay__get_work becomes mcp__plugin_versolle_relay__get_work). Then go to step 2.`,
-    `e. Only if Node.js is missing or older, or a command in b failed, run this instead:`,
+    `e. Only if Node.js or Claude Code is missing or too old, or a command in b failed. If claude plugin list shows versolle@versolle, the plugin is already installed: leave it, don't run the command below, and tell me what failed. Otherwise run this instead:`,
     commands.claude,
-    `If it says relay already exists, run "${remove}" and then the command again. Tell me why the plugin isn't installed, and that I'm connected without automatic handoffs or proof of passed checks.`,
+    `If it says relay already exists, run "${commands.removeOld}" and then the command again. If it works, tell me why the plugin isn't installed, and that I'm connected without automatic handoffs or proof of passed checks. If Claude Code was too old, add that updating Claude Code and pasting this prompt again gives me the plugin. If that command fails too, tell me that this computer isn't connected, and why.`,
   ].join("\n");
   return {
-    claude: prompt("Claude Code", plugin),
+    claude: prompt(
+      "Claude Code",
+      plugin,
+      `Only if b or e worked, also tell me that from the next session on, every repo on this computer uses Versolle on its own. Only if b worked, also tell me how to get fixes and improvements without reinstalling: type /plugin in Claude Code, open the Marketplaces tab, choose versolle and turn on auto-update.`,
+    ),
     codex: prompt("Codex", `Add this block to ~/.codex/config.toml (create the file if it doesn't exist, and replace any [mcp_servers.relay] block already there):\n${commands.codex}`),
   };
 }
