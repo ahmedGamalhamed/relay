@@ -176,9 +176,14 @@ export function readFacts(
   };
 }
 
-/** What earlier facts have of the same run of a check. Its time can only have moved back, when a faster report corrected the clock. */
-export const knownCheck = (facts: Facts, { shown, subdir, ranAt }: Facts["checks"][number]) =>
-  facts.checks.findLast((check) => check.shown === shown && check.subdir === subdir && check.ranAt >= ranAt); // the nearest: they are newest first
+/**
+ * What earlier facts have of the same run of a check. Its time can only have moved back, when a faster report corrected
+ * the clock. Two commands can look the same once trimmed: if their times don't tell them apart either, nothing is known.
+ */
+export function knownCheck(facts: Facts, { shown, subdir, ranAt }: Facts["checks"][number]) {
+  const alike = facts.checks.filter((check) => check.shown === shown && check.subdir === subdir && check.ranAt >= ranAt);
+  return alike.find((check) => check.ranAt === ranAt) ?? (new Set(alike.map((check) => check.ranOn)).size === 1 ? alike.at(-1) : undefined);
+}
 
 /**
  * The facts of an earlier claim, `before`, with what arrived after its handoff. Once the run's state was read for its

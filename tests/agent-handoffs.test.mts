@@ -1166,29 +1166,29 @@ test("a late check doesn't wipe what the handoff knew, when git answers only par
   const partly = () => send(token, { state: state({ branch: "", commit: null, contentId: "content-2" }) });
   const shown = (work: string) => handoffs(relay, work)[0].facts.checks.map((row: any) => [row.shown, row.ranOn]).sort();
   const lint = (id: string, at: number) => check(id, at, { shown: "pnpm lint", contentId: "content-0" });
-  const first = await claim(relay, token, "First", {
-    // Two that look the same once trimmed, on different code.
-    state: state(), checks: [check("zero", tick(), { contentId: "content-0" }), check("one", tick()), lint("two", tick())],
-  });
+  // Two that look the same once trimmed, on different code and a moment apart.
+  const twins = (at: number) => [check(`a${at}`, at - 1, { shown: "pnpm e2e", contentId: "content-0" }), check(`b${at}`, at, { shown: "pnpm e2e" })];
+  const first = await claim(relay, token, "First", { state: state(), checks: [...twins(tick()), check("one", tick()), lint("two", tick())] });
   const late = tick();
   await claim(relay, token, "Second");
-  const known = [["pnpm lint", "older"], ["pnpm test", "current"], ["pnpm test", "older"]];
-  assert.deepEqual(shown(first.work), known);
+  const known = [["pnpm lint", "older"], ["pnpm test", "current"]];
+  assert.deepEqual(shown(first.work), [["pnpm e2e", "current"], ["pnpm e2e", "older"], ...known]);
   await partly();
   // The clock is corrected as well, which moves the stored times a little.
   relay.sqlite.exec("UPDATE agent_runs SET clock_offset = clock_offset - 3; UPDATE run_checks SET ran_at = ran_at - 3");
   await send(token, { sentAt: late, checks: [check("types", late, { shown: "pnpm typecheck" })] });
-  assert.deepEqual(shown(first.work), [...known, ["pnpm typecheck", "unknown"]]);
+  // The two that look the same can't be told apart by their times any more.
+  assert.deepEqual(shown(first.work), [["pnpm e2e", "unknown"], ["pnpm e2e", "unknown"], ...known, ["pnpm typecheck", "unknown"]]);
 
   // With newer facts than the handoff had, what was current then may not be any more.
   const third = await claim(relay, token, "Third");
-  await send(token, { state: state(), checks: [check("three", tick()), lint("four", tick())] });
+  await send(token, { state: state(), checks: [...twins(tick()), check("three", tick()), lint("four", tick())] });
   const turn = tick();
   await claim(relay, token, "Fourth");
   await partly();
   await send(token, { sentAt: turn, state: state({ uncommitted: ["a.ts"], contentId: "content-3" }), checks: [check("five", turn, { shown: "pnpm typecheck" })] });
   assert.deepEqual(handoffs(relay, third.work)[0].facts.uncommitted, ["a.ts"]);
-  assert.deepEqual(shown(third.work), [["pnpm lint", "older"], ["pnpm test", "unknown"], ["pnpm typecheck", "unknown"]]);
+  assert.deepEqual(shown(third.work), [["pnpm e2e", "older"], ["pnpm e2e", "unknown"], ["pnpm lint", "older"], ["pnpm test", "unknown"], ["pnpm typecheck", "unknown"]]);
 });
 
 test("two late reports for an earlier task that cross are both kept", async () => {
