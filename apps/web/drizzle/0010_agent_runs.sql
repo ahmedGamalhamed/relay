@@ -52,6 +52,6 @@ CREATE TABLE IF NOT EXISTS run_checks (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_session ON agent_runs(workspace_id, agent_session_id, agent_id);
 CREATE INDEX IF NOT EXISTS idx_agent_runs_project ON agent_runs(workspace_id, project_id, last_seen_at);
 CREATE INDEX IF NOT EXISTS idx_agent_runs_work ON agent_runs(work_item_id);
-CREATE INDEX IF NOT EXISTS idx_agent_runs_taskless ON agent_runs(workspace_id, last_seen_at) WHERE work_item_id IS NULL;
+CREATE INDEX IF NOT EXISTS idx_agent_runs_taskless ON agent_runs(work_item_id, last_seen_at, id) WHERE work_item_id IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_run_checks_once ON run_checks(run_id, tool_use_id, check_id);
 CREATE INDEX IF NOT EXISTS idx_run_checks_work ON run_checks(work_item_id, ran_at);

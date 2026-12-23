@@ -647,11 +647,12 @@ test("checks are the project's own list, and a broken one counts as none", async
   }
 });
 
-test("runs with no task and no report for 30 days go, with their checks, and only in this workspace", async () => {
+test("runs with no task and no report for 30 days go, with their checks, in every workspace", async () => {
   const { relay, token } = await setup();
   await relay.devSignIn("other@example.com", "Other");
   const theirs = (await relay.token()).token;
   await send(theirs, { session: "old", checks: [check("theirs")] });
+  await send(theirs, { session: "their-recent", checks: [check("their-recent")] });
   await send(token, { session: "old", checks: [check("old")] });
   await send(token, { session: "recent", checks: [check("recent")] });
   await claim(relay, token, "Search", { session: "with-task", checks: [check("task")] });
@@ -659,19 +660,49 @@ test("runs with no task and no report for 30 days go, with their checks, and onl
   await send(token, { session: "main", checks: [check("main")] });
   await claim(relay, token, "Other", { session: "main", agentId: "sub" });
   const age = (days: number, which: string) => relay.sqlite.exec(`UPDATE agent_runs SET last_seen_at = ${Date.now() - days * DAY} WHERE ${which}`);
-  age(31, "agent_session_id <> 'recent'");
-  age(29, "agent_session_id = 'recent'");
+  age(31, "agent_session_id NOT LIKE '%recent'");
+  age(29, "agent_session_id LIKE '%recent'");
   const left = () => all(relay, "SELECT tool_use_id FROM run_checks ORDER BY tool_use_id").map((row) => row.tool_use_id);
   await start(token, { repo: "https://github.com/acme/other" });
-  assert.deepEqual(left(), ["main", "recent", "task", "theirs"]);
+  assert.deepEqual(left(), ["main", "recent", "task", "their-recent"]);
   assert.deepEqual(
     all(relay, "SELECT agent_session_id AS id FROM agent_runs ORDER BY id").map((row) => row.id),
-    ["main", "main", "old", "recent", "s1", "with-task"],
+    ["main", "main", "recent", "s1", "their-recent", "with-task"],
   );
   // One that starts again after a long time is kept.
   age(31, "agent_session_id = 'recent'");
   await start(token, { session: "recent" });
-  assert.deepEqual(left(), ["main", "recent", "task", "theirs"]);
+  assert.deepEqual(left(), ["main", "recent", "task", "their-recent"]);
+});
+
+test("a start clears at most 50 old runs, the oldest first, and never one without its checks", async () => {
+  const { relay, token } = await setup();
+  await relay.devSignIn("other@example.com", "Other");
+  const theirs = (await relay.token()).token;
+  for (let i = 0; i < 60; i++) await send(i % 2 ? token : theirs, { session: `old-${i}`, checks: [check(`old-${i}`)] });
+  relay.sqlite.exec(`UPDATE agent_runs SET last_seen_at = ${Date.now() - 40 * DAY} + CAST(substr(agent_session_id, 5) AS INTEGER)`);
+  const old = (sql: string) => all(relay, sql).map((row) => Number(row.id.slice(4))).sort((a, b) => a - b);
+  const runs = () => old("SELECT agent_session_id AS id FROM agent_runs WHERE agent_session_id LIKE 'old-%'");
+  const checks = () => old("SELECT tool_use_id AS id FROM run_checks");
+  await start(token);
+  assert.deepEqual(runs(), Array.from({ length: 10 }, (_, i) => i + 50));
+  assert.deepEqual(checks(), runs());
+  await start(token, { session: "s2" });
+  assert.deepEqual([runs(), checks()], [[], []]);
+});
+
+test("the clean-up reads only old runs, and not every one without a task", async () => {
+  const { relay, token } = await setup();
+  const prepare = relay.sqlite.prepare.bind(relay.sqlite);
+  const deletes: string[] = [];
+  relay.sqlite.prepare = (sql: string) => (/^delete/i.test(sql) && deletes.push(sql), prepare(sql));
+  await start(token);
+  assert.equal(deletes.length, 2);
+  for (const sql of deletes) {
+    const plan = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(5, 50).map((row) => String(row.detail)).join("\n");
+    assert.match(plan, /idx_agent_runs_taskless \(work_item_id=\? AND last_seen_at<\?\)/);
+    assert.doesNotMatch(plan, /SCAN|TEMP B-TREE/);
+  }
 });
 
 test("another workspace's work, notes and runs never show", async () => {

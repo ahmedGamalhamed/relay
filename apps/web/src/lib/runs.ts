@@ -487,11 +487,14 @@ export async function startRun(
 }
 
 export const FORGET_AFTER = 30 * 24 * 60 * 60 * 1000;
+const MOST_FORGOTTEN = 50; // A start makes one run, so it always clears more than it adds.
 
-/** What a start writes besides its run: the run's project, and the end of old runs that never had a task. */
+/**
+ * What a start writes besides its run: the run's project, and the end of old runs that never had a task, of any
+ * workspace, so that those of one that no longer uses the plugin go too.
+ */
 export function startWrites(db: Db, run: Run, projectId: string | undefined) {
   const old = and(
-    eq(agentRuns.workspaceId, run.workspaceId),
     isNull(agentRuns.workItemId),
     isNull(agentRuns.claims),
     lt(agentRuns.lastSeenAt, now() - FORGET_AFTER),
@@ -499,13 +502,14 @@ export function startWrites(db: Db, run: Run, projectId: string | undefined) {
     sql`NOT EXISTS (SELECT 1 FROM agent_runs other WHERE other.workspace_id = ${agentRuns.workspaceId}
       AND other.agent_session_id = ${agentRuns.agentSessionId} AND other.work_item_id IS NOT NULL)`,
   );
+  const oldest = db.select({ id: agentRuns.id }).from(agentRuns).where(old).orderBy(agentRuns.lastSeenAt, agentRuns.id).limit(MOST_FORGOTTEN);
   return [
     db
       .update(agentRuns)
       .set({ projectId: sql`coalesce(${agentRuns.projectId}, ${projectId ?? null})` })
       .where(eq(agentRuns.id, run.id)),
-    db.delete(runChecks).where(inArray(runChecks.runId, db.select({ id: agentRuns.id }).from(agentRuns).where(old))),
-    db.delete(agentRuns).where(old),
+    db.delete(runChecks).where(inArray(runChecks.runId, oldest)),
+    db.delete(agentRuns).where(inArray(agentRuns.id, oldest)),
   ] as const;
 }
 
