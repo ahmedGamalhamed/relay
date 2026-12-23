@@ -3,7 +3,7 @@
 // here throws: a full disk or a broken file must not reach the person.
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
-  appendFileSync, closeSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync,
+  appendFileSync, closeSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 
@@ -205,11 +205,15 @@ export const isUnknown = (body) => isEvery(body, ["unknown"]);
  */
 export const couldHideFailure = ({ kind }, body) => kind === "claimed" || (kind === "check" && !isEvery(body, ["passed", "unknown"]));
 
-/** Makes an empty file, because one can often still be made on a full disk. False if it can't. */
+/**
+ * Makes an empty file, because one can often still be made on a full disk. False if it can't. One that is there already
+ * gets a new date, as it is kept by its age.
+ */
 const leaveMark = (folder, name) =>
   attempt(() => {
     mkdirSync(folder, FOLDER);
     closeSync(openSync(join(folder, name), "a", FILE.mode));
+    attempt(() => utimesSync(join(folder, name), new Date(), new Date()));
     return true;
   }, false);
 

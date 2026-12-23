@@ -140,7 +140,8 @@ export function decideProof(input: { checks: CheckRow[]; contentId: string | nul
 
   // Said before asking for the project's checks: here they would pass on code that nobody changed.
   const notHere = (row: CheckRow | undefined) => (row && isElsewhere(row) ? unverified(`${inFolder(row.shown, row.subdir)} ${NOT_HERE}`, null) : null);
-  const last = notHere(rows.at(-1));
+  const lastTest = rows.filter((row) => row.kind === "test").at(-1);
+  const last = notHere(lastTest ?? rows.at(-1));
   if (contentId === null) return last ?? unverified("Couldn't confirm what the code looks like now.", required[0] ?? allTests(rows));
 
   const passes = rows.filter((row) => row.result === "passed" && row.contentId === contentId);
@@ -150,6 +151,5 @@ export function decideProof(input: { checks: CheckRow[]; contentId: string | nul
     return missing === undefined ? verified : last ?? unverified(`${missing} hasn't passed on the current code.`, missing);
   }
   if (passes.some((row) => row.kind === "test" && row.full)) return verified;
-  const lastTest = rows.filter((row) => row.kind === "test").at(-1);
-  return last ?? notHere(lastTest) ?? unverified(testReason(lastTest, contentId), allTests(rows));
+  return last ?? unverified(testReason(lastTest, contentId), allTests(rows));
 }

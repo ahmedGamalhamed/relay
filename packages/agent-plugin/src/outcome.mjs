@@ -30,6 +30,7 @@ export function outcomeOf(input, checks, folderOf) {
 export function resultOf(check, { result, why, output }) {
   if (why === "background") return UNKNOWN(why);
   if (check.why) return UNKNOWN(check.why);
+  if (check.swapped && result === "passed") return UNKNOWN("hidden");
   // "pnpm -r test" also succeeds when no package has that script. Each one that runs is announced with a "$".
   if (result === "passed" && /^pnpm -r (?!exec )/.test(check.core) && !/\$ \S/.test(output)) return UNKNOWN();
   return { result, why };

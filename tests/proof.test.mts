@@ -50,6 +50,7 @@ const NO_TEST = "No test ran.";
 const UNCONFIRMED = "Couldn't confirm which code was tested.";
 const ELSEWHERE = "pnpm test in x passed in another worktree or an ignored folder, so it says nothing about the code here.";
 const away = () => pass("pnpm test", { subdir: "x", why: "elsewhere", contentId: null });
+const awayBuild = () => run("pnpm build", { kind: "build", result: "passed", subdir: "x", why: "elsewhere", contentId: null });
 const failed = (name: string) => `${name} failed and hasn't passed since.`;
 /** For a failure that an undone edit brought back: it has passed since, on other code. */
 const failedHere = (name: string) => `${name} failed on the current code.`;
@@ -98,7 +99,13 @@ const cases: Case[] = [
   { name: "a pass elsewhere takes nothing from one here", runs: [pass(), away()], reason: OK },
   { name: "a failure comes before a pass elsewhere", runs: [types("failed"), away()], reason: failed("pnpm typecheck"), rerun: "pnpm typecheck" },
   { name: "a pass elsewhere clears the failure there", runs: [fail("pnpm test", { subdir: "x", contentId: null }), away()], reason: ELSEWHERE, rerun: null },
-  { name: "tests elsewhere, the content isn't known", runs: [away(), lint("passed")], contentId: null, reason: "Couldn't confirm what the code looks like now.", rerun: null },
+  { name: "tests elsewhere, the content isn't known", runs: [away(), lint("passed")], contentId: null, reason: ELSEWHERE, rerun: null },
+  // The latest test decides, not the latest check.
+  { name: "tests here, an edit, then a build elsewhere", runs: [pass("pnpm test", { contentId: "old" }), awayBuild()], reason: CHANGED, rerun: "pnpm test" },
+  { name: "the same with required checks", runs: [listed("pnpm test", "passed", { contentId: "old" }), awayBuild()], required: BOTH, reason: missing("pnpm test"), rerun: "pnpm test" },
+  { name: "the same when the content isn't known", runs: [pass(), awayBuild()], contentId: null, reason: "Couldn't confirm what the code looks like now.", rerun: "pnpm test" },
+  { name: "a build elsewhere and no test at all", runs: [lint("passed"), awayBuild()], reason: ELSEWHERE.replace("test", "build"), rerun: null },
+  { name: "a build elsewhere, then lint here", runs: [awayBuild(), lint("passed")], reason: NO_TEST, rerun: null },
 
   // The other ways a result is unknown.
   { name: "hidden", runs: [unsure("hidden")], reason: "The last pnpm test was part of a longer command, so its result is unknown.", rerun: "pnpm test" },

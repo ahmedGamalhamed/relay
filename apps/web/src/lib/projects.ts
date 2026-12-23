@@ -1,6 +1,7 @@
 import { and, asc, eq, isNotNull, isNull } from "drizzle-orm";
 import type { Db } from "../db";
 import { contextPages, projects } from "../db/schema";
+import { runsBetweenGitChanges } from "./git-changes";
 import { canonicalRepoUrl, repoKey } from "./github-url";
 import { id, now, slugify } from "./ids";
 import { isRepoConflict } from "./repo-conflict";
@@ -42,10 +43,6 @@ const NEVER_COUNTS: Array<[pattern: RegExp, why: string]> = [
   [/`|\$\(/, `the result of a command inside a command is lost. ${SCRIPT}`],
   [/[()]/, `parentheses hide the result. Leave them out. If the command needs them: ${SCRIPT}`],
   [/(?<![&>])&(?![&>])|&&\s*$/, 'a single "&", or one at the end, means nobody waits for the result. Leave it out, or write "&&" between two commands.'],
-  [
-    /(^|&&)\s*git(\s+-[Cc]\s+\S+|\s+-(?![Cc]\s)\S+)*\s+(stash(?!\s+(list|show)\b)|checkout|switch|restore|reset|pull|merge|rebase|cherry-pick|revert|apply|am|clean)\b.*&&/,
-    "after this git command the check may not run on the current code. Leave the git command out.",
-  ],
   [/\btimeout\b.*\s--preserve-status\b/, "with --preserve-status a check that was stopped can look passed. Leave that option out."],
 ];
 
@@ -56,7 +53,8 @@ function whyNever(check: string): string | undefined {
   const broken = BROKEN.find(([pattern]) => pattern.test(outside));
   if (broken) return broken[1];
   const found = NEVER_COUNTS.find(([pattern]) => pattern.test(check));
-  return found && (found[0].test(outside) ? found[1] : QUOTED);
+  if (found) return found[0].test(outside) ? found[1] : QUOTED;
+  if (runsBetweenGitChanges(check)) return "between two git commands that may change files, a check may not run on the current code. Leave those git commands out.";
 }
 
 /** A project's own checks as they are saved. Throws for one that could never count. */

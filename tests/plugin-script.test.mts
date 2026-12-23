@@ -274,6 +274,19 @@ describe("the script", { concurrency: TOGETHER }, () => {
     assert.deepEqual(w.checks().map((check) => check.contentId), [null, null]);
   });
 
+  test("files changed on both sides of a check: a pass is unknown, and a failure stays failed without a content id", async (t) => {
+    const w = await world(t);
+    const swap = "git stash && pnpm test && git stash pop";
+    await w.command("bash-pass", { command: swap });
+    await w.command("bash-fail", { command: swap });
+    await w.command("bash-pass", { command: "git stash && pnpm test" });
+    await w.command("bash-fail", { command: "git stash && pnpm test" });
+    const sent = w.checks();
+    assert.deepEqual(sent.map((check) => [check.result, check.why, Boolean(check.contentId)]), [["unknown", "hidden", false], ["failed", null, false], ["passed", null, true], ["failed", null, true]]);
+    const fields = ["checkId", "contentId", "core", "full", "kind", "listed", "ranAt", "result", "shown", "subdir", "toolUseId", "whole", "why"];
+    for (const check of sent) assert.deepEqual(Object.keys(check).sort(), fields);
+  });
+
   test("a result without its start has no content id", async (t) => {
     const w = await world(t);
     await w.quietly("bash-pass");
@@ -377,7 +390,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
 
   test("a command that was changed before it ran proves nothing, and its failure stays", async (t) => {
     const w = await world(t);
-    for (const ran of ["pnpm test 2>&1 | tail -5", "pnpm test; true", "pnpm test one.test.ts", "cd web && pnpm test", "shorten pnpm test", "pnpm typecheck"]) {
+    for (const ran of ["pnpm test 2>&1 | tail -5", "pnpm test; true", "pnpm test one.test.ts", "cd web && pnpm test", "shorten pnpm test", "pnpm typecheck", "git stash && pnpm test && git stash pop"]) {
       assert.deepEqual(await rewritten(w, "bash-pass", "pnpm test", ran), [["pnpm test", "", "unknown", "hidden", false]], ran);
     }
     assert.deepEqual(await rewritten(w, "bash-fail", "pnpm test", "shorten pnpm test"), [["pnpm test", "", "failed", null, false]]);
@@ -603,6 +616,22 @@ describe("the script", { concurrency: TOGETHER }, () => {
       await w.settled();
       assert.equal(kept().length, left, `after ${days} days`);
     }
+  });
+
+  test("a claim or a loss that happens again is kept from then on", async (t) => {
+    const w = await world(t);
+    w.self.answer = ({ body }) => (body.checks ? REFUSED : undefined);
+    const again = async () => {
+      await w.claim();
+      await w.command("bash-fail");
+    };
+    await again();
+    const marks = () => w.files().filter((file) => /(claims|lost)[\\/]/.test(file)).map((file) => join(w.data, file));
+    assert.equal(marks().length, 2);
+    const old = new Date(Date.now() - 6 * 86_400_000);
+    marks().forEach((file) => utimesSync(file, old, old));
+    await again();
+    for (const file of marks()) assert.ok(Date.now() - statSync(file).mtimeMs < 3_600_000, file);
   });
 
   test("a failure lost before any claim holds back the session's first task only", async (t) => {
@@ -1451,6 +1480,42 @@ describe("with the real API", { concurrency: false }, () => {
       await w.command("bash-pass", { command, extra });
       assert.match(await verdictOf(r, id), /^Built, but Unverified\. The last pnpm test was part of a longer command, so its result is unknown\./, command);
     }
+  });
+
+  test("a failure after a command that may change files isn't forgotten", async (t) => {
+    const r = await real(t);
+    const { w, start, tool, task, extra } = r;
+    await start("session-start-startup", "s1");
+    const FAIL = "bash-fail";
+    const PASS = "bash-pass";
+    const cases: Array<[steps: Array<[fix: string, command: string]>, failed: string]> = [
+      [[[FAIL, "git pull && pnpm typecheck"], [PASS, "pnpm test"]], "pnpm typecheck"],
+      [[[FAIL, "git rebase main && pnpm typecheck"], [PASS, "pnpm test"]], "pnpm typecheck"],
+      [[[FAIL, "rm -rf dist && pnpm build && cp -r dist out"], [PASS, "pnpm test"]], "pnpm build"],
+      [[[PASS, "pnpm test"], [FAIL, "git checkout -b x && pnpm test"]], "pnpm test"],
+      [[[FAIL, "git pull && pnpm test"], [PASS, "cd web && pnpm test"]], "pnpm test"],
+      [[[FAIL, "git stash && pnpm typecheck && git stash pop"], [PASS, "pnpm test"]], "pnpm typecheck"],
+    ];
+    for (const [i, [steps, failed]] of cases.entries()) {
+      const id = await task(`Case ${i}`);
+      await tool("claim_work", { id });
+      w.write("a.ts", `case ${i}\n`);
+      for (const [fix, command] of steps) await w.command(fix, { command, extra });
+      const says = await verdictOf(r, id);
+      assert.ok(says.startsWith(`Built, but Unverified. ${failed} failed `), `${steps.map(([, command]) => command).join(", then ")}: ${says}`);
+    }
+  });
+
+  test("a listed check with one git command before it can count", async (t) => {
+    const r = await real(t);
+    const { w, relay, start, tool, task, extra } = r;
+    const command = "git submodule update --init && pnpm test";
+    assert.equal((await relay.api("projects/app", { method: "PATCH", body: { requiredChecks: [command], requireProof: true } })).status, 200);
+    await start("session-start-startup", "s1");
+    const id = await task("Submodules");
+    await tool("claim_work", { id });
+    await w.command("bash-pass", { command, extra });
+    assert.equal(await verdictOf(r, id), "Verified. Checks passed on the current code.");
   });
 
   test("an old token's piped check in another repo doesn't stand in the way of a new session", async (t) => {

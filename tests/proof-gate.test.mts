@@ -663,7 +663,7 @@ test("a check that could never count is refused with what to write instead", asy
     "pnpm test | tail -5", "pnpm test || true", "pnpm test; echo done", "pnpm test `date`", "pnpm test $(date)", "(pnpm test)", "pnpm test &",
     "pnpm test 'open", 'pnpm test "open', "pnpm test && pnpm lint 'open", "pnpm test <<EOF", "pnpm test <<-EOF && pnpm lint", "#pnpm test", "# pnpm test",
     "pnpm test & pnpm lint", "pnpm test\npnpm lint", "timeout --preserve-status 60 pnpm test", "timeout -k 5 --preserve-status 60 pnpm test",
-    "git stash && pnpm test && git stash pop", "git -c a.b=c checkout main && pnpm test", "cd web && git pull && pnpm test",
+    "git stash && pnpm test && git stash pop",
   ];
   for (const command of never) {
     const { status, body } = await patch(relay, "projects/app", { name: "Changed", requiredChecks: ["pnpm lint", command] });
@@ -677,7 +677,7 @@ test("a check that could never count is refused with what to write instead", asy
   const count = [
     "cd web && pnpm test", "pnpm lint && pnpm test", "pnpm test 2>&1", "timeout 60 pnpm test", "cd 'my app' && pnpm test", `pnpm test "it's"`,
     "pnpm test it\\'s", "pnpm test # it's quick", "pnpm test '#1'", "pytest -k '<<'",
-    "git stash list && pnpm test", "git diff --exit-code && pnpm test", "pnpm test && git checkout main", 'git commit -m "git stash" && pnpm test',
+    "git submodule update --init && pnpm test",
   ];
   for (const command of count) {
     const found = parseChecks(command, { cwd: "/repo", root: "/repo", listed: [command] });
@@ -691,6 +691,44 @@ test("a check that could never count is refused with what to write instead", asy
   ];
   for (const body of bad) assert.equal((await patch(relay, "projects/app", { name: "Changed", ...body })).status, 400, JSON.stringify(body));
   assert.deepEqual(everything(relay), before);
+});
+
+test("the settings refuse a check for its git commands exactly when the plugin would never count it", async () => {
+  const { relay } = await setup();
+  const git = [
+    "add -A", "am x", "apply x.diff", "bisect start", "blame a", "branch -a", "checkout main", "checkout -b x", "cherry-pick x", "clean -fdx", "commit -m x", "commit -m 'git stash'",
+    "config a.b c", "describe", "diff --exit-code", "diff --output=x", "fetch", "gc", "grep x", "lfs pull", "log -1", "ls-files", "merge x", "mv a b", "notes list", "pull", "push", "read-tree x",
+    "rebase main", "reflog", "remote -v", "reset --hard", "restore .", "rev-parse HEAD", "revert x", "rm a", "show", "sparse-checkout", "sparse-checkout list", "sparse-checkout set x",
+    "stash", "stash -a", "stash -u", "stash list", "stash pop", "stash show -p", "status", "submodule", "submodule status", "submodule summary", "submodule update --init", "switch main",
+    "tag x", "unheard-of", "update-index --refresh", "worktree add x", "worktree list", "--version", "--help stash", "",
+    "-C . stash", "-C web status", "-c a.b=stash diff", "-c 'a.b=c d' stash", "--no-pager stash", "--no-pager log", "--git-dir .git stash", "--git-dir=.git status", "--new-option status", "--exec-path=x status",
+    "'stash'", '"status"', "st'a'sh", "stat\\us", "status>x.log", "status 2>&1", "stash 2>/dev/null",
+  ].map((rest) => `git ${rest}`.trim());
+  const others = [
+    "GIT_TRACE=1 git stash", "A='b c' git status", "/usr/bin/git stash", "/usr/bin/git status", "git.exe stash", "Git stash", "time git stash", "time -p git status", "timeout 60 git stash",
+    "timeout -k 5 60 git status", "sudo git stash", "sudo -u git git status", "sudo -E git status", "env A=1 git stash", "nohup git log", "command git stash", "command git status", "exec git stash", "setsid git log",
+    "echo git stash", "'my git' stash", "./git-stash.sh", "mv a b", "rm -rf dist", "sudo rm git", "cp .env.test .env", "pnpm install", "cd web", "command cd web", "A=1 cd web", "pushd web", "popd", "true",
+  ];
+  const commands = [...git, ...others];
+  const table = [
+    ...commands.flatMap((x) => [
+      `${x} && pnpm test`, `pnpm test && ${x}`, `${x} && git pull && pnpm test`, `${x} && pnpm test && git stash pop`, `git stash && pnpm test && ${x}`, `git stash && ${x} && git lfs pull && pnpm test`,
+    ]),
+    "git stash && ./ci.sh && git stash pop", "cd web && git stash && pnpm test && git stash pop", "git stash&&pnpm test&&git stash pop",
+    "git stash && pnpm test # && git stash pop", 'git stash && pnpm test "&& git stash pop"', "git stash && pnpm test a#b && git stash pop", "git pull && git pull && git pull && pnpm test && pnpm lint",
+  ];
+  const wrong: string[] = [];
+  let refused = 0;
+  for (const command of table) {
+    const { status, body } = await patch(relay, "projects/app", { requiredChecks: [command] });
+    if (status === 400) assert.match(body.error, /: between two git commands /, command);
+    refused += Number(status === 400);
+    const own = parseChecks(command, { cwd: "/repo", root: "/repo", listed: [command] }).filter((row) => row.listed === command);
+    assert.ok(own.length > 0 && own.every((row) => row.why === null), command);
+    if (own.some((row) => row.certain) !== (status === 200)) wrong.push(`${status} ${command}`);
+  }
+  assert.deepEqual(wrong, []);
+  assert.ok(refused > 100 && refused < table.length / 2, `${refused} of ${table.length}`);
 });
 
 test("an agent can't change either setting, and is told so", async () => {
@@ -742,7 +780,7 @@ test("the reason for refusing a check is true", async () => {
     ...['pnpm test --grep="a & b"', "pytest -k 'a|b'", "pytest -k 'a;b'", "pytest -k '(a)'", "pnpm test a\\&b"].map((command) => [
       command, `Versolle doesn't accept "|", ";", "&", "\`" or parentheses, not even in quotes. ${script}`,
     ]),
-    ["git stash && pnpm test", "after this git command the check may not run on the current code. Leave the git command out."],
+    ["git stash && pnpm test && git stash pop", "between two git commands that may change files, a check may not run on the current code. Leave those git commands out."],
     ['pnpm test "a" & pnpm lint', 'a single "&", or one at the end, means nobody waits for the result. Leave it out, or write "&&" between two commands.'],
   ];
   for (const [command, why] of cases) {

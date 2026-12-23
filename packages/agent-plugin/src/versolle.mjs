@@ -188,8 +188,8 @@ function readReply(reply) {
 }
 
 /**
- * The checks in a command, ready to be sent apart from their result. None of this gives away what else it holds. `tops`
- * are the ways to write the repo's folder, each with the folder that the command starts in.
+ * The checks in a command, ready to be sent apart from their result. None of this gives away what else it holds, and
+ * `swapped` stays here. `tops` are the ways to write the repo's folder, each with the folder that the command starts in.
  */
 async function readChecks(store, session, input, root, tops) {
   const { parseChecks } = await import("./checks.mjs");
@@ -201,17 +201,17 @@ async function readChecks(store, session, input, root, tops) {
   const read = ([top, cwd]) => parseChecks(input.tool_input.command, { shell, cwd, root: top, listed, exists: existsSync });
   const found = tops.map(read).sort((a, b) => b.length - a.length)[0];
   if (!found.length) return { checks: [] };
-  const checks = found.map(({ kind, core, shown, exact, trimmed, subdir, full, whole, listed, why }) => {
+  const checks = found.map(({ kind, core, shown, exact, trimmed, subdir, full, whole, listed, why, swapped }) => {
     // The same everywhere when it says nothing more than what is sent. Otherwise nobody can guess the rest from it.
     const whichCommand = JSON.stringify([subdir, exact]);
     const checkId = trimmed ? store.hash(whichCommand) : createHash("sha256").update(whichCommand).digest("hex");
     // The server takes 1,000 characters, and doesn't count a pass that has more.
     const short = (text) => text && text.slice(0, 1_001);
-    return { checkId, kind, core: short(core), shown: short(shown), subdir: short(subdir), full, whole, listed: short(listed), why };
+    return { checkId, kind, core: short(core), shown: short(shown), subdir: short(subdir), full, whole, listed: short(listed), why, swapped };
   });
   // All that a result depends on, to see later whether another plugin changed the command. As a hash, since it holds
   // the command as typed.
-  const command = store.hash(JSON.stringify(found.map(({ subdir, exact, full, whole, why }) => [subdir, exact, full, whole, why])));
+  const command = store.hash(JSON.stringify(found.map(({ subdir, exact, full, whole, why, swapped }) => [subdir, exact, full, whole, why, swapped])));
   return { checks, command, folder: store.hash(root), places: found.map(({ places, named }) => ({ places, named })) };
 }
 
@@ -323,13 +323,14 @@ async function afterCommand(input, job) {
     const checks = isAsNoted || !isFailed ? first.checks : [...first.checks, ...ran.filter((check) => !first.checks.some(({ checkId }) => checkId === check.checkId))];
     const rows = (contentId, changed) =>
       checks.map((check, i) => {
+        const { swapped, ...sent } = check;
         const { result, why } = isAsNoted || isFailed ? resultOf(check, outcome) : UNCLEAR;
         const apart = isAsNoted ? note?.apart?.[i] : null;
-        const isCovered = apart === false;
+        const isCovered = apart === false && !swapped;
         let known = { result, why };
         if (result === "passed" && apart === true) known = { result, why: "elsewhere" };
         else if (result === "passed" && changed) known = { result: "unknown", why: "changed" };
-        return { ...check, ...known, toolUseId, contentId: known.result === "unknown" || !isCovered ? null : contentId, ranAt: at };
+        return { ...sent, ...known, toolUseId, contentId: known.result === "unknown" || !isCovered ? null : contentId, ranAt: at };
       });
     const save = (contentId = null, changed = false) =>
       session.put("check", at, agentId, { session: id, agentId, folder: first.folder, checks: rows(contentId, changed) }, session.noteName(toolUseId).slice(7), task);
