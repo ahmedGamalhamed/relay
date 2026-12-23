@@ -40,9 +40,10 @@ export function signInCommands(mcpUrl: string) {
 
 /**
  * Claude Code asks before it uses a server's tools until the person's own settings allow them, and the server can't
- * change that. This goes in ~/.claude/settings.json. The name in the rule is the one the commands above give the server.
+ * change that. This goes in ~/.claude/settings.json. The first rule is for the plugin, which names its tools after itself,
+ * and the second for the server that `claude mcp add` makes. A rule for tools that aren't there does nothing.
  */
-export const ALLOW_IN_CLAUDE_CODE = JSON.stringify({ permissions: { allow: ["mcp__relay__*"] } }, null, 2);
+export const ALLOW_IN_CLAUDE_CODE = JSON.stringify({ permissions: { allow: ["mcp__plugin_versolle_relay__*", "mcp__relay__*"] } }, null, 2);
 
 /**
  * The one message a person pastes into their agent. The agent installs Versolle for every repo on the computer,

@@ -58,7 +58,7 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
       <div>
         <p className="mb-3"><span className="text-fg">Claude Code:</span> put this in <InlineCode>~/.claude/settings.json</InlineCode> on each computer. On Windows that's <InlineCode>%USERPROFILE%\.claude\settings.json</InlineCode>.</p>
         {allow}
-        <p className="mt-3">If the file already has settings, add only the <InlineCode>permissions</InlineCode> part. If it already has an <InlineCode>allow</InlineCode> list, add <InlineCode>"mcp__relay__*"</InlineCode> to that list. The rule uses the name relay, which the commands above give the server.</p>
+        <p className="mt-3">If the file already has settings, add only the <InlineCode>permissions</InlineCode> part. If it already has an <InlineCode>allow</InlineCode> list, add <InlineCode>"mcp__plugin_versolle_relay__*"</InlineCode> and <InlineCode>"mcp__relay__*"</InlineCode> to that list. The first is for the plugin. The second is for Claude Code connected without it.</p>
       </div>
       <p><span className="text-fg">claude.ai and the Claude apps:</span> open <a className={link} href="https://claude.ai/customize/connectors/yours">your connectors</a>, choose Versolle and set Tool permissions to Always allow, for all its tools or one at a time.</p>
     </div>

@@ -172,10 +172,14 @@ test("the privacy page says GitHub access is used to see merges, and that the wo
   assert.match(access, /(everyone|members)[^.]*workspace[^.]*\b(see|sees|share)\b|shared[^.]*(everyone|members)[^.]*workspace/i);
 });
 
-test("the always-allow rule names the server the connect commands add, and both pages show it", async () => {
+test("the always-allow rules cover the plugin and the server the connect commands add, and both pages show them", async () => {
   const { ALLOW_IN_CLAUDE_CODE, connectCommands, signInCommands } = await import("../apps/web/src/lib/commands.ts");
-  const [rule] = JSON.parse(ALLOW_IN_CLAUDE_CODE).permissions.allow;
-  const server = rule.match(/^mcp__(.+)__\*$/)?.[1];
+  const [plugin, server] = JSON.parse(ALLOW_IN_CLAUDE_CODE).permissions.allow.map((rule: string) => rule.match(/^mcp__(.+)__\*$/)?.[1]);
+  const [name] = connectCommands("https://x.test/mcp").claudePlugin.match(/\w+(?=@)/)!;
+  assert.equal(plugin, `plugin_${name}_${server}`);
+  for (const both of ["mcp__plugin_versolle_relay__*", "mcp__relay__*"]) {
+    assert.ok(readFileSync(join(web, "src/components/site/DocsPage.tsx"), "utf8").includes(`"${both}"`), both);
+  }
   for (const { claude } of [connectCommands("https://x.test/mcp"), signInCommands("https://x.test/mcp")]) {
     assert.ok(claude.includes(` ${server} https://x.test/mcp`), claude);
   }
