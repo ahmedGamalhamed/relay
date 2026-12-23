@@ -1,14 +1,17 @@
+// Needs the dev server, with PADDLE_WEBHOOK_SECRET=pdl_test_secret and PADDLE_PRICE_ID=pri_test in apps/web/.dev.vars.
 import { createHmac } from "node:crypto";
 
 const secret = "pdl_test_secret";
 const body = JSON.stringify({
   event_id: `evt_test_${Date.now()}`,
   event_type: "subscription.updated",
+  occurred_at: new Date().toISOString(),
   data: {
     id: "sub_123",
     status: "active",
     customer_id: "ctm_123",
     custom_data: { workspace_id: "missing" },
+    items: [{ status: "active", quantity: 1, price: { id: "pri_test" } }],
   },
 });
 

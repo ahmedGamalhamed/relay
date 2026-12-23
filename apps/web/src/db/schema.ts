@@ -241,6 +241,15 @@ export const paddleEvents = sqliteTable("paddle_events", {
   processedAt: integer("processed_at").notNull(),
 });
 
+// The newest state Paddle reported for each subscription to the hosted plan. The workspace's plan follows from these.
+export const paddleSubscriptions = sqliteTable("paddle_subscriptions", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  customerId: text("customer_id"),
+  status: text("status").notNull(),
+  occurredAt: integer("occurred_at").notNull(), // Paddle's time for that state, in microseconds.
+});
+
 export const notifications = sqliteTable("notifications", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
