@@ -274,7 +274,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
     assert.deepEqual(w.checks().map((check) => check.contentId), [null, null]);
   });
 
-  test("files changed on both sides of a check: a pass is unknown, and a failure stays failed without a content id", async (t) => {
+  test("files changed on both sides of a check: a pass is unknown, and a failure stays failed with its content id", async (t) => {
     const w = await world(t);
     const swap = "git stash && pnpm test && git stash pop";
     await w.command("bash-pass", { command: swap });
@@ -282,7 +282,10 @@ describe("the script", { concurrency: TOGETHER }, () => {
     await w.command("bash-pass", { command: "git stash && pnpm test" });
     await w.command("bash-fail", { command: "git stash && pnpm test" });
     const sent = w.checks();
-    assert.deepEqual(sent.map((check) => [check.result, check.why, Boolean(check.contentId)]), [["unknown", "hidden", false], ["failed", null, false], ["passed", null, true], ["failed", null, true]]);
+    assert.deepEqual(sent.map((check) => [check.result, check.why, Boolean(check.contentId)]), [["unknown", "hidden", false], ["failed", null, true], ["passed", null, true], ["failed", null, true]]);
+    // If the content differs afterwards, nobody knows which code failed.
+    await w.command("bash-fail", { command: swap, during: () => w.write("a.ts", "edit\n") });
+    assert.deepEqual([w.checks().at(-1)!.result, w.checks().at(-1)!.contentId], ["failed", null]);
     const fields = ["checkId", "contentId", "core", "full", "kind", "listed", "ranAt", "result", "shown", "subdir", "toolUseId", "whole", "why"];
     for (const check of sent) assert.deepEqual(Object.keys(check).sort(), fields);
   });
@@ -1503,6 +1506,29 @@ describe("with the real API", { concurrency: false }, () => {
       for (const [fix, command] of steps) await w.command(fix, { command, extra });
       const says = await verdictOf(r, id);
       assert.ok(says.startsWith(`Built, but Unverified. ${failed} failed `), `${steps.map(([, command]) => command).join(", then ")}: ${says}`);
+    }
+  });
+
+  test("a failure between two changes counts again once the edit that fixed it is undone", async (t) => {
+    const r = await real(t);
+    const { w, start, tool, task, extra } = r;
+    await start("session-start-startup", "s1");
+    for (const [i, command] of ["rm -rf dist && pnpm build && cp -r dist out", "git stash && pnpm build && git stash pop"].entries()) {
+      const id = await task(command);
+      await tool("claim_work", { id });
+      w.write("a.ts", `broken ${i}\n`);
+      await w.command("bash-fail", { command, extra });
+      w.write("a.ts", `fixed ${i}\n`);
+      await w.command("bash-pass", { command: "pnpm build", extra });
+      w.write("a.ts", `broken ${i}\n`);
+      await w.command("bash-pass", { command: "pnpm test", extra });
+      const says = await verdictOf(r, id);
+      assert.ok(says.startsWith("Built, but Unverified. pnpm build failed on the current code."), `${command}: ${says}`);
+      // A pass between two changes doesn't clear it. The check on its own does.
+      await w.command("bash-pass", { command, extra });
+      assert.match(await verdictOf(r, id), /pnpm build failed on the current code/, command);
+      await w.command("bash-pass", { command: "pnpm build", extra });
+      assert.equal(await verdictOf(r, id), "Verified. Checks passed on the current code.", command);
     }
   });
 

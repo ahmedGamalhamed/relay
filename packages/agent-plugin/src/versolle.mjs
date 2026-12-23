@@ -326,7 +326,7 @@ async function afterCommand(input, job) {
         const { swapped, ...sent } = check;
         const { result, why } = isAsNoted || isFailed ? resultOf(check, outcome) : UNCLEAR;
         const apart = isAsNoted ? note?.apart?.[i] : null;
-        const isCovered = apart === false && !swapped;
+        const isCovered = apart === false;
         let known = { result, why };
         if (result === "passed" && apart === true) known = { result, why: "elsewhere" };
         else if (result === "passed" && changed) known = { result: "unknown", why: "changed" };
