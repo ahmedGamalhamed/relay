@@ -142,6 +142,24 @@ test("rules come first, then the latest handoff with its facts, open work, notes
   assert.doesNotMatch(text, /Not shown|utomatic/);
 });
 
+test("the brief says how many tasks wait in Inbox, and gives none of them as open work", async () => {
+  const { relay, token } = await setup();
+  const brief = async () => (await start(token, { session: "s9" })).text;
+  assert.doesNotMatch(await brief(), /Inbox/);
+  const { work } = await claim(relay, token, "Add PDF export");
+  await must(relay, token, "leave_handoff", { id: work, summary: "Done" });
+  const follow = (title: string) => must(relay, token, "create_work", { project: "app", type: "task", title, followsId: work });
+  await follow("Fix the typecheck");
+  assert.match(await brief(), /## Open work\n1 task waits in Inbox for a person's yes\.\n- /);
+  await follow("Write the docs");
+  const text = await brief();
+  assert.match(text, /## Open work\n2 tasks wait in Inbox for a person's yes\.\n- /);
+  assert.doesNotMatch(text, /typecheck|Write the docs/);
+  // Also when nothing else is open.
+  assert.equal((await relay.api(`work/${work}`, { method: "PATCH", body: { status: "dropped" } })).status, 200);
+  assert.match(await brief(), /## Open work\n2 tasks wait in Inbox for a person's yes\./);
+});
+
 test("a handoff's files are listed once", async () => {
   const files = async (filesTouched: string[], facts?: Record<string, unknown>) => {
     const { relay, token } = await setup();

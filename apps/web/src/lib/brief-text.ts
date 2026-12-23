@@ -1,6 +1,6 @@
 // The brief as text, which the Claude Code plugin puts in the agent's context when a session starts. It is there in
 // every session, so it holds what was written or recorded and nothing else.
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
 import { agentRuns, apiTokens, handoffs, sessions, workItems } from "../db/schema";
@@ -211,7 +211,7 @@ async function shortBrief(db: Db, workspaceId: string, project: ProjectRow, run:
 async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: Run | undefined, writes: BatchItem<"sqlite">[]) {
   // Read again, because the session may just have claimed its task.
   const ownSession = sql`(SELECT session_id FROM agent_runs WHERE id = ${run?.id ?? ""})`;
-  const [r1, r2, r3, r4, r5, r6, notes, open, claims, [latest], runs, checks, [own]] = await db.batch([
+  const [r1, r2, r3, r4, r5, r6, notes, open, claims, [latest], runs, checks, [own], [inbox]] = await db.batch([
     ...briefReads(db, workspaceId, project.id),
     listNotes(db, workspaceId, project.id),
     db
@@ -239,6 +239,7 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
       .limit(1),
     ...tasklessReads(db, workspaceId, project.id, run?.id ?? ""),
     db.select({ work: agentRuns.workItemId, session: agentRuns.sessionId }).from(agentRuns).where(eq(agentRuns.id, run?.id ?? "")),
+    db.select({ many: count() }).from(workItems).where(and(eq(workItems.projectId, project.id), eq(workItems.status, "inbox"))),
     ...writes,
   ]);
   const brief = toBrief([r1, r2, r3, r4, r5, r6]);
@@ -265,8 +266,9 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
     title: clip(oneLine(item.title), LONGEST_TITLE - 1),
     text: `- ${taskLine(item, claimOf(item), own)}`,
   }));
-  if (work.length) {
-    sections.push({ heading: "## Open work", parts: work, gap: "\n", what: "task", where: `list_work (project: "${slug}") has them all.`, first: 1500 });
+  if (work.length || inbox.many) {
+    const waiting = inbox.many ? `\n${inbox.many === 1 ? "1 task waits" : `${inbox.many} tasks wait`} in Inbox for a person's yes.` : "";
+    sections.push({ heading: `## Open work${waiting}`, parts: work, gap: "\n", what: "task", where: `list_work (project: "${slug}") has them all.`, first: 1500 });
   }
   const pages = (heading: string, what: string, where: string, entries: Array<{ id: string; title: string; body: string }>) => {
     const parts = entries.map(({ id, title, body }) => ({ title: oneLine(title), text: `### ${oneLine(title)} (${id})\n${quoted(body)}`.trim() }));
