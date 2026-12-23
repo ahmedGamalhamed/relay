@@ -21,15 +21,25 @@ const routine: [string, string, string[]][] = [
   ["Before it stops", "Leaves what changed, what remains and the next action, then marks the task built if it's finished.", ["leave_handoff", "mark_built"]],
 ];
 
-type Boxes = Record<"claude" | "codex" | "signInClaude" | "signInCodex" | "signInUrl" | "bridge" | "hook", ReactNode>;
+type Boxes = Record<"claude" | "codex" | "signInClaude" | "signInCodex" | "signInUrl" | "allow" | "bridge" | "hook", ReactNode>;
 
 /** Each box is a command with its own copy script, passed in by the page. */
-export default function DocsPage({ claude, codex, signInClaude, signInCodex, signInUrl, bridge, hook }: Partial<Boxes>) {
+export default function DocsPage({ claude, codex, signInClaude, signInCodex, signInUrl, allow, bridge, hook }: Partial<Boxes>) {
   const signIn = (
     <div className="space-y-5 leading-relaxed text-muted">
       <div><p className="mb-3"><span className="text-fg">Claude Code:</span> run this once on each computer, then type <InlineCode>/mcp</InlineCode> in Claude Code, pick relay and choose Authenticate.</p>{signInClaude}</div>
       <div><p className="mb-3"><span className="text-fg">Codex:</span> paste this into <InlineCode>~/.codex/config.toml</InlineCode>, then run <InlineCode>codex mcp login relay</InlineCode>.</p>{signInCodex}</div>
       <div><p className="mb-3"><span className="text-fg">claude.ai and other apps that add a server by its address:</span> add this address and sign in when it asks.</p>{signInUrl}</div>
+    </div>
+  );
+  const alwaysAllow = (
+    <div className="space-y-5 leading-relaxed text-muted">
+      <div>
+        <p className="mb-3"><span className="text-fg">Claude Code:</span> put this in <InlineCode>~/.claude/settings.json</InlineCode> on each computer. On Windows that's <InlineCode>%USERPROFILE%\.claude\settings.json</InlineCode>.</p>
+        {allow}
+        <p className="mt-3">If the file already has settings, add only the <InlineCode>permissions</InlineCode> part. If it already has an <InlineCode>allow</InlineCode> list, add <InlineCode>"mcp__relay__*"</InlineCode> to that list. The rule uses the name relay, which the commands above give the server.</p>
+      </div>
+      <p><span className="text-fg">claude.ai and the Claude apps:</span> open <a className={link} href="https://claude.ai/customize/connectors/yours">your connectors</a>, choose Versolle and set Tool permissions to Always allow, for all its tools or one at a time.</p>
     </div>
   );
   const sections: { id: string; title: string; text: ReactNode; box?: ReactNode }[] = [
@@ -40,6 +50,12 @@ export default function DocsPage({ claude, codex, signInClaude, signInCodex, sig
       title: "Sign in instead of using a token",
       text: <>Nothing to copy or keep safe. Your agent opens a page where you approve it, then renews its own access. It shows up in <a className={link} href="/app/settings">Settings</a>, where you can disconnect it.</>,
       box: signIn,
+    },
+    {
+      id: "always-allow",
+      title: "Stop Claude asking every time",
+      text: "Claude asks before it uses Versolle until you allow it in Claude's own settings. Allow it once, and your sessions read and save their progress without waiting for you. That includes changing and removing notes and rules, which you can restore in the app.",
+      box: alwaysAllow,
     },
     { id: "read-only", title: "Let an agent look but not change anything", text: <>Choose Read only on the approval page, or when you create a token in <a className={link} href="/app/settings">Settings</a>. The agent sees your projects, rules, notes and work, and Versolle refuses every change it tries to make. To change an agent's access later, disconnect it and connect it again.</> },
     {

@@ -164,6 +164,19 @@ test("sign-in commands add the server with no token, and the docs say both ways"
   assert.match(readFileSync(join(web, "src/components/site/DocsPage.tsx"), "utf8"), /id: "sign-in"/);
 });
 
+test("the always-allow rule names the server the connect commands add, and both pages show it", async () => {
+  const { ALLOW_IN_CLAUDE_CODE, connectCommands, signInCommands } = await import("../apps/web/src/lib/commands.ts");
+  const [rule] = JSON.parse(ALLOW_IN_CLAUDE_CODE).permissions.allow;
+  const server = rule.match(/^mcp__(.+)__\*$/)?.[1];
+  for (const { claude } of [connectCommands("https://x.test/mcp"), signInCommands("https://x.test/mcp")]) {
+    assert.ok(claude.includes(` ${server} https://x.test/mcp`), claude);
+  }
+  const read = (path: string) => readFileSync(join(web, path), "utf8");
+  assert.match(read("src/app/screens/ConnectScreen.tsx"), /href="\/docs#always-allow"/);
+  assert.match(read("src/components/site/DocsPage.tsx"), /id: "always-allow"/);
+  assert.match(read("src/pages/docs.astro"), /code=\{ALLOW_IN_CLAUDE_CODE\}/);
+});
+
 test("the ticket page's setup link points at a section the docs have", () => {
   const read = (path: string) => readFileSync(join(web, path), "utf8");
   const section = read("src/app/screens/WorkScreen.tsx").match(/href="\/docs#([\w-]+)"/)?.[1];
