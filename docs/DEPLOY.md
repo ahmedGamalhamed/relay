@@ -119,6 +119,8 @@ Paid plans are Worker secrets too.
 | `PADDLE_WEBHOOK_SECRET` | From the Paddle notification destination at `https://<your-host>/api/billing/webhook`, sent `subscription.created`, `subscription.updated`, `subscription.canceled` and `subscription.past_due` |
 | `RELAY_HOSTED` | `true` only on Versolle's own hosted site: inviting teammates then needs the paid plan. Add it last |
 
+Only a subscription to one of the two price ids turns a plan on, so the same Paddle account can sell other products. To change a price, make a new one in Paddle and swap the id here: people already subscribed keep their plan. While an id is missing, payments for that price are ignored, so set both before selling.
+
 For local development, put the same names in `apps/web/.dev.vars`.
 
 ## Google Analytics (set in Cloudflare)

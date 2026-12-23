@@ -68,7 +68,7 @@ pnpm run deploy:dry
 
 Self-host steps are in [`docs/SELF_HOST.md`](docs/SELF_HOST.md).
 
-Self-hosting on your Cloudflare account is free. Hosted billing uses Paddle Billing webhooks at `/api/billing/webhook`. Verify signatures against the raw body and ignore duplicate `event_id`s.
+Self-hosting on your Cloudflare account is free. Hosted billing uses Paddle Billing webhooks at `/api/billing/webhook`. Verify signatures against the raw body, ignore duplicate `event_id`s and prices that are not this site's, and never let an older event replace a newer one.
 
 ## License
 

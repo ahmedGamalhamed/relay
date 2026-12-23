@@ -167,6 +167,13 @@ CREATE TABLE IF NOT EXISTS paddle_events (
   event_id TEXT PRIMARY KEY,
   processed_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS paddle_subscriptions (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  customer_id TEXT,
+  status TEXT NOT NULL,
+  occurred_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS notifications (
   id TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL,
@@ -237,6 +244,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_work ON sessions(work_item_id, started_a
 CREATE INDEX IF NOT EXISTS idx_comments_work ON comments(work_item_id);
 CREATE INDEX IF NOT EXISTS idx_activity_work ON activity(work_item_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_paddle_subscriptions_workspace ON paddle_subscriptions(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_notes_workspace ON notes(workspace_id, project_id);
 CREATE INDEX IF NOT EXISTS idx_revisions_entity ON revisions(entity_type, entity_id, changed_at);
 CREATE INDEX IF NOT EXISTS idx_revisions_workspace ON revisions(workspace_id, changed_at);
