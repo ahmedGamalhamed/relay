@@ -21,6 +21,12 @@ export function signInCommands(mcpUrl: string) {
 }
 
 /**
+ * Claude Code asks before it uses a server's tools until the person's own settings allow them, and the server can't
+ * change that. This goes in ~/.claude/settings.json. The name in the rule is the one the commands above give the server.
+ */
+export const ALLOW_IN_CLAUDE_CODE = JSON.stringify({ permissions: { allow: ["mcp__relay__*"] } }, null, 2);
+
+/**
  * The one message a person pastes into their agent. The agent installs Versolle for every repo on the computer,
  * then sets up the repo it is in right away. A newly added MCP server only loads in the next session, so this
  * session calls the server over plain HTTP: the same JSON-RPC the tools use.
