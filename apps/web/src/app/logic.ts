@@ -34,6 +34,12 @@ export function changedField(name: string, before: string, after: string): Recor
   return before === after ? null : { [name]: after };
 }
 
+/** The same for a form with several fields. */
+export function changedFields(before: Record<string, string>, after: Record<string, string>): Record<string, string> | null {
+  const changes = Object.keys(after).map((name) => changedField(name, before[name], after[name]));
+  return changes.some(Boolean) ? Object.assign({}, ...changes) : null;
+}
+
 /** The message in a failed reply. */
 export function errorText(reply: string, status: number) {
   try {

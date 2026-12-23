@@ -1,14 +1,15 @@
 import { PRIORITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import { ExternalLink } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router";
 import { Button, LinkButton } from "../../components/ui/Button";
-import Dialog from "../../components/ui/Dialog";
 import { Field, Input, Select, Textarea } from "../../components/ui/controls";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { siteName } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { capitalize, mergeLabel } from "../logic";
+import FormDialog from "../FormDialog";
+import { capitalize, changedFields, mergeLabel } from "../logic";
+import { CaptureDialog } from "../Overlays";
 import { Missing, PageHead, Panel, Status, useKeptFocus, useWho, WorkList } from "../parts";
 import type { GithubData, Project, ProjectData, WorkItem } from "../types";
 import { ContextAndRules } from "./ContextScreen";
@@ -32,6 +33,7 @@ function ProjectView({ slug }: { slug: string }) {
   const [params, setParams] = useSearchParams();
   const tab = tabs.find((name) => name === params.get("tab")) || "board";
   const [editing, setEditing] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [filter, setFilter] = useState<Filter>({ type: "", priority: "", assignee: "" });
   const move = useAction();
   const [tick, setTick] = useState(0);
@@ -76,8 +78,9 @@ function ProjectView({ slug }: { slug: string }) {
       </nav>
       {(tab === "board" || tab === "list" || issuesOnly) && (
         <>
-          <AddWork projectId={project.id} issuesOnly={issuesOnly} />
-          <Filters filter={filter} onChange={setFilter} issuesOnly={issuesOnly} />
+          <Filters filter={filter} onChange={setFilter} issuesOnly={issuesOnly}>
+            <Button className="ml-auto" onClick={() => setAdding(true)}>{issuesOnly ? "Add issue" : "Add work"}</Button>
+          </Filters>
           <ErrorNote message={move.error && `That wasn't moved. ${move.error}`} className="mb-5" />
           {tab === "board" ? <Board items={items} dragging={dragging} onDrag={setDragging} onMove={moveTo} /> : <WorkList items={items} empty={data.items.length ? "Nothing matches" : "Nothing here yet"} />}
         </>
@@ -90,6 +93,7 @@ function ProjectView({ slug }: { slug: string }) {
       ))}
       {tab === "context" && <><ContextAndRules projectId={project.id} refresh={tick} onChanged={changed} /><RecentChanges projectId={project.id} refresh={tick} onChanged={changed} /></>}
       {tab === "notes" && <><NotesPanel projectId={project.id} refresh={tick} onChanged={changed} /><RecentChanges projectId={project.id} refresh={tick} onChanged={changed} /></>}
+      {adding && <CaptureDialog adding={issuesOnly ? "issue" : "work"} projectId={project.id} onClose={() => setAdding(false)} />}
       {editing && <EditProject project={project} onClose={() => setEditing(false)} />}
     </>
   );
@@ -97,7 +101,7 @@ function ProjectView({ slug }: { slug: string }) {
 
 type Filter = { type: string; priority: string; assignee: string };
 
-function Filters({ filter, onChange, issuesOnly }: { filter: Filter; onChange: (filter: Filter) => void; issuesOnly: boolean }) {
+function Filters({ filter, onChange, issuesOnly, children }: { filter: Filter; onChange: (filter: Filter) => void; issuesOnly: boolean; children: ReactNode }) {
   const { me } = useWorkspace();
   return (
     <div className="mb-5 flex flex-wrap gap-2">
@@ -116,75 +120,43 @@ function Filters({ filter, onChange, issuesOnly }: { filter: Filter; onChange: (
         <option value="none">Unassigned</option>
         {me.members.map((member) => member.user && <option key={member.id} value={member.user.id}>{member.user.name}</option>)}
       </Select>
+      {children}
     </div>
-  );
-}
-
-function AddWork({ projectId, issuesOnly }: { projectId: string; issuesOnly: boolean }) {
-  const { refresh } = useWorkspace();
-  const [type, setType] = useState("task");
-  const [title, setTitle] = useState("");
-  const { run, busy, error } = useAction();
-  return (
-    <form
-      className="mb-4"
-      onSubmit={async (event) => {
-        event.preventDefault();
-        if (!title.trim() || busy) return;
-        if (await run(() => api("work", { method: "POST", body: { projectId, type: issuesOnly ? "issue" : type, title, status: "inbox" } }))) {
-          setTitle("");
-          await refresh();
-        }
-      }}
-    >
-      <div className="flex max-w-[720px] gap-2">
-        {!issuesOnly && (
-          <Select aria-label="Type of work" className="w-auto! shrink-0" value={type} onChange={(event) => setType(event.target.value)}>
-            {WORK_TYPES.map((item) => <option key={item} value={item}>{capitalize(item)}</option>)}
-          </Select>
-        )}
-        <Input aria-label="Title" value={title} onChange={(event) => setTitle(event.target.value)} placeholder={issuesOnly ? "Add an issue" : "Add work to the inbox"} className="min-w-0" />
-        <Button type="submit" disabled={busy} className="min-h-10">Add</Button>
-      </div>
-      <ErrorNote message={error} className="mt-3 max-w-[720px]" />
-    </form>
   );
 }
 
 function EditProject({ project, onClose }: { project: Project; onClose: () => void }) {
   const { refresh } = useWorkspace();
-  const [description, setDescription] = useState(project.description || "");
-  const [repoUrl, setRepoUrl] = useState(project.repoUrl || "");
-  // As the dialog opened. Sent only when changed: "yes" starts a check on GitHub.
-  const [releasesBefore] = useState(project.mergeReleases || "");
-  const [releases, setReleases] = useState(releasesBefore);
-  const { run, busy, error } = useAction();
+  // As the dialog opened. Only what changed is sent: "yes" starts a check on GitHub, and the page can be a moment old.
+  const [before] = useState({ description: project.description || "", repoUrl: project.repoUrl || "", mergeReleases: project.mergeReleases || "" });
+  const [now, setNow] = useState<Record<keyof typeof before, string>>(before);
+  const field = (name: keyof typeof before) => ({
+    value: now[name],
+    onChange: (event: { target: { value: string } }) => setNow({ ...now, [name]: event.target.value }),
+  });
   return (
-    <Dialog title={`Edit ${project.name}`} onClose={onClose}>
-      <form
-        className="grid gap-4"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          const body = { description, repoUrl, ...(releases !== releasesBefore && { mergeReleases: releases || null }) };
-          if (await run(() => api(`projects/${project.slug}`, { method: "PATCH", body }))) {
-            onClose();
-            await refresh();
-          }
-        }}
-      >
-        <Field label="Description"><Textarea value={description} onChange={(event) => setDescription(event.target.value)} /></Field>
-        <Field label="GitHub repo"><Input value={repoUrl} onChange={(event) => setRepoUrl(event.target.value)} placeholder="https://github.com/org/repo" /></Field>
-        <Field label="When a pull request is merged">
-          <Select value={releases} onChange={(event) => setReleases(event.target.value as typeof releases)}>
-            <option value="">Ask me</option>
-            <option value="yes">Mark its ticket released</option>
-            <option value="no">Leave its ticket built</option>
-          </Select>
-        </Field>
-        <ErrorNote message={error} />
-        <Button type="submit" disabled={busy} className="justify-self-end">Save project</Button>
-      </form>
-    </Dialog>
+    <FormDialog
+      title={`Edit ${project.name}`}
+      action="Save project"
+      onClose={onClose}
+      save={async () => {
+        const change = changedFields(before, now);
+        if (!change) return;
+        const body = change.mergeReleases === "" ? { ...change, mergeReleases: null } : change;
+        await api(`projects/${project.slug}`, { method: "PATCH", body });
+        await refresh();
+      }}
+    >
+      <Field label="Description"><Textarea {...field("description")} /></Field>
+      <Field label="GitHub repo"><Input {...field("repoUrl")} placeholder="https://github.com/org/repo" /></Field>
+      <Field label="When a pull request is merged">
+        <Select {...field("mergeReleases")}>
+          <option value="">Ask me</option>
+          <option value="yes">Mark its ticket released</option>
+          <option value="no">Leave its ticket built</option>
+        </Select>
+      </Field>
+    </FormDialog>
   );
 }
 

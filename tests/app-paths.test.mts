@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterSignIn, asksAboutReleases, changedField, errorText, mergeLabel, opensCapture, openTicketMerge, projectsKey, releaseNote, signInPath, tooSoonAfterChange } from "../apps/web/src/app/logic.ts";
+import { afterSignIn, asksAboutReleases, changedField, changedFields, errorText, mergeLabel, opensCapture, openTicketMerge, projectsKey, releaseNote, signInPath, tooSoonAfterChange } from "../apps/web/src/app/logic.ts";
 
 test("signing in again returns to the same screen", () => {
   const path = signInPath({ pathname: "/app/work/1", search: "?a=1" });
@@ -85,4 +85,11 @@ test("after a yes, the ticket is said to move only while it's going to", () => {
   assert.equal(releaseNote("yes", { status: "released" }, { mergesProblem: null }), moves);
   assert.equal(releaseNote("yes", { status: "built" }, { mergesProblem: "no_access" }), moves);
   assert.equal(releaseNote("no", { status: "built" }, { mergesProblem: null }), "Merged tickets stay in Built until someone releases them.");
+});
+
+test("the edit popup sends only the fields that changed, so it never puts back someone else's edit", () => {
+  const before = { title: "Tests", body: "Run them" };
+  assert.deepEqual(changedFields(before, { title: "Tests", body: "Run them all" }), { body: "Run them all" });
+  assert.deepEqual(changedFields(before, { title: "Checks", body: "" }), { title: "Checks", body: "" });
+  assert.equal(changedFields(before, { ...before }), null);
 });
