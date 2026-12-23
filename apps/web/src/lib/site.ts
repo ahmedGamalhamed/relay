@@ -57,7 +57,7 @@ export const publicPages = {
 } satisfies Record<string, PublicPage>;
 
 // When each legal page last changed. Shown on the page and given to the sitemap.
-export const legalUpdated = { privacy: "2026-12-22", terms: "2026-12-21" };
+export const legalUpdated = { privacy: "2026-12-23", terms: "2026-12-21" };
 
 // The pricing page's title and description while the team plan is on sale, so search results show the price.
 export const pricingOnSale = {
