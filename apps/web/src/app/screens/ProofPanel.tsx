@@ -1,7 +1,7 @@
 // Whether a task's checks passed, above its handoff.
 import { Link } from "react-router";
 import { readProof, type Proof } from "../../lib/proof";
-import { capitalize, isDone, verdictWords } from "../logic";
+import { capitalize, isDone, reasonWords, verdictWords } from "../logic";
 import { Checks, Panel, useSays } from "../parts";
 import type { Handoff, WorkItem } from "../types";
 
@@ -26,7 +26,7 @@ export function ProofPanel({ item, checks, handoff }: { item: WorkItem; checks: 
     <Panel title={<>{capitalize(item.status)} · <span className={verdict === "verified" ? "text-ok" : ""}>{verdictWords(item)}</span></>}>
       <div className="grid gap-3.5 text-sm">
         {proof && verdict !== "none"
-          ? <p className="wrap-anywhere">{proof.reason}</p>
+          ? <p className="wrap-anywhere">{reasonWords(proof)}</p>
           : <p className="text-muted">No checks were recorded for this task. With the <Link to="/app/connect" className="text-fg underline underline-offset-4">Claude Code plugin</Link>, a task shows whether its tests passed.</p>}
         {!!proof?.checks.length && <Checks checks={proof.checks} />}
         {words && <p className="wrap-anywhere"><span className="text-muted">{says(words)}:</span> “{words.summary}”</p>}

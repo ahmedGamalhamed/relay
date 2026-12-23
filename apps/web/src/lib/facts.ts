@@ -74,6 +74,10 @@ export function factReads(db: Db, workItemId: string, claim: { sessionId?: strin
   ] as const;
 }
 
+// A run that has something to follow. One that never had a task is the only run of its session, so its commits are its own.
+const didWork = sql`(EXISTS (SELECT 1 FROM run_checks WHERE run_id = agent_runs.id) OR (json_extract(agent_runs.state, '$.at') > 0
+  AND (json_array_length(agent_runs.state, '$.commits') > 0 OR json_array_length(agent_runs.state, '$.uncommitted') > 0)))`;
+
 /**
  * The same reads for the last session of a project that ended without ever having a task, but did record something.
  * `except` is a run's id.
@@ -81,8 +85,7 @@ export function factReads(db: Db, workItemId: string, claim: { sessionId?: strin
 export function tasklessReads(db: Db, workspaceId: string, projectId: string, except: string) {
   const last = sql`(SELECT id FROM agent_runs WHERE workspace_id = ${workspaceId} AND project_id = ${projectId} AND agent_id = ''
     AND work_item_id IS NULL AND stopped = 'ended' AND json_extract(state, '$.at') > 0 AND id <> ${except}
-    AND (json_array_length(state, '$.commits') OR json_array_length(state, '$.uncommitted')
-      OR EXISTS (SELECT 1 FROM run_checks WHERE run_id = agent_runs.id)) ORDER BY last_seen_at DESC LIMIT 1)`;
+    AND ${didWork} ORDER BY last_seen_at DESC LIMIT 1)`;
   return [findRuns(db, eq(agentRuns.id, last)), db.select().from(runChecks).where(eq(runChecks.runId, last))] as const;
 }
 
@@ -179,7 +182,10 @@ export async function checksForWork(db: Db, workItemId: string, handedOver: Fact
 
 const MOST_UNTRACKED = 20;
 
-/** The sessions of a project seen since a time that never had a task, newest first. One whose subagent has a task isn't one. */
+/**
+ * The sessions of a project seen since a time that did some work but never had a task, newest first. One whose subagent
+ * has a task isn't one.
+ */
 export async function untrackedRuns(db: Db, workspaceId: string, projectId: string, since: number) {
   const which = and(
     eq(agentRuns.workspaceId, workspaceId),
@@ -188,6 +194,7 @@ export async function untrackedRuns(db: Db, workspaceId: string, projectId: stri
     gt(agentRuns.lastSeenAt, since),
     sql`NOT EXISTS (SELECT 1 FROM agent_runs other WHERE other.workspace_id = agent_runs.workspace_id
       AND other.agent_session_id = agent_runs.agent_session_id AND other.work_item_id IS NOT NULL)`,
+    didWork,
   );
   const newest = db.select({ id: agentRuns.id }).from(agentRuns).where(which).orderBy(desc(agentRuns.lastSeenAt)).limit(MOST_UNTRACKED);
   const [runs, checks] = await db.batch([

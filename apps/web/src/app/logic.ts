@@ -42,6 +42,10 @@ const VERDICTS = { verified: "Verified", unverified: "Unverified", none: "No pro
 export const verdictWords = ({ status, proof }: { status: string; proof?: string | null }) =>
   isDone(status) && proof !== undefined ? VERDICTS[readProof(proof)?.verdict ?? "none"] : null;
 
+/** Why a built task has its verdict. The server says "current" when it decides, which stops being true later. */
+export const reasonWords = ({ verdict, reason }: Pick<Proof, "verdict" | "reason">) =>
+  verdict === "verified" ? "Checks passed on the code as it was when this was marked built." : reason;
+
 /** The plugin sends its agent's short name. */
 export const agentName = (name: string) => (name === "claude-code" ? "Claude Code" : name);
 

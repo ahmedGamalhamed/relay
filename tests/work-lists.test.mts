@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkWords, clock, verdictWords } from "../apps/web/src/app/logic.ts";
+import { checkWords, clock, reasonWords, verdictWords } from "../apps/web/src/app/logic.ts";
 import { startRelay } from "./support/relay.mts";
 
 const { handleApi } = await import("../apps/web/src/lib/api.ts");
@@ -191,10 +191,11 @@ test("a project has its settings and its sessions without a task, newest first",
   await relay.api("projects/app", { method: "PATCH", body: { requiredChecks: ["pnpm test"], requireProof: true } });
   const commit = { id: "b".repeat(40), subject: "Try a cache" };
   await send({ session: "older", state: state({ branch: "try-cache", commit: commit.id, commits: [commit], files: ["a.ts"], uncommitted: ["b.ts", "c.ts"], unpushed: 1 }), checks: [check({ result: "failed" })], stopped: "ended" });
-  await send({ session: "newer", machine: "laptop", state: state() });
+  await send({ session: "newer", machine: "laptop", state: state({ uncommitted: ["d.ts"] }) });
   await claim("Search", "with-task");
+  await send({ session: "with-task", checks: [check()] });
   // A session whose subagent has a task isn't without one.
-  await send({ session: "main", state: state() });
+  await send({ session: "main", state: state({ uncommitted: ["d.ts"] }) });
   const helped = await add("Helped");
   const { data } = await relay.call(token, "claim_work", { id: helped, agent: "Claude Code" });
   await send({ session: "main", agentId: "sub", claimed: { work: helped, session: data.session }, state: state() });
@@ -208,14 +209,31 @@ test("a project has its settings and its sessions without a task, newest first",
   assert.deepEqual(checks.map((entry: any) => [entry.shown, entry.result]), [["pnpm test", "failed"]]);
 });
 
+test("a session without a task is listed once it has a commit, an uncommitted file or a check", async () => {
+  const { get, check, state, send } = await reporting();
+  const commit = { id: "b".repeat(40), subject: "Try a cache" };
+  await send({ session: "check", machine: "check", state: state(), checks: [check({ result: "unknown" })] });
+  await send({ session: "file", machine: "file", state: state({ uncommitted: ["a.ts"] }) });
+  await send({ session: "commit", machine: "commit", state: state({ commits: [commit], files: ["a.ts"] }) });
+  // Newer than those, and more than the list holds.
+  for (let n = 0; n < 21; n++) await send({ session: `asked-${n}`, machine: "asked", state: state() });
+  const seen = async () => (await get("projects/app")).untracked.map((row: any) => row.machine).sort();
+  assert.deepEqual(await seen(), ["check", "commit", "file"]);
+  await send({ session: "asked-0", machine: "asked", state: state({ uncommitted: ["a.ts"] }) });
+  assert.deepEqual(await seen(), ["asked", "check", "commit", "file"]);
+  // Its only change is undone, so nothing is left to follow.
+  await send({ session: "asked-0", machine: "asked", state: state() });
+  assert.deepEqual(await seen(), ["check", "commit", "file"]);
+});
+
 test("sessions without a task: only the last 30 days, at most 20, and one that never reported git", async () => {
-  const { relay, get, send } = await reporting();
-  for (let n = 0; n < 22; n++) await send({ session: `s${n}`, machine: `computer-${n}` });
+  const { relay, get, check, send } = await reporting();
+  for (let n = 0; n < 22; n++) await send({ session: `s${n}`, machine: `computer-${n}`, checks: [check()] });
   relay.sqlite.prepare("UPDATE agent_runs SET project_id = (SELECT id FROM projects), last_seen_at = ? - CAST(substr(agent_session_id, 2) AS INTEGER) * 1000").run(Date.now());
   const seen = async () => (await get("projects/app")).untracked.map((row: any) => row.machine);
   assert.deepEqual(await seen(), Array.from({ length: 20 }, (_, n) => `computer-${n}`));
   const [row] = (await get("projects/app")).untracked;
-  assert.deepEqual([row.branch, row.commits, row.uncommitted, row.checks], [null, 0, 0, []]);
+  assert.deepEqual([row.branch, row.commits, row.uncommitted, row.checks.length], [null, 0, 0, 1]);
   relay.sqlite.prepare("UPDATE agent_runs SET last_seen_at = ? WHERE agent_session_id = 's0'").run(Date.now() - 30 * DAY - 1000);
   relay.sqlite.prepare("UPDATE agent_runs SET last_seen_at = ? WHERE agent_session_id = 's1'").run(Date.now() - 30 * DAY + 60_000);
   assert.ok(!(await seen()).includes("computer-0"));
@@ -226,7 +244,7 @@ test("sessions without a task: only the last 30 days, at most 20, and one that n
 test("sessions without a task stay in their project and workspace", async () => {
   const { relay, get, state, send } = await reporting();
   await relay.api("projects", { method: "POST", body: { name: "Site", repoUrl: "https://github.com/acme/site" } });
-  await send({ session: "app", machine: "sams-studio", state: state() });
+  await send({ session: "app", machine: "sams-studio", state: state({ uncommitted: ["a.ts"] }) });
   assert.equal((await get("projects/app")).untracked.length, 1);
   assert.deepEqual((await get("projects/site")).untracked, []);
 
@@ -248,13 +266,14 @@ test("a project's page asks D1 no more often when it has more tasks and sessions
     return relay.trips() - before;
   };
   await add("One", "built");
-  await send({ session: "one", state: state() });
+  await send({ session: "one", state: state({ uncommitted: ["a.ts"] }) });
   const few = await trips();
   for (let n = 0; n < 10; n++) {
     await add(`Task ${n}`, "built");
-    await send({ session: `more-${n}`, state: state() });
+    await send({ session: `more-${n}`, state: state({ uncommitted: ["a.ts"] }) });
   }
   assert.equal(await trips(), few);
+  assert.equal((await get("projects/app")).untracked.length, 11);
 });
 
 test("a check says in words what it is", () => {
@@ -283,4 +302,17 @@ test("only a built or released task has a label, and one without a readable verd
   for (const status of ["inbox", "next", "active", "blocked", "dropped"]) assert.equal(verdictWords({ status, proof: verified }), null, status);
   // While a move is being saved.
   assert.equal(verdictWords({ status: "built", proof: undefined }), null);
+});
+
+test("a verified task's reason stays true after the code moves on, and an unverified one's is the server's", async () => {
+  const { get, check, send, claim, build } = await reporting();
+  const reason = async (work: string) => reasonWords(readProof((await get(`work/${work}`)).item.proof));
+  const good = await claim("Good");
+  await send({ checks: [check()] });
+  await build(good);
+  assert.equal(await reason(good), "Checks passed on the code as it was when this was marked built.");
+  const old = await claim("Old");
+  await send({ checks: [check()] });
+  await build(old, "content-2");
+  assert.equal(await reason(old), "Code changed after the last passing check.");
 });
