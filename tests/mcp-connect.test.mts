@@ -78,3 +78,37 @@ test("removing a member also ends their tokens", async () => {
   assert.equal((await relay.api(`members/${member.id}`, { method: "DELETE" })).status, 200);
   assert.equal((await relay.mcp(token, "tools/list", {})).status, 401);
 });
+
+test("Claude Code installs the plugin, and names an address only when the site's own is another", async () => {
+  const { connectCommands } = await import("../apps/web/src/lib/commands.ts");
+  const { DEFAULT_URL } = await import("../packages/agent-plugin/src/store.mjs");
+  assert.equal(
+    connectCommands(`${DEFAULT_URL}/mcp`, "rly_abc").claudePlugin,
+    "claude plugin marketplace add ahmedGamalhamed/relay\nclaude plugin install versolle@versolle --config token=rly_abc",
+  );
+  assert.equal(
+    connectCommands("http://localhost:4321/mcp", "rly_abc").claudePlugin,
+    "claude plugin marketplace add ahmedGamalhamed/relay\nclaude plugin install versolle@versolle --config url=http://localhost:4321 --config token=rly_abc",
+  );
+});
+
+test("the Claude Code prompt installs the plugin, and keeps the old server until that worked", async () => {
+  const { connectCommands, connectPrompts } = await import("../apps/web/src/lib/commands.ts");
+  const commands = connectCommands("https://versolle.com/mcp", "rly_abc");
+  const { claude, codex } = connectPrompts("https://versolle.com/mcp", "rly_abc");
+  const at = (text: string) => {
+    const index = claude.indexOf(text);
+    assert.ok(index >= 0, `missing: ${text}`);
+    return index;
+  };
+  assert.ok(at("node --version") < at(commands.claudePlugin));
+  assert.ok(at(commands.claudePlugin) < at("claude mcp remove --scope user relay"));
+  assert.match(claude, /Only if both commands worked/);
+  assert.match(claude, /no such server, that's fine/);
+  assert.ok(claude.includes("mcp__relay__") && claude.includes("mcp__plugin_versolle_relay__"));
+  assert.match(claude, /Don't edit (them|my permission)/);
+  // Without Node, today's command, and what is missed with it.
+  assert.ok(at("claude mcp remove --scope user relay") < at(commands.claude));
+  assert.match(claude, /without automatic handoffs or proof/);
+  assert.ok(!codex.includes("plugin"), "Codex stays as it is");
+});

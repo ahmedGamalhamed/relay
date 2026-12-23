@@ -124,12 +124,22 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
         {
           name: "Claude Code",
           prompt: prompts.claude,
-          command: commands.claude,
-          by: "Or run this in a terminal yourself:",
+          command: commands.claudePlugin,
+          by: "Or run these in a terminal yourself. The plugin needs Node.js 18 or later.",
+          more: (
+            <>
+              <p className="mt-4">If you added Versolle before, remove the old server so that every tool isn't there twice:</p>
+              <Command text="claude mcp remove --scope user relay" />
+              <p className="mt-4">No Node.js? Run this instead. You get the memory and tasks, without automatic handoffs or proof of passed checks.</p>
+              <Command key={commands.claude} text={commands.claude} />
+            </>
+          ),
+          gets: "With the plugin, a new session on any computer also picks up where the last one stopped, even after a crash or a usage limit, and finished work shows whether your checks passed on the current code.",
           signIn: {
             by: "Run this in a terminal once on each computer:",
             command: signIn.claude,
             then: <>Then type <InlineCode>/mcp</InlineCode> in Claude Code, pick relay and choose Authenticate.</>,
+            lacks: "Signing in gives you the memory and tasks, without automatic handoffs or proof of passed checks. For those, use the prompt above.",
           },
         },
         {
@@ -137,10 +147,13 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
           prompt: prompts.codex,
           command: commands.codex,
           by: "Or paste this into ~/.codex/config.toml yourself:",
+          more: null,
+          gets: null,
           signIn: {
             by: "Paste this into ~/.codex/config.toml once on each computer:",
             command: signIn.codex,
             then: <>Then run <InlineCode>{signIn.codexLogin}</InlineCode> in a terminal.</>,
+            lacks: null,
           },
         },
       ]
@@ -169,20 +182,22 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
           <details className="border-t border-line px-5 py-3 text-sm text-muted">
             <summary className="cursor-pointer hover:text-fg">Install it without the agent</summary>
             <p className="mt-3">{agent.by}</p>
-            <Command key={agent.name} text={agent.command} />
-            <p className="mt-2">Then start a session in any repo. Your agent creates its project the first time.</p>
+            <Command key={agent.command} text={agent.command} />
+            {agent.more}
+            <p className="mt-4">Then start a session in any repo. Your agent creates its project the first time.</p>
           </details>
           <details className="border-t border-line px-5 py-3 text-sm text-muted">
             <summary className="cursor-pointer hover:text-fg">Sign in instead, with no token to copy or keep safe</summary>
+            {agent.signIn.lacks && <p className="mt-3">{agent.signIn.lacks}</p>}
             <p className="mt-3">{agent.signIn.by}</p>
-            <Command key={agent.name} text={agent.signIn.command} />
+            <Command key={agent.signIn.command} text={agent.signIn.command} />
             <p className="mt-2">{agent.signIn.then} Approve it on the page that opens. Your agent renews its own access from then on, and you can disconnect it in Settings.</p>
             <p className="mt-4">In claude.ai, or another app that adds a server by its address, add this address and sign in when it asks:</p>
             <Command text={mcpUrl} />
           </details>
         </div>
       )}
-      <p className="mt-4 text-sm leading-relaxed text-muted">After this, every session in every repo finds its project, reads what earlier sessions learned and records its progress. You don't set anything up.</p>
+      <p className="mt-4 text-sm leading-relaxed text-muted">After this, every session in every repo finds its project, reads what earlier sessions learned and records its progress. {agent?.gets} You don't set anything up.</p>
       {token && (
         <p role="status" className={`mt-6 flex items-center gap-2.5 text-sm ${connected ? "text-fg" : "text-muted"}`}>
           <span aria-hidden className={`size-2 rounded-full ${connected ? "bg-ok" : "animate-pulse bg-faint"}`} />

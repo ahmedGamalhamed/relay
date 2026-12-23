@@ -1,0 +1,23 @@
+{
+  "name": "versolle",
+  "description": "The next session, on any computer, picks up where this one stopped, also after a crash or a usage limit. Finished work shows whether your checks passed on the current code.",
+  "author": { "name": "Versolle", "url": "https://versolle.com" },
+  "homepage": "https://versolle.com",
+  "repository": "https://github.com/ahmedGamalhamed/relay",
+  "license": "AGPL-3.0-only",
+  "userConfig": {
+    "url": {
+      "type": "string",
+      "title": "Versolle address",
+      "description": "Where your agent's memory and tasks are kept. Leave it as it is unless you run Versolle yourself. Use the site's address without /mcp.",
+      "default": "https://versolle.com"
+    },
+    "token": {
+      "type": "string",
+      "title": "Versolle token",
+      "description": "Lets your agent reach your workspace. The Connect page in Versolle makes one for you.",
+      "sensitive": true,
+      "required": true
+    }
+  }
+}

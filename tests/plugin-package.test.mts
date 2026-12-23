@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { DEFAULT_URL } from "../packages/agent-plugin/src/store.mjs";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const plugin = join(root, "packages/agent-plugin");
+const json = (path: string) => JSON.parse(readFileSync(join(plugin, path), "utf8"));
+
+const EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "Interrupt", "PreCompact", "SubagentStop", "SessionEnd"];
+const WAITING = ["SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure"];
+
+/** As Claude Code applies it: names split by | or , if it holds nothing else, and otherwise a regex that may match any part. */
+const matches = (matcher: string, tool: string) =>
+  /^[\w\- ,|]*$/.test(matcher) ? matcher.split(/[|,]/).map((name) => name.trim()).includes(tool) : new RegExp(matcher).test(tool);
+const runsFor = (event: string, tool: string) => json("hooks/hooks.json").hooks[event].some((group: any) => matches(group.matcher, tool));
+
+test("the plugin runs its script with node at every event, and waits for each", () => {
+  const { hooks } = json("hooks/hooks.json");
+  assert.deepEqual(Object.keys(hooks).sort(), [...EVENTS].sort());
+  for (const event of EVENTS) {
+    for (const group of hooks[event]) {
+      for (const hook of group.hooks) {
+        assert.deepEqual(hook, { type: "command", command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/src/versolle.mjs"], timeout: WAITING.includes(event) ? 5 : 3 }, event);
+      }
+    }
+  }
+  assert.ok(existsSync(join(plugin, "src/versolle.mjs")));
+  // Claude Code runs no hook at all when one names a setting.
+  assert.ok(!readFileSync(join(plugin, "hooks/hooks.json"), "utf8").includes("${user_config"));
+});
+
+test("the tool hooks run for shell commands and for Versolle's tools, whatever the server is called", () => {
+  const before = ["mark_built", "leave_handoff", "update_work"];
+  const after = ["claim_work", "resume_work", "open_project"];
+  for (const server of ["relay", "plugin_versolle_relay", "other"]) {
+    for (const name of [...before, ...after]) {
+      assert.equal(runsFor("PreToolUse", `mcp__${server}__${name}`), before.includes(name), `before ${server} ${name}`);
+      assert.equal(runsFor("PostToolUse", `mcp__${server}__${name}`), after.includes(name), `after ${server} ${name}`);
+      assert.equal(runsFor("PostToolUseFailure", `mcp__${server}__${name}`), false, `failed ${server} ${name}`);
+    }
+  }
+  for (const event of ["PreToolUse", "PostToolUse", "PostToolUseFailure"]) {
+    for (const tool of ["Bash", "PowerShell"]) assert.ok(runsFor(event, tool), `${event} ${tool}`);
+    for (const tool of ["BashOutput", "Read", "Edit", "mcp__x__claim_work_item", "mcp__x__mark_built_now", "mcp__x__get_work"]) assert.ok(!runsFor(event, tool), `${event} ${tool}`);
+  }
+});
+
+test("the plugin asks for an address and a token, and has no version of its own", () => {
+  const manifest = json(".claude-plugin/plugin.json");
+  assert.equal(manifest.name, "versolle");
+  assert.equal(manifest.version, undefined);
+  const { url, token } = manifest.userConfig;
+  assert.deepEqual(Object.keys(manifest.userConfig), ["url", "token"]);
+  assert.equal(url.default, DEFAULT_URL);
+  assert.equal(DEFAULT_URL, "https://versolle.com");
+  assert.match(url.description, /without \/mcp/);
+  assert.equal(token.sensitive, true);
+  assert.equal(token.default, undefined);
+});
+
+test("the plugin connects the MCP server relay with the same two settings", () => {
+  assert.deepEqual(json(".mcp.json").mcpServers, {
+    relay: { type: "http", url: "${user_config.url}/mcp", headers: { Authorization: "Bearer ${user_config.token}" } },
+  });
+});
+
+test("this repo offers the plugin to Claude Code", () => {
+  const market = JSON.parse(readFileSync(join(root, ".claude-plugin/marketplace.json"), "utf8"));
+  assert.equal(market.name, "versolle");
+  assert.deepEqual(market.plugins.map(({ name, source }: any) => ({ name, source })), [{ name: "versolle", source: "./packages/agent-plugin" }]);
+});

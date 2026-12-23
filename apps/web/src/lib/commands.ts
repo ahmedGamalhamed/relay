@@ -1,10 +1,17 @@
+/** The plugin's address when it isn't given one, the same as in packages/agent-plugin. */
+const PLUGIN_ADDRESS = "https://versolle.com";
+
 /** The commands people run to connect an agent, for the site's own address. */
 export function connectCommands(mcpUrl: string, token = "rly_...") {
+  const { origin } = new URL(mcpUrl);
+  const address = origin === PLUGIN_ADDRESS ? "" : `--config url=${origin} `;
   return {
+    // The Claude Code plugin, from this repo's marketplace file. `claude` is the connection without it.
+    claudePlugin: `claude plugin marketplace add ahmedGamalhamed/relay\nclaude plugin install versolle@versolle ${address}--config token=${token}`,
     claude: `claude mcp add --scope user --transport http relay ${mcpUrl} --header "Authorization: Bearer ${token}"`,
     codex: `[mcp_servers.relay]\nurl = "${mcpUrl}"\nhttp_headers = { Authorization = "Bearer ${token}" }`,
     bridge: `RELAY_TOKEN=${token} RELAY_MCP_URL=${mcpUrl} pnpm run mcp-stdio`,
-    hook: `git config --global relay.url ${new URL(mcpUrl).origin}\ngit config --global relay.token ${token}\nnode <path-to-the-cloned-repository>/packages/git-hook/src/relay-hook.mjs install`,
+    hook: `git config --global relay.url ${origin}\ngit config --global relay.token ${token}\nnode <path-to-the-cloned-repository>/packages/git-hook/src/relay-hook.mjs install`,
   };
 }
 
@@ -51,8 +58,23 @@ export function connectPrompts(mcpUrl: string, token: string) {
       ``,
       `Then tell me the project's name. From the next session on, every repo on this computer uses Versolle on its own.`,
     ].join("\n");
+  const remove = "claude mcp remove --scope user relay";
+  const plugin = [
+    `Use the Versolle plugin for Claude Code. With it, my next session, on any computer, picks up where this one stopped, even after a crash or a usage limit, and finished work shows whether my checks passed on the current code.`,
+    `a. Run: node --version`,
+    `The plugin needs Node.js 18 or later. If Node.js is missing or older, go to e.`,
+    `b. Run these two commands, one after the other:`,
+    commands.claudePlugin,
+    `c. Only if both commands worked, remove the server I may have added before, so that every tool isn't there twice:`,
+    remove,
+    `If it says there is no such server, that's fine.`,
+    `d. Also only if both worked: look in ~/.claude/settings.json, .claude/settings.json and .claude/settings.local.json for permission rules that start with mcp__relay. The tools have new names, so those rules no longer match. Don't edit them. Tell me each rule, its file, and what to change it to: mcp__plugin_versolle_relay in place of mcp__relay (mcp__relay__get_work becomes mcp__plugin_versolle_relay__get_work). Then go to step 2.`,
+    `e. Only if Node.js is missing or older, or a command in b failed, run this instead:`,
+    commands.claude,
+    `If it says relay already exists, run "${remove}" and then the command again. Tell me why the plugin isn't installed, and that I'm connected without automatic handoffs or proof of passed checks.`,
+  ].join("\n");
   return {
-    claude: prompt("Claude Code", `Run:\n${commands.claude}`),
+    claude: prompt("Claude Code", plugin),
     codex: prompt("Codex", `Add this block to ~/.codex/config.toml (create the file if it doesn't exist, and replace any [mcp_servers.relay] block already there):\n${commands.codex}`),
   };
 }
