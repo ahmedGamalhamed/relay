@@ -139,7 +139,8 @@ task's id. That is the link.
 - **Subagents:** one that claims a task gets its own run. Otherwise its checks count for the main session.
 - **No git remote:** the script remembers, on this computer, which project the folder used after the first
   `open_project` or claim.
-- Runs that never had a task are deleted 30 days after their last report *(my call)*.
+- Runs that never had a task are deleted once 30 days have passed since their last report *(my call)*. There is no
+  scheduled job: every plugin start on the server deletes up to 50 of them, the oldest first, from all workspaces.
 
 ### 5. Handoffs without the agent
 
@@ -232,13 +233,24 @@ say "may include another session's changes". A verdict still holds, because the 
 
 ### 9. Privacy
 
-**Sent:** repo address, a hash of the folder path, branch, commit ids and subjects, file names, recognised check
-commands, the subfolder they ran in, the comparison id from section 7, pass or fail, times, computer name, session id, and error type.
+**Sent:**
+
+- **Session:** computer name, agent name, plugin version, Claude Code's ids for the session, its subagents and each check,
+  how the session started, the time of each report, how it stopped (limit, error or ended) and whether its last turn was open.
+- **Folder:** repo address without a login, a hash of the folder path, and for a folder without a remote the slug of the
+  project it used last.
+- **State:** branch, latest commit, ids and subjects of up to 50 commits, names of up to 50 files and which of them are not
+  committed, the number of unpushed commits, and the content id from section 3.
+- **Checks:** the recognised command, its kind, the subfolder it ran in, the comparison id from section 7, passed, failed or
+  unknown and why, whether it was full, the content id it ran on, and when.
+- **Task:** the ids of the task claimed or being marked, and of the claim.
 
 **Never sent:** code, diffs, command output, conversations, environment variables, or any other command.
 
 A check command is trimmed before sending: only the recognised part, without environment settings or the values of
-options. `API_KEY=x pnpm test --token=y` is sent as `pnpm test --token`.
+options. `API_KEY=x pnpm test --token=y` is sent as `pnpm test --token`. A check that the project lists is sent as listed.
+
+This holds for every git repo Claude Code is used in, also one without a Versolle project.
 
 The privacy page, the docs and the Connect page say this before release.
 

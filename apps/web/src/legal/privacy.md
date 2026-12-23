@@ -61,7 +61,7 @@ Everyone in a workspace can see its projects, notes, rules, tasks and handoffs, 
 
 ## How long we keep it
 
-We keep your account and workspace while your account exists. That includes what the Claude Code plugin reported about a session that had a task. A session that never had one is deleted once 30 days have passed since its last report. This happens when a session with the plugin next starts in your workspace, so it takes longer if you stop using the plugin. Agent sign-ins stop working after 30 days without use, and unused sign-in codes expire after 10 minutes. Google Analytics keeps visit-level data for 2 months. Paddle keeps billing records for as long as tax law requires.
+We keep your account and workspace while your account exists. That includes what the Claude Code plugin reported about a session that had a task. A session that never had one is deleted once 30 days have passed since its last report. This happens in small groups, whenever anyone's session with the plugin starts, so it can take a little longer. It doesn't depend on whether you still use the plugin. Agent sign-ins stop working after 30 days without use, and unused sign-in codes expire after 10 minutes. Google Analytics keeps visit-level data for 2 months. Paddle keeps billing records for as long as tax law requires.
 
 ## Your choices and rights
 
