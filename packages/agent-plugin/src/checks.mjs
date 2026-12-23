@@ -66,6 +66,14 @@ const SUBCOMMANDS = {
   ruff: { check: "lint" },
 };
 
+/** The commands that count as tests, for the docs' list. The other ways to call them, such as ./gradlew, are left out. */
+export const TESTS = [
+  ...Object.keys(PACKAGE_MANAGERS).map((name) => `${name} test`),
+  "vitest",
+  ...Object.entries({ ...TOOLS, ...ALONE }).flatMap(([name, kind]) => (kind === "test" ? [name] : [])),
+  ...Object.entries(SUBCOMMANDS).flatMap(([name, subs]) => (subs.test && !name.includes("gradlew") ? [`${name} test`] : [])),
+];
+
 const CD = new Set(["cd", "pushd", "popd"]);
 const POWERSHELL_CD = new Set([...CD, "set-location", "sl", "chdir", "push-location", "pop-location"]);
 // Bash and zsh builtins and keywords can change what a later command does or whether it runs. Not listed: "echo",

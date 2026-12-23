@@ -190,33 +190,63 @@ const section = (text: string, heading: string) => {
   return text.slice(from + 1).split(/\n## /)[0];
 };
 
-test("the privacy page names everything the Claude Code plugin sends, what it never sends, and how long it is kept", () => {
+/** The paragraph or list entry of a text that says something. */
+const saying = (text: string, words: RegExp) => text.split(/\n+/).find((line) => words.test(line)) ?? "";
+
+test("the privacy page names everything the Claude Code plugin sends, what its reports never hold, and how long it is kept", () => {
   const privacy = repo("apps/web/src/legal/privacy.md");
   const plugin = section(privacy, "The Claude Code plugin");
   for (const [field, words] of Object.entries(SENT)) assert.match(plugin, words, `${field} isn't explained`);
-  const [, never] = plugin.match(/It never sends ([^\n]+)/) ?? [];
-  assert.ok(never, "says what is never sent");
+  const never = saying(plugin, /reports never/);
   for (const kept of ["your code", "diffs", "command output", "conversations", "environment variables", "any other command"]) assert.ok(never.includes(kept), kept);
+  // The plugin's tools send what Claude writes, and that can hold any of these.
+  for (const written of ["notes", "tasks", "handoffs", "whatever Claude writes"]) assert.ok(never.includes(written), written);
+  assert.match(saying(plugin, /subject lines/), /other people's commits that you pull in/);
   assert.match(plugin, /`pnpm test --token`/);
   assert.match(section(privacy, "How long we keep it"), /once 30 days have passed since its last report/);
-  assert.match(section(privacy, "Your choices and rights"), /including what the Claude Code plugin reported/);
-  assert.match(section(privacy, "Who in your workspace sees what"), /plugin/);
+  const rights = section(privacy, "Your choices and rights");
+  assert.match(rights, /including what the Claude Code plugin reported/);
+  assert.match(rights, /still use[^.]* stays, including what the plugin reported/);
+  assert.match(saying(section(privacy, "Who in your workspace sees what"), /plugin/), /how and when a session stopped/);
 });
 
-test("every page that says what the plugin sends also says what it sends from a repo without a project", () => {
+test("the privacy page says what stays on the computer, and for how long", () => {
   const plugin = section(repo("apps/web/src/legal/privacy.md"), "The Claude Code plugin");
-  const [, start] = plugin.match(/\*\*Repositories you haven't added\.\*\* ([^\n]+)/) ?? [];
-  assert.ok(start, "has its own paragraph");
+  assert.match(saying(plugin, /copies of changed files/), /stops the plugin halfway, they stay in your computer's temporary folder/);
+  assert.match(saying(plugin, /30 days/), /a week.*30 days after the session was last active.*next Claude Code session that starts with the plugin/);
+});
+
+test("every page that says what the plugin sends also says what it sends from a repo without a project, and that Claude can add one", () => {
+  const plugin = section(repo("apps/web/src/legal/privacy.md"), "The Claude Code plugin");
+  const start = saying(plugin, /Repositories you haven't added/);
   // What a start holds. The script's test checks that nothing else goes out.
   for (const words of ["the computer's name", "the agent's name", "the plugin's version", "id for the session", "how it started", "the time", "address of the git remote", "hash of the folder's path"]) {
     assert.ok(start.includes(words), words);
   }
   assert.match(start, /branch, commits, file names and checks aren't sent/);
+  assert.match(plugin, /ids of the task and of the claim/);
   assert.match(plugin, /any other repository that session works in/);
-  assert.match(plugin, /up to 30 days after the session was last active, in case you add it/);
-  for (const file of ["apps/web/src/components/site/DocsPage.tsx", "apps/web/src/components/site/HomePage.tsx", "apps/web/src/app/screens/ConnectScreen.tsx", "apps/web/src/use-cases/client-projects.md", "README.md", "docs/SELF_HOST.md"]) {
-    assert.match(repo(file), /haven't added( to Versolle)? stays private/, file);
+  const pages = ["apps/web/src/components/site/DocsPage.tsx", "apps/web/src/components/site/HomePage.tsx", "apps/web/src/app/screens/ConnectScreen.tsx", "apps/web/src/use-cases/client-projects.md", "README.md", "docs/SELF_HOST.md"];
+  for (const file of pages) {
+    const words = saying(repo(file), /repo you haven't added/);
+    for (const fact of ["session started", "address", "your computer's name", "ids"]) assert.ok(words.includes(fact), `${file}: ${fact}`);
     assert.doesNotMatch(repo(file), /every git repo/, file);
+  }
+  for (const text of [plugin, repo(pages[0]), repo(pages[3])]) assert.match(text, /Claude can add a repo(sitory)? too/);
+});
+
+test("the docs name the test commands that the plugin recognizes, and no other", async () => {
+  const { parseChecks, TESTS } = await import("../packages/agent-plugin/src/checks.mjs");
+  const { testCommands, testScripts } = await import("../apps/web/src/lib/commands.ts");
+  const read = (command: string) => parseChecks(command, { cwd: "/r", root: "/r", exists: () => false }).map(({ kind, full }: { kind: string; full: boolean }) => [kind, full]);
+  for (const command of [...testCommands, ...testScripts.map((name) => `${name} test`)]) assert.deepEqual(read(command), [["test", true]], command);
+  const tools = (commands: string[]) => [...new Set(commands.map((command) => command.split(" ")[0]))].sort();
+  assert.deepEqual(tools([...testCommands, ...testScripts]), tools(TESTS));
+  const docs = repo("apps/web/src/components/site/DocsPage.tsx");
+  assert.ok(docs.includes("testCommands") && docs.includes("testScripts"));
+  for (const other of ["bundle exec rspec", "npx playwright test"]) {
+    assert.deepEqual(read(other), [], other);
+    assert.ok(docs.includes(other), other);
   }
 });
 
@@ -243,7 +273,7 @@ test("the commands for the plugin are the same everywhere, and nothing shows the
 
 test("the docs say what the plugin's words mean, which checks count and what it can't do", () => {
   const docs = repo("apps/web/src/components/site/DocsPage.tsx");
-  for (const id of ["claude-code", "proof", "plugin-updates", "plugin-privacy", "plugin-limits"]) assert.ok(docs.includes(`id: "${id}"`), id);
+  for (const id of ["claude-code", "proof", "plugin-updates", "plugin-privacy", "plugin-off", "plugin-limits"]) assert.ok(docs.includes(`id: "${id}"`), id);
   for (const words of ["Verified", "Unverified", "No proof recorded", "Checks that prove a task", "Require proof before a task is built", "worktree", "mcp__plugin_versolle_relay", "HTTPS_PROXY", "/reload-plugins"]) {
     assert.ok(docs.includes(words), words);
   }
@@ -264,4 +294,7 @@ test("the steps to delete an account name every table that holds a workspace's d
   const own = tables.filter(([, , columns]) => /"(workspace_id|work_item_id|user_id)"/.test(columns)).map(([, name]) => name);
   assert.ok(own.includes("agent_runs") && own.includes("run_checks") && own.includes("comments"));
   for (const name of [...own, "users", "workspaces"]) assert.ok(steps.includes(`\`${name}\``), name);
+  // A session that still runs could report in between, and nobody would clear that again.
+  const position = (name: string) => steps.indexOf(`\`${name}\``);
+  for (const name of own.filter((name) => !["api_tokens", "oauth_codes"].includes(name))) assert.ok(position("api_tokens") < position(name), name);
 });

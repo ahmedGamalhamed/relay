@@ -118,8 +118,11 @@ unpushed commits, and the folder's content id.
 "No" means the sending carries on by itself, even if Claude Code exits straight after.
 
 If sending fails, the script keeps unsent check results in the plugin's data folder and sends them next time. State is
-always sent whole, so the next report repairs a missed one. Every failure is silent to the agent and written to a
-small local log. All this is for a session with a project. Without one, only the session's start is sent (section 4).
+always sent whole, so the next report repairs a missed one. When several check results wait, those with a failure go
+first, so that a pass is never on the server without the failure that waited with it. Every failure is silent to the agent and written to a
+small local log. All this is for a session with a project. Without one, only its starts and claims are sent (section 4). Every
+start of a session also sends what other sessions left and cleans up the data folder, also outside a repo and with a
+read-only token.
 
 ### 4. Linking a session to a task
 
@@ -139,10 +142,14 @@ task's id. That is the link.
 - **Subagents:** one that claims a task gets its own run. Otherwise its checks count for the main session.
 - **No git remote:** the script remembers, on this computer, which project the folder used after the first
   `open_project` or claim.
-- **No project:** only the session's start is sent. Check results stay in the plugin's data folder, trimmed as they would
+- **No project:** only the session's starts and claims are sent. A claim goes without the state, as the task can be another
+  server's or another workspace's. If the answer names a project, the state follows with the claim's own time. Check results stay in the plugin's data folder, trimmed as they would
   be sent. They go out with their own times once a claim, `open_project`, `create_project` or a later start names a
   project, so a failure from before the claim still counts. No state is kept. The next one is read fresh.
-- **With a project:** a session that has one keeps it until it ends, also in another repo it moves into.
+- **`open_project` and `create_project`:** other services have tools of these names, so the server is asked with a start of
+  the kind "compact" whether there is a project now. Its answer counts, and the tool's reply doesn't.
+- **With a project:** a session that has one keeps it, also in another repo it moves into, and after an end if it is
+  resumed within a week.
 - **Nobody knows yet:** if no start got an answer, reports wait on the computer. A session without a start left to send
   asks once with a start of the kind "compact", which claims nothing.
 - **How long checks wait:** 30 days from the session's last activity, after an end or a crash, as long as the server keeps
@@ -253,14 +260,16 @@ say "may include another session's changes". A verdict still holds, because the 
   unknown and why, whether it was full, the content id it ran on, and when.
 - **Task:** the ids of the task claimed or being marked, and of the claim.
 
-**Never sent:** code, diffs, command output, conversations, environment variables, or any other command.
+**Never in these reports:** code, diffs, command output, conversations, environment variables, or any other command. The
+notes, tasks, comments and handoffs that the agent writes hold whatever it puts in them.
 
 A check command is trimmed before sending: only the recognised part, without environment settings or the values of
 options. `API_KEY=x pnpm test --token=y` is sent as `pnpm test --token`. A check that the project lists is sent as listed.
 
 **From a repo without a Versolle project** only a session's start is sent: computer name, agent name, plugin version,
-session id, how and when it started, the repo address without a login and the hash of the folder path. Section 4 says when
-the rest is sent. There is no exception for a full disk: a failed check that can be neither kept nor marked as lost
+session id, how and when it started, the repo address without a login and the hash of the folder path. A claim there adds
+the ids of the task and the claim. Opening or creating a project in a folder without a remote adds that project's slug.
+Section 4 says when the rest is sent. There is no exception for a full disk: a failed check that can be neither kept nor marked as lost
 isn't sent, so in that case a task could look Verified without it *(accepted)*.
 
 The privacy page, the docs and the Connect page say this before release.

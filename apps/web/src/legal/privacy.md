@@ -16,25 +16,39 @@ This policy covers the hosted Versolle at versolle.com, run by Ahmed Gamal, an i
 
 ## The Claude Code plugin
 
-This applies only if you install the plugin. It reports from sessions that have a project in Versolle. You can [turn it off in a repository](/docs#plugin-privacy).
+This applies only if you install the plugin. It reports what happens in sessions that have a project in Versolle, and only the start of others. You can [turn it off in a repository](/docs#plugin-off).
 
 **Repositories you haven't added.** From a git repository without a project in Versolle, the plugin reports only that a session started, resumed, was cleared or was compacted there. That report holds the computer's name, the agent's name, the plugin's version, Claude Code's id for the session, how it started, the time, the address of the git remote, without any login in it, and the hash of the folder's path described below. The branch, commits, file names and checks aren't sent. Check results wait on your computer.
+
+It sends a little more in two cases. If Claude claims a task there, the plugin sends the ids of the task and of the claim, so that Versolle can say whether the task belongs to one of your projects. If Claude opens or creates a project in a folder without a remote, it sends that project's short name for the same reason.
+
+Claude can add a repository too, by opening it in Versolle. To be sure a repository stays out, turn the plugin off there.
 
 **Sessions with a project.** A session has a project when its repository or folder has one in Versolle, or when Claude opens or creates a project or claims a task in it. From then on the plugin sends everything listed here, including the commits and check results from earlier in that session. It also does so for any other repository that session works in. It sends:
 
 - **The session:** the computer's name, the agent's name, the plugin's version, and Claude Code's own ids for the session, its subagents and each check it ran. It also sends how the session started (whether it's new, resumed, cleared or compacted), the time of each report, how it stopped (ended, a usage limit or another error) and whether its last turn was finished.
 - **The folder:** the address of the git remote, without any login in it, and a hash of the folder's path, made with a key that stays on your computer. A folder without a remote sends the name of the Versolle project it used last.
-- **The state of the work:** the branch, the latest commit's id, the ids and subject lines of up to 50 commits made since the session started, the names of up to 50 files (with their folders in the repository) that were changed in them or are not committed yet, how many commits aren't pushed, and a fingerprint of the files. The fingerprint is a hash that shows whether two versions of the folder are the same. The files can't be read back from it.
+- **The branch and its commits:** the branch, the latest commit's id, how many commits aren't pushed, and the ids and subject lines of up to 50 commits added to the branch since the session started, including other people's commits that you pull in.
+- **The files:** the names of up to 50 files, with their folders in the repository, that were changed in those commits or are not committed yet.
+- **Their contents, as a hash:** a fingerprint of the files, which only shows whether two versions of the folder are the same. The files can't be read back from it.
 - **Checks:** the test, type-check, lint and build commands it recognizes, and the checks your project lists. For each it sends the command, cut down as described below, the subfolder it ran in, whether it passed, failed or has no clear result, and why, whether it covered everything or only a part, when it ran, the fingerprint of the files it ran on, and a code that says whether two commands were the same.
 - **Tasks:** the ids of the task a session claims or marks as built or released, and of that claim.
 
-It cuts a check down to its name, the names of its options, and the project files or folders it names. Settings written before the command and values given to its options are left out: `API_KEY=x pnpm test --token=y` is sent as `pnpm test --token`. A check that your project lists is sent exactly as it's written on the project page, so don't put a secret in one.
+It cuts a check down to its name, the names of its options, and the project files or folders it names. Environment settings written before the command, such as `API_KEY=x`, and values given to its options are left out: `API_KEY=x pnpm test --token=y` is sent as `pnpm test --token`. A check that your project lists is sent exactly as it's written on the project page, so don't put a secret in one.
 
-It never sends your code or the contents of files, diffs, command output, conversations, the values of environment variables, or any other command.
+These automatic reports never contain your code or the contents of files, diffs, command output, conversations, the values of environment variables, or any other command. Claude also uses the plugin's tools to write notes, tasks, comments and handoffs. Those hold whatever Claude writes in them.
 
 With a read-only token, we store none of these reports.
 
-**What stays on your computer.** The plugin reads a check's output there to see how it went. To make the fingerprint, git makes temporary copies of changed files, which are removed right after. The plugin also has its own folder, with the key, reports that haven't arrived yet, check results from repositories you haven't added, notes on recent sessions and on which project a folder used, and a short log. A report that still hasn't arrived after a week is dropped. Check results from a repository you haven't added wait for up to 30 days after the session was last active, in case you add it. The next Claude Code session that starts after that deletes them. Claude Code keeps your Versolle token with its own sign-ins. Uninstalling the plugin removes its folder.
+**What stays on your computer:**
+
+- **Command output.** The plugin reads a check's output there to see how it went.
+- **Temporary copies.** To make the fingerprint, git makes copies of changed files. They are normally removed right after. If Claude Code stops the plugin halfway, they stay in your computer's temporary folder until the plugin next makes a fingerprint, at least an hour later.
+- **The plugin's own folder.** It holds the key, reports that haven't arrived yet, check results from repositories you haven't added, notes on recent sessions and on which project a folder used, and a short log.
+- **How long reports wait.** A report that hasn't arrived after a week is dropped. Check results from a repository you haven't added wait for up to 30 days after the session was last active, in case you add it. The next Claude Code session that starts with the plugin after that deletes them.
+- **Your token.** Claude Code keeps your Versolle token with its own sign-ins.
+
+Uninstalling the plugin removes its folder, unless it's still installed for another project or you choose to keep its data.
 
 ## Cookies
 
@@ -61,7 +75,7 @@ The agents you connect, such as Claude Code or Codex, read and write your worksp
 
 ## Who in your workspace sees what
 
-Everyone in a workspace can see its projects, notes, rules, tasks and handoffs, and who wrote them. They also see what the plugin reported about a project's sessions: the computer's name, branch, commits, file names and checks. When you invite someone, your workspace's name and your name appear in the invite.
+Everyone in a workspace can see its projects, notes, rules, tasks and handoffs, and who wrote them. They also see what the plugin reported about a project's sessions: the computer's name, branch, commits, file names and checks, and how and when a session stopped, for example at a usage limit. When you invite someone, your workspace's name and your name appear in the invite.
 
 ## How long we keep it
 
@@ -69,7 +83,7 @@ We keep your account and workspace while your account exists. That includes what
 
 ## Your choices and rights
 
-Write to us from your account's email address to get a copy of your data, correct it or delete your account. Deleting it removes your account and the workspaces where you are the only member, with everything in them, including what the Claude Code plugin reported. In a workspace that other people still use, the work you and your agents recorded stays. You can disconnect an agent in your workspace's Settings, and withdraw GitHub access in GitHub. Depending on where you live, for example in the EU, the UK or California, you may also have the right to object to some uses and to complain to your data protection authority.
+Write to us from your account's email address to get a copy of your data, correct it or delete your account. Deleting it removes your account and the workspaces where you are the only member, with everything in them, including what the Claude Code plugin reported. In a workspace that other people still use, the work you and your agents recorded stays, including what the plugin reported, such as your computer's name, commits and file names. You can disconnect an agent in your workspace's Settings, and withdraw GitHub access in GitHub. Depending on where you live, for example in the EU, the UK or California, you may also have the right to object to some uses and to complain to your data protection authority.
 
 Versolle isn't meant for children under 16.
 

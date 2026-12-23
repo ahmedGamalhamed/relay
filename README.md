@@ -58,7 +58,7 @@ For your own copy of Versolle, or a local one, add `--config url=https://<your-h
   ```
 
 - **What Verified means:** a full test run, or every check the project lists, passed on the code as it was when the task was marked built. It catches skipped, failed and outdated checks, not an agent set on cheating. [The docs](https://versolle.com/docs#proof) explain which checks count and how to work in a git worktree.
-- **What it sends:** a repo you haven't added to Versolle stays private, apart from its address, your computer's name and the fact that a session started there. Once a session has a project, the plugin sends the branch, commit titles, file names and check results, also from other repos that session works in, and never code or command output. [Every field](https://versolle.com/privacy#the-claude-code-plugin).
+- **What it sends:** from a repo you haven't added, the plugin reports only that a session started: the repo's address, your computer's name and a few technical ids. Once a session has a project, it reports the branch, commit titles, file names and check results, also from other repos that session works in. These reports never contain code or command output. [Every field](https://versolle.com/privacy#the-claude-code-plugin).
 - **Limits:** Claude Code only for now, with Codex later. It doesn't use `HTTPS_PROXY`. macOS, Linux and Node.js 18 and 20 haven't been tested yet.
 
 ### Any other MCP client
@@ -75,7 +75,7 @@ set RELAY_MCP_URL=http://localhost:4321/mcp
 pnpm run mcp-stdio
 ```
 
-Connect each agent once per computer: run its connect command once, and it covers every repo on that computer. After that, every session starts with `open_project` (the Claude Code plugin does this part by itself), called with the repo's git remote. It finds the project, or creates it the first time, and returns the rules, notes, context, open work and latest handoff, so each session starts with what the last one learned. Agents save notes (one fact a later session would need), write the project's context, create and claim work, and call `leave_handoff` before they stop. A second session cannot start on an item until that handoff exists, unless it takes over from a session that is gone. Changes to notes, context, rules and projects are versioned and can be restored in the app.
+Connect each agent once per computer: run its connect command once, and it covers every repo on that computer. After that, every session starts with `open_project`, called with the repo's git remote. It finds the project, or creates it the first time, and returns the rules, notes, context, open work and latest handoff, so each session starts with what the last one learned. With the Claude Code plugin, a repo that already has a project gets this at the start by itself. Agents save notes (one fact a later session would need), write the project's context, create and claim work, and call `leave_handoff` before they stop. A second session cannot start on an item until that handoff exists, unless it takes over from a session that is gone. Changes to notes, context, rules and projects are versioned and can be restored in the app.
 
 The MCP server sends these instructions when the agent connects. [`skills/relay/SKILL.md`](skills/relay/SKILL.md) carries the same routine for clients that don't read server instructions.
 

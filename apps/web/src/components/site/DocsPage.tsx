@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { pluginNeeds } from "../../lib/commands";
+import { pluginNeeds, testCommands, testScripts } from "../../lib/commands";
 import { guidePath, guides } from "../../lib/guides";
 import { repoUrl } from "../../lib/site";
 import SiteFrame, { selfHostUrl, shell } from "./SiteFrame";
@@ -25,7 +25,7 @@ const recover = guides.find((guide) => guide.slug === "recover-lost-claude-code-
 
 // The MCP tools an agent calls in a normal session, in order. Names match src/lib/mcp-tools.ts.
 const routine: [string, string, string[]][] = [
-  ["When a session starts", "Opens the project that matches the repo's git remote, or creates it the first time, and reads its rules, notes, context, open work and latest handoff.", ["open_project"]],
+  ["When a session starts", "Opens the project that matches the repo's git remote, or creates it the first time, and reads its rules, notes, context, open work and latest handoff. With the Claude Code plugin, a repo that already has a project gets this by itself.", ["open_project"]],
   ["Before it changes code", "Claims a task, or creates one for what you asked, so another session can't start the same work.", ["create_work", "claim_work"]],
   ["When it learns something", "Saves one fact a later session would need, corrects an old note, or searches the ones already there.", ["save_note", "search_notes", "write_context"]],
   ["When it needs you", "Marks the task blocked and says what it's waiting for.", ["block_work"]],
@@ -93,9 +93,12 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
           </dl>
           <p>This catches checks that were skipped, failed or ran on older code. It can't tell you whether the tests are good, and it won't stop an agent that is set on cheating.</p>
           <Part title="Choose which checks count">
-            <p>At first, any full run of the project's tests counts. Versolle takes your test script at its word, so list your own checks for a monorepo, or if the script runs only some of the tests. Open the project, press Edit and fill in <span className="text-fg">Checks that prove a task</span>, one per line. All of them then have to pass.</p>
+            <p>At first, a full test run counts if Versolle knows the command. That is the <InlineCode>test</InlineCode> script in {testScripts.slice(0, -1).join(", ")} or {testScripts.at(-1)}, or one of these, run directly:</p>
+            <p className="flex flex-wrap gap-1.5 text-sm">{testCommands.map((command) => <InlineCode key={command}>{command}</InlineCode>)}</p>
+            <p>If your project uses anything else, such as <InlineCode>bundle exec rspec</InlineCode> or <InlineCode>npx playwright test</InlineCode>, list it. Do the same for a monorepo, or if your test script runs only some of the tests, because Versolle takes the script at its word. Open the project, press Edit and fill in <span className="text-fg">Checks that prove a task</span>, one per line. All of them then have to pass.</p>
             <List>
-              <li>Put a chain such as <InlineCode>pnpm build && pnpm test</InlineCode> on one line. It counts only when the agent runs it exactly as listed, from the repo's root. If your tests need the build first, add a rule that says to run the whole chain.</li>
+              <li>Every listed check has to run from the repo's root. For a subfolder, list it with the move: <InlineCode>cd web && pnpm test</InlineCode>.</li>
+              <li>Put a chain such as <InlineCode>pnpm build && pnpm test</InlineCode> on one line. It counts only when the agent runs it exactly as listed. If your tests need the build first, add a rule that says to run the whole chain.</li>
               <li>Checks have to run without a pipe. After <InlineCode>pnpm test | tail</InlineCode>, nobody can tell whether the tests passed.</li>
               <li>Turn on <span className="text-fg">Require proof before a task is built</span> to stop agents from marking a task built or released until it's Verified. Agents without the plugin, such as Codex, can't meet this. People always can in the app.</li>
             </List>
@@ -103,16 +106,27 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
           <Part title="Get Verified in a git worktree">
             <p>Start Claude Code in the worktree itself. If you start it in the main folder, a pass in another worktree or in an ignored folder doesn't count, because it says nothing about the code in the main folder.</p>
           </Part>
-          <Part title="If a task says Unverified but the code is fine">
-            <p>This can happen when you mark a task built while an agent is still working, because it's judged on what was last recorded. Wait until the agent has finished its turn, set the task back to Active, then mark it built again.</p>
+          <Part title="Mark a task built after the agent has finished its turn">
+            <p>If you mark it built while an agent is still working, Versolle judges what was last recorded. It can then say Verified although the code has changed since, or Unverified although the code is fine. Wait for the turn to end, set the task back to Active, then mark it built again.</p>
           </Part>
         </div>
       ),
     },
     {
       id: "plugin-privacy",
-      title: "Know what the plugin sends, and keep a repo out",
-      text: <>A repo you haven't added to Versolle stays private, apart from its address, your computer's name and the fact that a session started there. Its check results wait on your computer for up to 30 days, in case you add it. Once a session has a project, the plugin reports names and results: the branch, commit titles, file names, and which checks passed or failed. That includes other repos the same session works in. It never sends your code, command output or conversations. The <a className={link} href="/privacy#the-claude-code-plugin">privacy policy</a> lists every field. To turn the plugin off in one repo, with its tools, run this there:</>,
+      title: "Know what the plugin sends",
+      box: (
+        <div className="space-y-4 leading-relaxed text-muted">
+          <p>From a repo you haven't added, the plugin reports only that a session started: the repo's address, your computer's name and a few technical ids. Its branch, commits, file names and checks aren't sent. Check results wait on your computer for up to 30 days, in case you add it.</p>
+          <p>Once a session has a project, the plugin reports names and results: the branch, commit titles, file names, and which checks passed or failed. That includes other repos the same session works in.</p>
+          <p>These automatic reports never contain your code, command output or conversations. Claude also uses the plugin's tools to write notes, tasks, comments and handoffs. Those hold whatever Claude writes in them. The <a className={link} href="/privacy#the-claude-code-plugin">privacy policy</a> lists every field.</p>
+        </div>
+      ),
+    },
+    {
+      id: "plugin-off",
+      title: "Keep a repo out of Versolle",
+      text: <>Claude can add a repo too, by opening it in Versolle. To be sure a repo stays out, turn the plugin off there. This also takes away its tools. Run this in the repo:</>,
       box: turnOffHere,
     },
     {

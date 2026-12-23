@@ -50,7 +50,7 @@ No. Claude Code, Codex and other MCP clients read the same rules, notes and task
 
 ### Can Versolle see our code?
 
-Not your files. The git hook and the Claude Code plugin send names and results: the repo address, branch, commit messages, file names and computer name, and from the plugin also which checks passed. The [privacy policy](/privacy#the-claude-code-plugin) lists every field. Handoffs and notes contain whatever your agents write in them. Signing in with GitHub gives access to your repos, which Versolle uses to show branches, pull requests and issues.
+Not your files. The git hook and the Claude Code plugin send names and results: the repo address, branch, commit messages, file names and computer name, and from the plugin also which checks passed. The [privacy policy](/privacy#the-claude-code-plugin) lists every field. Notes, tasks, comments and handoffs hold whatever your agents write in them. Signing in with GitHub gives access to your repos, which Versolle uses to show branches, pull requests and issues.
 
 ### What happens if we cancel?
 

@@ -3,6 +3,10 @@ const PLUGIN_ADDRESS = "https://versolle.com";
 /** What a computer needs for the plugin. */
 export const pluginNeeds = "Node.js 18 or later and Claude Code 2.1.139 or later";
 
+/** The full test runs the plugin recognizes without a list, for the docs. Compared with checks.mjs in site.test.mts. */
+export const testScripts = ["pnpm", "npm", "yarn", "bun"];
+export const testCommands = ["vitest", "jest", "pytest", "rspec", "phpunit", "go test ./...", "cargo test", "dotnet test", "mvn test", "gradle test", "make test"];
+
 /** The commands people run to connect an agent, for the site's own address. */
 export function connectCommands(mcpUrl: string, token = "rly_...") {
   const { origin } = new URL(mcpUrl);
