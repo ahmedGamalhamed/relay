@@ -58,7 +58,7 @@ For your own copy of Versolle, or a local one, add `--config url=https://<your-h
   ```
 
 - **What Verified means:** a full test run, or every check the project lists, passed on the code as it was when the task was marked built. It catches skipped, failed and outdated checks, not an agent set on cheating. [The docs](https://versolle.com/docs#proof) explain which checks count and how to work in a git worktree.
-- **What it sends:** branch, commit titles, file names and check results from every git repo you use Claude Code in, never code or command output. [Every field](https://versolle.com/privacy#the-claude-code-plugin).
+- **What it sends:** a repo you haven't added to Versolle stays private, apart from its address, your computer's name and the fact that a session started there. Once a session has a project, the plugin sends the branch, commit titles, file names and check results, also from other repos that session works in, and never code or command output. [Every field](https://versolle.com/privacy#the-claude-code-plugin).
 - **Limits:** Claude Code only for now, with Codex later. It doesn't use `HTTPS_PROXY`. macOS, Linux and Node.js 18 and 20 haven't been tested yet.
 
 ### Any other MCP client

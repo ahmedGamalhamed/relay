@@ -16,7 +16,11 @@ This policy covers the hosted Versolle at versolle.com, run by Ahmed Gamal, an i
 
 ## The Claude Code plugin
 
-This applies only if you install the plugin. It then reports from every git repository in which you use Claude Code on that computer, also one that has no project in Versolle, and from other folders once they have a project. You can [turn it off in a repository](/docs#plugin-privacy). It sends:
+This applies only if you install the plugin. It reports from sessions that have a project in Versolle. You can [turn it off in a repository](/docs#plugin-privacy).
+
+**Repositories you haven't added.** From a git repository without a project in Versolle, the plugin reports only that a session started, resumed, was cleared or was compacted there. That report holds the computer's name, the agent's name, the plugin's version, Claude Code's id for the session, how it started, the time, the address of the git remote, without any login in it, and the hash of the folder's path described below. The branch, commits, file names and checks aren't sent. Check results wait on your computer.
+
+**Sessions with a project.** A session has a project when its repository or folder has one in Versolle, or when Claude opens or creates a project or claims a task in it. From then on the plugin sends everything listed here, including the commits and check results from earlier in that session. It also does so for any other repository that session works in. It sends:
 
 - **The session:** the computer's name, the agent's name, the plugin's version, and Claude Code's own ids for the session, its subagents and each check it ran. It also sends how the session started (whether it's new, resumed, cleared or compacted), the time of each report, how it stopped (ended, a usage limit or another error) and whether its last turn was finished.
 - **The folder:** the address of the git remote, without any login in it, and a hash of the folder's path, made with a key that stays on your computer. A folder without a remote sends the name of the Versolle project it used last.
@@ -30,7 +34,7 @@ It never sends your code or the contents of files, diffs, command output, conver
 
 With a read-only token, we store none of these reports.
 
-**What stays on your computer.** The plugin reads a check's output there to see how it went. To make the fingerprint, git makes temporary copies of changed files, which are removed right after. The plugin also has its own folder, with the key, reports that haven't arrived yet, notes on recent sessions and on which project a folder used, and a short log. A report that still hasn't arrived after a week is dropped. Claude Code keeps your Versolle token with its own sign-ins. Uninstalling the plugin removes its folder.
+**What stays on your computer.** The plugin reads a check's output there to see how it went. To make the fingerprint, git makes temporary copies of changed files, which are removed right after. The plugin also has its own folder, with the key, reports that haven't arrived yet, check results from repositories you haven't added, notes on recent sessions and on which project a folder used, and a short log. A report that still hasn't arrived after a week is dropped. Check results from a repository you haven't added wait for up to 30 days after the session was last active, in case you add it. The next Claude Code session that starts after that deletes them. Claude Code keeps your Versolle token with its own sign-ins. Uninstalling the plugin removes its folder.
 
 ## Cookies
 

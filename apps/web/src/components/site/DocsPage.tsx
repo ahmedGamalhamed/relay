@@ -112,7 +112,7 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
     {
       id: "plugin-privacy",
       title: "Know what the plugin sends, and keep a repo out",
-      text: <>In every git repo where you use Claude Code, the plugin reports names and results: the branch, commit titles, file names, and which checks passed or failed. It never sends your code, command output or conversations. The <a className={link} href="/privacy#the-claude-code-plugin">privacy policy</a> lists every field. To turn the plugin off in one repo, with its tools, run this there:</>,
+      text: <>A repo you haven't added to Versolle stays private, apart from its address, your computer's name and the fact that a session started there. Its check results wait on your computer for up to 30 days, in case you add it. Once a session has a project, the plugin reports names and results: the branch, commit titles, file names, and which checks passed or failed. That includes other repos the same session works in. It never sends your code, command output or conversations. The <a className={link} href="/privacy#the-claude-code-plugin">privacy policy</a> lists every field. To turn the plugin off in one repo, with its tools, run this there:</>,
       box: turnOffHere,
     },
     {

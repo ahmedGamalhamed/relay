@@ -119,7 +119,7 @@ unpushed commits, and the folder's content id.
 
 If sending fails, the script keeps unsent check results in the plugin's data folder and sends them next time. State is
 always sent whole, so the next report repairs a missed one. Every failure is silent to the agent and written to a
-small local log.
+small local log. All this is for a session with a project. Without one, only the session's start is sent (section 4).
 
 ### 4. Linking a session to a task
 
@@ -139,6 +139,14 @@ task's id. That is the link.
 - **Subagents:** one that claims a task gets its own run. Otherwise its checks count for the main session.
 - **No git remote:** the script remembers, on this computer, which project the folder used after the first
   `open_project` or claim.
+- **No project:** only the session's start is sent. Check results stay in the plugin's data folder, trimmed as they would
+  be sent. They go out with their own times once a claim, `open_project`, `create_project` or a later start names a
+  project, so a failure from before the claim still counts. No state is kept. The next one is read fresh.
+- **With a project:** a session that has one keeps it until it ends, also in another repo it moves into.
+- **Nobody knows yet:** if no start got an answer, reports wait on the computer. A session without a start left to send
+  asks once with a start of the kind "compact", which claims nothing.
+- **How long checks wait:** 30 days from the session's last activity, after an end or a crash, as long as the server keeps
+  a session without a task. The clean-up after a week removes everything else of such a session.
 - Runs that never had a task are deleted once 30 days have passed since their last report *(my call)*. There is no
   scheduled job: every plugin start on the server deletes up to 50 of them, the oldest first, from all workspaces.
 
@@ -250,7 +258,10 @@ say "may include another session's changes". A verdict still holds, because the 
 A check command is trimmed before sending: only the recognised part, without environment settings or the values of
 options. `API_KEY=x pnpm test --token=y` is sent as `pnpm test --token`. A check that the project lists is sent as listed.
 
-This holds for every git repo Claude Code is used in, also one without a Versolle project.
+**From a repo without a Versolle project** only a session's start is sent: computer name, agent name, plugin version,
+session id, how and when it started, the repo address without a login and the hash of the folder path. Section 4 says when
+the rest is sent. There is no exception for a full disk: a failed check that can be neither kept nor marked as lost
+isn't sent, so in that case a task could look Verified without it *(accepted)*.
 
 The privacy page, the docs and the Connect page say this before release.
 

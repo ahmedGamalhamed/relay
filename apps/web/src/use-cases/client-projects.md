@@ -32,7 +32,8 @@ This matters, so here is exactly what Versolle does and doesn't do:
 - **An agent is given one project at a time.** In client A's repo, it gets client A's rules, notes and tasks, plus your workspace-wide ones. Don't put client details in workspace-wide rules or notes.
 - **A connected agent could ask for another project.** Access covers your whole workspace, and can't yet be limited to one project.
 - **Don't invite a client to a workspace that holds other clients.** Everyone in it can see every project.
-- **The Claude Code plugin reports from every git repo you use it in.** It sends commit titles, file names and check results, and never code. You can [turn it off in one repo](/docs#plugin-privacy).
+- **A repo you haven't added to Versolle stays private.** The Claude Code plugin sends only its address, your computer's name and the fact that a session started there. In a session that has a project, it sends commit titles, file names and check results, and never code. You can [turn it off in one repo](/docs#plugin-privacy).
+- **Start a new Claude Code session for each client.** Once a session has a project, the plugin also reports from other repos that session works in.
 - **If a contract says project data must stay on systems you control,** [host Versolle yourself](/use-cases/self-hosted), or leave that client out.
 
 ## What it costs
