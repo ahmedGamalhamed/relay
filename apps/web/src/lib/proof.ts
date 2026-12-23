@@ -18,6 +18,39 @@ export type Proof = {
   checks: Array<{ shown: string; subdir: string; result: CheckRow["result"]; full: boolean; outdated: boolean; ranAt: number }>;
 };
 
+/** A stored proof. One that can't be read counts as none, and so do checks in it that can't. A list's has only the verdict. */
+export function readProof(stored: string | null | undefined): Proof | null {
+  let proof: Partial<Proof> | null;
+  try {
+    proof = JSON.parse(stored ?? "null");
+  } catch {
+    return null;
+  }
+  if (!proof || !["verified", "unverified", "none"].includes(proof.verdict!)) return null;
+  const known = ["passed", "failed", "unknown"];
+  const checks = (Array.isArray(proof.checks) ? proof.checks : []).filter((check) => check && typeof check.shown === "string" && known.includes(check.result));
+  return {
+    verdict: proof.verdict!,
+    reason: String(proof.reason ?? ""),
+    rerun: proof.rerun ? String(proof.rerun) : null,
+    checks: checks.map(({ shown, subdir, result, full, outdated, ranAt }) => ({
+      shown, subdir: String(subdir ?? ""), result, full: full === true, outdated: outdated !== false, ranAt: new Date(ranAt).getTime() || 0,
+    })),
+  };
+}
+
+const MOST_CHECKS = 10;
+/** Shortens a text in the middle, as a reason's end says what happened. */
+export const cut = (text: string, most: number) => (text.length > most ? `${text.slice(0, most - 61)}…${text.slice(-60)}` : text);
+
+/** The checks worth showing: failures and the newest others, with long commands cut. */
+export function fewChecks(checks: Proof["checks"]): Proof["checks"] {
+  const failures = checks.filter((check) => check.result === "failed");
+  const others = checks.filter((check) => check.result !== "failed");
+  const kept = new Set([...failures, ...others].slice(0, MOST_CHECKS));
+  return checks.filter((check) => kept.has(check)).map((check) => ({ ...check, shown: cut(check.shown, 200), subdir: cut(check.subdir, 200) }));
+}
+
 // At the same time, the later of these wins.
 const RANK = { unknown: 0, passed: 1, failed: 2 };
 const UNKNOWN_BECAUSE = {

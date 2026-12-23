@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { and, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, inArray, isNotNull, isNull } from "drizzle-orm";
 import {
   MEMBER_ROLES,
   WORK_STATUSES,
@@ -55,9 +55,11 @@ import { json, readJson, readText, redirect } from "./http";
 import { id, now, slugify } from "./ids";
 import { createProject, projectReply, updateProject, type ProjectChange } from "./projects";
 import { createWorkItem, updateWorkItem } from "./work";
-import { leaveHandoff, type By } from "./work-status";
+import { DONE, leaveHandoff, type By } from "./work-status";
 import { sessionBrief } from "./brief-text";
-import { parseReport, parseStart, reportRun } from "./runs";
+import { FORGET_AFTER, parseReport, parseStart, reportRun } from "./runs";
+import { checksForWork, untrackedRuns } from "./facts";
+import { readProof } from "./proof";
 import { sendEmail } from "./email";
 import { getGithubOverview } from "./github";
 import { githubTokenColumns, requestGithubToken, withGithubToken } from "./github-token";
@@ -75,9 +77,14 @@ import { listRevisions, recentChanges, restoreRevision, type EntityType, type Wh
 
 type WorkRow = typeof workItems.$inferSelect;
 
+/** A task in a list, with only the verdict of its proof. The checks behind it are on the task's own page. */
 function serializeWork(item: WorkRow) {
-  return item;
+  const verdict = readProof(item.proof)?.verdict;
+  return { ...item, proof: verdict ? JSON.stringify({ verdict }) : null };
 }
+
+// Lists don't show what was recorded for a handoff, and it can be long.
+const { facts: _, ...listedHandoff } = getTableColumns(handoffs);
 
 async function withLatestHandoffs(
   db: Awaited<ReturnType<typeof getDb>>,
@@ -90,12 +97,14 @@ async function withLatestHandoffs(
   }
   const rows = (
     await Promise.all(
-      batches.map((ids) => db.select().from(handoffs).where(inArray(handoffs.workItemId, ids)).orderBy(desc(handoffs.createdAt))),
+      batches.map((ids) => db.select(listedHandoff).from(handoffs).where(inArray(handoffs.workItemId, ids)).orderBy(desc(handoffs.createdAt))),
     )
   ).flat();
-  const latest = new Map<string, ReturnType<typeof serializeHandoff>>();
+  const latest = new Map<string, Omit<ReturnType<typeof serializeHandoff>, "facts">>();
   for (const row of rows) {
-    if (!latest.has(row.workItemId)) latest.set(row.workItemId, serializeHandoff(row));
+    if (latest.has(row.workItemId)) continue;
+    const { facts: _, ...handoff } = serializeHandoff({ ...row, facts: null });
+    latest.set(row.workItemId, handoff);
   }
   const sessionRows = (
     await Promise.all(
@@ -595,7 +604,8 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!rest && method === "GET") {
       const items = await db.select().from(workItems).where(eq(workItems.projectId, project.id));
       const brief = await getWorkspaceBrief(db, user.workspaceId, project.id);
-      return json({ project: projectReply(project), items: await withLatestHandoffs(db, items), brief });
+      const untracked = await untrackedRuns(db, user.workspaceId, project.id, now() - FORGET_AFTER);
+      return json({ project: projectReply(project), items: await withLatestHandoffs(db, items), untracked, brief });
     }
 
     if (!rest && method === "PATCH") {
@@ -799,11 +809,15 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         .where(eq(sessions.workItemId, item.id))
         .orderBy(desc(sessions.startedAt));
       const brief = await getWorkspaceBrief(db, user.workspaceId, item.projectId);
-      const latestHandoff = itemHandoffs[0] ? serializeHandoff(itemHandoffs[0]) : null;
+      const left = itemHandoffs.map(serializeHandoff);
+      const latestHandoff = left[0] ?? null;
+      const handedOver = left.find((handoff) => handoff.facts)?.facts ?? undefined;
       return json({
         item,
+        // A built task's are in its proof.
+        checks: DONE.includes(item.status) ? [] : await checksForWork(db, item.id, handedOver),
         comments: itemComments,
-        handoffs: itemHandoffs.map(serializeHandoff),
+        handoffs: left,
         sessions: itemSessions,
         latestHandoff,
         lastSession: itemSessions[0] || null,

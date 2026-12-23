@@ -7,14 +7,14 @@ import { claimsOf } from "./facts";
 import { handoffWrites, type WrittenHandoff } from "./handoff";
 import { now } from "./ids";
 import { ownChecks, type ProjectRow } from "./projects";
-import { decideProof, isFailure, isNotHere, NOT_ARRIVED, placeOf, type Proof } from "./proof";
+import { cut, decideProof, fewChecks, isFailure, isNotHere, NOT_ARRIVED, placeOf, type Proof } from "./proof";
 import type { WorkRow } from "./work";
 
 /** Whoever is signed in with a token is an agent. Only the signed-in app is a person. */
 export type By = { type: "agent" | "human"; name: string };
 type Change = Partial<Omit<typeof workItems.$inferInsert, "id" | "status" | "proof" | "builtBy">>;
 
-const DONE = ["built", "released"];
+export const DONE = ["built", "released"];
 const FRESH_FOR = 60_000;
 const NONE: Proof = { verdict: "none", reason: "No proof recorded.", rerun: null, checks: [] };
 
@@ -111,21 +111,8 @@ function judge(task: Task, by: By): Proof {
   return decideProof({ checks, contentId: run?.state?.contentId ?? null, required, fresh: run !== undefined && isFresh(task, run) });
 }
 
-const MOST_CHECKS = 10;
-/** Shortens a text in the middle, as a reason's end says what happened. */
-const cut = (text: string, most: number) => (text.length > most ? `${text.slice(0, most - 61)}…${text.slice(-60)}` : text);
-
-/** A proof as it is stored. It goes with every task that is read, so only failures and the newest checks stay. */
-function small(proof: Proof): Proof {
-  const failures = proof.checks.filter((check) => check.result === "failed");
-  const others = proof.checks.filter((check) => check.result !== "failed");
-  const kept = new Set([...failures, ...others].slice(0, MOST_CHECKS));
-  return {
-    ...proof,
-    reason: cut(proof.reason, 400),
-    checks: proof.checks.filter((check) => kept.has(check)).map((check) => ({ ...check, shown: cut(check.shown, 200), subdir: cut(check.subdir, 200) })),
-  };
-}
+/** A proof as it is stored. It is read with every task, so only some checks stay. */
+const small = (proof: Proof): Proof => ({ ...proof, reason: cut(proof.reason, 400), checks: fewChecks(proof.checks) });
 
 /** Whether the task's last claim came from a session that reports to us. */
 const lastClaimReports = ({ runs, claims }: Task) => runs.some((run) => claimIn(run, claims[0]));

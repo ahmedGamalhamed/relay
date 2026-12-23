@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { checkWords, clock, verdictWords } from "../apps/web/src/app/logic.ts";
 import { startRelay } from "./support/relay.mts";
+
+const { handleApi } = await import("../apps/web/src/lib/api.ts");
+const { readProof } = (await import("../apps/web/src/lib/proof.ts")) as any;
 
 async function workspace() {
   const relay = startRelay();
@@ -50,4 +54,233 @@ test("home shows each item's handoff and what each open session is working on", 
   assert.equal(home.active[0].lastSession.machine, "desktop");
   assert.equal(home.inFlight.length, 1);
   assert.deepEqual(home.inFlight[0].workItem, { title: "Retry webhooks", status: "active" });
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+const REPO = "https://github.com/acme/app.git";
+
+/** A workspace with a token, and the plugin's reports to it. Each has its own time, as on a computer. */
+async function reporting() {
+  const base = await workspace();
+  const { token } = await base.relay.token();
+  let last = 0;
+  const tick = () => (last = Math.max(Date.now(), last + 1));
+  let runs = 0;
+  const check = (over: Record<string, unknown> = {}) => ({
+    toolUseId: `t${++runs}`, checkId: String(over.core ?? "pnpm test"), shown: over.core ?? "pnpm test", core: "pnpm test", subdir: "", kind: "test",
+    full: true, whole: true, result: "passed", why: null, contentId: "content-1", listed: null, ranAt: tick(), ...over,
+  });
+  const state = (over: Record<string, unknown> = {}) => ({
+    repo: REPO, branch: "main", commit: "a".repeat(40), commits: [], files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
+  });
+  const send = async (over: Record<string, unknown> = {}, as = token) => {
+    const res = await handleApi(
+      new Request("https://relay.test/api/agent/report", {
+        method: "POST",
+        headers: { authorization: `Bearer ${as}`, "content-type": "application/json" },
+        body: JSON.stringify({ v: "1.0.0", agent: "claude-code", session: "s1", folder: "f1", machine: "studio", sentAt: tick(), ...over }),
+      }),
+      "agent/report",
+    );
+    assert.equal(res.status, 200);
+  };
+  /** A task that the session has claimed. */
+  const claim = async (title: string, session = "s1", contentId = "content-1") => {
+    const work = await base.add(title);
+    const { data } = await base.relay.call(token, "claim_work", { id: work, agent: "Claude Code" });
+    await send({ session, claimed: { work, session: data.session }, state: state({ contentId }) });
+    return work;
+  };
+  /** Marks a task built as an agent does, on this content. */
+  const build = async (work: string, contentId = "content-1") => {
+    await base.relay.call(token, "leave_handoff", { id: work, summary: "All tests pass", nextAction: "Release it" });
+    await send({ before: work, state: state({ contentId }) });
+    assert.equal((await base.relay.call(token, "mark_built", { id: work })).error, undefined);
+  };
+  return { ...base, token, check, state, send, claim, build };
+}
+
+test("a task's page has its verdict with the checks behind it, and who marked it built", async () => {
+  const { relay, get, add, check, send, claim, build } = await reporting();
+  const work = await claim("Add PDF export");
+  await send({ checks: [check()] });
+  await build(work);
+  const { item } = await get(`work/${work}`);
+  assert.equal(item.builtBy, null);
+  const proof = readProof(item.proof)!;
+  assert.equal(proof.verdict, "verified");
+  assert.deepEqual(proof.checks.map(({ shown, result, outdated }) => [shown, result, outdated]), [["pnpm test", "passed", false]]);
+
+  const byHand = await add("Fix a typo");
+  await relay.api(`work/${byHand}`, { method: "PATCH", body: { status: "built" } });
+  const marked = (await get(`work/${byHand}`)).item;
+  assert.deepEqual([readProof(marked.proof)!.verdict, marked.builtBy], ["none", "Local developer"]);
+});
+
+test("lists have the verdict and who marked it, without the checks and the recorded facts", async () => {
+  const { get, check, send, claim, build, relay } = await reporting();
+  const good = await claim("Good");
+  await send({ checks: [check()] });
+  await build(good);
+  const old = await claim("Old");
+  await send({ checks: [check()] });
+  await build(old, "content-2");
+  relay.sqlite.prepare("UPDATE work_items SET built_by = 'Sam' WHERE id = ?").run(old);
+  const lists = { project: (await get("projects/app")).items, home: (await get("home")).needsYou, work: await get("work"), search: await get("search?q=o") };
+  for (const [name, items] of Object.entries(lists) as [string, any[]][]) {
+    const row = (id: string) => items.find((item) => item.id === id);
+    assert.deepEqual([row(good).proof, row(good).builtBy], ['{"verdict":"verified"}', null], name);
+    assert.deepEqual([row(old).proof, row(old).builtBy], ['{"verdict":"unverified"}', "Sam"], name);
+    assert.equal(row(good).latestHandoff.summary, "All tests pass", name);
+    assert.ok(!("facts" in row(good).latestHandoff), name);
+  }
+  // The task's own page has the facts.
+  assert.equal((await get(`work/${good}`)).latestHandoff.facts.branch, "main");
+});
+
+test("a verdict that can't be read breaks no list and no page, and never counts as Verified", async () => {
+  const { relay, add, get } = await workspace();
+  const work = await add("Old export", "built");
+  const broken = ["{", "[]", "null", "7", '"verified"', '{"verdict":"sure"}', '{"checks":[]}', null];
+  for (const proof of broken) {
+    relay.sqlite.prepare("UPDATE work_items SET proof = ? WHERE id = ?").run(proof, work);
+    assert.equal((await get("projects/app")).items[0].proof, null, String(proof));
+    assert.equal(readProof((await get(`work/${work}`)).item.proof), null, String(proof));
+  }
+  const partly = readProof('{"verdict":"unverified","checks":[null,{"shown":"pnpm test"},{"shown":"pnpm lint","result":"passed","ranAt":5},{"shown":"pnpm test","result":"passed","full":true,"outdated":false,"ranAt":1e20}]}');
+  assert.deepEqual(partly, {
+    verdict: "unverified", reason: "", rerun: null,
+    // What isn't known about a pass never makes it look like proof.
+    checks: [
+      { shown: "pnpm lint", subdir: "", result: "passed", full: false, outdated: true, ranAt: 5 },
+      { shown: "pnpm test", subdir: "", result: "passed", full: true, outdated: false, ranAt: 0 }, // no such date
+    ],
+  });
+});
+
+test("an open task's page lists its checks without a verdict", async () => {
+  const { relay, get, add, check, state, send, claim, build } = await reporting();
+  assert.deepEqual((await get(`work/${await add("Not started")}`)).checks, []);
+  const work = await claim("Search");
+  await send({ checks: [check(), check({ core: "pnpm lint", result: "failed" })], state: state() });
+  const shown = async () => {
+    const { item, checks } = await get(`work/${work}`);
+    assert.equal(item.proof, null);
+    return checks.map((row: any) => [row.shown, row.result, row.outdated]);
+  };
+  assert.deepEqual(await shown(), [["pnpm lint", "failed", false], ["pnpm test", "passed", false]]);
+  await send({ state: state({ contentId: "content-2" }) });
+  assert.deepEqual(await shown(), [["pnpm lint", "failed", true], ["pnpm test", "passed", true]]);
+
+  // The session moves on, so only the handoff written for it still knows that these are outdated. A later one doesn't.
+  await claim("Something else", "s1", "content-2");
+  await relay.api(`work/${work}/handoff`, { method: "POST", body: { summary: "Looked at it" } });
+  await send({ state: state({ contentId: "content-1" }) });
+  assert.deepEqual(await shown(), [["pnpm lint", "failed", true], ["pnpm test", "passed", true]]);
+
+  // Built, the verdict has them.
+  const built = await claim("Built");
+  await send({ checks: [check()] });
+  await build(built);
+  assert.deepEqual((await get(`work/${built}`)).checks, []);
+});
+
+test("a project has its settings and its sessions without a task, newest first", async () => {
+  const { relay, token, get, add, check, state, send, claim } = await reporting();
+  assert.deepEqual((await get("projects/app")).untracked, []);
+  await relay.api("projects/app", { method: "PATCH", body: { requiredChecks: ["pnpm test"], requireProof: true } });
+  const commit = { id: "b".repeat(40), subject: "Try a cache" };
+  await send({ session: "older", state: state({ branch: "try-cache", commit: commit.id, commits: [commit], files: ["a.ts"], uncommitted: ["b.ts", "c.ts"], unpushed: 1 }), checks: [check({ result: "failed" })], stopped: "ended" });
+  await send({ session: "newer", machine: "laptop", state: state() });
+  await claim("Search", "with-task");
+  // A session whose subagent has a task isn't without one.
+  await send({ session: "main", state: state() });
+  const helped = await add("Helped");
+  const { data } = await relay.call(token, "claim_work", { id: helped, agent: "Claude Code" });
+  await send({ session: "main", agentId: "sub", claimed: { work: helped, session: data.session }, state: state() });
+  relay.sqlite.prepare("UPDATE agent_runs SET last_seen_at = last_seen_at - 60000 WHERE agent_session_id = 'older'").run();
+
+  const { project, untracked } = await get("projects/app");
+  assert.deepEqual([project.requiredChecks, project.requireProof], [["pnpm test"], true]);
+  assert.deepEqual(untracked.map((row: any) => row.machine), ["laptop", "studio"]);
+  const { id, lastSeenAt, checks, ...row } = untracked[1];
+  assert.deepEqual(row, { agent: "claude-code", machine: "studio", stopped: "ended", branch: "try-cache", commits: 1, uncommitted: 2, unpushed: 1, shared: true });
+  assert.deepEqual(checks.map((entry: any) => [entry.shown, entry.result]), [["pnpm test", "failed"]]);
+});
+
+test("sessions without a task: only the last 30 days, at most 20, and one that never reported git", async () => {
+  const { relay, get, send } = await reporting();
+  for (let n = 0; n < 22; n++) await send({ session: `s${n}`, machine: `computer-${n}` });
+  relay.sqlite.prepare("UPDATE agent_runs SET project_id = (SELECT id FROM projects), last_seen_at = ? - CAST(substr(agent_session_id, 2) AS INTEGER) * 1000").run(Date.now());
+  const seen = async () => (await get("projects/app")).untracked.map((row: any) => row.machine);
+  assert.deepEqual(await seen(), Array.from({ length: 20 }, (_, n) => `computer-${n}`));
+  const [row] = (await get("projects/app")).untracked;
+  assert.deepEqual([row.branch, row.commits, row.uncommitted, row.checks], [null, 0, 0, []]);
+  relay.sqlite.prepare("UPDATE agent_runs SET last_seen_at = ? WHERE agent_session_id = 's0'").run(Date.now() - 30 * DAY - 1000);
+  relay.sqlite.prepare("UPDATE agent_runs SET last_seen_at = ? WHERE agent_session_id = 's1'").run(Date.now() - 30 * DAY + 60_000);
+  assert.ok(!(await seen()).includes("computer-0"));
+  relay.sqlite.prepare("DELETE FROM agent_runs WHERE agent_session_id NOT IN ('s0', 's1')").run();
+  assert.deepEqual(await seen(), ["computer-1"]);
+});
+
+test("sessions without a task stay in their project and workspace", async () => {
+  const { relay, get, state, send } = await reporting();
+  await relay.api("projects", { method: "POST", body: { name: "Site", repoUrl: "https://github.com/acme/site" } });
+  await send({ session: "app", machine: "sams-studio", state: state() });
+  assert.equal((await get("projects/app")).untracked.length, 1);
+  assert.deepEqual((await get("projects/site")).untracked, []);
+
+  // Someone else, with a project of the same name and repo.
+  await relay.devSignIn("other@example.com", "Other");
+  await relay.addProject();
+  assert.deepEqual((await get("projects/app")).untracked, []);
+  // Not even a run that names this project counts when it is of another workspace.
+  const { project } = await get("projects/app");
+  relay.sqlite.prepare("UPDATE agent_runs SET project_id = ?").run(project.id);
+  assert.deepEqual((await get("projects/app")).untracked, []);
+});
+
+test("a project's page asks D1 no more often when it has more tasks and sessions", async () => {
+  const { relay, get, add, state, send } = await reporting();
+  const trips = async () => {
+    const before = relay.trips();
+    await get("projects/app");
+    return relay.trips() - before;
+  };
+  await add("One", "built");
+  await send({ session: "one", state: state() });
+  const few = await trips();
+  for (let n = 0; n < 10; n++) {
+    await add(`Task ${n}`, "built");
+    await send({ session: `more-${n}`, state: state() });
+  }
+  assert.equal(await trips(), few);
+});
+
+test("a check says in words what it is", () => {
+  const words = (over: object) => checkWords({ result: "passed", full: true, outdated: false, ...over } as Parameters<typeof checkWords>[0]);
+  assert.equal(words({}), "passed");
+  assert.equal(words({ outdated: true }), "passed on older code");
+  assert.equal(words({ full: false }), "passed, but only part of it ran");
+  assert.equal(words({ full: false, outdated: true }), "passed on older code, and only part of it ran");
+  assert.equal(words({ result: "failed" }), "failed");
+  assert.equal(words({ result: "failed", full: false, outdated: true }), "failed on older code");
+  assert.equal(words({ result: "unknown", outdated: true }), "result unknown");
+});
+
+test("a time has its day unless that is today", () => {
+  const at = new Date(2026, 11, 22, 14, 2).getTime();
+  assert.equal(clock(at, at + 60_000, "en-GB"), "14:02");
+  assert.equal(clock(at, at + DAY, "en-GB"), "22 Dec, 14:02");
+  assert.equal(clock(at, new Date(2027, 11, 22, 15).getTime(), "en-GB"), "22 Dec 2026, 14:02");
+});
+
+test("only a built or released task has a label, and one without a readable verdict says No proof recorded", () => {
+  const verified = '{"verdict":"verified"}';
+  assert.equal(verdictWords({ status: "built", proof: verified }), "Verified");
+  assert.equal(verdictWords({ status: "released", proof: '{"verdict":"unverified"}' }), "Unverified");
+  for (const proof of [null, "{", '{"verdict":"none"}']) assert.equal(verdictWords({ status: "built", proof }), "No proof recorded");
+  for (const status of ["inbox", "next", "active", "blocked", "dropped"]) assert.equal(verdictWords({ status, proof: verified }), null, status);
+  // While a move is being saved.
+  assert.equal(verdictWords({ status: "built", proof: undefined }), null);
 });

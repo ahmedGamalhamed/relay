@@ -14,6 +14,7 @@ import { api, useAction, useApi, useWorkspace } from "../api";
 import { ago, capitalize } from "../logic";
 import { HandoffCard, Missing, PageHead, Panel, SavedText } from "../parts";
 import type { WorkData } from "../types";
+import { ProofPanel } from "./ProofPanel";
 
 export default function WorkScreen() {
   const { id = "" } = useParams();
@@ -93,6 +94,7 @@ function WorkView({ id }: { id: string }) {
           <div className="hidden lg:block"><Rules data={data} /></div>
         </aside>
         <div className="grid min-w-0 gap-6">
+          <ProofPanel item={item} checks={data.checks} handoff={latestHandoff} />
           {latestHandoff && <HandoffCard handoff={latestHandoff} latest />}
           <SavedText name="body" label="Details" value={item.body} multiline placeholder="What needs to happen, and how you'll know it's done" save={(body) => api(`work/${id}`, { method: "PATCH", body })} />
           <Comments data={data} id={id} />

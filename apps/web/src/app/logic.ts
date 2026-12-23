@@ -1,4 +1,5 @@
 // The app's rules that need no browser, so the tests can run them.
+import { readProof, type Proof } from "../lib/proof.ts";
 
 /** Where to send someone whose session ended, so they come back to the same screen. */
 export function signInPath({ pathname, search }: { pathname: string; search: string }) {
@@ -33,6 +34,35 @@ export function errorText(reply: string, status: number) {
 }
 
 export const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+export const isDone = (status: string) => status === "built" || status === "released";
+
+const VERDICTS = { verified: "Verified", unverified: "Unverified", none: "No proof recorded" };
+/** A built task's verdict. Null while it isn't built, or while a move is being saved and the verdict isn't known yet. */
+export const verdictWords = ({ status, proof }: { status: string; proof?: string | null }) =>
+  isDone(status) && proof !== undefined ? VERDICTS[readProof(proof)?.verdict ?? "none"] : null;
+
+/** The plugin sends its agent's short name. */
+export const agentName = (name: string) => (name === "claude-code" ? "Claude Code" : name);
+
+export const count = (many: number, what: string) => `${many} ${what}${many === 1 ? "" : "s"}`;
+
+/** What a check's result says, in words. Only a full pass on the code as it was last seen is plainly "passed". */
+export function checkWords({ result, full, outdated }: Pick<Proof["checks"][number], "result" | "full" | "outdated">) {
+  if (result === "unknown") return "result unknown";
+  const said = `${result}${outdated ? " on older code" : ""}`;
+  if (result === "failed" || full) return said;
+  return `${said}, ${outdated ? "and" : "but"} only part of it ran`;
+}
+
+/** The time of day, with the date unless that is today. */
+export function clock(time: number, now = Date.now(), locale?: string) {
+  const [at, today] = [new Date(time), new Date(now)];
+  const hour = at.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+  if (at.toDateString() === today.toDateString()) return hour;
+  const year = at.getFullYear() === today.getFullYear() ? undefined : "numeric";
+  return `${at.toLocaleDateString(locale, { day: "numeric", month: "short", year })}, ${hour}`;
+}
 
 export function ago(time: number, now = Date.now()) {
   const minutes = Math.round((now - time) / 60_000);

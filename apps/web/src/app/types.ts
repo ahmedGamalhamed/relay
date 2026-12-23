@@ -1,4 +1,15 @@
-export type Project = { id: string; name: string; slug: string; description: string | null; repoUrl: string | null };
+import type { Facts } from "../lib/facts";
+import type { Proof } from "../lib/proof";
+
+export type Project = {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  repoUrl: string | null;
+  requiredChecks: string[];
+  requireProof: boolean;
+};
 
 export type Handoff = {
   id: string;
@@ -15,6 +26,8 @@ export type Handoff = {
   agent: string | null;
   machine: string | null;
   createdAt: number;
+  automatic: number; // 1 when it was written from the facts alone
+  facts?: Facts | null; // not in lists
 };
 
 export type Session = {
@@ -39,6 +52,8 @@ export type WorkItem = {
   severity: string | null;
   assigneeId: string | null;
   updatedAt: number;
+  proof?: string | null; // JSON for readProof, only the verdict in lists. Left out while a move is being saved.
+  builtBy: string | null; // a person. Null when an agent marked it built.
   latestHandoff?: Handoff | null;
   lastSession?: Session | null;
 };
@@ -57,6 +72,7 @@ export type Activity = { id: string; actorName: string; kind: string; body: stri
 
 export type WorkData = {
   item: WorkItem;
+  checks: Proof["checks"]; // while it has no verdict
   comments: Comment[];
   handoffs: Handoff[];
   latestHandoff: Handoff | null;
@@ -65,7 +81,21 @@ export type WorkData = {
   brief: { rules: Page[] };
 };
 
-export type ProjectData = { project: Project; items: WorkItem[] };
+/** An agent's session that never claimed a task. */
+export type Untracked = {
+  id: string;
+  agent: string;
+  machine: string | null;
+  lastSeenAt: number;
+  stopped: Facts["stopped"];
+  branch: string | null;
+  commits: number;
+  uncommitted: number;
+  unpushed: number | null;
+  shared: boolean;
+  checks: Proof["checks"];
+};
+export type ProjectData = { project: Project; items: WorkItem[]; untracked: Untracked[] };
 
 export type GithubData =
   | { signInRequired: true }

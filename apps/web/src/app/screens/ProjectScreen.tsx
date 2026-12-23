@@ -1,6 +1,6 @@
 import { PRIORITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import { ExternalLink } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router";
 import { Button, LinkButton } from "../../components/ui/Button";
 import Dialog from "../../components/ui/Dialog";
@@ -8,9 +8,9 @@ import { Field, Input, Select, Textarea } from "../../components/ui/controls";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { siteName } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { capitalize } from "../logic";
-import { Missing, PageHead, Panel, Status, useWho, WorkList } from "../parts";
-import type { GithubData, Project, ProjectData, WorkItem } from "../types";
+import { agentName, ago, capitalize, count, isDone } from "../logic";
+import { Checks, Missing, PageHead, Panel, Status, useWho, Verdict, WorkList } from "../parts";
+import type { GithubData, Project, ProjectData, Untracked, WorkItem } from "../types";
 import { ContextAndRules } from "./ContextScreen";
 import { NotesPanel } from "./NotesPanel";
 import { RecentChanges } from "./RecentChanges";
@@ -44,7 +44,9 @@ function ProjectView({ slug }: { slug: string }) {
     (!filter.assignee || (filter.assignee === "none" ? !item.assigneeId : item.assigneeId === filter.assignee)));
 
   async function moveTo(id: string, status: string) {
-    setData({ project, items: data!.items.map((item) => (item.id === id ? { ...item, status } : item)) });
+    // The verdict is only known once the move is saved. A built task keeps its own when it's released.
+    const moved = (item: WorkItem) => ({ ...item, status, proof: isDone(status) && isDone(item.status) ? item.proof : undefined });
+    setData({ ...data!, items: data!.items.map((item) => (item.id === id ? moved(item) : item)) });
     if (await move.run(() => api(`work/${id}`, { method: "PATCH", body: { status } }))) await refresh();
     else await reload();
   }
@@ -68,6 +70,7 @@ function ProjectView({ slug }: { slug: string }) {
           <Filters filter={filter} onChange={setFilter} issuesOnly={issuesOnly} />
           <ErrorNote message={move.error && `That wasn't moved. ${move.error}`} className="mb-5" />
           {tab === "board" ? <Board items={items} onMove={moveTo} /> : <WorkList items={items} empty={data.items.length ? "Nothing matches" : "Nothing here yet"} />}
+          {tab === "board" && !!data.untracked.length && <UntrackedSessions sessions={data.untracked} />}
         </>
       )}
       {tab === "github" && (project.repoUrl ? <Github slug={slug} /> : (
@@ -143,14 +146,25 @@ function EditProject({ project, onClose }: { project: Project; onClose: () => vo
   const { refresh } = useWorkspace();
   const [description, setDescription] = useState(project.description || "");
   const [repoUrl, setRepoUrl] = useState(project.repoUrl || "");
+  const [checks, setChecks] = useState(project.requiredChecks.join("\n"));
+  const [requireProof, setRequireProof] = useState(project.requireProof);
   const { run, busy, error } = useAction();
+  const id = useId();
+  // Only what was edited, so that nobody else's change since is undone.
+  const change = {
+    ...(description !== (project.description || "") && { description }),
+    ...(repoUrl !== (project.repoUrl || "") && { repoUrl }),
+    ...(checks !== project.requiredChecks.join("\n") && { requiredChecks: checks.split("\n") }),
+    ...(requireProof !== project.requireProof && { requireProof }),
+  };
   return (
     <Dialog title={`Edit ${project.name}`} onClose={onClose}>
       <form
         className="grid gap-4"
         onSubmit={async (event) => {
           event.preventDefault();
-          if (await run(() => api(`projects/${project.slug}`, { method: "PATCH", body: { description, repoUrl } }))) {
+          if (!Object.keys(change).length) return onClose();
+          if (await run(() => api(`projects/${project.slug}`, { method: "PATCH", body: change }))) {
             onClose();
             await refresh();
           }
@@ -158,6 +172,17 @@ function EditProject({ project, onClose }: { project: Project; onClose: () => vo
       >
         <Field label="Description"><Textarea value={description} onChange={(event) => setDescription(event.target.value)} /></Field>
         <Field label="GitHub repo"><Input value={repoUrl} onChange={(event) => setRepoUrl(event.target.value)} placeholder="https://github.com/org/repo" /></Field>
+        <div className="grid gap-1.5">
+          <Field label="Checks that prove a task"><Textarea value={checks} onChange={(event) => setChecks(event.target.value)} aria-describedby={`${id}-checks`} spellCheck={false} placeholder="pnpm test" className="font-mono" /></Field>
+          <p id={`${id}-checks`} className="text-[13px] text-muted">One per line. Leave empty to use any full test run.</p>
+        </div>
+        <div className="flex gap-3">
+          <input id={`${id}-require`} type="checkbox" checked={requireProof} onChange={(event) => setRequireProof(event.target.checked)} aria-describedby={`${id}-people`} className="mt-0.5 size-4 shrink-0 cursor-pointer accent-fg" />
+          <div className="grid gap-1">
+            <label htmlFor={`${id}-require`} className="cursor-pointer text-sm">Require proof before a task is built</label>
+            <p id={`${id}-people`} className="text-[13px] text-muted">Agents without the Claude Code plugin can't meet this. People always can in the app.</p>
+          </div>
+        </div>
         <ErrorNote message={error} />
         <Button type="submit" disabled={busy} className="justify-self-end">Save project</Button>
       </form>
@@ -214,6 +239,7 @@ function Board({ items, onMove }: { items: WorkItem[]; onMove: (id: string, stat
                   >
                     <span className="block text-xs text-faint">{capitalize(item.type)} · {item.priority || item.severity || "medium"}</span>
                     <span className="mt-1 block text-sm leading-snug font-medium break-words">{item.title}</span>
+                    <Verdict item={item} className="mt-1 block text-xs" />
                     {item.latestHandoff && <span className="mt-2 line-clamp-3 text-[13px] leading-snug break-words text-muted">{item.latestHandoff.nextAction ? `Next: ${item.latestHandoff.nextAction}` : item.latestHandoff.summary}</span>}
                     <span className="mt-2.5 block truncate text-xs text-faint">{[who(item), item.lastSession?.machine].filter(Boolean).join(" · ")}</span>
                   </Link>
@@ -224,6 +250,36 @@ function Board({ items, onMove }: { items: WorkItem[]; onMove: (id: string, stat
         })}
       </div>
     </div>
+  );
+}
+
+const SEEN = { limit: "stopped at a usage limit", error: "stopped on an error", ended: "ended" };
+
+/** What agents did without claiming a task, so that it isn't lost. */
+function UntrackedSessions({ sessions }: { sessions: Untracked[] }) {
+  return (
+    <section className="mt-8">
+      <h2 className="text-sm font-medium">Sessions without a task <span className="ml-1 font-normal text-faint">{sessions.length}</span></h2>
+      <p className="mt-1 mb-3 text-[13px] text-muted">From the last 30 days. Add a task for any work here you want to follow.</p>
+      <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+        {sessions.map((session) => {
+          const did = [
+            session.branch && `branch ${session.branch}`,
+            session.commits && count(session.commits, "commit"),
+            session.uncommitted && count(session.uncommitted, "uncommitted file"),
+            session.unpushed && `${count(session.unpushed, "commit")} not pushed`,
+          ].filter(Boolean).join(" · ");
+          return (
+            <li key={session.id} className="px-4 py-3">
+              <p className="text-sm font-medium wrap-anywhere">{[agentName(session.agent), session.machine].filter(Boolean).join(" · ")}</p>
+              <p className="mt-0.5 text-[13px] wrap-anywhere text-muted">{session.stopped ? SEEN[session.stopped] : "last seen"} {ago(session.lastSeenAt)}{did && ` · ${did}`}</p>
+              {session.shared && <p className="mt-0.5 text-[13px] text-muted">May include another session's changes.</p>}
+              {!!session.checks.length && <div className="mt-2"><Checks checks={session.checks} /></div>}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 

@@ -1,9 +1,9 @@
 // What the plugin's reports say about a task, as opposed to what an agent wrote about it.
-import { and, desc, eq, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import type { Db } from "../db";
 import { agentRuns, runChecks } from "../db/schema";
 import { sha256 } from "./crypto";
-import { decideProof, type Proof } from "./proof";
+import { decideProof, fewChecks, type Proof } from "./proof";
 import type { State } from "./runs";
 
 export type Run = typeof agentRuns.$inferSelect;
@@ -52,13 +52,13 @@ const seenByOthers = sql<string>`(SELECT json_group_object(id, at) FROM (
 export const sawFirst = (agentId: string, at: number, others: number | undefined) =>
   others === undefined || at < others || (at === others && !agentId);
 
-const findRuns = (db: Db, which: SQL | undefined) =>
+const findRuns = (db: Db, which: SQL | undefined, most = 1) =>
   db
     .select({ run: agentRuns, shared, seenByOthers, stoppedNow: stoppedNow.as("stopped_now") })
     .from(agentRuns)
     .where(which)
     .orderBy(desc(agentRuns.lastSeenAt))
-    .limit(1);
+    .limit(most);
 
 /**
  * The reads readFacts needs, to send in one batch with others. A run that has claimed another task since is only
@@ -165,4 +165,51 @@ export function withLate(before: Facts, now: Facts, found: FoundRun, sessionId: 
 export async function factsForWork(db: Db, workItemId: string): Promise<Facts | null> {
   const [runs, checks] = await db.batch(factReads(db, workItemId));
   return readFacts(runs[0], checks);
+}
+
+/**
+ * The checks recorded for a task that has no verdict yet. `handedOver` are the facts of its handoffs: once the run has
+ * moved on to another task, only those still say which checks are outdated.
+ */
+export async function checksForWork(db: Db, workItemId: string, handedOver: Facts | undefined): Promise<Proof["checks"]> {
+  const [runs, checks] = await db.batch(factReads(db, workItemId));
+  const facts = readFacts(runs[0], checks) ?? handedOver;
+  return fewChecks(facts?.checks ?? decideProof({ checks, contentId: null, required: [], fresh: true }).checks);
+}
+
+const MOST_UNTRACKED = 20;
+
+/** The sessions of a project seen since a time that never had a task, newest first. One whose subagent has a task isn't one. */
+export async function untrackedRuns(db: Db, workspaceId: string, projectId: string, since: number) {
+  const which = and(
+    eq(agentRuns.workspaceId, workspaceId),
+    eq(agentRuns.projectId, projectId),
+    isNull(agentRuns.workItemId),
+    gt(agentRuns.lastSeenAt, since),
+    sql`NOT EXISTS (SELECT 1 FROM agent_runs other WHERE other.workspace_id = agent_runs.workspace_id
+      AND other.agent_session_id = agent_runs.agent_session_id AND other.work_item_id IS NOT NULL)`,
+  );
+  const newest = db.select({ id: agentRuns.id }).from(agentRuns).where(which).orderBy(desc(agentRuns.lastSeenAt)).limit(MOST_UNTRACKED);
+  const [runs, checks] = await db.batch([
+    findRuns(db, which, MOST_UNTRACKED),
+    db.select().from(runChecks).where(inArray(runChecks.runId, newest)),
+  ]);
+  return runs.map((found) => {
+    const { id, agent, machine, lastSeenAt } = found.run;
+    const own = checks.filter((check) => check.runId === id);
+    const facts = readFacts(found, own);
+    return {
+      id,
+      agent,
+      machine,
+      lastSeenAt,
+      stopped: found.stoppedNow,
+      branch: facts?.branch ?? null,
+      commits: facts?.commits.length ?? 0,
+      uncommitted: facts?.uncommitted.length ?? 0,
+      unpushed: facts?.unpushed ?? null,
+      shared: facts?.shared ?? false,
+      checks: fewChecks(facts?.checks ?? decideProof({ checks: own, contentId: null, required: [], fresh: true }).checks),
+    };
+  });
 }

@@ -486,7 +486,7 @@ export async function startRun(
   return { run, projects, notice: (await resumeRun(db, run)).held };
 }
 
-const FORGET_AFTER = 30 * 24 * 60 * 60 * 1000;
+export const FORGET_AFTER = 30 * 24 * 60 * 60 * 1000;
 
 /** What a start writes besides its run: the run's project, and the end of old runs that never had a task. */
 export function startWrites(db: Db, run: Run, projectId: string | undefined) {
