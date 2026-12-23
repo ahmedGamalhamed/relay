@@ -170,6 +170,19 @@ test("the privacy page says GitHub access is used to see merges, and that the wo
   assert.match(access, /(everyone|members)[^.]*workspace[^.]*\b(see|sees|share)\b|shared[^.]*(everyone|members)[^.]*workspace/i);
 });
 
+test("the always-allow rule names the server the connect commands add, and both pages show it", async () => {
+  const { ALLOW_IN_CLAUDE_CODE, connectCommands, signInCommands } = await import("../apps/web/src/lib/commands.ts");
+  const [rule] = JSON.parse(ALLOW_IN_CLAUDE_CODE).permissions.allow;
+  const server = rule.match(/^mcp__(.+)__\*$/)?.[1];
+  for (const { claude } of [connectCommands("https://x.test/mcp"), signInCommands("https://x.test/mcp")]) {
+    assert.ok(claude.includes(` ${server} https://x.test/mcp`), claude);
+  }
+  const read = (path: string) => readFileSync(join(web, path), "utf8");
+  assert.match(read("src/app/screens/ConnectScreen.tsx"), /href="\/docs#always-allow"/);
+  assert.match(read("src/components/site/DocsPage.tsx"), /id: "always-allow"/);
+  assert.match(read("src/pages/docs.astro"), /code=\{ALLOW_IN_CLAUDE_CODE\}/);
+});
+
 test("the ticket page's setup link points at a section the docs have", () => {
   const read = (path: string) => readFileSync(join(web, path), "utf8");
   const section = read("src/app/screens/WorkScreen.tsx").match(/href="\/docs#([\w-]+)"/)?.[1];
@@ -191,4 +204,13 @@ test("Start and Claim ignore a click that comes right after a refresh moved them
 
 test("the privacy page lists every action the app records", () => {
   assert.match(readFileSync(join(web, "src/legal/privacy.md"), "utf8"), /starting a ticket in Claude/);
+});
+
+test("people hear in the app, before it starts, that their GitHub access will be used to see merges", () => {
+  const read = (path: string) => readFileSync(join(web, path), "utf8");
+  const notice = read("src/app/MergeNotice.tsx");
+  assert.match(notice, /\bsoon\b/i);
+  assert.match(notice, /GitHub access/);
+  assert.match(notice, /href="\/privacy"/);
+  assert.match(read("src/app/Shell.tsx"), /<MergeNotice /);
 });

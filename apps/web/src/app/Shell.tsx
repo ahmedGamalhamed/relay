@@ -9,6 +9,7 @@ import { trackScreen, trackSignIn } from "../lib/analytics";
 import { siteName } from "../lib/site";
 import { api, useAction, WorkspaceContext, type ApiError } from "./api";
 import { opensCapture } from "./logic";
+import { MergeNotice } from "./MergeNotice";
 import { CaptureDialog, SearchDialog } from "./Overlays";
 import type { Me } from "./types";
 
@@ -153,7 +154,10 @@ export default function Shell() {
             <button type="button" aria-label="Menu" onClick={() => setOpen("menu")} className={iconButton}><Menu aria-hidden className="size-5" /></button>
           </div>
         </header>
-        <main ref={main} tabIndex={-1} className="min-w-0 px-5 py-7 outline-none lg:px-9 lg:py-8"><Outlet /></main>
+        <main ref={main} tabIndex={-1} className="min-w-0 px-5 py-7 outline-none lg:px-9 lg:py-8">
+          <MergeNotice user={me.user} onClose={() => main.current?.focus({ preventScroll: true })} />
+          <Outlet />
+        </main>
       </div>
       {open === "menu" && <Dialog side title={siteName} onClose={close("menu")}>{sidebar}</Dialog>}
       {open === "search" && <SearchDialog onClose={close("search")} />}
