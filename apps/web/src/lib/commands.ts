@@ -1,5 +1,7 @@
 /** The plugin's address when it isn't given one, the same as in packages/agent-plugin. */
 const PLUGIN_ADDRESS = "https://versolle.com";
+/** What a computer needs for the plugin. */
+export const pluginNeeds = "Node.js 18 or later and Claude Code 2.1.139 or later";
 
 /** The commands people run to connect an agent, for the site's own address. */
 export function connectCommands(mcpUrl: string, token = "rly_...") {
@@ -8,6 +10,9 @@ export function connectCommands(mcpUrl: string, token = "rly_...") {
   return {
     // The Claude Code plugin, from this repo's marketplace file. `claude` is the connection without it.
     claudePlugin: `claude plugin marketplace add ahmedGamalhamed/relay\nclaude plugin install versolle@versolle ${address}--config token=${token}`,
+    updatePlugin: "claude plugin marketplace update versolle\nclaude plugin update versolle@versolle",
+    // Turns the plugin off in the repo it is run in, for this person only.
+    turnOffHere: "claude plugin disable versolle@versolle --scope local",
     // Takes away the server that the plugin replaces.
     removeOld: "claude mcp remove --scope user relay",
     claude: `claude mcp add --scope user --transport http relay ${mcpUrl} --header "Authorization: Bearer ${token}"`,
@@ -63,7 +68,7 @@ export function connectPrompts(mcpUrl: string, token: string) {
   const plugin = [
     `Use the Versolle plugin for Claude Code. With it, my next session, on any computer, picks up where this one stopped, even after a crash or a usage limit, and finished work shows whether my checks passed on the current code.`,
     `a. Run: node --version and claude --version`,
-    `The plugin needs Node.js 18 or later and Claude Code 2.1.139 or later. If either is missing or older, go to e.`,
+    `The plugin needs ${pluginNeeds}. If either is missing or older, go to e.`,
     `b. Run these two commands, one after the other:`,
     commands.claudePlugin,
     `c. Only if both commands worked, remove the server I may have added before, so that every tool isn't there twice:`,

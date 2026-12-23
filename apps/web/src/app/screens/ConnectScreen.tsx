@@ -3,7 +3,7 @@ import { Button, LinkButton } from "../../components/ui/Button";
 import { Code, CopyButton } from "../../components/ui/CodeBox";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { track } from "../../lib/analytics";
-import { connectCommands, connectPrompts, signInCommands } from "../../lib/commands";
+import { connectCommands, connectPrompts, pluginNeeds, signInCommands } from "../../lib/commands";
 import { api, useAction, useWorkspace } from "../api";
 import { PageHead } from "../parts";
 
@@ -125,7 +125,7 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
           name: "Claude Code",
           prompt: prompts.claude,
           command: commands.claudePlugin,
-          by: "Or run these in a terminal yourself. The plugin needs Node.js 18 or later and Claude Code 2.1.139 or later.",
+          by: `Or run these in a terminal yourself. The plugin needs ${pluginNeeds}.`,
           more: (
             <>
               <p className="mt-4">Once both commands worked, if you added Versolle before, remove the old server so that every tool isn't there twice:</p>
@@ -137,6 +137,7 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
             </>
           ),
           gets: "With the plugin, a new session on any computer also picks up where the last one stopped, even after a crash or a usage limit, and finished work shows whether your checks passed on the current code.",
+          sends: <>The plugin reports each session's branch, commits, file names and checks from every git repo you work in, and never code or command output. <a className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg" href="/docs#plugin-privacy">What it sends, and how to turn it off in one repo</a>.</>,
           signIn: {
             by: "Run this in a terminal once on each computer:",
             command: signIn.claude,
@@ -151,6 +152,7 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
           by: "Or paste this into ~/.codex/config.toml yourself:",
           more: null,
           gets: null,
+          sends: null,
           signIn: {
             by: "Paste this into ~/.codex/config.toml once on each computer:",
             command: signIn.codex,
@@ -200,6 +202,7 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
         </div>
       )}
       <p className="mt-4 text-sm leading-relaxed text-muted">After this, every session in every repo finds its project, reads what earlier sessions learned and records its progress. You don't set anything up. {agent?.gets}</p>
+      {agent?.sends && <p className="mt-3 text-sm leading-relaxed text-muted">{agent.sends}</p>}
       {token && (
         <p role="status" className={`mt-6 flex items-center gap-2.5 text-sm ${connected ? "text-fg" : "text-muted"}`}>
           <span aria-hidden className={`size-2 rounded-full ${connected ? "bg-ok" : "animate-pulse bg-faint"}`} />

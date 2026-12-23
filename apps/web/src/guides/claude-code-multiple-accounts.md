@@ -72,7 +72,7 @@ A new account means a new session with none of the old conversation, and with Op
 2. Commit what works.
 3. Start the other account's session with "Read the handoff and the last commits, then continue."
 
-[Versolle](/) keeps that handoff outside Claude Code, so it doesn't depend on which account or config folder you're in. Your Versolle connection belongs to you, not to a Claude account. Add it to each config folder once (the same `claude mcp add` command from the [docs](/docs), run with `CLAUDE_CONFIG_DIR` set for the second one). After that, every session under either account opens the project, gets the same rules and notes, and starts from the last handoff. The same works for Codex and on your other machines; see [how to use Claude Code on more than one computer](/guides/claude-code-multiple-computers).
+[Versolle](/) keeps that handoff outside Claude Code, so it doesn't depend on which account or config folder you're in. Your Versolle connection belongs to you, not to a Claude account. Add it to each config folder once (the same commands from the [docs](/docs#claude-code), run with `CLAUDE_CONFIG_DIR` set for the second one). After that, every session under either account opens the project, gets the same rules and notes, and starts from the last handoff. The same works for Codex and on your other machines; see [how to use Claude Code on more than one computer](/guides/claude-code-multiple-computers).
 
 ## Questions
 

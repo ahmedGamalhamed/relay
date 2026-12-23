@@ -13,6 +13,7 @@ import { outcomeOf } from "../packages/agent-plugin/src/outcome.mjs";
 import { DEFAULT_URL, openStore, settings } from "../packages/agent-plugin/src/store.mjs";
 import { VERSION } from "../packages/agent-plugin/src/sender.mjs";
 import { startRelay } from "./support/relay.mts";
+import { fieldsOf, SENT } from "./support/sent-fields.mts";
 
 // The real script runs as Claude Code runs it, with recorded hook inputs. Each test has its own server, data folder and
 // repo, so they can run side by side. Most of the time goes to starting processes.
@@ -64,6 +65,7 @@ before(() => {
 });
 after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
 
+const sent = new Set<string>(); // the fields of every request in this file
 let count = 0;
 /** A computer with the plugin, a repo, and a server to report to. */
 async function world(t: TestContext, { name = "app", answer }: { name?: string; answer?: (call: Call) => Reply | undefined | Promise<Reply> } = {}) {
@@ -81,6 +83,7 @@ async function world(t: TestContext, { name = "app", answer }: { name?: string; 
     for await (const chunk of req) raw += chunk;
     const call = { path: req.url!, auth: req.headers.authorization, raw, body: JSON.parse(raw), at: Date.now() };
     calls.push(call);
+    for (const field of fieldsOf(call.body)) sent.add(field);
     const reply = (await self.answer(call)) ?? {};
     if (reply.hang) return void open.add(res);
     if (reply.wait) await sleep(reply.wait);
@@ -1797,4 +1800,8 @@ describe("with the real API", { concurrency: false }, () => {
     await relay.call(token, "claim_work", { id, agent: "Robin" });
     assert.match(await start("session-start-resume", "s1"), /has it now, so this session shouldn't go on with it/);
   });
+});
+
+test("the privacy page's list of what is sent is complete: every field in the requests above, and no other", { skip: process.execArgv.some((arg) => arg.startsWith("--test-name-pattern")) }, () => {
+  assert.deepEqual([...sent].sort(), Object.keys(SENT).sort());
 });

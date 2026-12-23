@@ -49,9 +49,9 @@ For a project you switch on every day, a copy goes stale too fast. What both age
 
 You can keep these in files both agents read, such as AGENTS.md plus a `docs/notes.md` and a `HANDOFF.md` that you commit. That costs nothing and works for a solo project on one branch. It gets messy with several computers, parallel branches or a teammate, because every note and handoff becomes a commit that can conflict.
 
-Or keep them in a service both agents reach over MCP. That's what [Versolle](/) does. You connect Claude Code with one `claude mcp add` command and Codex with one block in `config.toml`, once per computer ([connect commands](/docs)). Then, in either agent:
+Or keep them in a service both agents reach over MCP. That's what [Versolle](/) does. You connect Claude Code with its plugin and Codex with one block in `config.toml`, once per computer ([connect commands](/docs)). Then, in either agent:
 
-- the session's first call, `open_project`, sends the repo's git remote and gets the project's rules, notes, context, open work and latest handoff back;
+- the session starts with the project's rules, notes, context, open work and latest handoff, found by the repo's git remote;
 - the agent claims a task before changing code, so Claude Code and Codex never work on the same task at once;
 - before stopping, it leaves a handoff, and the next session (in either agent, on any computer) starts from it;
 - notes, rules and context are versioned, so a bad edit by either agent can be restored.

@@ -106,7 +106,7 @@ Tasks built without the plugin, including every task built before it, show **No 
 | A task is claimed (`PostToolUse` on our claim tools) | Links this session to that task | Yes, up to 3 s |
 | Just before a tool call that can mark a task built (`PreToolUse`) | Sends the current state, so the server judges fresh facts | Yes, up to 5 s |
 | A commit is made (`PostToolUse`) | Sends the current state | No |
-| Each turn ends (`Stop`) or is interrupted (`Interrupt`, Claude Code 2.1.335 and later), and before compaction (`PreCompact`) | Sends the current state, if it changed | No |
+| Each turn ends (`Stop`) or is interrupted (`Interrupt`, Claude Code 2.1.335 and later), and before compaction (`PreCompact`) | Sends the current state, if it changed. The end of a turn also sends an unchanged one if a check ran since the last, so that an undone edit is noticed | No |
 | A turn ends on an API error (`StopFailure`) | Sends the state and the error type | No |
 | A subagent with its own task finishes (`SubagentStop`) | Ends that subagent's run | No |
 | The person sends a message (`UserPromptSubmit`) | Shows a waiting "someone took over" message, read from this computer | Yes, no request made |
@@ -186,7 +186,8 @@ bun, pytest, go, cargo, dotnet and similar). A project can list its own instead,
 | Run in the background, or timed out | No: no result was seen |
 
 Agents often pipe test output, so the brief asks them to run checks without pipes. A refusal or an Unverified reply
-names the exact command to run again.
+names the exact command to run again. The exception is a pass in another worktree or an ignored folder: the same command
+would give the same again, so the reply says to start a session in that folder instead.
 
 **Verified** means both of these, for this task:
 

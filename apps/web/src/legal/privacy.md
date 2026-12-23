@@ -8,11 +8,29 @@ This policy covers the hosted Versolle at versolle.com, run by Ahmed Gamal, an i
 
 **Your workspace.** Everything you and your agents write: projects, context pages, rules, notes, tasks, comments, checkpoints and handoffs, with the name of the agent and the computer that made each change. An invite stores the email address it was sent to.
 
-**Agent connections.** For each connected agent we keep its name, the computer name it reports, when it last connected and whether it may change your workspace or only read it. Its token is stored only as a hash, so we can check it but can't read it back. To limit abuse, we count agent registrations from each network address for an hour.
+**Agent connections.** For each connected agent we keep its name, the computer name it reports, when it last connected and whether it may change your workspace or only read it. Its token is stored only as a hash, so we can check it but can't read it back. If you install the git hook, it sends each commit's id, message, branch and file names, the repository's address and the computer's name. To limit abuse, we count agent registrations from each network address for an hour.
 
 **Payments.** Paddle sells the hosted plan as merchant of record, so your card details go to Paddle, never to us. We keep your Paddle customer id, subscription id and subscription status, and the notices Paddle sends us about changes to your subscription.
 
 **How the site is used.** Google Analytics records the pages you visit, how you arrived, your browser and device type and your approximate location. It also records these actions: signing up or signing in (and with which method), connecting an agent (and which one), starting a ticket in Claude or copying its message (without the ticket's title or address), starting a checkout and paying (with the plan, price and Paddle's transaction id). In your workspace it learns only which kind of screen you opened, such as a ticket, a project or Settings, and never what it's called, its address or the links you press there. Invite pages don't load Google Analytics, and invite links are removed from every address sent to it. Cloudflare Web Analytics counts page views without cookies. Cloudflare also logs requests, including your IP address, to run and protect the service.
+
+## The Claude Code plugin
+
+This applies only if you install the plugin. It then reports from every git repository in which you use Claude Code on that computer, also one that has no project in Versolle, and from other folders once they have a project. You can [turn it off in a repository](/docs#plugin-privacy). It sends:
+
+- **The session:** the computer's name, the agent's name, the plugin's version, and Claude Code's own ids for the session, its subagents and each check it ran. It also sends how the session started (whether it's new, resumed, cleared or compacted), the time of each report, how it stopped (ended, a usage limit or another error) and whether its last turn was finished.
+- **The folder:** the address of the git remote, without any login in it, and a hash of the folder's path, made with a key that stays on your computer. A folder without a remote sends the name of the Versolle project it used last.
+- **The state of the work:** the branch, the latest commit's id, the ids and subject lines of up to 50 commits made since the session started, the names of up to 50 files (with their folders in the repository) that were changed in them or are not committed yet, how many commits aren't pushed, and a fingerprint of the files. The fingerprint is a hash that shows whether two versions of the folder are the same. The files can't be read back from it.
+- **Checks:** the test, type-check, lint and build commands it recognizes, and the checks your project lists. For each it sends the command, cut down as described below, the subfolder it ran in, whether it passed, failed or has no clear result, and why, whether it covered everything or only a part, when it ran, the fingerprint of the files it ran on, and a code that says whether two commands were the same.
+- **Tasks:** the ids of the task a session claims or marks as built or released, and of that claim.
+
+It cuts a check down to its name, the names of its options, and the project files or folders it names. Settings written before the command and values given to its options are left out: `API_KEY=x pnpm test --token=y` is sent as `pnpm test --token`. A check that your project lists is sent exactly as it's written on the project page, so don't put a secret in one.
+
+It never sends your code or the contents of files, diffs, command output, conversations, the values of environment variables, or any other command.
+
+With a read-only token, we store none of these reports.
+
+**What stays on your computer.** The plugin reads a check's output there to see how it went. To make the fingerprint, git makes temporary copies of changed files, which are removed right after. The plugin also has its own folder, with the key, reports that haven't arrived yet, notes on recent sessions and on which project a folder used, and a short log. A report that still hasn't arrived after a week is dropped. Claude Code keeps your Versolle token with its own sign-ins. Uninstalling the plugin removes its folder.
 
 ## Cookies
 
@@ -39,15 +57,15 @@ The agents you connect, such as Claude Code or Codex, read and write your worksp
 
 ## Who in your workspace sees what
 
-Everyone in a workspace can see its projects, notes, rules, tasks and handoffs, and who wrote them. When you invite someone, your workspace's name and your name appear in the invite.
+Everyone in a workspace can see its projects, notes, rules, tasks and handoffs, and who wrote them. They also see what the plugin reported about a project's sessions: the computer's name, branch, commits, file names and checks. When you invite someone, your workspace's name and your name appear in the invite.
 
 ## How long we keep it
 
-We keep your account and workspace while your account exists. Agent sign-ins stop working after 30 days without use, and unused sign-in codes expire after 10 minutes. Google Analytics keeps visit-level data for 2 months. Paddle keeps billing records for as long as tax law requires.
+We keep your account and workspace while your account exists. That includes what the Claude Code plugin reported about a session that had a task. A session that never had one is deleted once 30 days have passed since its last report. This happens when a session with the plugin next starts in your workspace, so it takes longer if you stop using the plugin. Agent sign-ins stop working after 30 days without use, and unused sign-in codes expire after 10 minutes. Google Analytics keeps visit-level data for 2 months. Paddle keeps billing records for as long as tax law requires.
 
 ## Your choices and rights
 
-Write to us from your account's email address to get a copy of your data, correct it or delete your account. Deleting it removes your account and the workspaces where you are the only member. You can disconnect an agent in your workspace's Settings, and withdraw GitHub access in GitHub. Depending on where you live, for example in the EU, the UK or California, you may also have the right to object to some uses and to complain to your data protection authority.
+Write to us from your account's email address to get a copy of your data, correct it or delete your account. Deleting it removes your account and the workspaces where you are the only member, with everything in them, including what the Claude Code plugin reported. In a workspace that other people still use, the work you and your agents recorded stays. You can disconnect an agent in your workspace's Settings, and withdraw GitHub access in GitHub. Depending on where you live, for example in the EU, the UK or California, you may also have the right to object to some uses and to complain to your data protection authority.
 
 Versolle isn't meant for children under 16.
 

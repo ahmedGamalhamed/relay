@@ -36,6 +36,33 @@ pnpm test
 
 ## Agents
 
+### Claude Code
+
+The plugin lets a new session pick up where the last one stopped, on any computer, even after a crash or a usage limit. A finished task shows whether your checks passed on the code as it was marked built.
+
+It needs Node.js 18 or later and Claude Code 2.1.139 or later. Create a token in Settings, then run this once on each computer:
+
+```bash
+claude plugin marketplace add ahmedGamalhamed/relay
+claude plugin install versolle@versolle --config token=rly_...
+```
+
+For your own copy of Versolle, or a local one, add `--config url=https://<your-host>` (without `/mcp`) to the second command.
+
+- **Connected before?** Remove the old server with `claude mcp remove --scope user relay`, and change `mcp__relay` to `mcp__plugin_versolle_relay` in your permission rules.
+- **Updates:** in Claude Code, type `/plugin`, open Marketplaces, choose versolle and turn on auto-update. To update by hand, run these, then start a new session or type `/reload-plugins`:
+
+  ```bash
+  claude plugin marketplace update versolle
+  claude plugin update versolle@versolle
+  ```
+
+- **What Verified means:** a full test run, or every check the project lists, passed on the code as it was when the task was marked built. It catches skipped, failed and outdated checks, not an agent set on cheating. [The docs](https://versolle.com/docs#proof) explain which checks count and how to work in a git worktree.
+- **What it sends:** branch, commit titles, file names and check results from every git repo you use Claude Code in, never code or command output. [Every field](https://versolle.com/privacy#the-claude-code-plugin).
+- **Limits:** Claude Code only for now, with Codex later. It doesn't use `HTTPS_PROXY`. macOS, Linux and Node.js 18 and 20 haven't been tested yet.
+
+### Any other MCP client
+
 1. Add `http://localhost:4321/mcp` as a remote MCP server. A client that supports OAuth (Claude Code's `/mcp`,
    `codex mcp login`, claude.ai connectors) opens a page where you sign in and approve it, with no token to copy.
 2. Or sign in, create an API token in Settings, and send `Authorization: Bearer <token>` with each request.
@@ -48,11 +75,11 @@ set RELAY_MCP_URL=http://localhost:4321/mcp
 pnpm run mcp-stdio
 ```
 
-Connect each agent once per computer: run its connect command once, and it covers every repo on that computer. After that, every session starts with `open_project`, called with the repo's git remote. It finds the project, or creates it the first time, and returns the rules, notes, context, open work and latest handoff, so each session starts with what the last one learned. Agents save notes (one fact a later session would need), write the project's context, create and claim work, and call `leave_handoff` before they stop. A second session cannot start on an item until that handoff exists, unless it takes over from a session that is gone. Changes to notes, context, rules and projects are versioned and can be restored in the app.
+Connect each agent once per computer: run its connect command once, and it covers every repo on that computer. After that, every session starts with `open_project` (the Claude Code plugin does this part by itself), called with the repo's git remote. It finds the project, or creates it the first time, and returns the rules, notes, context, open work and latest handoff, so each session starts with what the last one learned. Agents save notes (one fact a later session would need), write the project's context, create and claim work, and call `leave_handoff` before they stop. A second session cannot start on an item until that handoff exists, unless it takes over from a session that is gone. Changes to notes, context, rules and projects are versioned and can be restored in the app.
 
 The MCP server sends these instructions when the agent connects. [`skills/relay/SKILL.md`](skills/relay/SKILL.md) carries the same routine for clients that don't read server instructions.
 
-Optionally, install the [git hook](docs/SELF_HOST.md#save-commits-automatically) in a cloned repo to record commits against the open session without using tokens, so a session that dies can be taken over.
+Optionally, install the [git hook](docs/SELF_HOST.md#save-commits-automatically) in a cloned repo to record commits against the open session without using tokens, so a session that dies can be taken over. The Claude Code plugin already does this, so the hook is for other agents.
 
 ## Hosted workspace
 

@@ -40,13 +40,13 @@ export const publicPages = {
     path: "/docs",
     title: "Connect Claude Code or Codex Over MCP | Versolle Docs",
     description:
-      "Connect Claude Code, Codex or another MCP client to Versolle by signing in or with a token. Each session then starts from your rules, context and last handoff.",
+      "Connect Claude Code or Codex with a token or by signing in. Each session starts from the last handoff, and the Claude Code plugin shows if your checks passed.",
   },
   privacy: {
     path: "/privacy",
     title: "Privacy Policy: What Versolle Collects and Why | Versolle",
     description:
-      "See what Versolle stores when you sign in, connect agents or pay, who else handles it (Cloudflare, Google, GitHub, Paddle) and how to get a copy or delete it.",
+      "See what Versolle stores when you sign in, connect agents or pay, what the Claude Code plugin sends and never sends, and how to get a copy or delete your data.",
   },
   terms: {
     path: "/terms",
@@ -57,7 +57,7 @@ export const publicPages = {
 } satisfies Record<string, PublicPage>;
 
 // When each legal page last changed. Shown on the page and given to the sitemap.
-export const legalUpdated = { privacy: "2026-12-22", terms: "2026-12-21" };
+export const legalUpdated = { privacy: "2026-12-23", terms: "2026-12-21" };
 
 // The pricing page's title and description while the team plan is on sale, so search results show the price.
 export const pricingOnSale = {

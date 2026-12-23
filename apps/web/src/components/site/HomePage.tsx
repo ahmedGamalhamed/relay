@@ -127,7 +127,7 @@ function Recovery() {
 }
 
 const questions: [string, string][] = [
-  ["What does Versolle see of my code?", "The git hook sends the repo address, branch, commit hash, message, file names and computer name, never file contents. Handoffs hold whatever your agent writes in them. Signing in with GitHub grants access to your repos, which Versolle uses to show branches, pull requests and issues."],
+  ["What does Versolle see of my code?", "Never your files. The Claude Code plugin and the git hook send names and results: the repo address, branch, commit messages, file names and computer name, and from the plugin also which checks passed. The privacy policy lists every field. Handoffs hold whatever your agent writes in them. Signing in with GitHub grants access to your repos, which Versolle uses to show branches, pull requests and issues."],
   ["Can two agents take the same task?", "Only one session can hold a task. The next one can claim it once a handoff is saved, or take over if the first session is gone."],
   ["How many tokens does it use?", "A normal session makes two or three Versolle calls: one to claim the task, one to leave the handoff, and sometimes one to pick from the list. The git hook records commits without using tokens."],
 ];
@@ -157,7 +157,7 @@ export default function HomePage({ billing, children }: { billing: Billing; chil
         </ul>
         <a href="/use-cases" className="mt-6 inline-flex min-h-11 items-center font-medium">All use cases</a>
       </section>
-      <Split title="Connect your agent with one command" body="Create a token in Settings and run the command for your agent. It can then claim tasks, read your rules and leave handoffs.">{children}</Split>
+      <Split title="Connect once, and every repo on that computer is covered" body="Create a token in Settings and run the commands for your agent. It can then claim tasks, read your rules and leave handoffs. In Claude Code, a finished task also shows whether your checks passed.">{children}</Split>
       <section className={`${shell} pt-32 sm:pt-40`}>
         <h2 className="mb-12 max-w-[640px] text-3xl leading-tight font-medium tracking-[-0.03em] text-balance sm:text-[42px]">Sign in and start, or keep it on your own account</h2>
         <Hosting {...billing} cta={{ href: "/pricing", label: "See pricing" }} />

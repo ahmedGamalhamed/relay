@@ -1,11 +1,11 @@
 import { useState } from "react";
-import { connectCommands } from "../../lib/commands";
+import { connectCommands, pluginNeeds } from "../../lib/commands";
 import { Code, CopyButton } from "../ui/CodeBox";
 
 export default function AgentTabs({ mcpUrl }: { mcpUrl: string }) {
   const commands = connectCommands(mcpUrl);
   const agents = [
-    { name: "Claude Code", command: commands.claude, note: "Put your token in place of rly_..." },
+    { name: "Claude Code", command: commands.claudePlugin, note: <>Put your token in place of rly_... The plugin needs {pluginNeeds}. <a className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg" href="/docs#claude-code">Connect without it</a>.</> },
     { name: "Codex", command: commands.codex, note: "Paste into ~/.codex/config.toml, with your token in place of rly_..." },
   ];
   const [active, setActive] = useState(0);
