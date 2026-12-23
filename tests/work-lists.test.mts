@@ -240,6 +240,7 @@ test("the checks so far never claim more than the verdict that a person's click 
     return data.session as string;
   };
   const edited = state({ contentId: "content-2", uncommitted: ["z.ts"] });
+  const lint = (over = {}) => check({ core: "pnpm lint", kind: "lint", ...over });
   const cases: Record<string, { words: string; reason: string; make: (session: string) => Promise<string> }> = {
     "nothing changed": {
       words: "passed", reason: "Checks passed on the current code.",
@@ -267,11 +268,66 @@ test("the checks so far never claim more than the verdict that a person's click 
         return work;
       },
     },
-    "edited, then tested, before the turn ends": {
+    "edited, then tested, and perhaps edited again, before the turn ends": {
       words: NOT_KNOWN, reason: "Code changed after the last passing check.",
       make: async (session) => {
         const work = await claim("Search", session);
         await send({ session, checks: [check({ contentId: "content-2" })] });
+        return work;
+      },
+    },
+    "tested, edited, then linted, before the turn ends": {
+      words: "passed,passed on older code", reason: "Code changed after the last passing check.",
+      make: async (session) => {
+        const work = await claim("Search", session);
+        await passed(session);
+        await send({ session, checks: [lint({ contentId: "content-2" })] });
+        return work;
+      },
+    },
+    "tested, then the code changed while a check ran": {
+      words: `result unknown,${NOT_KNOWN}`, reason: "Couldn't confirm what the code looks like now.",
+      make: async (session) => {
+        const work = await claim("Search", session);
+        await passed(session);
+        await send({ session, checks: [lint({ result: "unknown", why: "changed", contentId: null })] });
+        return work;
+      },
+    },
+    "tested, then a check in another folder, and one on nobody knows what": {
+      words: `${NOT_KNOWN},passed in another folder,passed`, reason: "Checks passed on the current code.",
+      make: async (session) => {
+        const work = await claim("Search", session);
+        await passed(session);
+        await send({ session, checks: [lint({ why: "elsewhere", contentId: null })] });
+        await send({ session, checks: [lint({ core: "pnpm typecheck", contentId: null })] });
+        return work;
+      },
+    },
+    "tested, edited, linted and undone, once the turn is over": {
+      words: "passed on older code,passed", reason: "Checks passed on the current code.",
+      make: async (session) => {
+        const work = await claim("Search", session);
+        await passed(session);
+        await send({ session, checks: [lint({ contentId: "content-2" })] });
+        await send({ session, state: state() });
+        return work;
+      },
+    },
+    "tested, then a helper linted in a worktree of its own": {
+      words: `${NOT_KNOWN},passed`, reason: "Checks passed on the current code.",
+      make: async (session) => {
+        const work = await claim("Search", session);
+        await passed(session);
+        await send({ session, agentId: "helper", folder: "f2", checks: [lint({ contentId: "content-9" })] });
+        return work;
+      },
+    },
+    "never tested here, but a helper's tests passed in a worktree of its own": {
+      words: NOT_KNOWN, reason: "Code changed after the last passing check.",
+      make: async (session) => {
+        const work = await claim("Search", session);
+        await send({ session, agentId: "helper", folder: "f2", checks: [check({ contentId: "content-9" })] });
         return work;
       },
     },

@@ -7,7 +7,7 @@ import { claimsOf, contentRead, firstClaim, knownCheck, offsets, type Facts } fr
 import { handoffWrites, type WrittenHandoff } from "./handoff";
 import { now } from "./ids";
 import { ownChecks, type ProjectRow } from "./projects";
-import { cut, decideProof, fewChecks, isFailure, isNotHere, NOT_ARRIVED, placeOf, type Proof } from "./proof";
+import { cut, decideProof, fewChecks, isFailure, isNotHere, NOT_ARRIVED, placeOf, type CheckRow, type Proof, type Read } from "./proof";
 import type { WorkRow } from "./work";
 
 /** Whoever is signed in with a token is an agent. Only the signed-in app is a person. */
@@ -95,6 +95,16 @@ const judgedRun = ({ item, runs }: Task): TaskRun | undefined =>
     .filter((entry) => entry.workItemId === item.id)
     .sort((a, b) => (b.statusCheckAt ?? 0) - (a.statusCheckAt ?? 0) || b.lastSeenAt - a.lastSeenAt)[0];
 
+/**
+ * The last check that says what the code was like after the run read it: by its content id, or by a change while it ran.
+ * A helper's says nothing, as it may have a folder of its own.
+ */
+const newerCheck = <T extends CheckRow & { agentId: string }>(checks: T[], read: Read) =>
+  checks
+    .filter((check) => check.runId === read.runId && !check.agentId && check.ranAt > read.at && (check.contentId !== null || check.why === "changed"))
+    .sort((a, b) => a.ranAt - b.ranAt)
+    .at(-1);
+
 function judge(task: Task, by: By): Proof {
   const { item, project, runs } = task;
   if (!runs.length) return NONE;
@@ -103,7 +113,17 @@ function judge(task: Task, by: By): Proof {
     return { ...check, earliest: run?.earliest(run.onComputer(check.ranAt)) };
   });
   const required = ownChecks(project);
-  if (by.type === "human") return decideProof({ checks, contentId: lastContent(task, item.id), read: lastRun(task)?.read, required, fresh: true });
+  if (by.type === "human") {
+    const contentId = lastContent(task, item.id);
+    const read = lastRun(task)?.read;
+    const proof = decideProof({ checks, contentId, read, required, fresh: true });
+    const newer = contentId !== null && read ? newerCheck(checks, read) : undefined;
+    if (!newer) return proof;
+    const since = { ...read!, at: newer.ranAt, earliest: newer.earliest ?? read!.earliest };
+    const later = decideProof({ checks, contentId: newer.contentId, read: since, required, fresh: true });
+    // It can only take Verified away: nobody knows of an edit after that check until the turn ends.
+    return later.verdict === "verified" && proof.verdict !== "verified" ? proof : later;
+  }
   const run = judgedRun(task);
   return decideProof({ checks, contentId: run?.state?.contentId ?? null, read: run?.read, required, fresh: run !== undefined && isFresh(task, run) });
 }

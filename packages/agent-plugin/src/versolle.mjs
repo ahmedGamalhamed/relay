@@ -315,6 +315,7 @@ async function afterCommand(input, job) {
   const outcome = outcomeOf(input, ran, (subdir) => (root ? join(root, subdir) : null));
   if (outcome) {
     const at = session.tick();
+    session.set("checked", at);
     const task = session.taskNow(agentId);
     // Of a changed command nobody can tell whether what was noted passed. If it failed, both count as failed: what was
     // noted and what really ran. A check that is in both belongs to what ran, and has failed if either form shows it.

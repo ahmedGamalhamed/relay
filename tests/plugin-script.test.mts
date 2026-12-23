@@ -468,6 +468,22 @@ describe("the script", { concurrency: TOGETHER }, () => {
     assertPrivate(w);
   });
 
+  test("after a check the turn's end sends the state again, once, even if nothing changed", async (t) => {
+    const w = await world(t);
+    const states = () => w.reports().filter((report) => report.state).map(({ sentAt, ...report }) => report);
+    await w.quietly("stop");
+    const [first] = states();
+    for (const turn of [1, 2]) {
+      await w.command("bash-pass");
+      await w.quietly("pre-compact");
+      await w.command("bash-fail");
+      await w.quietly("stop");
+      await w.quietly("stop");
+      assert.deepEqual(states(), Array(turn + 1).fill(first));
+    }
+    assertPrivate(w);
+  });
+
   test("a usage limit and another error are told apart, and the next turn clears them", async (t) => {
     const w = await world(t);
     await w.quietly("stop-failure-rate-limit");
@@ -1438,6 +1454,75 @@ describe("with the real API", { concurrency: false }, () => {
     await r.tool("leave_handoff", { id, summary: "Done", nextAction: "None" });
     return (await r.tool("mark_built", { id })).proof as string;
   };
+
+  /** What a person gets who marks the task built. */
+  const clicked = async ({ relay }: Awaited<ReturnType<typeof real>>, id: string) => {
+    assert.equal((await relay.api(`work/${id}`, { method: "PATCH", body: { status: "built" } })).status, 200);
+    return JSON.parse((relay.sqlite.prepare("SELECT proof FROM work_items WHERE id = ?").get(id) as Json).proof).reason as string;
+  };
+  const PASSED = "Checks passed on the current code.";
+  const CHANGED = "Code changed after the last passing check.";
+
+  test("a check on an edit that is then undone counts until the turn ends, and never against the agent's own mark", async (t) => {
+    const r = await real(t);
+    const { w, extra, start, tool, run, command, task } = r;
+    await start("session-start-startup", "s1");
+    const tried = async (title: string) => {
+      const id = await task(title);
+      await run("user-prompt");
+      await tool("claim_work", { id });
+      await command("bash-pass");
+      await run("stop");
+      await run("user-prompt");
+      w.write("a.ts", "tried\n");
+      await w.command("bash-pass", { command: "pnpm lint", extra });
+      return id;
+    };
+    assert.equal(await clicked(r, await tried("Edited")), CHANGED);
+    w.write("a.ts", "one\n");
+    const undone = await tried("Undone");
+    w.write("a.ts", "one\n");
+    await run("stop");
+    assert.equal(await clicked(r, undone), PASSED);
+    const marked = await tried("Marked by the agent");
+    w.write("a.ts", "one\n");
+    assert.equal(await verdictOf(r, marked), `Verified. ${PASSED}`);
+  });
+
+  test("a check that ends while an older state is being sent is followed by a new state", async (t) => {
+    for (const isOver of [false, true]) {
+      const r = await real(t);
+      const { w, extra, start, tool, run, command, task } = r;
+      await start("session-start-startup", "s1");
+      const id = await task("Search");
+      await tool("claim_work", { id });
+      w.write("a.ts", "done\n");
+      await command("bash-pass");
+      let letGo = () => {};
+      const held = new Promise<void>((done) => (letGo = done));
+      const answer = w.self.answer;
+      w.self.answer = async (call) => {
+        if (call.body.state) await held;
+        return answer(call);
+      };
+      const states = () => w.reports().filter((report) => report.state).length;
+      const before = states();
+      await w.hook("stop", {}, extra);
+      for (let i = 0; i < 1500 && states() === before; i++) await sleep(20);
+      w.write("a.ts", "tried\n");
+      const lint = { tool_use_id: "lint", tool_input: { command: "pnpm lint" } };
+      await w.hook("bash-pass-before", lint, extra);
+      await w.hook("bash-pass", lint, extra);
+      w.write("a.ts", "done\n");
+      // The turn ends before or after the older state has arrived.
+      if (isOver) await w.hook("stop", {}, extra);
+      letGo();
+      await w.settled();
+      if (!isOver) await run("stop");
+      assert.equal(states(), before + 2);
+      assert.equal(await clicked(r, id), PASSED, `the turn ended ${isOver ? "before" : "after"} it arrived`);
+    }
+  });
 
   test("a pass in a worktree or an ignored repo doesn't verify the folder around it", async (t) => {
     const r = await real(t);

@@ -132,7 +132,7 @@ export function openSender(env) {
     if (body.state && stateKey) session.remove(`sent-${stateKey}`);
     const { verdict, body: reply } = await send(session, PATHS.report, fit(envelope(at, body)), timeoutMs);
     if (verdict !== "arrived") return verdict;
-    if (body.state && stateKey) session.set(`sent-${stateKey}`, fingerprint);
+    if (body.state && stateKey) session.set(`sent-${stateKey}`, `${fingerprint} ${at}`);
     if (typeof reply.notice === "string" && reply.notice) session.set("notice", reply.notice);
     if (typeof reply.project === "string" && body.folder) store.rememberProject(body.folder, reply.project);
     // It names the project of a claim that it knows. Another server's claim changes nothing there.
@@ -304,7 +304,11 @@ export async function runSender(env, job) {
     const at = session.tick();
     const closes = job.closes && job.closes + session.ahead();
     const facts = gather(store, session, cwd, agentId, 8_000, job.stopped);
-    const known = !session.items().some((item) => item.kind === "state") && session.get(`sent-${facts.stateKey}`) === facts.fingerprint;
+    const [sent, sentAt] = (session.get(`sent-${facts.stateKey}`) ?? "").split(" ");
+    // To the server a check after the last state means that the code may have changed, also once an edit is undone. So
+    // each turn ends with a state that is newer than its checks.
+    const isOlder = closes && Number(session.get("checked")) > Number(sentAt);
+    const known = !session.items().some((item) => item.kind === "state") && sent === facts.fingerprint && !isOlder;
     if (!facts.state && !(job.stopped && session.isKnown())) say("No state sent: git didn't answer, or this isn't a git repo.");
     else if (known) closeTurn(session, closes);
     else session.put("state", at, agentId, { session: id, agentId, ...facts, stopped: job.stopped, closes: facts.state && closes });
