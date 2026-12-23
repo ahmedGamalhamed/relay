@@ -3,7 +3,7 @@
 /**
  * Splits a command into simple commands, each a list of words, and notes anything that can hide a result.
  * A word keeps its `value` without quotes, its `raw` text and position, and `pattern` if it holds an unquoted [ or {.
- * A segment run with PowerShell's "&" has `called` set.
+ * A segment run with PowerShell's "&" has `called` set, and one with a redirect into a file has `writes` set.
  * `isSetup` says which commands may come before a ";" in PowerShell.
  */
 export function split(command, powershell, isSetup) {
@@ -32,12 +32,14 @@ export function split(command, powershell, isSetup) {
     word.end = i;
     word.raw = command.slice(word.start, i);
     if (redirect === "<<") heredocs.push(word.value);
+    else if (redirect?.includes(">") && !isNoFile(redirect, word.value)) words.writes = true;
     if (redirect) redirect = null;
     else words.push(word);
     word = null;
   };
   const endSegment = () => {
     if (words.length) segments.push(words);
+    else if (words.writes) hidden = true; // nothing but a redirect, which empties a file
     words = [];
     newline = false;
   };
@@ -165,7 +167,7 @@ export function split(command, powershell, isSetup) {
       endWord();
       const operator = command.slice(i).match(/^(<<<|<<-?|<>|<&|<|&>>|&>|>>|>&|>\||>)/)[0];
       i += operator.length;
-      redirect = operator === "<<" || operator === "<<-" ? "<<" : ">";
+      redirect = operator === "<<-" ? "<<" : operator;
       if (redirect === "<<") hidden = true;
     } else if (powershell && char === "&" && two !== "&&" && two !== "&>" && !word && !words.length) {
       words.called = true; // the call operator, not a background job
@@ -191,3 +193,7 @@ export function split(command, powershell, isSetup) {
   endSegment();
   return { segments, piped, hidden };
 }
+
+/** Whether a redirect goes to another output, as in 2>&1, or nowhere. */
+const isNoFile = (redirect, target) =>
+  (redirect === ">&" && /^(\d+-?|-)$/.test(target)) || /^(\/dev\/(null|stdout|stderr|tty)|nul|\$null)$/i.test(target);

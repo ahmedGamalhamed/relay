@@ -7,7 +7,7 @@ import { claimsOf } from "./facts";
 import { handoffWrites, type WrittenHandoff } from "./handoff";
 import { now } from "./ids";
 import { ownChecks, type ProjectRow } from "./projects";
-import { decideProof, isFailure, NOT_ARRIVED, placeOf, type Proof } from "./proof";
+import { decideProof, isFailure, isNotHere, NOT_ARRIVED, placeOf, type Proof } from "./proof";
 import type { WorkRow } from "./work";
 
 /** Whoever is signed in with a token is an agent. Only the signed-in app is a person. */
@@ -148,6 +148,9 @@ const claimFirst = (then: string) =>
 
 /** What an agent can do to prove the task, ending with `then`. `kept` says the verdict is from earlier. */
 function howTo({ item, project, runs }: Task, proof: Proof, then: string, kept: boolean): string {
+  if (isNotHere(proof)) {
+    return `To prove it, start a session in that folder, if it is a worktree or repo of its own, claim the task there with claim_work and run its checks. Then ${then}.`;
+  }
   if (!kept && proof.reason === NOT_ARRIVED) {
     return runs.some((run) => run.workItemId === item.id)
       ? `To prove it, ${then}. If this session hasn't claimed the task, claim it and run its checks first.`
@@ -200,7 +203,8 @@ function decide(task: Task, status: string, by: By, instead: string): { proof: P
   }
   const again = status === "built" ? "mark it built again" : "mark it built again and release it";
   const lead = proof.verdict === "none" ? "" : `${noReport(task)} `;
-  const how = unclaimed ? lead + claimFirst(again) : howTo(task, proof, again, kept);
+  const stays = isNotHere(proof) ? " Otherwise it stays Unverified." : "";
+  const how = unclaimed ? lead + claimFirst(again) : howTo(task, proof, again, kept) + stays;
   // Marking a built task again without new facts says nothing against what was found before.
   const keep = kept || (nothingNew && item.status === "built" && status === "built");
   return { proof: keep ? before : proof, keep, says: says(status, proof, how, kept) };

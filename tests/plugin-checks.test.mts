@@ -479,14 +479,77 @@ test("only known commands before a check keep its result", () => {
     "test -f x && pnpm test",
     "set -euo pipefail && pnpm test",
     "set -e -u -x -o pipefail && pnpm test",
-    "git pull && rm -rf dist && pnpm test",
+    "git fetch && rm -rf dist && pnpm test",
     "pnpm test && exit 0",
   ]);
   const shell = "powershell" as const;
   spoiled(["Exit 0 && pnpm test", "EXIT 0 && pnpm test", "New-Alias pnpm x && pnpm test", "Set-Item env:ONLY a && pnpm test", "Invoke-Build && pnpm test"], { shell });
-  whole(["ECHO hi && pnpm test", "Write-Host hi && pnpm test", "write-output hi && pnpm test", "Git pull && pnpm test", "node x.js && pnpm test"], { shell });
+  whole(["ECHO hi && pnpm test", "Write-Host hi && pnpm test", "write-output hi && pnpm test", "Git fetch && pnpm test", "node x.js && pnpm test"], { shell });
   const [, test] = parseChecks("pnpm build && exit 0 && pnpm test");
   assert.equal(test.certain, false);
+});
+
+test("a git command that may change files makes the checks after it uncertain", () => {
+  const unsure = [
+    "git stash && pnpm test && git stash pop", "git stash push -- a.ts && pnpm test", "git checkout main && pnpm test && git checkout -",
+    "git switch main && pnpm test", "git restore . && pnpm test", "git reset --hard && pnpm test", "git pull && pnpm test", "git unheard-of && pnpm test",
+    "git -C . stash && pnpm test", "git -c a.b=c stash && pnpm test", "git --no-pager --git-dir .git stash && pnpm test", "git --git-dir=.git stash && pnpm test",
+    "git --new-option status stash && pnpm test", "GIT_TRACE=1 git stash && pnpm test", "/usr/bin/git stash && pnpm test", "git.exe stash && pnpm test",
+    "time git stash && pnpm test", "git status && git stash && cd web && pnpm test", "git stash apply && pnpm test", "git worktree add x && pnpm test",
+  ];
+  const sure = [
+    "git status && pnpm test", "git add -A && pnpm test && git commit -m x", "git diff --stat && git log -1 && git show && pnpm test", "git fetch origin && pnpm test && git push",
+    "git rev-parse HEAD && git ls-files && pnpm test", "git stash list && pnpm test", "git stash show -p && pnpm test", "git worktree list && pnpm test",
+    "git -C web status && pnpm test", "git -c a.b=stash --no-pager diff && pnpm test", "git --version && pnpm test", "git && pnpm test",
+    "git branch -a && git remote -v && pnpm test", "pnpm test && git stash", "pnpm test && git checkout main", "git commit -m 'git stash' && pnpm test",
+  ];
+  for (const command of unsure) one(command, { certain: false, why: "hidden" });
+  for (const command of sure) one(command, { certain: true, why: null, full: true });
+  one("Git Stash && pnpm test", { certain: false }, { shell: "powershell" });
+  // It is still the same check: the project's own, with the same id.
+  one("git stash && ./ci.sh && git stash pop", { listed: "./ci.sh", certain: false }, { listed: ["./ci.sh"] });
+  const [own] = parseChecks("git stash && ./ci.sh && git stash pop", { listed: ["git stash && ./ci.sh && git stash pop"] });
+  assert.deepEqual([own.listed !== null, own.certain], [true, false]);
+  // Only what comes after it.
+  assert.deepEqual(parseChecks("pnpm lint && git stash && pnpm test && git stash pop").map((check) => check.certain), [true, false]);
+});
+
+test("files changed before a check and again after it make it uncertain", () => {
+  const changes = [
+    "mv a b", "cp a b", "rm a", "sed -i s/a/b/ a.ts", "sed -Ei.bak s/a/b/ a.ts", "sed --in-place s/a/b/ a.ts", "perl -pi -e s/a/b/ a.ts", "patch -p1 -i x.diff", "cat x | tee a.ts",
+    "echo x > a.ts", "echo x >> a.ts", "cat x >| a.ts", "echo x &> a.ts", "echo x >& a.ts", "/bin/mv a b", "A=1 mv a b", "ln -sf a b", "bash -c 'mv a b'",
+    "sudo mv a b", "env A=1 git stash", "node -e 'x'", "python3 -c 'x'", "find . -name x -delete", "gh pr checkout 5",
+  ];
+  const leaves = ["cat a", "sed s/a/b/ a.ts", "perl x.pl", "echo x 2>&1", "echo x >&2", "echo x > /dev/null", "cat < a.ts", "node x.js", "gh pr view", "git status", "ls 2>/dev/null", "find . -name x"];
+  const piped = (command: string) => (command.includes("|") && !command.includes(">|") ? "piped" : null);
+  for (const change of changes) {
+    one(`${change} && pnpm test && mv b a`, { certain: false, why: "hidden" });
+    one(`mv b a && pnpm test && ${change}`, { certain: false, why: "hidden" });
+    // One of them alone shows in the content.
+    one(`${change} && pnpm test`, { why: piped(change) });
+    one(`pnpm test && ${change}`, { why: piped(change) });
+  }
+  for (const command of leaves) {
+    one(`${command} && pnpm test && mv b a`, { certain: true });
+    one(`mv b a && pnpm test && ${command}`, { certain: true });
+  }
+  one("mv a b && pnpm test && git stash", { certain: false });
+  one("> a.ts && pnpm test", { certain: false });
+  for (const command of ["pnpm install && pnpm test", "rm -rf dist && pnpm test > out.log", "mv a b && mv c d && pnpm test"]) one(command, { certain: true });
+  assert.deepEqual(parseChecks("rm -rf dist && pnpm build && pnpm test").map((check) => check.certain), [true, true]);
+  // What a check writes itself can't undo anything, but the next one runs with it.
+  assert.deepEqual(parseChecks("pnpm lint > l.log && pnpm test && rm l.log").map((check) => check.certain), [true, false]);
+  assert.deepEqual(parseChecks("mv a b && pnpm test > t.log && pnpm lint > l.log").map((check) => check.certain), [true, true]);
+  assert.deepEqual(parseChecks("pnpm lint && mv a b && pnpm test && mv b a").map((check) => check.certain), [true, false]);
+  // The project's own command decides itself which files it needs.
+  const chain = "cp .env.test .env && pnpm test && rm .env";
+  assert.equal(parseChecks(chain, { listed: [chain] })[0].certain, true);
+
+  const shell = "powershell" as const;
+  for (const change of ["Move-Item b a", "mv b a", "Set-Content a.ts x", "'x' | Out-File a.ts", "Remove-Item a", "Copy-Item a b", "echo x > a.ts", "ni a.ts", "cmd /c 'ren a b'"]) {
+    one(`echo x > a.ts && pnpm test && ${change}`, { certain: false, why: "hidden" }, { shell });
+  }
+  for (const command of ["echo x > a.ts && pnpm test && Get-Content a.ts", "echo x > $null && pnpm test && mv b a", "echo x 2>&1 && pnpm test && mv b a"]) one(command, { certain: true }, { shell });
 });
 
 test("timeout --preserve-status can hide a failure", () => {
@@ -761,7 +824,10 @@ test("a check says every folder it works in", () => {
   }
   // The project's own chain works in every folder it goes through.
   const chain = "cd web && pnpm test && cd ../api && ./ci.sh";
-  assert.deepEqual(at(chain, { listed: [chain] })[0], [".", "./web", "./api"]);
+  assert.deepEqual(at(chain, { listed: [chain] })[0], ["./web", "./api"]);
+  // Where nothing runs doesn't matter, also if it isn't known.
+  const back = "pushd web && pnpm test && popd";
+  assert.deepEqual(at(back, { listed: [back] })[0], ["./web"]);
   const [own] = parseChecks("node tools/ci.js --only=api", { root: "/repo", listed: ["node tools/ci.js --only=api"], exists: (path: string) => /tools|api$/.test(path) });
   assert.deepEqual(own.named.filter((path) => !path.includes("=")), ["/repo/tools/ci.js", "/repo/api"]);
 });

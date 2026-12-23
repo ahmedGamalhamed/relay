@@ -179,6 +179,29 @@ test("an Unverified reply has the reason and the exact command, and says the tas
   }
 });
 
+const ELSEWHERE = "pnpm test in x passed in another worktree or an ignored folder, so it says nothing about the code here.";
+const START_THERE = "To prove it, start a session in that folder, if it is a worktree or repo of its own, claim the task there with claim_work and run its checks.";
+const elsewhere = () => check({ checkId: "x", subdir: "x", why: "elsewhere", contentId: null });
+
+test("after a pass in another worktree the reply doesn't ask for the same again", async () => {
+  const { relay, token } = await setup();
+  const work = await worked(relay, token, () => [elsewhere()]);
+  const { data } = await markBuilt(relay, token, work);
+  assert.equal(data.proof, `Built, but Unverified. ${ELSEWHERE} ${START_THERE} Then mark it built again. Otherwise it stays Unverified.`);
+  assert.equal(stored(relay, work).proof.rerun, null);
+  // A long name leaves the advice as it is.
+  const long = await worked(relay, token, () => [{ ...elsewhere(), subdir: "x/".repeat(300) }]);
+  assert.ok((await markBuilt(relay, token, long)).data.proof.endsWith(`${START_THERE} Then mark it built again. Otherwise it stays Unverified.`));
+
+  // Also not where the project lists checks: here they would pass on code that nobody changed.
+  await requireProof(relay, ["pnpm test"]);
+  const refused = await worked(relay, token, () => [elsewhere()]);
+  assert.equal(
+    (await markBuilt(relay, token, refused)).error,
+    `Nothing was saved: this project requires proof before an agent sets a task to built. ${ELSEWHERE} ${START_THERE} Then try again. If you can't, ask a person to mark it built.`,
+  );
+});
+
 test("a long command's failure still reads as one", async () => {
   const { relay, token } = await setup();
   const work = await worked(relay, token, () => [check({ shown: `pnpm test ${"a.ts ".repeat(150)}b.ts`, full: false, whole: false, result: "failed" })]);
@@ -640,6 +663,7 @@ test("a check that could never count is refused with what to write instead", asy
     "pnpm test | tail -5", "pnpm test || true", "pnpm test; echo done", "pnpm test `date`", "pnpm test $(date)", "(pnpm test)", "pnpm test &",
     "pnpm test 'open", 'pnpm test "open', "pnpm test && pnpm lint 'open", "pnpm test <<EOF", "pnpm test <<-EOF && pnpm lint", "#pnpm test", "# pnpm test",
     "pnpm test & pnpm lint", "pnpm test\npnpm lint", "timeout --preserve-status 60 pnpm test", "timeout -k 5 --preserve-status 60 pnpm test",
+    "git stash && pnpm test && git stash pop", "git -c a.b=c checkout main && pnpm test", "cd web && git pull && pnpm test",
   ];
   for (const command of never) {
     const { status, body } = await patch(relay, "projects/app", { name: "Changed", requiredChecks: ["pnpm lint", command] });
@@ -653,6 +677,7 @@ test("a check that could never count is refused with what to write instead", asy
   const count = [
     "cd web && pnpm test", "pnpm lint && pnpm test", "pnpm test 2>&1", "timeout 60 pnpm test", "cd 'my app' && pnpm test", `pnpm test "it's"`,
     "pnpm test it\\'s", "pnpm test # it's quick", "pnpm test '#1'", "pytest -k '<<'",
+    "git stash list && pnpm test", "git diff --exit-code && pnpm test", "pnpm test && git checkout main", 'git commit -m "git stash" && pnpm test',
   ];
   for (const command of count) {
     const found = parseChecks(command, { cwd: "/repo", root: "/repo", listed: [command] });
@@ -717,6 +742,7 @@ test("the reason for refusing a check is true", async () => {
     ...['pnpm test --grep="a & b"', "pytest -k 'a|b'", "pytest -k 'a;b'", "pytest -k '(a)'", "pnpm test a\\&b"].map((command) => [
       command, `Versolle doesn't accept "|", ";", "&", "\`" or parentheses, not even in quotes. ${script}`,
     ]),
+    ["git stash && pnpm test", "after this git command the check may not run on the current code. Leave the git command out."],
     ['pnpm test "a" & pnpm lint', 'a single "&", or one at the end, means nobody waits for the result. Leave it out, or write "&&" between two commands.'],
   ];
   for (const [command, why] of cases) {

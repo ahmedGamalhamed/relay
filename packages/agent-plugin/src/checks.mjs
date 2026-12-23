@@ -78,6 +78,45 @@ const BASH_BUILTINS = new Set(
 const POWERSHELL_KEEPS = new Set(
   "echo write-host write-output git node pnpm npm yarn bun npx bunx dotnet go cargo pip python uv".split(" "),
 );
+// Git commands that leave the files in the folder alone. After any other one the tests may run on other code.
+const GIT_LEAVES_FILES = new Set(
+  "add annotate blame branch cat-file check-attr check-ignore check-mailmap check-ref-format cherry commit commit-tree config count-objects describe diff diff-files diff-index diff-tree fetch for-each-ref fsck gc grep hash-object help log ls-files ls-remote ls-tree maintenance merge-base name-rev notes push range-diff reflog remote rev-list rev-parse shortlog show show-branch show-ref status symbolic-ref tag update-ref var verify-commit verify-pack verify-tag version whatchanged write-tree".split(" "),
+);
+const GIT_ONLY_LISTS = { stash: ["list", "show"], worktree: ["list"], submodule: ["status", "summary"], "sparse-checkout": ["list"] };
+const GIT_VALUES = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source"];
+const GIT_FLAGS = ["-p", "-P", "--paginate", "--no-pager", "--bare", "--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "--no-advice", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs"];
+// Other commands that can change files. PowerShell has its own, and short names for them.
+const CHANGES_FILES = new Set("mv cp rm unlink shred ln install rsync patch tee sponge truncate dd touch chmod rename ed ex unzip dos2unix unix2dos wget hg svn jj eval".split(" "));
+const POWERSHELL_CHANGES_FILES = new Set(
+  "move-item move mi copy-item copy cpi remove-item del erase rd ri rmdir rename-item ren rni new-item ni set-item si set-content sc add-content ac clear-content clc out-file tee-object expand-archive invoke-expression iex start-process saps start invoke-webrequest iwr".split(" "),
+);
+// These change files only with certain options.
+const MAY_CHANGE_FILES = {
+  sed: /^(-[nErsuz]*i|--in-place)/,
+  perl: /^-\w*[ie]/,
+  ruby: /^-\w*[ie]/,
+  awk: /^inplace$/,
+  gawk: /^inplace$/,
+  find: /^-(delete|exec|execdir|ok|okdir|fprint.*|fls)$/,
+  tar: /^(-?[a-zA-Z]*x|--extract|--get)/,
+  curl: /^(-\w*[oO]|--output|--remote-name)/,
+  gh: /^checkout$/,
+  node: /^(-e|-p|-pe|--eval|--print)(=|$)/,
+  bun: /^(-e|-p|--eval|--print)(=|$)/,
+  deno: /^eval$/,
+  python: /^-c/,
+  python3: /^-c/,
+  py: /^-c/,
+  php: /^-r/,
+  sh: /^-\w*c/,
+  bash: /^-\w*c/,
+  zsh: /^-\w*c/,
+  dash: /^-\w*c/,
+  pwsh: /^-(c|e)/i,
+  powershell: /^-(c|e)/i,
+  cmd: /^\/+[ck]/i,
+};
+const RUNS_ANOTHER = new Set(["sudo", "doas", "env", "nohup", "nice", "xargs", "command", "stdbuf", "winpty"]);
 const ASSIGNMENT = /^([A-Za-z_]\w*)\+?=/;
 const DURATION = /^\d+(\.\d+)?[smhd]?$/;
 
@@ -102,7 +141,12 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
   // A missing folder outside the repo is followed all the same, so that the checks run there are dropped.
   const missingInRepo = (path) => missing(path) && folders.inRepo(path) !== null;
 
-  const visited = [folders.start];
+  // Where the commands run, and what they mention there.
+  const visited = [];
+  const mentioned = [];
+  let touched = false; // an earlier command may have changed files
+  let moved = false; // a git command may have put other code in the folder
+  let ranMoved = false; // and something ran after it
 
   const add = (check, at, unsure = false, places = [at], named = []) => {
     const subdir = at === null ? "" : folders.inRepo(at);
@@ -110,12 +154,21 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     const exact = [...changes, check.exact].join(" && ");
     const full = check.full && changes.length === 0;
     const whole = check.whole && changes.length === 0;
-    const doubtful = unsure || at === null || lost || changes.length > 0;
+    const doubtful = unsure || at === null || lost || changes.length > 0 || moved;
     // Narrowed from outside, so the project's own check didn't run.
     const listed = changes.length ? null : check.listed;
     // Listing a command doesn't change whether it was trimmed, which its id depends on.
     const { said = check.shown, ...rest } = check;
-    found.push({ ...rest, subdir, exact, trimmed: said !== exact, full, whole, listed, doubtful, places, named });
+    found.push({ ...rest, subdir, exact, trimmed: said !== exact, full, whole, listed, doubtful, touched, places, named });
+  };
+  /**
+   * Notes a command that may change files. Git can put other code in the folder. Any other change shows in the content,
+   * unless it is undone after the check.
+   */
+  const addChange = (isGit) => {
+    for (const check of found) check.doubtful ||= check.touched;
+    touched = true;
+    moved ||= isGit;
   };
   const addListed = (text, unsure, places, words = []) => {
     const check = { kind: "listed", core: text, shown: text, exact: text, full: true, whole: true, listed: text };
@@ -134,7 +187,7 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     // PowerShell carries on after a failed cd, in the folder it was in.
     if (powershell ? missing(next) : missingInRepo(next)) lost = true;
     else folder = next;
-    visited.push(next);
+    return true;
   };
 
   const addRecognised = (run, words, env, preserved, listedAs = null) => {
@@ -185,6 +238,7 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
   const all = command.trim();
   const chain = segments.length > 1;
 
+  /** Gives true for a command that only moves to another folder. */
   const readSegment = (segment) => {
     // What "&" runs could be anything.
     if (segment.called && virtualenvScript(segment.map((word) => word.value), powershell) === null) masked = true;
@@ -210,8 +264,10 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     if (script !== null && folder !== null && missing(folders.join(folder, script))) lost = true;
 
     const { run, env } = recogniseWords(words);
-    if (run) addRecognised(run, words, env, preserved);
-    else if (!keepsResult(words, powershell)) changes.push(text);
+    if (run) return addRecognised(run, words, env, preserved);
+    const change = fileChange(words, powershell);
+    if (change || segment.writes) addChange(change === "git");
+    if (!keepsResult(words, powershell)) changes.push(text);
   };
 
   // A listed chain is written from the repo root. From anywhere else it couldn't be run again as listed.
@@ -219,14 +275,23 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
   const isListed = own.has(all) && (!chain || atRoot);
   if (isListed && chain) addListed(all);
   // A listed chain also gives the checks inside it, so that its pass clears their failures.
-  segments.forEach(readSegment);
+  for (const segment of segments) {
+    const from = folder;
+    ranMoved ||= moved;
+    if (readSegment(segment) === true) continue;
+    touched ||= Boolean(segment.writes); // also what a check writes, for those after it
+    visited.push(from);
+    mentioned.push(...existing(from, segment.map((word) => word.value)));
+  }
   if (isListed && chain) {
     const [own, ...inside] = found;
     own.places = [...visited, ...inside.flatMap((check) => check.places)];
-    own.named = existing(folder, segments.flat().map((word) => word.value)).concat(inside.flatMap((check) => check.named));
+    own.named = [...mentioned, ...inside.flatMap((check) => check.named)];
+    // Which files it needs is the project's choice, but not that it runs on other code.
+    own.doubtful ||= ranMoved;
   }
 
-  return found.map(({ doubtful, ...check }, index) => {
+  return found.map(({ doubtful, touched, ...check }, index) => {
     // The project's own command is judged as a whole, not by what the commands inside it hide.
     const hides = isListed && index === 0 ? hidden : masked;
     const why = hides || doubtful ? "hidden" : piped ? "piped" : null;
@@ -296,6 +361,35 @@ function virtualenvScript(values, powershell) {
   }
   const [how, script, ...rest] = values;
   return !rest.length && ["source", "."].includes(how) && /\/(bin|Scripts)\/activate$/.test(script ?? "") ? script : null;
+}
+
+/** Says "git" for a git command that may put other code in the folder, "some" for others that may change files, or null. */
+function fileChange(words, powershell) {
+  const [first = "", ...args] = words.slice(Math.max(0, words.findIndex((word) => !ASSIGNMENT.test(word.raw)))).map((word) => word.value);
+  const name = programName(first);
+  if (name === "git") return gitChange(args);
+  if (CHANGES_FILES.has(name) || (powershell && POWERSHELL_CHANGES_FILES.has(name))) return "some";
+  if (Object.hasOwn(MAY_CHANGE_FILES, name)) return args.some((arg) => MAY_CHANGE_FILES[name].test(arg)) ? "some" : null;
+  if (!RUNS_ANOTHER.has(name)) return null;
+  const others = args.map(programName);
+  return others.some((other) => other === "git" || CHANGES_FILES.has(other) || Object.hasOwn(MAY_CHANGE_FILES, other)) ? "some" : null;
+}
+
+const programName = (word) => word.split(/[/\\]/).at(-1).toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
+
+function gitChange(args) {
+  let i = 0;
+  for (; args[i]?.startsWith("-"); i++) {
+    const [option] = args[i].split("=");
+    if (["--version", "-v", "--help", "-h"].includes(option)) return null;
+    if (GIT_VALUES.includes(option)) i += args[i] === option ? 1 : 0;
+    else if (!GIT_FLAGS.includes(option) && option !== "--exec-path") return "git";
+  }
+  if (args[i] === undefined) return null;
+  const [name, ...rest] = args.slice(i);
+  if (GIT_ONLY_LISTS[name]?.includes(rest[0])) return null;
+  if (!GIT_LEAVES_FILES.has(name)) return "git";
+  return rest.some((arg) => arg.startsWith("--output")) ? "some" : null;
 }
 
 /** Whether a command that isn't a check leaves the checks after it as they look. */

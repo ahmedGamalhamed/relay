@@ -462,14 +462,17 @@ test("the folders whose files the content id says nothing about", () => {
   repoAt(join(repo.path, "worktree"));
   repo.git("worktree", "add", "-q", join(repo.path, "worktree"), "-b", "parts");
   repo.write("worktree/deep/a", "");
-  const left = ["ignored", "ignored/deep", "all but one", "inner", "worktree", "worktree/deep", "missing", "..", "../.."];
+  const left = ["ignored", "ignored/deep", "all but one", "inner", "worktree", "worktree/deep"];
+  // Not in a repo, or not there at all.
+  const unclear = ["missing", "..", "../.."];
   const seen = ["", "seen", "seen/deep", "with space", "Case", "seen/../seen"];
-  const isLeftOut = leavesOut(repo.path, [...left, ...seen].map((name) => join(repo.path, name)), LIMIT);
+  const isLeftOut = leavesOut(repo.path, [...left, ...unclear, ...seen].map((name) => join(repo.path, name)), LIMIT);
   for (const name of left) assert.equal(isLeftOut(join(repo.path, name)), true, name);
+  for (const name of unclear) assert.equal(isLeftOut(join(repo.path, name)), null, name);
   for (const name of seen) assert.equal(isLeftOut(join(repo.path, name)), false, name);
   // A folder nobody asked about, and no time to ask git.
-  assert.equal(isLeftOut(join(repo.path, "web")), true);
-  assert.equal(leavesOut(repo.path, [join(repo.path, "seen")], 0)(join(repo.path, "seen")), true);
+  assert.equal(isLeftOut(join(repo.path, "web")), null);
+  assert.equal(leavesOut(repo.path, [join(repo.path, "seen")], 0)(join(repo.path, "seen")), null);
   assert.deepEqual(readdirSync(temp), []);
 });
 

@@ -9,6 +9,7 @@ import { join } from "node:path";
 
 const DAY = 86_400_000;
 const WEEK = 7 * DAY;
+const CLAIMS_LAST = 90 * DAY; // Claude Code can resume a session for 30 days, unless someone set more.
 const LONGEST_LOG = 90_000;
 const LOCK_LASTS = 60_000; // Longer than any process of ours lives, so an older lock was left by a killed one.
 const TASK_KEY = /^[0-9a-f]{16}$/;
@@ -138,28 +139,37 @@ export function openStore(env) {
   const others = names(data).filter((name) => OWNER.test(name) && name !== owner).map((name) => join(data, name));
   const nameOf = (id) => createHash("sha256").update(id).digest("hex").slice(0, 32);
   const sessionsOf = (home) => names(join(home, "sessions")).map((name) => openSession(home, name, hash, others));
+  const homes = [home, ...others];
+  /**
+   * Whether something of a session can be about a task. If its own task isn't known, that is so for the session that
+   * asks (`id`), and for one that ever claimed this task: the server gives a check only to a task its session claimed.
+   */
+  const mayBeFor = (name, task, work, id) =>
+    TASK_KEY.test(task) ? task === keyOf(hash, work) : name === nameOf(id) || homes.some((home) => read(claimFile(home, keyOf(hash, work), name)) !== null);
 
   return {
     hash,
     session: (id) => openSession(home, nameOf(id), hash, others),
     /** Every session there is something of. */
     sessions: () => sessionsOf(home),
+    mayBeFor,
     /**
-     * Whether something that was never sent under another token or address could hide a failure of this task. It isn't
-     * sent any more, so nobody else will know. `until` is on performance.now(). In doubt it could.
+     * Whether something that was lost, or hasn't been sent, could hide a failure of this task. Under another token or
+     * address it never will be sent. `until` is on performance.now(). In doubt it could.
      */
     hidesFailure(work, id, until) {
-      return others.some((home) => {
-        if (openSession(home, nameOf(id), hash, []).isLost(work)) return true;
-        return sessionsOf(home).some((session) =>
-          session.items().some((item) => {
-            if (performance.now() >= until) return true;
-            if (!["check", "claimed"].includes(item.kind)) return false;
-            if (!session.mayBeFor(item, work)) return false;
+      const isOver = () => performance.now() >= until;
+      return homes.some((home) => {
+        if (read(join(home, "lost", keyOf(hash, work))) !== null) return true;
+        return sessionsOf(home).some((session) => {
+          if (isOver() || (session.hasLost() && mayBeFor(session.name, UNSURE, work, id))) return true;
+          return session.items().some((item) => {
+            if (isOver()) return true;
+            if (!["check", "claimed"].includes(item.kind) || !mayBeFor(session.name, item.task, work, id)) return false;
             const { body, broken } = session.readItem(item);
             return (body !== null || broken) && couldHideFailure(item, body);
-          }),
-        );
+          });
+        });
       });
     },
     /** The project a folder without a remote used last. */
@@ -170,8 +180,8 @@ export function openStore(env) {
       for (const owner of names(data).filter((name) => OWNER.test(name))) {
         for (const name of names(join(data, owner, "sessions"))) sweepSession(join(data, owner, "sessions", name));
         for (const name of names(join(data, owner, "lost"))) forget(join(data, owner, "lost", name), WEEK);
-        attempt(() => rmdirSync(join(data, owner, "sessions")));
-        attempt(() => rmdirSync(join(data, owner, "lost")));
+        for (const name of names(join(data, owner, "claims"))) forget(join(data, owner, "claims", name), CLAIMS_LAST);
+        for (const name of ["sessions", "lost", "claims"]) attempt(() => rmdirSync(join(data, owner, name)));
         if (join(data, owner) === home) continue;
         for (const name of names(join(data, owner, "folders"))) forget(join(data, owner, "folders", name), WEEK);
         attempt(() => rmdirSync(join(data, owner, "folders")));
@@ -185,9 +195,23 @@ export function openStore(env) {
 const OWNER = /^[0-9a-f]{32}$/;
 const keyOf = (hash, work) => hash(`task\0${work}`).slice(0, 16);
 
-/** Whether a task could look proven because this never arrived. A pass that is missing only makes it look less so. */
-export const couldHideFailure = ({ kind }, body) =>
-  kind === "claimed" || (kind === "check" && !(Array.isArray(body?.checks) && body.checks.every((check) => check?.result === "passed")));
+const claimFile = (home, key, session) => join(home, "claims", `${key}-${session}`);
+
+const isEvery = (body, results) => Array.isArray(body?.checks) && body.checks.every((check) => results.includes(check?.result));
+export const isUnknown = (body) => isEvery(body, ["unknown"]);
+/**
+ * Whether a task could look proven because this never arrived. A missing pass only makes it look less so, and an unknown
+ * result never blocks anything.
+ */
+export const couldHideFailure = ({ kind }, body) => kind === "claimed" || (kind === "check" && !isEvery(body, ["passed", "unknown"]));
+
+/** Makes an empty file, because one can often still be made on a full disk. False if it can't. */
+const leaveMark = (folder, name) =>
+  attempt(() => {
+    mkdirSync(folder, FOLDER);
+    closeSync(openSync(join(folder, name), "a", FILE.mode));
+    return true;
+  }, false);
 
 const forget = (path, after) => age(path) > after && remove(path);
 
@@ -210,6 +234,7 @@ function openSession(home, name, hash, others) {
   const has = (path) => read(path) !== null;
   const agentKey = (agentId) => (agentId ? hash(`agent\0${agentId}`).slice(0, 16) : "main");
   const session = {
+    name,
     /** Turns false when something couldn't be written, so nobody can tell what is missing. */
     healthy: true,
     agentKey,
@@ -274,8 +299,8 @@ function openSession(home, name, hash, others) {
     },
 
     taskKey: (work) => keyOf(hash, work),
-    /** Whether a report is about this task, or nobody knows about which. */
-    mayBeFor: (item, work) => !TASK_KEY.test(item.task) || item.task === session.taskKey(work),
+    /** Remembers for good that this session claimed a task, or tried to. False if it can't. */
+    noteClaim: (work) => leaveMark(join(home, "claims"), `${session.taskKey(work)}-${name}`),
     /** Whether an agent of this session has claimed a task, also if the server doesn't know yet. */
     hasTask: (agentId) =>
       has(path(`task-${agentKey(agentId)}`)) || session.items().some((item) => item.kind === "claimed" && item.agent === agentKey(agentId)),
@@ -302,18 +327,14 @@ function openSession(home, name, hash, others) {
     },
     /**
      * Notes that something which could hide a failure of the task will never arrive, so that it isn't proven without
-     * it. An empty file, because one can often still be made on a full disk.
+     * it.
      */
     markLost(task) {
       const known = task === NONE ? (session.get("first") ?? NONE) : task;
-      const [where, name] = TASK_KEY.test(known) ? [lost, known] : [folder, LOST[known] ?? LOST[UNSURE]];
-      return attempt(() => {
-        mkdirSync(where, FOLDER);
-        closeSync(openSync(join(where, name), "a", FILE.mode));
-        return true;
-      }, false);
+      return TASK_KEY.test(known) ? leaveMark(lost, known) : leaveMark(folder, LOST[known] ?? LOST[UNSURE]);
     },
-    isLost: (work) => Object.values(LOST).some((name) => has(path(name))) || has(join(lost, session.taskKey(work))),
+    /** Whether something is lost of which nobody knows the task. */
+    hasLost: () => Object.values(LOST).some((name) => has(path(name))),
 
     /** Waits for its turn to send for this session. False if that takes too long. `until` is on performance.now(). */
     async lock(until) {

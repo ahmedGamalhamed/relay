@@ -105,7 +105,7 @@ function parseCheck(value: unknown): CheckRow & { toolUseId: string } {
     full: flag(check.full, "full"),
     whole: flag(check.whole, "whole"),
     result: oneOf(check.result, ["passed", "failed", "unknown"], "result"),
-    why: nullable(check.why, (v) => oneOf(v, ["piped", "hidden", "background", "changed"], "why")),
+    why: nullable(check.why, (v) => oneOf(v, ["piped", "hidden", "background", "changed", "elsewhere"], "why")),
     contentId: contentId(check.contentId),
     listed: nullable(check.listed, () => exact("listed")),
     ranAt: number(check.ranAt, "ranAt"),

@@ -230,13 +230,19 @@ async function readFirst(store, session, input) {
   return { ...(await readChecks(store, session, input, root, tops)), root, from };
 }
 
-/** For each check, whether it works in a folder that the repo's content id says nothing about. */
+/** For each check, whether it works in a folder that the repo's content id says nothing about. Null if nobody can tell. */
 async function findApart(root, places) {
   const { leavesOut, repoRoot } = await import("./git.mjs");
   const known = places.flatMap(({ places }) => places).filter((place) => place !== null);
   const isLeftOut = leavesOut(root, known, Math.min(1_500, left() - 500));
-  const isElsewhere = (path) => repoRoot(statSync(path).isDirectory() ? path : dirname(path)) !== root;
-  return places.map(({ places, named }) => places.some((place) => place === null || isLeftOut(place)) || named.some(isElsewhere));
+  const isElsewhere = (path) => {
+    const top = repoRoot(statSync(path).isDirectory() ? path : dirname(path));
+    return top && top !== root;
+  };
+  return places.map(({ places, named }) => {
+    const answers = [...places.map((place) => place && isLeftOut(place)), ...named.map(isElsewhere)];
+    return answers.includes(true) || (answers.includes(null) ? null : false);
+  });
 }
 
 async function beforeCommand(input) {
@@ -248,7 +254,7 @@ async function beforeCommand(input) {
   if (!checks.length || typeof input.tool_use_id !== "string") return;
   const { contentId } = await import("./git.mjs");
   const apart = await findApart(root, places);
-  const id = apart.every(Boolean) ? null : contentId(root, Math.min(4_000, left() - 200));
+  const id = !apart.includes(false) ? null : contentId(root, Math.min(4_000, left() - 200));
   session.set(session.noteName(input.tool_use_id), JSON.stringify({ checks, command, folder, from, apart, contentId: id }));
 }
 
@@ -318,8 +324,11 @@ async function afterCommand(input, job) {
     const rows = (contentId, changed) =>
       checks.map((check, i) => {
         const { result, why } = isAsNoted || isFailed ? resultOf(check, outcome) : UNCLEAR;
-        const known = result === "passed" && changed ? { result: "unknown", why: "changed" } : { result, why };
-        const isCovered = isAsNoted && note?.apart?.[i] === false;
+        const apart = isAsNoted ? note?.apart?.[i] : null;
+        const isCovered = apart === false;
+        let known = { result, why };
+        if (result === "passed" && apart === true) known = { result, why: "elsewhere" };
+        else if (result === "passed" && changed) known = { result: "unknown", why: "changed" };
         return { ...check, ...known, toolUseId, contentId: known.result === "unknown" || !isCovered ? null : contentId, ranAt: at };
       });
     const save = (contentId = null, changed = false) =>
@@ -333,8 +342,8 @@ async function afterCommand(input, job) {
     if (!save(same ? after : null, after !== null && !same) && !isKept) {
       log(env, "A check couldn't be saved.");
       // Without a trace of it, a failure could go unnoticed. So the server has to know now.
-      const isHarmless = rows().every((row) => row.result === "passed");
-      if (!isHarmless && !session.markLost(task)) {
+      const hasFailed = rows().some((row) => row.result === "failed");
+      if (hasFailed && !session.markLost(task)) {
         const { openSender } = await import("./sender.mjs");
         await openSender(env).report(session, at, { session: id, agentId, folder: first.folder, checks: rows(null, false) }, left() - 100);
       }
@@ -360,6 +369,7 @@ async function claimed(input, job) {
   const task = session.taskKey(work);
   const body = { session: id, agentId, claimed: { work, session: reply.session } };
   const name = session.noteName(toolUseId).slice(7);
+  if (!session.noteClaim(work)) session.markLost(task);
   // Kept at once, in case this is stopped while git works. Other senders wait a moment for the rest.
   session.put("claimed", at, agentId, body, name, task);
   const facts = gather(store, session, input.cwd, agentId, Math.min(1_300, left() - 800));
@@ -389,6 +399,7 @@ async function opened(input) {
  */
 async function beforeStatus(input, work) {
   const { gather, openSender } = await import("./sender.mjs");
+  const { isUnknown } = await import("./store.mjs");
   const { store, say, drain, inTurn, report, waitingFor } = openSender(env);
   const session = store?.session(input.session_id);
   if (!session || session.get("quiet") !== null) return;
@@ -397,14 +408,16 @@ async function beforeStatus(input, work) {
   const facts = gather(store, session, input.cwd, agentId, Math.min(3_000, left() - 1_000));
   const until = performance.now() + left() - 100;
   const kinds = ["claimed", "check"];
-  const mayVouch = () => session.healthy && !session.isLost(work);
-  const others = waitingFor(facts.folder, kinds, until, work);
-  if (!others || store.hidesFailure(work, id, until)) return say("No status check sent: an earlier report couldn't be sent, or looking for one took too long.");
+  const others = waitingFor(facts.folder, kinds, until, work, id);
+  if (!others) return say("No status check sent: looking for earlier reports took too long.");
   for (const other of others) {
-    if (!(await inTurn(other, until, () => drain(other, { until, kinds, oldStarts: false })))) return say("No status check sent: an earlier report hasn't arrived.");
+    const arrived = await inTurn(other, until, () => drain(other, { until, kinds, oldStarts: false }));
+    if (!other.healthy || (!arrived && store.hidesFailure(work, id, until))) return say("No status check sent: another session's report hasn't arrived.");
   }
   const sent = await inTurn(session, until, async () => {
-    if (!(await drain(session, { until, kinds })) || !mayVouch()) return false;
+    // Only an unknown result changes nothing when it is missing.
+    if (!(await drain(session, { until, kinds })) && !session.items().every((item) => !kinds.includes(item.kind) || isUnknown(session.readItem(item).body))) return false;
+    if (!session.healthy || store.hidesFailure(work, id, until)) return false;
     await report(session, at, { session: id, agentId, before: work, ...facts }, until - performance.now());
     return true;
   });

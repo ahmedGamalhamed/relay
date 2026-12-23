@@ -248,14 +248,14 @@ export function openSender(env) {
    * The sessions with something of these kinds to send that is about this folder, can be about this task, or can't be
    * read. Null if looking takes too long.
    */
-  const waitingFor = (folder, kinds, until, work) => {
+  const waitingFor = (folder, kinds, until, work, id) => {
     const found = [];
     for (const session of store.sessions()) {
       for (const item of session.items()) {
         if (performance.now() >= until) return null;
         if (!kinds.includes(item.kind)) continue;
         const { body, broken } = session.readItem(item);
-        const isOurs = body === undefined || broken || body?.folder === folder || (work && session.mayBeFor(item, work));
+        const isOurs = body === undefined || broken || body?.folder === folder || (work && store.mayBeFor(session.name, item.task, work, id));
         if (!isOurs) continue;
         found.push(session);
         break;

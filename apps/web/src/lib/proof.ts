@@ -7,7 +7,8 @@
  */
 export type CheckRow = {
   checkId: string; shown: string; core: string; subdir: string; kind: string; full: boolean; whole: boolean;
-  result: "passed" | "failed" | "unknown"; why: "piped" | "hidden" | "background" | "changed" | null;
+  // Why the result is unknown. "elsewhere" is for a pass in a folder that no content id of this one covers.
+  result: "passed" | "failed" | "unknown"; why: "piped" | "hidden" | "background" | "changed" | "elsewhere" | null;
   contentId: string | null; listed: string | null; ranAt: number;
   runId?: string; earliest?: number;
 };
@@ -79,9 +80,15 @@ export function placeOf(rerun: string): { folder: string; command: string } | nu
   return command ? { folder: plain ?? quoted.replaceAll(`'\\''`, "'"), command } : null;
 }
 
+/** A pass in another worktree or an ignored folder. The same command would only give the same again. */
+const isElsewhere = (row: CheckRow | undefined) => row?.result === "passed" && row.why === "elsewhere";
+const NOT_HERE = "passed in another worktree or an ignored folder, so it says nothing about the code here.";
+/** Whether that is the proof's reason. */
+export const isNotHere = (proof: Proof) => proof.reason.endsWith(" so it says nothing about the code here.");
+
 /** The command to run all the tests: the latest test run without a suffix, or else the latest without its suffix. */
 function allTests(rows: CheckRow[]): string | null {
-  const tests = rows.filter((row) => row.kind === "test");
+  const tests = rows.filter((row) => row.kind === "test" && !isElsewhere(row));
   const row = tests.filter((test) => !SUFFIX.test(test.core)).at(-1) ?? tests.at(-1);
   return row ? again({ ...row, core: row.core.replace(SUFFIX, "$1") }) : null;
 }
@@ -90,7 +97,7 @@ function allTests(rows: CheckRow[]): string | null {
 function testReason(last: CheckRow | undefined, contentId: string): string {
   if (!last) return "No test ran.";
   const name = inFolder(last.shown, last.subdir);
-  if (last.result === "unknown") return last.why ? UNKNOWN_BECAUSE[last.why](name) : `The last ${name} has no known result.`;
+  if (last.result === "unknown") return last.why && last.why !== "elsewhere" ? UNKNOWN_BECAUSE[last.why](name) : `The last ${name} has no known result.`;
   if (last.result === "passed") {
     if (!last.full) return "Only part of the tests ran.";
     if (last.contentId === null) return "Couldn't confirm which code was tested.";
@@ -131,15 +138,18 @@ export function decideProof(input: { checks: CheckRow[]; contentId: string | nul
     return unverified(`${inFolder(failure.shown, failure.subdir)} ${says}.`, again({ ...failure, core }));
   }
 
-  if (contentId === null) return unverified("Couldn't confirm what the code looks like now.", required[0] ?? allTests(rows));
+  // Said before asking for the project's checks: here they would pass on code that nobody changed.
+  const notHere = (row: CheckRow | undefined) => (row && isElsewhere(row) ? unverified(`${inFolder(row.shown, row.subdir)} ${NOT_HERE}`, null) : null);
+  const last = notHere(rows.at(-1));
+  if (contentId === null) return last ?? unverified("Couldn't confirm what the code looks like now.", required[0] ?? allTests(rows));
 
   const passes = rows.filter((row) => row.result === "passed" && row.contentId === contentId);
   if (required.length) {
     // A required check counts only from the repo root. One for a subfolder is listed with its own "cd".
     const missing = required.find((text) => !passes.some((row) => row.listed === text && row.subdir === ""));
-    return missing === undefined ? verified : unverified(`${missing} hasn't passed on the current code.`, missing);
+    return missing === undefined ? verified : last ?? unverified(`${missing} hasn't passed on the current code.`, missing);
   }
   if (passes.some((row) => row.kind === "test" && row.full)) return verified;
   const lastTest = rows.filter((row) => row.kind === "test").at(-1);
-  return unverified(testReason(lastTest, contentId), allTests(rows));
+  return last ?? notHere(lastTest) ?? unverified(testReason(lastTest, contentId), allTests(rows));
 }

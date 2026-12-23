@@ -258,16 +258,22 @@ export const projectFolder = (cwd) => repoRoot(cwd) ?? attempt(() => realpathSyn
 
 /**
  * Says of folders whether this repo's content id leaves out what is in them. That goes for another repo's, a linked
- * worktree's, and those where a new file would be ignored. In doubt it does.
+ * worktree's, and those where a new file would be ignored. Null if it can't tell.
  */
 export function leavesOut(root, folders, timeoutMs = LIMIT_MS) {
   const inside = new Map(); // where each folder really is, from the repo's root
+  const outside = new Set();
   for (const folder of new Set(folders)) {
-    if (repoRoot(folder) === root) inside.set(folder, relative(root, realpathSync.native(folder)).split(sep).join("/"));
+    const top = repoRoot(folder);
+    if (top !== null && top !== root) outside.add(folder);
+    if (top === root) inside.set(folder, relative(root, realpathSync.native(folder)).split(sep).join("/"));
   }
   const names = [...new Set(inside.values())].filter(Boolean);
   const ignored = names.length ? within(timeoutMs, (job) => new Set(ignoredIn(locate(root), job, names))) : new Set();
-  return (folder) => !inside.has(folder) || ignored === null || ignored.has(inside.get(folder));
+  return (folder) => {
+    if (outside.has(folder)) return true;
+    return inside.has(folder) && ignored ? ignored.has(inside.get(folder)) : null;
+  };
 }
 
 function ignoredIn(repo, job, names) {

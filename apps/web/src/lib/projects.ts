@@ -42,6 +42,10 @@ const NEVER_COUNTS: Array<[pattern: RegExp, why: string]> = [
   [/`|\$\(/, `the result of a command inside a command is lost. ${SCRIPT}`],
   [/[()]/, `parentheses hide the result. Leave them out. If the command needs them: ${SCRIPT}`],
   [/(?<![&>])&(?![&>])|&&\s*$/, 'a single "&", or one at the end, means nobody waits for the result. Leave it out, or write "&&" between two commands.'],
+  [
+    /(^|&&)\s*git(\s+-[Cc]\s+\S+|\s+-(?![Cc]\s)\S+)*\s+(stash(?!\s+(list|show)\b)|checkout|switch|restore|reset|pull|merge|rebase|cherry-pick|revert|apply|am|clean)\b.*&&/,
+    "after this git command the check may not run on the current code. Leave the git command out.",
+  ],
   [/\btimeout\b.*\s--preserve-status\b/, "with --preserve-status a check that was stopped can look passed. Leave that option out."],
 ];
 

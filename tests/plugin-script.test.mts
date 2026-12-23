@@ -335,27 +335,35 @@ describe("the script", { concurrency: TOGETHER }, () => {
       const from = w.checks().length;
       await w.command("bash-pass", { command });
       const [check] = w.checks().slice(from);
-      assert.deepEqual([check.result, check.contentId], ["passed", null], command);
+      assert.deepEqual([check.result, check.why, check.contentId], ["passed", "elsewhere", null], command);
     }
     // The session itself in an ignored folder.
     await w.command("bash-pass", { over: { cwd: join(w.repo, "out") } });
     assert.deepEqual([w.checks().at(-1)!.subdir, w.checks().at(-1)!.contentId], ["out", null]);
     // A failure there counts, and a folder of the repo itself is as before.
     await w.command("bash-fail", { command: `cd ${x} && pnpm typecheck` });
-    assert.deepEqual([w.checks().at(-1)!.result, w.checks().at(-1)!.contentId], ["failed", null]);
-    await w.command("bash-pass", { command: "cd out && pnpm test && cd ../web && pnpm test" });
-    assert.deepEqual(w.checks().slice(-2).map((check) => [check.subdir, Boolean(check.contentId)]), [["out", false], ["web", true]]);
+    assert.deepEqual([w.checks().at(-1)!.result, w.checks().at(-1)!.why, w.checks().at(-1)!.contentId], ["failed", null, null]);
+    const both = { command: "cd out && pnpm test && cd ../web && pnpm test" };
+    await w.command("bash-pass", both);
+    const lastTwo = () => w.checks().slice(-2).map((check) => [check.subdir, check.result, check.why, Boolean(check.contentId)]);
+    assert.deepEqual(lastTwo(), [["out", "passed", "elsewhere", false], ["web", "passed", null, true]]);
+    // An edit here meanwhile says nothing about the check there.
+    await w.command("bash-pass", { ...both, during: () => w.write("a.ts", "edited\n") });
+    assert.deepEqual(lastTwo(), [["out", "passed", "elsewhere", false], ["web", "unknown", "changed", false]]);
+    // A piped one there has no result, as anywhere.
+    await w.command("bash-piped", { command: `cd ${x} && pnpm test | tail -5` });
+    assert.deepEqual([w.checks().at(-1)!.result, w.checks().at(-1)!.why], ["unknown", "piped"]);
   });
 
   test("the project's own check that works in such a folder has no content id either", async (t) => {
-    const ownChecks = ["cd inner && pnpm test", "pnpm -C inner test", "pnpm --filter ./out test", "./inner/check.sh", "cd web && pnpm test", "node web/b.ts"];
+    const ownChecks = ["cd inner && pnpm test", "pnpm -C inner test", "pnpm --filter ./out test", "./inner/check.sh", "cd web && pnpm test", "node web/b.ts", "pushd web && pnpm test && popd"];
     const w = await world(t, { answer: ({ path }) => (path.endsWith("start") ? { body: { text: "B", project: "app", checks: ownChecks } } : undefined) });
     addOthers(w);
     await w.hook("session-start-startup");
     await w.settled();
     for (const command of ownChecks) await w.command("bash-pass", { command });
     const own = w.checks().filter((check) => check.listed);
-    assert.deepEqual(own.map((check) => [check.listed, Boolean(check.contentId)]), ownChecks.map((text) => [text, /web/.test(text)]));
+    assert.deepEqual(own.map((check) => [check.listed, check.why, Boolean(check.contentId)]), ownChecks.map((text) => [text, /web/.test(text) ? null : "elsewhere", /web/.test(text)]));
   });
 
   /** A command that another plugin changed after our first hook had seen it. */
@@ -499,9 +507,11 @@ describe("the script", { concurrency: TOGETHER }, () => {
     await w.command("bash-fail");
     await w.markBuilt();
     assert.ok(!w.reports().some((report) => report.before));
-    // Another session in the same folder can't vouch for it either.
-    await w.markBuilt({ session_id: "s2" });
-    assert.ok(!w.reports().some((report) => report.before));
+    // For the server it isn't about a task that its session never claimed.
+    assert.equal(await vouches(w, WORK, {}, { session_id: "s2" }), true);
+    // Once it has, another session in the same folder can't vouch for it either.
+    await w.claim();
+    assert.equal(await vouches(w, WORK, {}, { session_id: "s2" }), false);
 
     const other = await world(t, { answer: ({ body }) => (body.claimed ? DOWN : undefined) });
     await other.claim();
@@ -536,6 +546,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
   });
 
   const other = { work: `wrk_${uuid(8)}`, session: `ses_${uuid(9)}` };
+  const third = { work: `wrk_${uuid(11)}`, session: `ses_${uuid(12)}` };
   /** Marks a task built, and says whether the status check was sent. */
   const vouches = async (w: World, work = WORK, extra: Json = {}, over: Json = {}) => {
     const from = w.reports().length;
@@ -549,9 +560,49 @@ describe("the script", { concurrency: TOGETHER }, () => {
     w.self.answer = ({ body }) => (body.checks ? REFUSED : undefined);
     await w.command("bash-pass");
     assert.deepEqual([w.items(), await vouches(w)], [[], true]);
-    // Not a pass as far as anyone knows.
+    // An unknown result never blocks anything, so losing it changes nothing.
     await w.command("bash-piped");
+    assert.deepEqual([w.items(), await vouches(w)], [[], true]);
+    w.self.answer = ({ body }) => (body.checks ? DOWN : undefined);
+    await w.command("bash-piped");
+    assert.deepEqual([w.items().length, await vouches(w)], [1, true]);
+    await w.command("bash-fail");
     assert.equal(await vouches(w), false);
+  });
+
+  test("a failure whose task nobody knows holds back only the tasks its session claimed", async (t) => {
+    const w = await world(t);
+    await w.claim();
+    await w.claim({}, third);
+    await w.quietly("session-end-exit");
+    await w.hook("session-start-resume");
+    await w.settled();
+    w.self.answer = ({ body }) => (body.checks ? REFUSED : undefined);
+    await w.command("bash-fail");
+    const s2 = { session_id: "s2" };
+    const all = async (extra: Json = {}) => [await vouches(w, WORK, extra, s2), await vouches(w, third.work, extra, s2), await vouches(w, other.work, extra, s2)];
+    assert.deepEqual(await all(), [false, false, true]);
+    // The same if it is still on its way.
+    w.files().filter((file) => basename(file).startsWith("lost")).forEach((file) => rmSync(join(w.data, file)));
+    w.self.answer = ({ body }) => (body.checks ? DOWN : undefined);
+    await w.command("bash-fail");
+    assert.deepEqual(await all(), [false, false, true]);
+    assert.deepEqual(await all({ CLAUDE_PLUGIN_OPTION_TOKEN: "rly_other" }), [false, false, true]);
+  });
+
+  test("which tasks a session claimed is known for 90 days", async (t) => {
+    const w = await world(t);
+    await w.claim();
+    const kept = () => w.files().filter((file) => /claims/.test(file));
+    assert.equal(kept().length, 1);
+    assert.ok(!kept()[0].includes(WORK));
+    for (const [days, left] of [[89, 1], [91, 0]]) {
+      const at = new Date(Date.now() - days * 86_400_000);
+      kept().forEach((file) => utimesSync(join(w.data, file), at, at));
+      await w.hook("session-start-startup", { session_id: "new" });
+      await w.settled();
+      assert.equal(kept().length, left, `after ${days} days`);
+    }
   });
 
   test("a failure lost before any claim holds back the session's first task only", async (t) => {
@@ -620,9 +671,19 @@ describe("the script", { concurrency: TOGETHER }, () => {
     await w.claim({ session_id: "s3" }, other);
     assert.deepEqual([await vouches(w, WORK, next, fresh), await vouches(w, other.work, next, fresh)], [true, false]);
     clear();
-    await w.command("bash-fail", { over: { session_id: "s4" } });
-    assert.deepEqual([await vouches(w, WORK, next, fresh), await vouches(w, other.work, next, fresh)], [false, false]);
-    assert.ok(w.calls.every((call) => call.auth === `Bearer ${TOKEN}` || !(call.body.checks || call.body.claimed)), "nothing old goes to the new one");
+    const s4 = { session_id: "s4" };
+    await w.command("bash-fail", { over: s4 });
+    assert.deepEqual([await vouches(w, WORK, next, fresh), await vouches(w, other.work, next, fresh)], [true, true]);
+    // Of its own session it may be about any task, and of another once that has claimed the task, also under the new token.
+    assert.equal(await vouches(w, WORK, next, s4), false);
+    await w.claim(s4, other, next);
+    assert.deepEqual([await vouches(w, WORK, next, fresh), await vouches(w, other.work, next, fresh)], [true, false]);
+    clear();
+    // A piped check hides nothing, whoever ran it.
+    await w.command("bash-piped");
+    assert.equal(await vouches(w, WORK, next), true);
+    const isNew = (call: Call) => call.body.session === "s4" && call.body.claimed;
+    assert.ok(w.calls.every((call) => call.auth === `Bearer ${TOKEN}` || isNew(call) || !(call.body.checks || call.body.claimed)), "nothing old goes to the new one");
   });
 
   test("a failure that was lost under the old token still counts", async (t) => {
@@ -641,11 +702,14 @@ describe("the script", { concurrency: TOGETHER }, () => {
     w.self.answer = ({ body }) => (body.checks ? DOWN : undefined);
     await w.command("bash-fail", { over: { cwd: second } });
     assert.equal(await vouches(w), false);
-    // Also if nobody knows which task it was for.
-    await w.hook("session-start-resume", { session_id: "s4" });
+    // Also if nobody knows which task it was for, and only of a session that claimed this one.
+    const s4 = { session_id: "s4" };
+    await w.claim(s4, other);
+    await w.quietly("session-end-exit", s4);
+    await w.hook("session-start-resume", s4);
     await w.settled();
-    await w.command("bash-fail", { over: { session_id: "s4", cwd: second } });
-    assert.equal(await vouches(w, other.work, {}, { session_id: "s7" }), false);
+    await w.command("bash-fail", { over: { ...s4, cwd: second } });
+    assert.deepEqual([await vouches(w, other.work, {}, { session_id: "s7" }), await vouches(w, third.work, {}, { session_id: "s7" })], [false, true]);
     w.files().filter((file) => basename(file).startsWith("item-")).forEach((file) => rmSync(join(w.data, file)));
     // This session's own go first in any case, also those known to be for another task.
     await w.claim({ session_id: "s5" }, { work: other.work, session: `ses_${uuid(10)}` });
@@ -1355,8 +1419,53 @@ describe("with the real API", { concurrency: false }, () => {
       await tool("claim_work", { id });
       await w.command("bash-pass", { command: `cd ${inside} && pnpm test`, extra });
       w.write(`${inside}/a.ts`, "broken\n");
-      assert.match(await verdictOf(r, id), /^Built, but Unverified\. Couldn't confirm which code was tested/, inside);
+      const says = await verdictOf(r, id);
+      assert.ok(says.startsWith(`Built, but Unverified. pnpm test in ${inside} passed in another worktree or an ignored folder, so it says nothing about the code here. To prove it, start a session in that folder`), says);
+      assert.doesNotMatch(says, /run `/);
+      // What it advises works.
+      const there = { session_id: `in ${inside}`, cwd: join(w.repo, inside) };
+      await w.hook("session-start-startup", there, extra);
+      await w.settled();
+      const asked = async (name: string) => {
+        const ids = { ...there, tool_name: `mcp__plugin_versolle_relay__${name}`, tool_input: { id }, tool_use_id: `${name} ${inside}` };
+        await w.quietly("mcp-claim-before", ids, extra);
+        const { data } = await r.relay.call(r.token, name, { id });
+        await w.quietly("mcp-claim", { ...ids, tool_response: [{ type: "text", text: JSON.stringify(data) }] }, extra);
+        return data;
+      };
+      await asked("claim_work");
+      await w.command("bash-pass", { over: there, extra });
+      await r.relay.call(r.token, "leave_handoff", { id, summary: "Done", nextAction: "None" });
+      assert.equal((await asked("mark_built")).proof, "Verified. Checks passed on the current code.", inside);
     }
+  });
+
+  test("tests that ran on stashed code don't verify the code that comes back", async (t) => {
+    const r = await real(t);
+    const { w, start, tool, task, extra } = r;
+    await start("session-start-startup", "s1");
+    w.write("a.ts", "broken\n");
+    for (const command of ["git stash && pnpm test && git stash pop", "git checkout main && pnpm test && git checkout -", "cp a.ts b.bak && pnpm test && mv b.bak a.ts"]) {
+      const id = await task(command);
+      await tool("claim_work", { id });
+      await w.command("bash-pass", { command, extra });
+      assert.match(await verdictOf(r, id), /^Built, but Unverified\. The last pnpm test was part of a longer command, so its result is unknown\./, command);
+    }
+  });
+
+  test("an old token's piped check in another repo doesn't stand in the way of a new session", async (t) => {
+    const r = await real(t);
+    const { w, relay, start, tool, task, extra } = r;
+    const second = `${w.repo}-second`;
+    cpSync(blank, second, { recursive: true });
+    await w.command("bash-piped", { over: { session_id: "old", cwd: second }, extra: { CLAUDE_PLUGIN_OPTION_TOKEN: "rly_revoked" } });
+    await w.command("bash-fail", { over: { session_id: "old", cwd: second }, extra: { CLAUDE_PLUGIN_OPTION_TOKEN: "rly_revoked" } });
+    assert.equal(w.items().length, 2);
+    await start("session-start-startup", "s1");
+    const id = await task("Search");
+    await tool("claim_work", { id });
+    await r.command("bash-pass");
+    assert.equal(await verdictOf(r, id), "Verified. Checks passed on the current code.");
   });
 
   test("a failure that a replaced token couldn't send, and a rewritten command, don't end in Verified", async (t) => {

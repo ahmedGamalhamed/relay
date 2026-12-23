@@ -48,6 +48,8 @@ const CHANGED = "Code changed after the last passing check.";
 const PARTIAL = "Only part of the tests ran.";
 const NO_TEST = "No test ran.";
 const UNCONFIRMED = "Couldn't confirm which code was tested.";
+const ELSEWHERE = "pnpm test in x passed in another worktree or an ignored folder, so it says nothing about the code here.";
+const away = () => pass("pnpm test", { subdir: "x", why: "elsewhere", contentId: null });
 const failed = (name: string) => `${name} failed and hasn't passed since.`;
 /** For a failure that an undone edit brought back: it has passed since, on other code. */
 const failedHere = (name: string) => `${name} failed on the current code.`;
@@ -84,6 +86,19 @@ const cases: Case[] = [
   { name: "a required check didn't run", runs: [listed("pnpm test", "passed")], required: BOTH, reason: missing("pnpm typecheck"), rerun: "pnpm typecheck" },
   { name: "both required checks passed", runs: [listed("pnpm test", "passed"), listed("pnpm typecheck", "passed")], required: BOTH, reason: OK },
   { name: "the facts aren't fresh", runs: [pass()], fresh: false, reason: "The latest facts didn't arrive.", rerun: null },
+
+  // A pass in a folder that this content says nothing about. Running it again would change nothing.
+  { name: "a pass elsewhere", runs: [away()], reason: ELSEWHERE, rerun: null },
+  { name: "a pass elsewhere, when the content isn't known", runs: [away()], contentId: null, reason: ELSEWHERE, rerun: null },
+  { name: "a pass elsewhere, with required checks", runs: [away()], required: BOTH, reason: ELSEWHERE, rerun: null },
+  { name: "a pass elsewhere after an outdated one here", runs: [pass("pnpm test", { contentId: "old" }), away()], reason: ELSEWHERE, rerun: null },
+  { name: "tests elsewhere, then lint here", runs: [away(), lint("passed")], reason: ELSEWHERE, rerun: null },
+  { name: "a pass elsewhere, then an unsure one here", runs: [away(), unsure("piped")], reason: "The last pnpm test was piped, so its result is unknown.", rerun: "pnpm test" },
+  { name: "a pass elsewhere, then a required check is missing", runs: [away(), listed("pnpm test", "passed")], required: BOTH, reason: missing("pnpm typecheck"), rerun: "pnpm typecheck" },
+  { name: "a pass elsewhere takes nothing from one here", runs: [pass(), away()], reason: OK },
+  { name: "a failure comes before a pass elsewhere", runs: [types("failed"), away()], reason: failed("pnpm typecheck"), rerun: "pnpm typecheck" },
+  { name: "a pass elsewhere clears the failure there", runs: [fail("pnpm test", { subdir: "x", contentId: null }), away()], reason: ELSEWHERE, rerun: null },
+  { name: "tests elsewhere, the content isn't known", runs: [away(), lint("passed")], contentId: null, reason: "Couldn't confirm what the code looks like now.", rerun: null },
 
   // The other ways a result is unknown.
   { name: "hidden", runs: [unsure("hidden")], reason: "The last pnpm test was part of a longer command, so its result is unknown.", rerun: "pnpm test" },
@@ -271,7 +286,7 @@ for (const c of cases) {
   });
 }
 
-// Running what is suggested, and seeing it pass, ends in Verified. Only a folder named with "$" can't be followed.
+// Running what is suggested, and seeing it pass, ends in Verified or says what else to do. Only a folder named with "$" can't be followed.
 for (const c of cases.filter((c) => c.rerun && !c.rerun.includes("$"))) {
   test(`following the suggestions verifies: ${c.name}`, () => {
     const required = c.required ?? [];
@@ -281,8 +296,8 @@ for (const c of cases.filter((c) => c.rerun && !c.rerun.includes("$"))) {
       checks = [...checks, ...report(proof.rerun, "passed", ranAt, required, "")];
       proof = decideProof({ checks, contentId: "now", required, fresh: true });
     }
-    // With no test at all there is nothing to suggest.
-    if (proof.reason !== NO_TEST) assert.equal(proof.verdict, "verified", `${proof.reason} -> ${proof.rerun}`);
+    // With no test at all there is nothing to suggest, and nothing in this folder helps after a pass elsewhere.
+    if (proof.reason !== NO_TEST && proof.reason !== ELSEWHERE) assert.equal(proof.verdict, "verified", `${proof.reason} -> ${proof.rerun}`);
   });
 }
 
