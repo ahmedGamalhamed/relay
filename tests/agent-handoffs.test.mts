@@ -1280,12 +1280,12 @@ test("a claim and an end take few round trips", async () => {
     await send(token, over);
     return relay.trips() - from;
   };
-  assert.equal(await count({ claimed: claimed[0] }), 8);
+  assert.equal(await count({ claimed: claimed[0] }), 6);
   // Each claim that needs a handoff adds a read and a write.
-  assert.equal(await count({ claimed: claimed[1] }), 10);
-  assert.equal(await count({ stopped: "ended" }), 10);
+  assert.equal(await count({ claimed: claimed[1] }), 8);
   assert.equal(await count({ stopped: "ended" }), 8);
+  assert.equal(await count({ stopped: "ended" }), 6);
   // Only news for an ended run costs more.
-  assert.equal(await count({}), 8);
-  assert.equal(await count({ state: state() }), 10);
+  assert.equal(await count({}), 6);
+  assert.equal(await count({ state: state() }), 8);
 });

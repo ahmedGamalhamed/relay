@@ -17,9 +17,28 @@ export function opensCapture(event: { key: string; ctrlKey: boolean; metaKey: bo
   return !typing && event.key.toLowerCase() === "c" && !event.ctrlKey && !event.metaKey && !event.altKey;
 }
 
+/**
+ * Whether a click on a row's button came so soon after the list changed that it was meant for another row. A key press
+ * (detail 0) always counts, because focus moves with the button.
+ */
+export function tooSoonAfterChange(click: { detail: number; timeStamp: number }, changedAt: number) {
+  return click.detail !== 0 && click.timeStamp - changedAt < 500;
+}
+
+/** The same text for the same projects, in any order. Only what the sidebar and the lists show of them counts. */
+export function projectsKey(projects: { id: string; name: string; slug: string; repoUrl: string | null }[]) {
+  return JSON.stringify(projects.map(({ id, name, slug, repoUrl }) => [id, name, slug, repoUrl]).sort(([a], [b]) => (a! < b! ? -1 : 1)));
+}
+
 /** What to save after an edit. Sending other fields too would put their old values back. */
 export function changedField(name: string, before: string, after: string): Record<string, string> | null {
   return before === after ? null : { [name]: after };
+}
+
+/** The same for a form with several fields. */
+export function changedFields(before: Record<string, string>, after: Record<string, string>): Record<string, string> | null {
+  const changes = Object.keys(after).map((name) => changedField(name, before[name], after[name]));
+  return changes.some(Boolean) ? Object.assign({}, ...changes) : null;
 }
 
 /** The message in a failed reply. */
@@ -70,4 +89,27 @@ export function ago(time: number, now = Date.now()) {
   if (minutes < 60) return `${minutes}m ago`;
   if (minutes < 60 * 24) return `${Math.round(minutes / 60)}h ago`;
   return `${Math.round(minutes / 60 / 24)}d ago`;
+}
+
+export function mergeLabel({ mergedAt, mergedPr }: { mergedAt: number | null; mergedPr: number | null }) {
+  if (mergedAt === null) return null;
+  return mergedPr === null ? "On main" : `Merged · PR ${mergedPr}`;
+}
+
+/** Why an active ticket is still open after its merge. */
+export function openTicketMerge(item: { status: string; mergedAt: number | null; mergedPr: number | null }, latestHandoff: { remaining: string[] } | null) {
+  if (item.status !== "active" || item.mergedAt === null) return null;
+  const merged = item.mergedPr === null ? "Its work is on main." : `PR ${item.mergedPr} merged.`;
+  return `${merged} ${latestHandoff?.remaining.length ? "This ticket stays open because work is left on it." : "This ticket is still open."}`;
+}
+
+export function asksAboutReleases(item: { status: string; mergedAt: number | null }, project: { repoUrl: string | null; mergeReleases: "yes" | "no" | null } | null) {
+  return item.status === "built" && item.mergedAt !== null && Boolean(project?.repoUrl) && project?.mergeReleases === null;
+}
+
+/** What the ticket page says after someone answers. */
+export function releaseNote(answer: "yes" | "no", item: { status: string }, project: { mergesProblem: string | null }) {
+  if (answer === "no") return "Merged tickets stay in Built until someone releases them.";
+  const moving = item.status === "built" && !project.mergesProblem;
+  return `Merged tickets now move to Released by themselves.${moving ? " This one moves in a moment." : ""}`;
 }

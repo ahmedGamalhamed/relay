@@ -5,12 +5,12 @@ import { runsBetweenGitChanges } from "./git-changes";
 import { canonicalRepoUrl, repoKey } from "./github-url";
 import { id, now, slugify } from "./ids";
 import { isRepoConflict } from "./repo-conflict";
-import { recordRevision, type Who } from "./revisions";
+import { NEVER_CHECKED, recordRevision, type Who } from "./revisions";
 
 export type ProjectRow = typeof projects.$inferSelect;
 
 /** The project's own checks. A broken list counts as none. */
-export function ownChecks(project: ProjectRow): string[] {
+export function ownChecks(project: Pick<ProjectRow, "requiredChecks">): string[] {
   try {
     const checks: unknown = JSON.parse(project.requiredChecks);
     return Array.isArray(checks) && checks.every((check) => typeof check === "string") ? checks : [];
@@ -19,8 +19,12 @@ export function ownChecks(project: ProjectRow): string[] {
   }
 }
 
-/** A project as the app gets it. */
-export const projectReply = (project: ProjectRow) => ({ ...project, requiredChecks: ownChecks(project), requireProof: Boolean(project.requireProof) });
+/** For the app: without the time of the last merge check, which would make every check look like a change. */
+export const publicProject = ({ mergesCheckedAt, ...project }: ProjectRow) => ({
+  ...project,
+  requiredChecks: ownChecks(project),
+  requireProof: Boolean(project.requireProof),
+});
 
 const MOST_CHECKS = 20;
 const LONGEST_CHECK = 200;
@@ -112,6 +116,9 @@ export async function createProject(
     description: input.description || "",
     repoUrl,
     repoKey: repoKey(repoUrl),
+    mergeReleases: null,
+    mergesCheckedAt: null,
+    mergesProblem: null,
     createdAt: now(),
     requiredChecks: "[]",
     requireProof: 0,
@@ -143,9 +150,17 @@ export async function createProject(
   return project;
 }
 
-export type ProjectChange = { name?: string; description?: string; repoUrl?: string | null; requiredChecks?: unknown; requireProof?: unknown };
+export type ProjectChange = {
+  name?: string;
+  description?: string;
+  repoUrl?: string | null;
+  mergeReleases?: "yes" | "no" | null;
+  requiredChecks?: unknown;
+  requireProof?: unknown;
+};
 
-// Fields left out keep their value. A null or empty repoUrl clears the repo.
+// Fields left out keep their value. A null or empty repoUrl clears the repo. Agents can't set mergeReleases or the proof
+// settings.
 export async function updateProject(
   db: Db,
   workspaceId: string,
@@ -153,6 +168,7 @@ export async function updateProject(
   change: ProjectChange,
   who: Who,
 ): Promise<ProjectRow> {
+  if (![undefined, null, "yes", "no"].includes(change.mergeReleases)) throw new Error("Invalid mergeReleases: use yes, no or null");
   const old = await db
     .select()
     .from(projects)
@@ -166,8 +182,10 @@ export async function updateProject(
     description: change.description ?? old.description,
     repoUrl,
     repoKey: repoUrl === old.repoUrl && old.repoKey ? old.repoKey : repoKey(repoUrl),
-    requiredChecks: change.requiredChecks === undefined ? old.requiredChecks : parseRequiredChecks(change.requiredChecks),
-    requireProof: change.requireProof === undefined ? old.requireProof : parseRequireProof(change.requireProof),
+    ...(change.mergeReleases !== undefined && { mergeReleases: change.mergeReleases }),
+    ...(change.requiredChecks !== undefined && { requiredChecks: parseRequiredChecks(change.requiredChecks) }),
+    ...(change.requireProof !== undefined && { requireProof: parseRequireProof(change.requireProof) }),
+    ...(repoUrl !== old.repoUrl && NEVER_CHECKED),
   };
   if (next.repoKey && next.repoKey !== old.repoKey) {
     const owner = await byKey(db, workspaceId, next.repoKey);
@@ -179,8 +197,9 @@ export async function updateProject(
     if (isRepoConflict(error)) throw new Error(TAKEN);
     throw error;
   }
-  const onlySettings = change.name === undefined && change.description === undefined && change.repoUrl === undefined;
-  if (onlySettings && (change.requiredChecks !== undefined || change.requireProof !== undefined)) return { ...old, ...next };
+  // Revisions don't keep the proof settings, so a change of only those makes none.
+  const versioned = [change.name, change.description, change.repoUrl, change.mergeReleases].some((value) => value !== undefined);
+  if (!versioned && (change.requiredChecks !== undefined || change.requireProof !== undefined)) return { ...old, ...next };
   // After the write, so a refused change leaves no revision behind.
   await recordRevision(db, {
     workspaceId,

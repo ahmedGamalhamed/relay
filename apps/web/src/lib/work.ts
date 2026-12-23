@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, type SQL } from "drizzle-orm";
 import { PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import type { Db } from "../db";
 import { activity, members, projects, users, workItems } from "../db/schema";
@@ -9,6 +9,7 @@ import { notifyUser } from "./notify";
 import { firstVerdict, setStatus, type By } from "./work-status";
 
 export type WorkRow = typeof workItems.$inferSelect;
+type MergeFields = Pick<WorkRow, "mergedAt" | "mergedPr" | "mergedUrl" | "mergeActed" | "mergeBasis" | "mergeCheckedAt">;
 type Actor = By & { userId: string };
 type Fields = {
   title?: string;
@@ -20,6 +21,9 @@ type Fields = {
   parentId?: string | null;
   assigneeId?: string | null;
 };
+
+/** For the app: without what only the merge check needs, which would make every check look like a change. */
+export const publicWork = <T extends WorkRow>({ mergeActed, mergeBasis, mergeCheckedAt, ...item }: T) => item;
 
 export function assertAllowed(field: string, value: unknown, allowed: readonly string[]) {
   if (value === undefined || value === null || value === "") return;
@@ -59,6 +63,8 @@ export async function createWorkItem(
   workspaceId: string,
   actor: Actor,
   input: Fields & { projectId: string; type: string; title: string },
+  // Apart from input, which the app's request body fills: only fileFollowUp has checked this.
+  followsId: string | null = null,
 ): Promise<WorkRow> {
   if (!input.type) throw new Error(`Invalid type: ${input.type || "(none)"}. Use one of ${WORK_TYPES.join(", ")}`);
   validate(input);
@@ -87,6 +93,13 @@ export async function createWorkItem(
     severity: input.severity || (input.type === "issue" ? "medium" : null),
     assigneeId: input.assigneeId || null,
     createdBy: actor.userId,
+    followsId,
+    mergedAt: null,
+    mergedPr: null,
+    mergedUrl: null,
+    mergeActed: null,
+    mergeBasis: null,
+    mergeCheckedAt: null,
     createdAt: created,
     updatedAt: created,
     ...firstVerdict(project, status, actor),
@@ -108,6 +121,8 @@ export async function updateWorkItem(
   itemId: string,
   actor: Actor,
   change: Fields,
+  // Apart from change, which the app's request body fills: only a merge moves an item on a condition.
+  merge?: { fields: MergeFields; onlyIf: SQL | undefined },
 ): Promise<{ status: string; says?: string }> {
   const item = await db
     .select()
@@ -121,7 +136,7 @@ export async function updateWorkItem(
     await assertParent(db, workspaceId, change.parentId);
   }
   await assertAssignee(db, workspaceId, change.assigneeId);
-  // Only what was given: anything else may have changed since it was read.
+  // Undefined leaves a column out, so what someone else saved since the item was read stays.
   const fields = {
     title: change.title?.trim() || undefined,
     body: change.body ?? undefined,
@@ -130,10 +145,12 @@ export async function updateWorkItem(
     assigneeId: change.assigneeId,
     parentId: change.parentId === undefined ? undefined : change.parentId || null,
     type: change.type || undefined,
+    ...merge?.fields,
   };
   const edited: { status: string; says?: string; was?: string } = change.status
     ? await setStatus(db, item, change.status, actor, {
         fields,
+        onlyIf: merge?.onlyIf,
         also: (still, { status: from }) => ({
           adds: change.status === from ? [] : [insertIf(db, activity, activityRow(item, actor.name, "status", `Moved to ${change.status}`), still)],
         }),

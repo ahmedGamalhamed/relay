@@ -3,7 +3,7 @@ import { Button, LinkButton } from "../../components/ui/Button";
 import { Code, CopyButton } from "../../components/ui/CodeBox";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { track } from "../../lib/analytics";
-import { connectCommands, connectPrompts, pluginNeeds, signInCommands } from "../../lib/commands";
+import { ALLOW_IN_CLAUDE_CODE, connectCommands, connectPrompts, pluginNeeds, signInCommands } from "../../lib/commands";
 import { api, useAction, useWorkspace } from "../api";
 import { PageHead } from "../parts";
 
@@ -200,6 +200,16 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
             <Command text={mcpUrl} />
           </details>
         </div>
+      )}
+      {agent?.name === "Claude Code" && (
+        <section aria-labelledby="always-allow" className="mt-4 rounded-xl border border-line bg-surface px-5 py-4 text-sm leading-relaxed text-muted">
+          <h2 id="always-allow" className="font-medium text-fg">Always allow Versolle</h2>
+          <p className="mt-1">Claude asks before it uses Versolle until you allow it. To stop the questions in every session, put this in <InlineCode>~/.claude/settings.json</InlineCode>:</p>
+          <Command text={ALLOW_IN_CLAUDE_CODE} />
+          <p className="mt-2">If that file already has settings, keep them and add only the <InlineCode>permissions</InlineCode> part.</p>
+          <p className="mt-2">Connected in claude.ai instead? Open Customize, then Connectors, choose Versolle and set Tool permissions to Always allow.</p>
+          <p className="mt-2"><a href="/docs#always-allow" className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg">See what this allows</a></p>
+        </section>
       )}
       <p className="mt-4 text-sm leading-relaxed text-muted">After this, every session in every repo finds its project, reads what earlier sessions learned and records its progress. You don't set anything up. {agent?.gets}</p>
       {agent?.sends && <p className="mt-3 text-sm leading-relaxed text-muted">{agent.sends}</p>}

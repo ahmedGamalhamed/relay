@@ -12,7 +12,7 @@ Only needed for clients that don't read MCP server instructions. Claude Code and
 1. First, unless a Versolle brief is already in this session, call `open_project` with this repo's git remote (`git remote get-url origin`), the folder name, your agent name and this computer's hostname. It finds the project, or creates it the first time, and returns the rules, notes, context, open work and latest handoff. No remote: pick a project from the list it returns, or ask the person.
 2. Follow the rules and notes, and start from the handoff's next action. If the handoff was recovered from git, read those commits first.
 3. Save what a later session would need with `save_note`: one fact it couldn't get from the code or git (how to run or test, a gotcha, a decision and why, a person's preference). Update an existing note instead of adding a near-duplicate. No progress in notes.
-4. Before changing code, `claim_work` the item that covers it, or `create_work` a task for what the user asked and claim it. Questions and read-only requests get no task. Never invent tasks. If the claim is refused, do what the message says.
+4. Before changing code, `claim_work` the item that covers it, or `create_work` a task for what the user asked and claim it. Questions and read-only requests get no task, and neither do ideas. Work you found and weren't asked to do, or are leaving undone: create_work with followsId set to the current item. If the claim is refused, do what the message says.
 5. Before stopping, call `leave_handoff` once: what changed, what remains, the next action. If the code exists but isn't shipped, call `mark_built` after it.
 
 ## Also

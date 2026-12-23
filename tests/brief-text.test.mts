@@ -740,12 +740,12 @@ test("a start takes few round trips, because the hook gives up after 5 seconds",
     await start(by, over);
     return relay.trips() - from;
   };
-  // The schema takes 2, the token 4, then one to save the run and one for the brief.
-  assert.equal(await count({ session: "new" }), 8);
-  assert.equal(await count({ source: "compact" }), 8);
+  // The token takes 4, then one to save the run and one for the brief.
+  assert.equal(await count({ session: "new" }), 6);
+  assert.equal(await count({ source: "compact" }), 6);
   // Claiming again adds a look and a write.
-  assert.equal(await count({ source: "resume" }), 10);
+  assert.equal(await count({ source: "resume" }), 8);
   assert.equal(active(relay, work).length, 1);
-  assert.equal(await count({ source: "resume" }), 9);
-  assert.equal(await count({}, (await relay.token("reader", "read")).token), 8);
+  assert.equal(await count({ source: "resume" }), 7);
+  assert.equal(await count({}, (await relay.token("reader", "read")).token), 6);
 });

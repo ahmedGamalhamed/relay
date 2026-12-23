@@ -21,7 +21,7 @@ Two things soften the stop. A wrap-up allowance can let Claude finish the curren
 | Continue in Codex | You have a ChatGPT plan with Codex usage left | Codex starts without your Claude Code context unless you carry it over |
 | Continue on another account you hold | The work is for your employer and you have a work seat | It's for that account's work, not a way round your own limit; the new session starts without the old conversation |
 
-Codex has limits of its own. On ChatGPT Plus there's a 5-hour window and a weekly one; Pro plans have a weekly limit only, and the allowance is shared with ChatGPT ([OpenAI's usage limits article](https://help.openai.com/en/articles/20001625-understanding-chatgpt-usage-limits)). Running both agents roughly doubles how much you can do before you're stuck waiting, as long as switching is quick.
+Codex has limits of its own. On ChatGPT Plus there's a 5-hour window and a weekly one; Pro plans have a weekly limit only, and the allowance is shared with ChatGPT ([OpenAI's usage limits article](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits)). Running both agents roughly doubles how much you can do before you're stuck waiting, as long as switching is quick.
 
 ## Hand off before the limit, not after
 
@@ -39,7 +39,7 @@ If the limit hits before you can ask, the work is still in the repo: `git status
 
 ## Continue in Codex
 
-1. **Make sure Codex has your rules.** Codex reads AGENTS.md, not CLAUDE.md. If your rules are only in CLAUDE.md, move them into AGENTS.md and import it from CLAUDE.md ([AGENTS.md vs CLAUDE.md](/guides/agents-md-vs-claude-md)). Codex's `/import` can also copy your Claude Code setup once.
+1. **Make sure Codex has your rules.** Codex reads AGENTS.md, not CLAUDE.md. If your rules are only in CLAUDE.md, move them into AGENTS.md and import it from CLAUDE.md ([AGENTS.md vs CLAUDE.md](/guides/agents-md-vs-claude-md)). Codex's `/import` can also copy your Claude Code setup ([what it brings, and what to check](/guides/claude-code-to-codex-migration)).
 2. **Bring the session across.** With OpenAI's [Claude Code plugin](https://github.com/openai/codex-plugin-cc), `/codex:transfer` turns the Claude Code session into a Codex thread, if you still have the usage to run it. Otherwise start Codex with: "Read HANDOFF.md and the last commits, then continue from Next."
 3. **Switch back the same way.** When Claude Code resets, ask Codex for a handoff before you leave it.
 

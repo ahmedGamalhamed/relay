@@ -7,6 +7,7 @@ import { addCommit, claimRefusal, FILE_LIMIT, gitDetails, pickSession, recovered
 import { broughtNothing, factReads, readFacts, stoppedNow, withLate, type Facts } from "./facts";
 import { repoKey } from "./github-url";
 import { id, now, parseJsonArray } from "./ids";
+import { givenStatus } from "./given-status";
 
 type SessionRow = typeof sessions.$inferSelect;
 
@@ -112,7 +113,7 @@ export async function openSession(
   const [opened] = await db.batch([
     insertIf(db, sessions, session, sql`${free} AND ${only}`).returning({ id: sessions.id }),
     // Work goes on, so an earlier verdict no longer holds.
-    db.update(workItems).set({ status, proof: null, builtBy: null, updatedAt: now() }).where(and(eq(workItems.id, item.id), started)),
+    db.update(workItems).set({ ...givenStatus(status), proof: null, builtBy: null }).where(and(eq(workItems.id, item.id), started)),
     insertIf(db, activity, activityRow(item, who.actorName, log.kind, log.body), started),
     ...also(session, started),
   ]);

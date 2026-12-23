@@ -1,12 +1,12 @@
 // Home and the screens that are one list.
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { Link } from "react-router";
-import { Button, buttonClass } from "../../components/ui/Button";
+import { Button, buttonClass, dimmed } from "../../components/ui/Button";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
-import { api, useApi, useWorkspace } from "../api";
-import { ago } from "../logic";
+import { api, useAction, useApi, useWorkspace } from "../api";
+import { ago, projectsKey, tooSoonAfterChange } from "../logic";
 import { NewProjectDialog } from "../Overlays";
-import { PageHead, Panel, WorkList } from "../parts";
+import { PageHead, Panel, passFocusTo, useKeptFocus, WorkList } from "../parts";
 import ConnectScreen from "./ConnectScreen";
 import type { HomeData, Notification, WorkItem } from "../types";
 
@@ -33,6 +33,84 @@ function Sessions({ sessions }: { sessions: HomeData["inFlight"] }) {
   );
 }
 
+/**
+ * When a row goes while focus is in it, moves focus on instead of letting it fall to the top of the page.
+ * A row this person didn't decide goes to the heading, so their next press of Enter can't accept another ticket.
+ */
+function passFocusOn(box: HTMLElement, decided: boolean) {
+  const row = box.closest("li")!;
+  const focused = document.activeElement;
+  if (!row.contains(focused)) return;
+  const same = `[data-decide="${focused?.getAttribute("data-decide") || "next"}"]`;
+  const buttons = Array.from(row.parentElement!.querySelectorAll<HTMLElement>(same));
+  const at = buttons.findIndex((button) => row.contains(button));
+  const heading = row.closest("section")?.querySelector("h2") ?? document.querySelector("h1");
+  const neighbours = decided ? [...buttons.slice(at + 1), ...buttons.slice(0, at).reverse()] : [];
+  passFocusTo(heading, neighbours);
+}
+
+/** Home's data, for the screens that show it. */
+function useHome() {
+  const { me, refresh } = useWorkspace();
+  const home = useApi<HomeData>("home", { live: true });
+  useKeptFocus();
+  // The sidebar and the lists take projects from `me`, which doesn't refresh by itself. Runs only when Home's projects
+  // change, so it asks once even if `me` still differs afterwards.
+  const projects = home.data && projectsKey(home.data.projects);
+  useEffect(() => {
+    if (projects && projects !== projectsKey(me.projects)) void refresh();
+  }, [projects]);
+  return home;
+}
+
+/** A follow-up waits in Inbox until a person accepts or drops it. */
+function Decide({ item }: { item: WorkItem }) {
+  const { refresh } = useWorkspace();
+  const change = useAction();
+  // Stays set: the row is on screen until the list has loaded again, and mustn't be decided twice.
+  const [sent, setSent] = useState<"next" | "dropped" | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  // The same, for the cleanup below, which only sees what the first render saw.
+  const decided = useRef(false);
+  // A layout effect's cleanup runs while the row is still in the page.
+  useLayoutEffect(() => {
+    const element = box.current;
+    return () => {
+      if (element) passFocusOn(element, decided.current);
+    };
+  }, []);
+  // New data can put this row's buttons under a pointer that was aimed at another ticket's. Whenever the list's data
+  // changed, `item` is a new object in every row.
+  const changedAt = useRef(0);
+  useLayoutEffect(() => {
+    changedAt.current = performance.now();
+  }, [item]);
+  if (!item.follows) return null;
+  const off = change.busy || sent !== null;
+  const decide = (event: MouseEvent, status: "next" | "dropped") => {
+    if (off || tooSoonAfterChange(event, changedAt.current)) return;
+    void change.run(async () => {
+      await api(`work/${item.id}`, { method: "PATCH", body: { status } });
+      decided.current = true;
+      setSent(status);
+      await refresh();
+    });
+  };
+  return (
+    <>
+      <div ref={box} className="flex gap-2 px-4 pb-3 pl-9 sm:py-3 sm:pl-0">
+        <Button data-decide="next" className={dimmed} aria-disabled={off} aria-label={`Accept ${item.title}`} onClick={(event) => decide(event, "next")}>Accept</Button>
+        <Button data-decide="dropped" kind="quiet" className={dimmed} aria-disabled={off} aria-label={`Drop ${item.title}`} onClick={(event) => decide(event, "dropped")}>Drop</Button>
+        {/* Says it was saved, in case the list can't load again. */}
+        <span role="status" className="self-center text-[13px] text-muted empty:-ml-2">{sent && (sent === "next" ? "Accepted" : "Dropped")}</span>
+      </div>
+      <ErrorNote message={change.error} className="mx-4 mb-3 basis-full" />
+    </>
+  );
+}
+
+const followUpActions = (item: WorkItem) => <Decide item={item} />;
+
 export function HomeScreen() {
   const { me } = useWorkspace();
   const flag = `versolle.skipConnect.${me.user.id}`;
@@ -46,9 +124,9 @@ export function HomeScreen() {
 
 function Dashboard() {
   const { me } = useWorkspace();
-  const { data, error, reload } = useApi<HomeData>("home");
+  const { data, error, reload } = useHome();
   const [creating, setCreating] = useState(false);
-  const groups: [string, WorkItem[]][] = data ? [["Needs you", data.needsYou], ["Active", data.active], ["Next", data.next], ["Inbox", data.inbox]] : [];
+  const groups: [string, WorkItem[], typeof followUpActions?][] = data ? [["Needs you", data.needsYou], ["Active", data.active], ["Next", data.next], ["Inbox", data.inbox, followUpActions]] : [];
   return (
     <>
       <PageHead title="What needs attention" note="Projects, blocked work, and sessions on every computer.">
@@ -67,10 +145,10 @@ function Dashboard() {
       {data && !!me.projects.length && (
         <div className="grid items-start gap-8 xl:grid-cols-[minmax(0,1fr)_320px]">
           <div className="grid min-w-0 gap-8">
-            {groups.map(([title, items]) => (
+            {groups.map(([title, items, actions]) => (
               <section key={title}>
                 <h2 className="mb-3 text-sm font-medium">{title} <span className="ml-1 font-normal text-faint">{items.length}</span></h2>
-                <WorkList items={items} />
+                <WorkList items={items} actions={actions} />
               </section>
             ))}
           </div>
@@ -90,13 +168,13 @@ export function InboxScreen() {
     <>
       <PageHead title="Inbox" note="New work that hasn't been sorted yet." />
       <ErrorNote message={error?.message} retry={reload} className="mb-6" />
-      {data ? <WorkList items={data} empty="Nothing to sort. Press C to capture something." /> : !error && <Loading what="inbox" />}
+      {data ? <WorkList items={data} empty="Nothing to sort. Press C to capture something." actions={followUpActions} /> : !error && <Loading what="inbox" />}
     </>
   );
 }
 
 export function NeedsYouScreen() {
-  const { data, error, reload } = useApi<HomeData>("home");
+  const { data, error, reload } = useHome();
   return (
     <>
       <PageHead title="Needs you" note="Blocked work, and work that's built but not released." />
@@ -107,7 +185,7 @@ export function NeedsYouScreen() {
 }
 
 export function InFlightScreen() {
-  const { data, error, reload } = useApi<HomeData>("home");
+  const { data, error, reload } = useHome();
   return (
     <>
       <PageHead title="In flight" note="Sessions that are open now." />

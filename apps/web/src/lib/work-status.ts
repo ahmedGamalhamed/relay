@@ -4,15 +4,19 @@ import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
 import { agentRuns, projects, runChecks, sessions, workItems } from "../db/schema";
 import { claimsOf, contentRead, firstClaim, knownCheck, offsets, type Facts } from "./facts";
+import { givenStatus } from "./given-status";
 import { handoffWrites, type WrittenHandoff } from "./handoff";
 import { now } from "./ids";
 import { ownChecks, type ProjectRow } from "./projects";
 import { cut, decideProof, fewChecks, isFailure, isNotHere, NOT_ARRIVED, placeOf, type CheckRow, type Proof, type Read } from "./proof";
 import type { WorkRow } from "./work";
 
-/** Whoever is signed in with a token is an agent. Only the signed-in app is a person. */
-export type By = { type: "agent" | "human"; name: string };
+/** Whoever is signed in with a token is an agent. Only the signed-in app is a person. A merge on GitHub is neither. */
+export type By = { type: "agent" | "human" | "merge"; name: string };
 type Change = Partial<Omit<typeof workItems.$inferInsert, "id" | "status" | "proof" | "builtBy">>;
+
+/** The item is no longer as the caller read it, so nothing was written. */
+export class WorkChanged extends Error {}
 
 export const DONE = ["built", "released"];
 const FRESH_FOR = 60_000;
@@ -113,7 +117,7 @@ function judge(task: Task, by: By): Proof {
     return { ...check, earliest: run?.earliest(run.onComputer(check.ranAt)) };
   });
   const required = ownChecks(project);
-  if (by.type === "human") {
+  if (by.type !== "agent") {
     const contentId = lastContent(task, item.id);
     const read = lastRun(task)?.read;
     const proof = decideProof({ checks, contentId, read, required, fresh: true });
@@ -202,8 +206,8 @@ function decide(task: Task, status: string, by: By, instead: string): { proof: P
   const { item } = task;
   const before: Proof = item.proof ? JSON.parse(item.proof) : NONE;
   // An agent may have proven a built task since, but Verified stays.
-  const kept = status === "built" ? item.status === "built" && (by.type === "human" || before.verdict === "verified") : DONE.includes(item.status);
-  if (kept && by.type === "human") return { proof: before, keep: true };
+  const kept = status === "built" ? item.status === "built" && (by.type !== "agent" || before.verdict === "verified") : DONE.includes(item.status);
+  if (kept && by.type !== "agent") return { proof: before, keep: true };
 
   const proof = kept ? before : small(judge(task, by));
   const nothingNew = proof.verdict === "none" || proof.reason === NOT_ARRIVED;
@@ -242,6 +246,8 @@ async function useUpCheck(db: Db, task: Task) {
 type Writes = { adds: BatchItem<"sqlite">[]; ends?: BatchItem<"sqlite">[] };
 type Options = {
   fields?: Change; // other columns to change with it
+  onlyIf?: SQL; // one more condition on the item for writing it. When it doesn't hold, this throws WorkChanged.
+  stays?: string; // an item that has this status by then keeps it, and nothing is written
   also?: (still: SQL, item: WorkRow) => Writes | Promise<Writes>; // what to save with it, prepared again on every try
   instead?: string; // for a refusal: what the agent can still do
 };
@@ -260,22 +266,27 @@ export async function setStatus(
   item: WorkRow,
   status: string,
   by: By,
-  { fields, also, instead = "" }: Options = {},
+  { fields, onlyIf, stays, also, instead = "" }: Options = {},
 ): Promise<{ status: string; proof: Proof | null; says?: string; was: string }> {
   for (let tries = 0; tries < TRIES; tries++) {
     const task = await readTask(db, item);
+    if (task.item.status === stays) {
+      await useUpCheck(db, task);
+      return { ...decide(task, stays, by, instead), status: stays, was: stays };
+    }
     const { proof, keep, says, refused } = decide(task, status, by, instead);
     if (refused) {
       await useUpCheck(db, task);
       throw refused;
     }
-    const still = sql`${asRead(item.id)} IS ${task.was}`;
+    const unchanged = sql`${asRead(item.id)} IS ${task.was}`;
+    const still = onlyIf ? sql`(${unchanged} AND EXISTS (SELECT 1 FROM work_items WHERE id = ${item.id} AND ${onlyIf}))` : unchanged;
     const { adds, ends = [] }: Writes = (await also?.(still, task.item)) ?? { adds: [] };
     const updatedAt = now();
     const verdict = keep ? {} : { proof: proof && JSON.stringify(proof), builtBy: proof && marker(by) };
     const update = db
       .update(workItems)
-      .set({ ...fields, ...verdict, status, updatedAt })
+      .set({ ...givenStatus(status), ...fields, ...verdict, updatedAt })
       .where(and(eq(workItems.id, item.id), still))
       .returning({ id: workItems.id });
     // A status check is good for one call. After the update, which no longer finds the task as it was read.
@@ -291,6 +302,7 @@ export async function setStatus(
     const writes = [...adds, update, useCheck, ...ends] as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]];
     const written = (await db.batch(writes)) as unknown[][];
     if (written[adds.length].length) return { status, proof, says, was: task.item.status };
+    if (onlyIf) throw new WorkChanged("Work item changed");
   }
   throw new Error("Nothing was saved: this task kept changing at the same moment. Look at it again, then try again.");
 }

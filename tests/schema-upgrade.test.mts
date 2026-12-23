@@ -75,6 +75,27 @@ test("a database from the previous version gains the new columns and tables", as
         redirect_uris TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE comments (
+        id TEXT PRIMARY KEY,
+        work_item_id TEXT NOT NULL,
+        author_type TEXT NOT NULL,
+        author_name TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT,
+        work_item_id TEXT,
+        actor_type TEXT NOT NULL,
+        actor_name TEXT NOT NULL,
+        machine TEXT,
+        account_hint TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER
+      );
     `);
   });
   await relay.devSignIn();
@@ -84,12 +105,14 @@ test("a database from the previous version gains the new columns and tables", as
   assert.ok(tokenColumns.includes("machine"));
   for (const column of ["oauth_client_id", "refresh_hash", "expires_at", "refresh_expires_at", "access"]) assert.ok(tokenColumns.includes(column), column);
   for (const column of ["registered_from", "last_token_at"]) assert.ok(columns(relay.sqlite, "oauth_clients").includes(column), column);
+  for (const column of ["follows_id", "merged_at", "merged_pr", "merged_url", "merge_acted", "merge_basis", "merge_checked_at"]) assert.ok(columns(relay.sqlite, "work_items").includes(column), column);
+  for (const column of ["merge_releases", "merges_checked_at", "merges_problem"]) assert.ok(columns(relay.sqlite, "projects").includes(column), column);
   const tables = objects(relay.sqlite, "table");
   assert.ok(tables.includes("notes"));
   assert.ok(tables.includes("revisions"));
   assert.ok(tables.includes("oauth_clients"));
   assert.ok(tables.includes("oauth_codes"));
-  for (const index of ["idx_projects_repo_key", "idx_api_tokens_client", "idx_oauth_clients_from"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
+  for (const index of ["idx_projects_repo_key", "idx_api_tokens_client", "idx_oauth_clients_from", "idx_work_follows", "idx_sessions_work", "idx_comments_work"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
   // Rows from before keep what they had: no proof, nothing required, written by an agent.
   assert.deepEqual(rows(relay.sqlite, "SELECT title, status, proof, built_by FROM work_items WHERE id = 'i1'"), [
     { title: "Old task", status: "built", proof: null, built_by: null },
@@ -137,8 +160,8 @@ test("new, upgraded and migration-file databases have the same tables", async ()
   await fresh.devSignIn();
   const upgraded = startRelay((sqlite) => drizzle(sqlite, "0009"));
   await upgraded.devSignIn();
-  const migrated = startRelay((sqlite) => drizzle(sqlite, "0010"));
-  for (const table of ["agent_runs", "run_checks", "work_items", "projects", "handoffs"]) {
+  const migrated = startRelay((sqlite) => drizzle(sqlite, "0011"));
+  for (const table of ["agent_runs", "run_checks", "work_items", "projects", "handoffs", "sessions", "comments"]) {
     const expected = shape(fresh.sqlite, table);
     assert.ok(expected.columns.length, table);
     assert.deepEqual(shape(upgraded.sqlite, table), expected, `upgraded ${table}`);
@@ -179,4 +202,29 @@ test("the test database runs a batch in one transaction, as D1 does", async () =
   await db.prepare("CREATE TABLE t (id INTEGER PRIMARY KEY)").run();
   await assert.rejects(db.batch([db.prepare("INSERT INTO t VALUES (1)"), db.prepare("INSERT INTO t VALUES (1)")]), /UNIQUE/);
   assert.deepEqual(rows(relay.sqlite, "SELECT * FROM t"), []);
+});
+
+test("the database is set up once, and again only after a setup that failed", async () => {
+  const relay = startRelay();
+  const db = relay.env.DB as { prepare: (sql: string) => unknown };
+  const prepare = db.prepare;
+  let setup: string[] = [];
+  let broken = true;
+  db.prepare = (sql) => {
+    if (/^\s*(CREATE|ALTER|PRAGMA)\b/.test(sql)) setup.push(sql);
+    if (broken && sql.includes("idx_work_follows")) throw new Error("D1 is down");
+    return prepare(sql);
+  };
+  await assert.rejects(relay.api("health"), /D1 is down/);
+  const statements = setup;
+  assert.ok(statements.length > 20);
+
+  broken = false;
+  setup = [];
+  assert.equal((await relay.api("health")).status, 200);
+  assert.deepEqual(setup, statements);
+
+  setup = [];
+  assert.equal((await relay.api("health")).status, 200);
+  assert.deepEqual(setup, []);
 });

@@ -2,11 +2,10 @@ import { env, waitUntil } from "cloudflare:workers";
 import { and, eq, isNull, lte, or } from "drizzle-orm";
 import type { Db } from "../db";
 import { users } from "../db/schema";
-import { GithubError } from "./github";
+import { GITHUB_TIMEOUT, GithubError } from "./github";
 import { now } from "./ids";
 
 const RENEW_BEFORE = 5 * 60_000;
-const GITHUB_TIMEOUT = 10_000;
 // Longer than the GitHub timeout, so a lock only runs out when its request died.
 const LOCK_TIME = 15_000;
 const LONGEST_WAIT = 20_000;

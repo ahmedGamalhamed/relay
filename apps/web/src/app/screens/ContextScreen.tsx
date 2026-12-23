@@ -1,55 +1,49 @@
 import { useState } from "react";
 import { Button } from "../../components/ui/Button";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
-import { api, useAction, useApi, useReloadOn } from "../api";
-import { PageHead, SavedText } from "../parts";
+import { api, useApi, useReloadOn } from "../api";
+import { EntryCard, EntryDialog } from "../entries";
+import { PageHead } from "../parts";
 import type { Page } from "../types";
 import { HistoryDialog } from "./HistoryDialog";
 import { NotesPanel } from "./NotesPanel";
 import { RecentChanges } from "./RecentChanges";
 
 const kinds = {
-  context: { title: "Context", add: "Add page", first: "New context", body: "What agents should know" },
-  rules: { title: "Rules", add: "Add rule", first: "New rule", body: "What agents must do" },
+  context: { title: "Context", add: "Add page", edit: "Edit page", body: "What agents should know" },
+  rules: { title: "Rules", add: "Add rule", edit: "Edit rule", body: "What agents must do" },
 };
 
 function NoteList({ kind, hint, projectId, refresh, onChanged }: { kind: keyof typeof kinds; hint: string; projectId?: string; refresh?: number; onChanged?: () => void }) {
   const [history, setHistory] = useState<string | null>(null);
+  const [editing, setEditing] = useState<Page | "new" | null>(null);
   const words = kinds[kind];
   const { data, error, reload } = useApi<Page[]>(`${kind}${projectId ? `?projectId=${projectId}` : ""}`);
   useReloadOn(refresh, reload);
-  const create = useAction();
-  const add = () =>
-    create.run(async () => {
-      await api(kind, { method: "POST", body: { title: words.first, body: "", projectId: projectId || null } });
-      await reload();
-      onChanged?.();
-    });
+  const save = async (change: Record<string, string>) => {
+    if (editing === "new") await api(kind, { method: "POST", body: { ...change, projectId: projectId || null } });
+    else if (editing) await api(`${kind}/${editing.id}`, { method: "PATCH", body: change });
+    await reload();
+    onChanged?.();
+  };
   return (
     <section className="min-w-0">
       <div className="mb-4 flex items-start justify-between gap-4">
         <div><h2 className="font-medium">{words.title}</h2><p className="mt-1 text-sm text-muted">{hint}</p></div>
-        <Button kind="quiet" disabled={create.busy} onClick={add}>{words.add}</Button>
+        <Button kind="quiet" onClick={() => setEditing("new")}>{words.add}</Button>
       </div>
-      <ErrorNote message={create.error} className="mb-4" />
       <ErrorNote message={error?.message} retry={reload} className="mb-4" />
       {!data && !error && <Loading what={words.title.toLowerCase()} />}
       {data && !data.length && <p className="rounded-xl border border-dashed border-line px-4 py-5 text-sm text-faint">Nothing here yet</p>}
       <div className="grid gap-4">
-        {data?.map((note) => {
-          const save = async (change: Record<string, string>) => {
-            await api(`${kind}/${note.id}`, { method: "PATCH", body: change });
-            onChanged?.();
-          };
-          return (
-            <div key={note.id} className="grid gap-4 rounded-xl border border-line bg-surface p-4">
-              <SavedText name="title" label="Title" value={note.title} save={save} />
-              <SavedText name="body" label={words.body} value={note.body} multiline save={save} />
-              <div className="justify-self-end"><Button kind="quiet" onClick={() => setHistory(note.id)}>History</Button></div>
-            </div>
-          );
-        })}
+        {data?.map((page) => (
+          <EntryCard key={page.id} entry={page}>
+            <Button kind="quiet" onClick={() => setHistory(page.id)}>History</Button>
+            <Button kind="quiet" aria-label={`Edit ${page.title}`} onClick={() => setEditing(page)}>Edit</Button>
+          </EntryCard>
+        ))}
       </div>
+      {editing && <EntryDialog title={editing === "new" ? words.add : words.edit} label={words.body} entry={editing === "new" ? undefined : editing} save={save} onClose={() => setEditing(null)} />}
       {history && (
         <HistoryDialog entityType={kind === "rules" ? "rule" : "context"} entityId={history} onClose={() => setHistory(null)}
           onRestored={() => { void reload(); onChanged?.(); }} />
@@ -73,7 +67,7 @@ export default function ContextScreen() {
   const changed = () => setTick((n) => n + 1);
   return (
     <>
-      <PageHead title="Context and rules" note="Every agent gets these with its task, in all your projects. Changes save when you leave a field." />
+      <PageHead title="Context and rules" note="Every agent gets these with its task, in all your projects." />
       <ContextAndRules refresh={tick} onChanged={changed} />
       <div className="mt-10"><NotesPanel refresh={tick} onChanged={changed} /></div>
       <RecentChanges refresh={tick} onChanged={changed} />

@@ -7,6 +7,13 @@ export function now(): number {
   return Date.now();
 }
 
+// D1 takes at most 100 values in a query.
+export function inBatches(ids: string[]) {
+  const batches: string[][] = [];
+  for (let start = 0; start < ids.length; start += 90) batches.push(ids.slice(start, start + 90));
+  return batches;
+}
+
 export function slugify(value: string): string {
   return value
     .toLowerCase()

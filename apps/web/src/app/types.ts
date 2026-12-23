@@ -7,6 +7,9 @@ export type Project = {
   slug: string;
   description: string | null;
   repoUrl: string | null;
+  /** Whether a merge releases the ticket. Null until someone answers. */
+  mergeReleases: "yes" | "no" | null;
+  mergesProblem: "no_access" | null;
   requiredChecks: string[];
   requireProof: boolean;
 };
@@ -41,6 +44,8 @@ export type Session = {
   startedAt: number;
 };
 
+export type WorkLink = { id: string; title: string };
+
 export type WorkItem = {
   id: string;
   projectId: string;
@@ -54,11 +59,18 @@ export type WorkItem = {
   updatedAt: number;
   proof?: string | null; // JSON for readProof, only the verdict in lists. Left out while a move is being saved.
   builtBy: string | null; // a person. Null when an agent marked it built.
+  mergedAt: number | null;
+  /** Null when the work reached main without a pull request. */
+  mergedPr: number | null;
+  mergedUrl: string | null;
   latestHandoff?: Handoff | null;
   lastSession?: Session | null;
+  /** The ticket this one was filed from, when it's a follow-up. */
+  follows?: WorkLink | null;
 };
 
 export type HomeData = {
+  projects: Project[];
   needsYou: WorkItem[];
   active: WorkItem[];
   next: WorkItem[];
@@ -73,6 +85,8 @@ export type Activity = { id: string; actorName: string; kind: string; body: stri
 export type WorkData = {
   item: WorkItem;
   checks: Proof["checks"]; // while it has no verdict
+  project: Project | null;
+  followUps: (WorkLink & { status: string })[];
   comments: Comment[];
   handoffs: Handoff[];
   latestHandoff: Handoff | null;
@@ -112,7 +126,7 @@ export type Invite = { id: string; email: string; url: string };
 export type Token = { id: string; name: string; prefix: string; userId: string | null; access: string | null };
 
 export type Me = {
-  user: { id: string; name: string; email: string; role: string };
+  user: { id: string; name: string; email: string; role: string; githubLinked: boolean };
   workspace: { id: string; name: string; plan: string; subscriptionStatus: string };
   projects: Project[];
   members: { id: string; role: string; user: { id: string; name: string; email: string } | null }[];

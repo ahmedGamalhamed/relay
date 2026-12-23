@@ -3,7 +3,9 @@ import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 
 const env: Record<string, unknown> = {};
-Object.assign(globalThis, { relayTestEnv: env });
+// What the app is still doing after its replies.
+const background: Array<Promise<unknown>> = [];
+Object.assign(globalThis, { relayTestEnv: env, relayTestBackground: background });
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -22,7 +24,8 @@ registerHooks({
   },
   load(url, context, next) {
     if (url !== "cloudflare:workers") return next(url, context);
-    const source = "export const env = globalThis.relayTestEnv; export const waitUntil = () => {};";
+    const source =
+      "export const env = globalThis.relayTestEnv; export const waitUntil = (promise) => void globalThis.relayTestBackground.push(promise);";
     return { format: "module", source, shortCircuit: true };
   },
 });
@@ -84,6 +87,80 @@ export class FakeGithub {
   userStatus = 200;
   emails: unknown = [{ email: "sam@example.com", primary: true, verified: true }];
   emailsStatus = 200;
+  defaultBranch = "main";
+  // acme/app's history. A pull request with no mergedAt was closed without merging. headRepo is the id of the repo
+  // its branch is in: acme/app is 1, and null is a fork since deleted.
+  pulls: Array<{ number: number; branch: string; base: string; mergedAt: string | null; commits: string[]; headRepo?: number | null }> = [];
+  // onMain means on the default branch. A null date is a commit GitHub gives no committer for.
+  commits: Record<string, { date: string | null; onMain: boolean }> = {};
+  refs: Record<string, string> = {}; // Tags and other branches, by name.
+  requests: string[] = [];
+  // Who can see acme/app, by token; null is asking without one. Everyone when not set.
+  readers: Set<string | null> | null = null;
+  // Repo requests with `part` in their address get this status, or no reply for 0.
+  failing: { part: string; status: number; headers?: Record<string, string> } | null = null;
+
+  // GitHub takes a short hash, or the name of a tag or branch for its newest commit.
+  find(ref: string) {
+    const all = Object.entries(this.commits);
+    if (ref === this.defaultBranch || ref === "HEAD") {
+      return all.filter(([, commit]) => commit.onMain).sort(([, a], [, b]) => Date.parse(b.date ?? "") - Date.parse(a.date ?? ""))[0];
+    }
+    const wanted = this.refs[ref] ?? ref.toLowerCase();
+    return all.find(([sha]) => sha.startsWith(wanted));
+  }
+
+  history(url: URL) {
+    const path = url.pathname.slice("/repos/acme/app/".length);
+    const query = url.searchParams;
+    const page = <T>(list: T[]) => list.slice(0, Number(query.get("per_page") ?? 30));
+    const notFound = () => reply({ message: "Not Found" }, 404);
+    if (path === "pulls") {
+      // Every pull request here is closed, and GitHub lists open ones unless asked otherwise.
+      if ((query.get("state") ?? "open") === "open") return reply([]);
+      const head = query.get("head");
+      const base = query.get("base");
+      const found = this.pulls
+        .filter((pull) => !head?.includes(":") || head === `acme:${pull.branch}`)
+        .filter((pull) => !base || pull.base === base)
+        .sort((a, b) => b.number - a.number);
+      return reply(
+        page(found).map((pull) => ({
+          number: pull.number,
+          html_url: `https://github.com/acme/app/pull/${pull.number}`,
+          merged_at: pull.mergedAt,
+          head: { ref: pull.branch, repo: pull.headRepo === null ? null : { id: pull.headRepo ?? 1 } },
+          base: { ref: pull.base, repo: { id: 1 } },
+        })),
+      );
+    }
+    const commitsOfPull = path.match(/^pulls\/(\d+)\/commits$/);
+    if (commitsOfPull) {
+      const pull = this.pulls.find((one) => one.number === Number(commitsOfPull[1]));
+      return pull ? reply(page(pull.commits).map((sha) => ({ sha }))) : notFound();
+    }
+    const one = path.match(/^commits\/(.+)$/);
+    if (one) {
+      const found = this.find(decodeURIComponent(one[1]));
+      if (!found) return notFound();
+      const [sha, commit] = found;
+      const committer = commit.date === null ? null : { date: commit.date };
+      return reply({ sha, html_url: `https://github.com/acme/app/commit/${sha}`, commit: { committer } });
+    }
+    const compare = path.match(/^compare\/(.+)\.\.\.(.+)$/);
+    if (compare) {
+      if (decodeURIComponent(compare[1]) !== this.defaultBranch) return notFound();
+      const found = this.find(decodeURIComponent(compare[2]));
+      if (!found) return notFound();
+      const [sha, commit] = found;
+      const head = this.find(this.defaultBranch);
+      // The merge base is the compared commit itself only when the default branch holds it.
+      if (commit.onMain) return reply({ status: head?.[0] === sha ? "identical" : "behind", merge_base_commit: { sha } });
+      const status = !head || Date.parse(commit.date ?? "") > Date.parse(head[1].date ?? "") ? "ahead" : "diverged";
+      return reply({ status, merge_base_commit: { sha: head?.[0] ?? "0".repeat(40) } });
+    }
+    return reply([]);
+  }
 
   issue() {
     const n = ++this.issued;
@@ -111,17 +188,23 @@ export class FakeGithub {
       return valid ? reply(this.issue()) : reply({ error: "bad_refresh_token", error_description: "Expired." });
     }
     const token = new Headers(init.headers).get("authorization")?.replace("Bearer ", "") ?? null;
+    this.requests.push(url.pathname + url.search);
     if (url.pathname.startsWith("/repos/")) {
       this.onSync?.();
       this.synced.push(token);
     }
+    if (this.failing && url.pathname.startsWith("/repos/") && String(url).includes(this.failing.part)) {
+      if (!this.failing.status) throw new TypeError("fetch failed");
+      return new Response(JSON.stringify({ message: "Failed" }), this.failing);
+    }
     if (token && !this.access.has(token)) return reply({ message: "Bad credentials" }, 401);
     if (url.pathname === "/user") return reply(this.user, this.userStatus);
     if (url.pathname === "/user/emails") return reply(this.emails, this.emailsStatus);
+    if (url.pathname.startsWith("/repos/") && this.readers && !this.readers.has(token)) return reply({ message: "Not Found" }, 404);
     if (url.pathname === "/repos/acme/app") {
-      return reply({ full_name: "acme/app", html_url: "https://github.com/acme/app", default_branch: "main", description: null, private: true });
+      return reply({ full_name: "acme/app", html_url: "https://github.com/acme/app", default_branch: this.defaultBranch, description: null, private: true });
     }
-    if (url.pathname.startsWith("/repos/acme/app/")) return reply([]);
+    if (url.pathname.startsWith("/repos/acme/app/")) return this.history(url);
     return reply({ message: "Not Found" }, 404);
   };
 }
@@ -133,6 +216,7 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
   const database = d1(sqlite);
   globalThis.fetch = github.fetch as typeof fetch;
   for (const key of Object.keys(env)) delete env[key];
+  background.length = 0;
   Object.assign(env, {
     DB: database,
     SESSION_SECRET: "test-session-secret",
@@ -142,11 +226,11 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
   });
   let cookie = "";
 
-  const api = (path: string, init: { method?: string; body?: unknown } = {}) =>
+  const api = (path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) =>
     handleApi(
       new Request(`https://relay.test/api/${path}`, {
         method: init.method,
-        headers: { cookie },
+        headers: { ...init.headers, cookie },
         body: init.body ? JSON.stringify(init.body) : undefined,
       }),
       path.split("?")[0],
@@ -199,6 +283,10 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
     oauth,
     github,
     api,
+    // Waits for the work the app does after its replies, and for what that starts in turn.
+    settled: async () => {
+      while (background.length) await Promise.all(background.splice(0));
+    },
     signIn: async () => {
       const start = await api("auth/github");
       keepCookies(start);

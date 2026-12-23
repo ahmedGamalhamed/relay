@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { keepLoaded, withData, type Loaded } from "./live";
 import { errorText, signInPath } from "./logic";
 import type { Me } from "./types";
 
@@ -8,10 +9,10 @@ export class ApiError extends Error {
   }
 }
 
-type Options = { method?: "GET" | "POST" | "PATCH" | "DELETE"; body?: unknown };
+type Options = { method?: "GET" | "POST" | "PATCH" | "DELETE"; body?: unknown; signal?: AbortSignal };
 
 /** Calls the API. `ApiError` has a message people can read. */
-export async function request<T>(path: string, { method = "GET", body }: Options = {}): Promise<T> {
+export async function request<T>(path: string, { method = "GET", body, signal }: Options = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/api/${path}`, {
@@ -19,6 +20,7 @@ export async function request<T>(path: string, { method = "GET", body }: Options
       credentials: "include",
       headers: { "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     });
   } catch {
     throw new ApiError("Couldn't reach the server. Check your connection and try again.", 0);
@@ -53,33 +55,47 @@ export function useWorkspace() {
   return workspace;
 }
 
-/** Loads a screen's data, and loads it again after `refresh()`. The old data stays up meanwhile. */
-export function useApi<T>(path: string) {
+/**
+ * Loads a screen's data, and loads it again after `refresh()`. The old data stays up meanwhile. With `live` it also
+ * asks for changes by itself. `paused` holds new data back while the person is in the middle of something.
+ */
+export function useApi<T>(path: string, { live = false, paused = false }: { live?: boolean; paused?: boolean } = {}) {
   const version = useContext(WorkspaceContext)?.version ?? 0;
-  const [state, setState] = useState<{ path: string; data: T | null; error: ApiError | null }>({ path, data: null, error: null });
-  const latest = useRef(0);
-  const reload = useCallback(async () => {
-    const call = ++latest.current;
-    try {
-      const data = await api<T>(path);
-      if (call === latest.current) setState({ path, data, error: null });
-    } catch (error) {
-      if (call === latest.current) setState((old) => ({ path, data: old.path === path ? old.data : null, error: error as ApiError }));
-    }
-  }, [path]);
+  const [state, setState] = useState<Loaded<T, ApiError>>({ path, data: null, error: null });
+  const screen = useMemo(
+    () =>
+      keepLoaded<T>({
+        load: () => api<T>(path),
+        // Not `api`, which leaves the page when the session has ended.
+        refresh: live ? (signal) => request<T>(path, { signal }) : undefined,
+        show: (data) => setState((old) => withData(old, path, data)),
+        fail: (error) => setState((old) => ({ path, data: old.path === path ? old.data : null, error: error as ApiError })),
+        visible: () => !document.hidden,
+      }),
+    [path, live],
+  );
+  // Before the load below: a save ends its pause and calls `refresh()` together, and that should load once.
+  useEffect(() => screen.pause(paused), [screen, paused]);
+  useEffect(() => void screen.load(), [screen, version]);
   useEffect(() => {
-    void reload();
-    return () => {
-      latest.current++;
+    const restored = (event: PageTransitionEvent) => {
+      if (event.persisted) screen.restored();
     };
-  }, [reload, version]);
+    document.addEventListener("visibilitychange", screen.seen);
+    window.addEventListener("pageshow", restored);
+    return () => {
+      document.removeEventListener("visibilitychange", screen.seen);
+      window.removeEventListener("pageshow", restored);
+      screen.leave();
+    };
+  }, [screen]);
   const current = state.path === path;
   return {
     data: current ? state.data : null,
     error: current ? state.error : null,
-    reload,
+    reload: screen.load,
     setData: (data: T) => {
-      latest.current++;
+      screen.changed();
       setState({ path, data, error: null });
     },
   };

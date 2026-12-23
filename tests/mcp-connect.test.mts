@@ -13,6 +13,17 @@ test("initialize sends the routine in the first 512 characters", async () => {
   }
 });
 
+test("instructions ask for leftover work to be filed", async () => {
+  const relay = startRelay();
+  await relay.devSignIn();
+  const { token } = await relay.token();
+  const { instructions } = (await relay.mcp(token, "initialize", {})).body.result;
+  assert.ok(!instructions.includes("Never invent tasks"));
+  assert.ok(instructions.includes("Questions and read-only requests get no task, and neither do ideas. Work you found and weren't asked to do, or are leaving undone: create_work with followsId set to the current item."));
+  // Some clients cut here, so the routine before it must not move.
+  assert.equal(instructions.slice(0, 512), "Versolle is this user's shared memory and progress tracker for coding agents. Every session: 1) First, unless a Versolle brief is already in this session, call open_project with this repo's git remote (git remote get-url origin), folder name, agent name and hostname. 2) Follow its rules, notes and handoff. 3) Save what later sessions need with save_note. 4) Before changing code, claim_work on the item that covers it, or create_work a task for the request and claim it. 5) Before stopping, leave_handoff.\n\nA n");
+});
+
 test("the first initialize records which agent connected", async () => {
   const relay = startRelay();
   await relay.devSignIn();

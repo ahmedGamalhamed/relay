@@ -1,0 +1,13 @@
+ALTER TABLE work_items ADD COLUMN follows_id TEXT;
+ALTER TABLE work_items ADD COLUMN merged_at INTEGER;
+ALTER TABLE work_items ADD COLUMN merged_pr INTEGER;
+ALTER TABLE work_items ADD COLUMN merged_url TEXT;
+ALTER TABLE work_items ADD COLUMN merge_acted TEXT;
+ALTER TABLE work_items ADD COLUMN merge_basis TEXT;
+ALTER TABLE work_items ADD COLUMN merge_checked_at INTEGER;
+ALTER TABLE projects ADD COLUMN merge_releases TEXT;
+ALTER TABLE projects ADD COLUMN merges_checked_at INTEGER;
+ALTER TABLE projects ADD COLUMN merges_problem TEXT;
+CREATE INDEX IF NOT EXISTS idx_work_follows ON work_items(follows_id) WHERE follows_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_sessions_work ON sessions(work_item_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_comments_work ON comments(work_item_id);

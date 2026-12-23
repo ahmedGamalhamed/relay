@@ -459,12 +459,12 @@ test("a report takes few round trips, because hooks give up after a few seconds"
     assert.equal((await send(token, body)).status, 200);
     return relay.trips() - from;
   };
-  // The schema takes 2, the token 4, then one read and one write.
-  assert.equal(await count(report({ state: state(), checks: Array.from({ length: 50 }, (_, i) => check({ toolUseId: `t${i}` })) })), 8);
+  // The token takes 4, then one read and one write.
+  assert.equal(await count(report({ state: state(), checks: Array.from({ length: 50 }, (_, i) => check({ toolUseId: `t${i}` })) })), 6);
   await claim(relay, token);
-  assert.equal(await count(report({ state: state() })), 8);
+  assert.equal(await count(report({ state: state() })), 6);
   // A new commit adds the claim, the activity and the checkpoint's read and write.
-  assert.equal(await count(report({ state: state({ commits: [{ id: B, subject: "Two" }] }) })), 12);
+  assert.equal(await count(report({ state: state({ commits: [{ id: B, subject: "Two" }] }) })), 10);
 });
 
 const ran = (relay: Relay) =>

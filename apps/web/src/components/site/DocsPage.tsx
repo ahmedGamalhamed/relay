@@ -29,18 +29,38 @@ const routine: [string, string, string[]][] = [
   ["Before it changes code", "Claims a task, or creates one for what you asked, so another session can't start the same work.", ["create_work", "claim_work"]],
   ["When it learns something", "Saves one fact a later session would need, corrects an old note, or searches the ones already there.", ["save_note", "search_notes", "write_context"]],
   ["When it needs you", "Marks the task blocked and says what it's waiting for.", ["block_work"]],
+  ["When it leaves work undone", "Files each piece of real work, left over or found along the way, as its own task in your Inbox.", ["create_work"]],
   ["Before it stops", "Leaves what changed, what remains and the next action, then marks the task built if it's finished.", ["leave_handoff", "mark_built"]],
 ];
 
-type Boxes = Record<"claude" | "removeOld" | "claudeOnly" | "updatePlugin" | "turnOffHere" | "codex" | "signInClaude" | "signInCodex" | "signInUrl" | "bridge" | "hook", ReactNode>;
+// What moves or files tasks without anyone updating them. Matches src/lib/follow-ups.ts and src/lib/merges.ts.
+const upkeep: [string, ReactNode][] = [
+  ["Leftover work waits for your yes", "Your agent is asked to file real work it leaves undone, or finds along the way, as a new task linked to the one it came from. In your Inbox, press Accept to move it to Next, or Drop. Steps only a person can do stay in the handoff."],
+  ["Merged work moves on", <>When a pull request from a task's branch merges into the default branch, the task shows <InlineCode>{"Merged\u00a0·\u00a0PR\u00a034"}</InlineCode>. A finished task, one whose last handoff lists nothing left, moves to Built, or to Released if merging to main releases the project. Work committed directly on main, without a pull request, is noticed for Built tasks, which show <InlineCode>On main</InlineCode>.</>],
+  ["You decide what a merge releases", "Until you've answered, the page of a merged task in Built asks whether merging to main releases the project. Say yes, and merged tasks in Built move to Released, even if their last handoff still lists work. You can change the answer in the project's Edit dialog, under When a pull request is merged."],
+  ["What stays where it is", "An active task with work left or no handoff, a blocked task, or one an agent still holds. If you move a task back, the same merge doesn't move it again. When Versolle can't tell that a merge was this task's work, the task doesn't move."],
+  ["What merges need", <>Add the project's GitHub repo. A task also needs its branch or commit in its handoff, which the <a className={link} href="#git-hook">git hook</a> can fill in. For a private repo, someone in the workspace also has to sign in with GitHub with an account that can open it. When self-hosting, a <InlineCode>GITHUB_TOKEN</InlineCode> works too. Versolle looks for merges while someone has Home or the project open, at most every 2 minutes per project.</>],
+];
+
+type Boxes = Record<"claude" | "removeOld" | "claudeOnly" | "updatePlugin" | "turnOffHere" | "codex" | "signInClaude" | "signInCodex" | "signInUrl" | "allow" | "bridge" | "hook", ReactNode>;
 
 /** Each box is a command with its own copy script, passed in by the page. */
-export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, turnOffHere, codex, signInClaude, signInCodex, signInUrl, bridge, hook }: Partial<Boxes>) {
+export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, turnOffHere, codex, signInClaude, signInCodex, signInUrl, allow, bridge, hook }: Partial<Boxes>) {
   const signIn = (
     <div className="space-y-5 leading-relaxed text-muted">
       <div><p className="mb-3"><span className="text-fg">Claude Code:</span> run this once on each computer, then type <InlineCode>/mcp</InlineCode> in Claude Code, pick relay and choose Authenticate. This gives you the memory and tasks, without automatic handoffs or proof of passed checks. Those need <a className={link} href="#claude-code">the plugin</a>.</p>{signInClaude}</div>
       <div><p className="mb-3"><span className="text-fg">Codex:</span> paste this into <InlineCode>~/.codex/config.toml</InlineCode>, then run <InlineCode>codex mcp login relay</InlineCode>.</p>{signInCodex}</div>
       <div><p className="mb-3"><span className="text-fg">claude.ai and other apps that add a server by its address:</span> add this address and sign in when it asks.</p>{signInUrl}</div>
+    </div>
+  );
+  const alwaysAllow = (
+    <div className="space-y-5 leading-relaxed text-muted">
+      <div>
+        <p className="mb-3"><span className="text-fg">Claude Code:</span> put this in <InlineCode>~/.claude/settings.json</InlineCode> on each computer. On Windows that's <InlineCode>%USERPROFILE%\.claude\settings.json</InlineCode>.</p>
+        {allow}
+        <p className="mt-3">If the file already has settings, add only the <InlineCode>permissions</InlineCode> part. If it already has an <InlineCode>allow</InlineCode> list, add <InlineCode>"mcp__relay__*"</InlineCode> to that list. The rule uses the name relay, which the commands above give the server.</p>
+      </div>
+      <p><span className="text-fg">claude.ai and the Claude apps:</span> open <a className={link} href="https://claude.ai/customize/connectors/yours">your connectors</a>, choose Versolle and set Tool permissions to Always allow, for all its tools or one at a time.</p>
     </div>
   );
   const sections: { id: string; title: string; text?: ReactNode; box?: ReactNode }[] = [
@@ -64,6 +84,12 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
       title: "Sign in instead of using a token",
       text: <>Nothing to copy or keep safe. Your agent opens a page where you approve it, then renews its own access. It shows up in <a className={link} href="/app/settings">Settings</a>, where you can disconnect it.</>,
       box: signIn,
+    },
+    {
+      id: "always-allow",
+      title: "Stop Claude asking every time",
+      text: "Claude asks before it uses Versolle until you allow it in Claude's own settings. Allow it once, and your sessions read and save their progress without waiting for you. That includes changing and removing notes and rules, which you can restore in the app.",
+      box: alwaysAllow,
     },
     { id: "read-only", title: "Let an agent look but not change anything", text: <>Choose Read only on the approval page, or when you create a token in <a className={link} href="/app/settings">Settings</a>. The agent sees your projects, rules, notes and work, and Versolle refuses every change it tries to make. To change an agent's access later, disconnect it and connect it again.</> },
     {
@@ -155,6 +181,21 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
           <p>Before you send, check that Claude shows your computer and the right folder. Otherwise the session may run in Claude's cloud, without the files and setup on your computer.</p>
           <p>For Codex or another agent, press Copy prompt on the ticket and paste it into a session yourself.</p>
         </div>
+      ),
+    },
+    {
+      id: "follow-ups-and-merges",
+      title: "Keep tasks current without updating them",
+      text: "Leftover work becomes its own task, and a merged pull request moves finished work along for you. An open Home, project or task page updates about every 15 seconds, and a merge can take a couple of minutes to show.",
+      box: (
+        <dl className="divide-y divide-line border-y border-line">
+          {upkeep.map(([what, how]) => (
+            <div key={what} className="py-4">
+              <dt className="font-medium">{what}</dt>
+              <dd className="mt-1 leading-relaxed text-muted">{how}</dd>
+            </div>
+          ))}
+        </dl>
       ),
     },
     { id: "local-clients", title: "Clients that only run local servers", text: <>Clone <a className={link} href={repoUrl}>the repository</a>, run <InlineCode>pnpm install</InlineCode> in it, then start the bridge there:</>, box: bridge },

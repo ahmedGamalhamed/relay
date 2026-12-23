@@ -1,7 +1,7 @@
 import { PRIORITIES, WORK_STATUSES } from "@relay/shared";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Link, useParams } from "react-router";
-import { Button, buttonClass } from "../../components/ui/Button";
+import { Button, buttonClass, dimmed } from "../../components/ui/Button";
 import { CopyButton } from "../../components/ui/CodeBox";
 import Dialog from "../../components/ui/Dialog";
 import { Field, Input, Select, Textarea } from "../../components/ui/controls";
@@ -11,9 +11,10 @@ import { splitList } from "../../lib/github-url";
 import { siteName } from "../../lib/site";
 import { claudeLink, startPrompt } from "../../lib/start-link";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { ago, capitalize } from "../logic";
-import { HandoffCard, Missing, PageHead, Panel, SavedText } from "../parts";
-import type { WorkData } from "../types";
+import FormDialog from "../FormDialog";
+import { ago, asksAboutReleases, capitalize, mergeLabel, openTicketMerge, releaseNote, tooSoonAfterChange } from "../logic";
+import { HandoffCard, Missing, PageHead, Panel, passFocusTo, SavedText, Status } from "../parts";
+import type { Project, Session, WorkData, WorkItem } from "../types";
 import { ProofPanel } from "./ProofPanel";
 
 export default function WorkScreen() {
@@ -23,18 +24,27 @@ export default function WorkScreen() {
 
 function WorkView({ id }: { id: string }) {
   const { me, refresh } = useWorkspace();
-  const { data, error, reload } = useApi<WorkData>(`work/${id}`);
   const change = useAction();
-  const [takingOver, setTakingOver] = useState(false);
+  const [savingBody, setSavingBody] = useState(0); // Saves on their way. A second can start before the first ends.
+  const { data, error, reload } = useApi<WorkData>(`work/${id}`, { live: true, paused: change.busy || savingBody > 0 });
+  // The session the dialog asks about. It stays the same when the ticket's own session changes meanwhile.
+  const [takingOver, setTakingOver] = useState<Session | null>(null);
+  // New data can add or take away what's above Start and Claim, and put one under a pointer that was aimed at the other.
+  // Claiming by mistake would shut out the agent the person was about to start.
+  const changedAt = useRef(0);
+  useLayoutEffect(() => {
+    changedAt.current = performance.now();
+  }, [data]);
   if (!data) {
     if (error?.status === 404) return <Missing title="This work item doesn't exist"><p>It may be in another workspace.</p></Missing>;
     return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="work" />;
   }
 
-  const { item, latestHandoff, lastSession } = data;
-  const project = me.projects.find((entry) => entry.id === item.projectId);
+  const { item, project, followUps, latestHandoff, lastSession } = data;
   const held = lastSession?.status === "active" ? lastSession : null;
   const branch = latestHandoff?.gitBranch;
+  const merged = mergeLabel(item);
+  const stillOpen = openTicketMerge(item, latestHandoff);
   const canStart = item.status !== "released" && item.status !== "dropped";
   // Above the buttons while someone holds the ticket, so it's read before Start is pressed.
   const holder = lastSession && <p className="col-span-full text-[13px] leading-relaxed break-words text-faint">{held ? "Being worked on by" : "Last session:"} <span className="text-muted">{[lastSession.actorName, lastSession.machine, ago(lastSession.startedAt)].filter(Boolean).join(" · ")}</span></p>;
@@ -43,33 +53,47 @@ function WorkView({ id }: { id: string }) {
       await api(`work/${id}`, { method: "PATCH", body });
       await refresh();
     });
-  const claim = () =>
+  // Covers a session that changed on this page while the dialog was open. The page can be 15 seconds behind, and the
+  // server takes over from whichever session is open by then.
+  const claim = (agreed?: Session) =>
     change.run(async () => {
-      await api(`work/${id}/claim`, { method: "POST", body: { machine: "web app", takeover: Boolean(held) } });
+      await api(`work/${id}/claim`, { method: "POST", body: { machine: "web app", takeover: agreed !== undefined && agreed.id === lastSession?.id } });
       await refresh();
     });
+  const saveBody = async (body: Record<string, string>) => {
+    setSavingBody((n) => n + 1);
+    try {
+      await api(`work/${id}`, { method: "PATCH", body });
+    } finally {
+      setSavingBody((n) => n - 1);
+    }
+  };
 
   return (
     <>
       <PageHead
         title={item.title}
         note={
-          <span className="flex flex-wrap gap-x-2 gap-y-1">
-            {project && <><Link to={`/app/projects/${project.slug}`} className="hover:text-fg">{project.name}</Link><span aria-hidden>·</span></>}
-            <span>{capitalize(item.type)}</span>
-            {project?.repoUrl && <><span aria-hidden>·</span><a href={branch ? `${project.repoUrl.replace(/\/$/, "")}/tree/${branch}` : project.repoUrl} target="_blank" rel="noreferrer" className="min-w-0 break-words hover:text-fg">{branch ? `Branch ${branch}` : "Open repo"}</a></>}
-          </span>
+          <>
+            <span className="flex flex-wrap gap-x-2 gap-y-1">
+              {project && <><Link to={`/app/projects/${project.slug}`} className="min-w-0 break-words hover:text-fg">{project.name}</Link><span aria-hidden>·</span></>}
+              <span>{capitalize(item.type)}</span>
+              {project?.repoUrl && <><span aria-hidden>·</span><a href={branch ? `${project.repoUrl.replace(/\/$/, "")}/tree/${branch}` : project.repoUrl} target="_blank" rel="noreferrer" className="min-w-0 break-words hover:text-fg">{branch ? `Branch ${branch}` : "Open repo"}</a></>}
+              {merged && <><span aria-hidden>·</span>{item.mergedUrl ? <a href={item.mergedUrl} target="_blank" rel="noreferrer" className="hover:text-fg">{merged}</a> : <span>{merged}</span>}</>}
+            </span>
+            {item.follows && <span className="mt-1 block break-words">From: <Link to={`/app/work/${item.follows.id}`} className="text-fg underline underline-offset-4">{item.follows.title}</Link></span>}
+          </>
         }
       />
       <ErrorNote message={error?.message} retry={reload} className="mb-6" />
       <ErrorNote message={change.error} className="mb-6" />
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_280px] lg:gap-8">
-        <aside className="grid min-w-0 gap-5 lg:order-2">
+        <aside className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 lg:order-2">
           <Panel>
             <div className="grid grid-cols-2 gap-4 lg:grid-cols-1">
               {held && holder}
-              {canStart && <StartWithClaude prompt={startPrompt(item, project?.repoUrl, window.location.origin)} />}
-              <Button size="large" kind={canStart ? "quiet" : "main"} className="col-span-full" disabled={change.busy} onClick={() => (held ? setTakingOver(true) : void claim())}>{held ? "Take over" : latestHandoff ? "Resume" : "Claim"}</Button>
+              {canStart && <StartWithClaude prompt={startPrompt(item, project?.repoUrl, window.location.origin)} changedAt={changedAt} />}
+              <Button size="large" kind={canStart ? "quiet" : "main"} className="col-span-full" disabled={change.busy} onClick={(event) => { if (!tooSoonAfterChange(event, changedAt.current)) held ? setTakingOver(held) : void claim(); }}>{held ? "Take over" : latestHandoff ? "Resume" : "Claim"}</Button>
               {!held && holder}
               <Field label="Status">
                 <Select disabled={change.busy} value={item.status} onChange={(event) => void patch({ status: event.target.value })}>
@@ -93,14 +117,30 @@ function WorkView({ id }: { id: string }) {
           </Panel>
           <div className="hidden lg:block"><Rules data={data} /></div>
         </aside>
-        <div className="grid min-w-0 gap-6">
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6">
+          {stillOpen && <p className="text-sm break-words text-muted">{stillOpen}</p>}
+          <ReleaseQuestion item={item} project={project} />
           <ProofPanel item={item} checks={data.checks} handoff={latestHandoff} />
           {latestHandoff && <HandoffCard handoff={latestHandoff} latest />}
-          <SavedText name="body" label="Details" value={item.body} multiline placeholder="What needs to happen, and how you'll know it's done" save={(body) => api(`work/${id}`, { method: "PATCH", body })} />
+          <SavedText name="body" label="Details" value={item.body} multiline placeholder="What needs to happen, and how you'll know it's done" save={saveBody} />
+          {!!followUps.length && (
+            <Panel title="Follow-ups">
+              <ul className="grid grid-cols-[minmax(0,1fr)] gap-1 text-sm">
+                {followUps.map((entry) => (
+                  <li key={entry.id}>
+                    <Link to={`/app/work/${entry.id}`} className="-mx-2 flex min-h-9 items-center justify-between gap-4 rounded-lg px-2 py-1.5 hover:bg-raised">
+                      <span className="min-w-0 break-words">{entry.title}</span>
+                      <span className="text-muted"><Status status={entry.status} /></span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </Panel>
+          )}
           <Comments data={data} id={id} />
           <LeaveHandoff id={id} />
           {data.handoffs.length > 1 && (
-            <section className="grid gap-3">
+            <section className="grid grid-cols-[minmax(0,1fr)] gap-3">
               <h2 className="text-sm font-medium">Earlier handoffs</h2>
               {data.handoffs.slice(1).map((handoff) => <HandoffCard key={handoff.id} handoff={handoff} />)}
             </section>
@@ -115,16 +155,55 @@ function WorkView({ id }: { id: string }) {
           <div className="lg:hidden"><Rules data={data} /></div>
         </div>
       </div>
-      {takingOver && held && (
-        <Dialog title="Take over this work?" onClose={() => setTakingOver(false)}>
-          <p className="text-sm leading-relaxed text-muted">{held.actorName} is still working on this{held.machine ? ` on ${held.machine}` : ""}. Take over only if that session is gone. {siteName} will continue from its last commit.</p>
+      {takingOver && (
+        <Dialog title="Take over this work?" onClose={() => setTakingOver(null)}>
+          <p className="text-sm leading-relaxed text-muted">{takingOver.actorName} is still working on this{takingOver.machine ? ` on ${takingOver.machine}` : ""}. Take over only if that session is gone. {siteName} will continue from its last commit.</p>
           <div className="mt-6 flex justify-end gap-2">
-            <Button kind="quiet" onClick={() => setTakingOver(false)}>Cancel</Button>
-            <Button onClick={() => { setTakingOver(false); void claim(); }}>Take over</Button>
+            <Button kind="quiet" onClick={() => setTakingOver(null)}>Cancel</Button>
+            <Button onClick={() => { setTakingOver(null); void claim(takingOver); }}>Take over</Button>
           </div>
         </Dialog>
       )}
     </>
+  );
+}
+
+/** When new data takes these buttons away while focus is in them, moves it to the heading, not to the top of the page. */
+function useFocusLeaves(box: RefObject<HTMLElement | null>, done?: RefObject<boolean>) {
+  // A layout effect's cleanup runs while they're still in the page.
+  useLayoutEffect(() => {
+    const element = box.current;
+    return () => {
+      if (!done?.current && element?.contains(document.activeElement)) passFocusTo(document.querySelector("h1"));
+    };
+  }, []);
+}
+
+type Releases = NonNullable<Project["mergeReleases"]>;
+
+/** Stays on the page after the answer, to say what happens next. */
+function ReleaseQuestion({ item, project }: { item: WorkItem; project: Project | null }) {
+  const [answer, setAnswer] = useState<Releases | null>(null);
+  const saved = project?.mergeReleases ?? null;
+  const [shown, setShown] = useState(saved);
+  const line = useRef<HTMLParagraphElement>(null);
+  // Compared only when it changes: right after the answer, the page still has the project from before it.
+  if (saved !== shown) {
+    setShown(saved);
+    if (saved !== answer) setAnswer(null); // A teammate answered something else.
+  }
+  useLayoutEffect(() => {
+    // Focus that was in the question is on the body now that it's gone. Anywhere else, the person has moved on.
+    if (answer) {
+      if (document.activeElement === document.body) line.current?.focus();
+    } else if (document.activeElement === line.current) passFocusTo(document.querySelector("h1"));
+  }, [answer]);
+  const asking = asksAboutReleases(item, project);
+  return (
+    <div className={asking || answer ? "min-w-0" : "hidden"}>
+      {project && asking && !answer && <AskAboutReleases slug={project.slug} onAnswer={setAnswer} />}
+      <p ref={line} role="status" tabIndex={-1} className="text-sm text-muted">{project && answer && releaseNote(answer, item, project)}</p>
+    </div>
   );
 }
 
@@ -133,10 +212,12 @@ function WorkView({ id }: { id: string }) {
  * The clicks stop here because Google's tag, listening on the document, records the address of every outside link pressed,
  * and this one holds the ticket's title.
  */
-function StartWithClaude({ prompt }: { prompt: string }) {
+function StartWithClaude({ prompt, changedAt }: { prompt: string; changedAt: RefObject<number> }) {
+  const box = useRef<HTMLDivElement>(null);
+  useFocusLeaves(box); // A merge can release the ticket, and then it can't be started.
   return (
-    <div className="col-span-full grid gap-2">
-      <a href={claudeLink(prompt)} target="_blank" rel="noreferrer" onClick={(event) => { event.stopPropagation(); track("start_from_ticket", { how: "claude" }); }} onAuxClick={(event) => event.stopPropagation()} className={buttonClass("main", "large")}>Start with Claude</a>
+    <div ref={box} className="col-span-full grid gap-2">
+      <a href={claudeLink(prompt)} target="_blank" rel="noreferrer" onClick={(event) => { event.stopPropagation(); if (tooSoonAfterChange(event, changedAt.current)) event.preventDefault(); else track("start_from_ticket", { how: "claude" }); }} onAuxClick={(event) => event.stopPropagation()} className={buttonClass("main", "large")}>Start with Claude</a>
       <div className="flex justify-center">
         <CopyButton text={prompt} label="Copy prompt" failedLabel="Couldn't copy" onCopied={() => track("start_from_ticket", { how: "copy" })} />
       </div>
@@ -145,12 +226,40 @@ function StartWithClaude({ prompt }: { prompt: string }) {
   );
 }
 
+function AskAboutReleases({ slug, onAnswer }: { slug: string; onAnswer: (answer: Releases) => void }) {
+  const { refresh } = useWorkspace();
+  const { run, busy, error } = useAction();
+  const buttons = useRef<HTMLDivElement>(null);
+  const answered = useRef(false);
+  useFocusLeaves(buttons, answered); // A teammate's answer takes the question away.
+  const send = (mergeReleases: Releases) => {
+    if (busy) return;
+    void run(async () => {
+      await api(`projects/${slug}`, { method: "PATCH", body: { mergeReleases } });
+      answered.current = true;
+      onAnswer(mergeReleases);
+      await refresh();
+    });
+  };
+  return (
+    <Panel>
+      <h2 className="text-sm font-medium">Does merging to main release this project?</h2>
+      <p className="mt-1 text-[13px] text-muted">You can change this in the project's settings.</p>
+      <div ref={buttons} className="mt-4 flex flex-wrap gap-2">
+        <Button className={dimmed} aria-disabled={busy} onClick={() => send("yes")}>Yes, release merged tickets</Button>
+        <Button kind="quiet" className={dimmed} aria-disabled={busy} onClick={() => send("no")}>No</Button>
+      </div>
+      <ErrorNote message={error} className="mt-3" />
+    </Panel>
+  );
+}
+
 function Rules({ data }: { data: WorkData }) {
   const { rules } = data.brief;
   return (
     <Panel title="Rules agents get">
       {rules.length ? (
-        <ul className="grid gap-3 text-sm">
+        <ul className="grid grid-cols-[minmax(0,1fr)] gap-3 text-sm">
           {rules.map((rule) => <li key={rule.id} className="break-words">{rule.title}{rule.body && <span className="mt-0.5 block text-[13px] text-faint">{rule.body}</span>}</li>)}
         </ul>
       ) : <p className="text-sm text-faint">No rules yet. <Link to="/app/context" className="text-muted underline underline-offset-4">Add one</Link></p>}
@@ -196,61 +305,59 @@ function Comments({ data, id }: { data: WorkData; id: string }) {
 const blank = { summary: "", nextAction: "", resumeInstructions: "", done: "", remaining: "", filesTouched: "", decisions: "", blockers: "", gitBranch: "", gitCommit: "" };
 
 function LeaveHandoff({ id }: { id: string }) {
+  const [writing, setWriting] = useState(false);
+  const [saved, setSaved] = useState(false);
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <Button kind="quiet" onClick={() => { setWriting(true); setSaved(false); }}>Leave a handoff</Button>
+      <p role="status" className="text-sm text-muted">{saved && "Saved. The next agent starts from it."}</p>
+      {writing && <HandoffDialog id={id} onSaved={() => setSaved(true)} onClose={() => setWriting(false)} />}
+    </div>
+  );
+}
+
+function HandoffDialog({ id, onSaved, onClose }: { id: string; onSaved: () => void; onClose: () => void }) {
   const { refresh } = useWorkspace();
   const [handoff, setHandoff] = useState(blank);
-  const [saved, setSaved] = useState(false);
-  const { run, busy, error } = useAction();
   const field = (name: keyof typeof blank) => ({
     value: handoff[name],
-    onChange: (event: { target: { value: string } }) => {
-      setHandoff({ ...handoff, [name]: event.target.value });
-      setSaved(false);
-    },
+    onChange: (event: { target: { value: string } }) => setHandoff({ ...handoff, [name]: event.target.value }),
   });
   return (
-    <Panel title="Leave a handoff">
-      <form
-        className="grid gap-4"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          if (busy) return;
-          const { done, remaining, filesTouched, decisions, blockers, ...text } = handoff;
-          const body = {
-            ...text,
-            done: splitList(done),
-            remaining: splitList(remaining),
-            filesTouched: splitList(filesTouched),
-            decisions: splitList(decisions),
-            blockers: splitList(blockers),
-          };
-          if (await run(() => api(`work/${id}/handoff`, { method: "POST", body }))) {
-            setHandoff(blank);
-            setSaved(true);
-            await refresh();
-          }
-        }}
-      >
-        <Field label="What changed"><Input required {...field("summary")} /></Field>
-        <Field label="Next step"><Input {...field("nextAction")} /></Field>
-        <details>
-          <summary className="min-h-9 cursor-pointer py-2 text-sm text-muted hover:text-fg">Add details</summary>
-          <div className="mt-3 grid gap-4 sm:grid-cols-2">
-            <Field label="Done, one per line"><Textarea {...field("done")} /></Field>
-            <Field label="Left, one per line"><Textarea {...field("remaining")} /></Field>
-            <Field label="Blockers, one per line"><Textarea {...field("blockers")} /></Field>
-            <Field label="Decisions, one per line"><Textarea {...field("decisions")} /></Field>
-            <Field label="Files, one per line"><Textarea {...field("filesTouched")} /></Field>
-            <Field label="How to resume"><Textarea {...field("resumeInstructions")} /></Field>
-            <Field label="Git branch"><Input {...field("gitBranch")} /></Field>
-            <Field label="Git commit"><Input {...field("gitCommit")} /></Field>
-          </div>
-        </details>
-        <ErrorNote message={error} />
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <Button type="submit" disabled={busy}>Save handoff</Button>
-          <p role="status" className="text-sm text-muted">{saved && "Saved. The next agent starts from it."}</p>
+    <FormDialog
+      title="Leave a handoff"
+      action="Save handoff"
+      onClose={onClose}
+      save={async () => {
+        const { done, remaining, filesTouched, decisions, blockers, ...text } = handoff;
+        const body = {
+          ...text,
+          done: splitList(done),
+          remaining: splitList(remaining),
+          filesTouched: splitList(filesTouched),
+          decisions: splitList(decisions),
+          blockers: splitList(blockers),
+        };
+        await api(`work/${id}/handoff`, { method: "POST", body });
+        await refresh();
+        onSaved();
+      }}
+    >
+      <Field label="What changed"><Input required {...field("summary")} /></Field>
+      <Field label="Next step"><Input {...field("nextAction")} /></Field>
+      <details>
+        <summary className="min-h-9 cursor-pointer py-2 text-sm text-muted hover:text-fg">Add details</summary>
+        <div className="mt-3 grid gap-4 sm:grid-cols-2">
+          <Field label="Done, one per line"><Textarea {...field("done")} /></Field>
+          <Field label="Left, one per line"><Textarea {...field("remaining")} /></Field>
+          <Field label="Blockers, one per line"><Textarea {...field("blockers")} /></Field>
+          <Field label="Decisions, one per line"><Textarea {...field("decisions")} /></Field>
+          <Field label="Files, one per line"><Textarea {...field("filesTouched")} /></Field>
+          <Field label="How to resume"><Textarea {...field("resumeInstructions")} /></Field>
+          <Field label="Git branch"><Input {...field("gitBranch")} /></Field>
+          <Field label="Git commit"><Input {...field("gitCommit")} /></Field>
         </div>
-      </form>
-    </Panel>
+      </details>
+    </FormDialog>
   );
 }

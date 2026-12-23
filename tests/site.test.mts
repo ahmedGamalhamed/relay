@@ -166,6 +166,25 @@ test("sign-in commands add the server with no token, and the docs say both ways"
   assert.match(readFileSync(join(web, "src/components/site/DocsPage.tsx"), "utf8"), /id: "sign-in"/);
 });
 
+test("the privacy page says GitHub access is used to see merges, and that the workspace shares the result", () => {
+  const access = readFileSync(join(web, "src/legal/privacy.md"), "utf8").split(/\r?\n\r?\n/).find((part) => part.startsWith("**Your GitHub access.**")) ?? "";
+  assert.match(access, /whether[^.]*pull requests?[^.]*\bmerged\b/i);
+  assert.match(access, /(everyone|members)[^.]*workspace[^.]*\b(see|sees|share)\b|shared[^.]*(everyone|members)[^.]*workspace/i);
+});
+
+test("the always-allow rule names the server the connect commands add, and both pages show it", async () => {
+  const { ALLOW_IN_CLAUDE_CODE, connectCommands, signInCommands } = await import("../apps/web/src/lib/commands.ts");
+  const [rule] = JSON.parse(ALLOW_IN_CLAUDE_CODE).permissions.allow;
+  const server = rule.match(/^mcp__(.+)__\*$/)?.[1];
+  for (const { claude } of [connectCommands("https://x.test/mcp"), signInCommands("https://x.test/mcp")]) {
+    assert.ok(claude.includes(` ${server} https://x.test/mcp`), claude);
+  }
+  const read = (path: string) => readFileSync(join(web, path), "utf8");
+  assert.match(read("src/app/screens/ConnectScreen.tsx"), /href="\/docs#always-allow"/);
+  assert.match(read("src/components/site/DocsPage.tsx"), /id: "always-allow"/);
+  assert.match(read("src/pages/docs.astro"), /code=\{ALLOW_IN_CLAUDE_CODE\}/);
+});
+
 test("the ticket page's setup link points at a section the docs have", () => {
   const read = (path: string) => readFileSync(join(web, path), "utf8");
   const section = read("src/app/screens/WorkScreen.tsx").match(/href="\/docs#([\w-]+)"/)?.[1];
@@ -177,6 +196,12 @@ test("Google's outside-link tracking never sees the Start link, which holds the 
   const link = readFileSync(join(web, "src/app/screens/WorkScreen.tsx"), "utf8").match(/<a href=\{claudeLink\(prompt\)\}[^\n]*/)?.[0] || "";
   assert.match(link, /onClick=\{\(event\) => \{ event\.stopPropagation\(\);/);
   assert.match(link, /onAuxClick=\{\(event\) => event\.stopPropagation\(\)\}/);
+});
+
+test("Start and Claim ignore a click that comes right after a refresh moved them", () => {
+  const page = readFileSync(join(web, "src/app/screens/WorkScreen.tsx"), "utf8");
+  assert.match(page.match(/<a href=\{claudeLink\(prompt\)\}[^\n]*/)?.[0] || "", /if \(tooSoonAfterChange\(event, changedAt\.current\)\) event\.preventDefault\(\); else track\(/);
+  assert.match(page.match(/<Button[^\n]*"Take over"[^\n]*/)?.[0] || "", /if \(!tooSoonAfterChange\(event, changedAt\.current\)\) held \? setTakingOver\(held\) : void claim\(\)/);
 });
 
 test("the privacy page lists every action the app records", () => {
@@ -302,4 +327,13 @@ test("the steps to delete an account name every table that holds a workspace's d
   // A session that still runs could report in between, and nobody would clear that again.
   const position = (name: string) => steps.indexOf(`\`${name}\``);
   for (const name of own.filter((name) => !["api_tokens", "oauth_codes"].includes(name))) assert.ok(position("api_tokens") < position(name), name);
+});
+
+test("the app tells people their GitHub access is used to see merges", () => {
+  const read = (path: string) => readFileSync(join(web, path), "utf8");
+  const notice = read("src/app/MergeNotice.tsx");
+  assert.match(notice, /Versolle uses the GitHub access/);
+  assert.doesNotMatch(notice, /\bsoon\b|\bwill\b/i);
+  assert.match(notice, /href="\/privacy"/);
+  assert.match(read("src/app/Shell.tsx"), /<MergeNotice /);
 });

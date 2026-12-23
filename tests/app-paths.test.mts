@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterSignIn, changedField, errorText, opensCapture, signInPath } from "../apps/web/src/app/logic.ts";
+import { afterSignIn, asksAboutReleases, changedField, changedFields, errorText, mergeLabel, opensCapture, openTicketMerge, projectsKey, releaseNote, signInPath, tooSoonAfterChange } from "../apps/web/src/app/logic.ts";
 
 test("signing in again returns to the same screen", () => {
   const path = signInPath({ pathname: "/app/work/1", search: "?a=1" });
@@ -29,4 +29,67 @@ test("an edit sends only the field that changed, and nothing when it didn't", ()
 test("a failed request shows the server's own words, or a plain message", () => {
   assert.equal(errorText('{"error":"Name is required"}', 400), "Name is required");
   assert.equal(errorText("<h1>Bad gateway</h1>", 502), "Something went wrong (error 502). Try again.");
+});
+
+test("a merged ticket is labelled with its pull request, or as on main", () => {
+  assert.equal(mergeLabel({ mergedAt: 1, mergedPr: 34 }), "Merged · PR 34");
+  assert.equal(mergeLabel({ mergedAt: 1, mergedPr: null }), "On main");
+  assert.equal(mergeLabel({ mergedAt: null, mergedPr: null }), null);
+});
+
+test("an active ticket with a merge says why it's still open", () => {
+  const item = { status: "active", mergedAt: 1, mergedPr: 34 };
+  assert.equal(openTicketMerge(item, { remaining: ["Docs"] }), "PR 34 merged. This ticket stays open because work is left on it.");
+  for (const handoff of [null, { remaining: [] }]) assert.equal(openTicketMerge(item, handoff), "PR 34 merged. This ticket is still open.");
+  assert.equal(openTicketMerge({ ...item, mergedPr: null }, { remaining: ["Docs"] }), "Its work is on main. This ticket stays open because work is left on it.");
+  assert.equal(openTicketMerge({ ...item, mergedPr: null }, null), "Its work is on main. This ticket is still open.");
+  assert.equal(openTicketMerge({ ...item, mergedAt: null }, null), null);
+  assert.equal(openTicketMerge({ ...item, status: "built" }, null), null);
+});
+
+test("only a built, merged ticket in a repo that hasn't answered asks about releases", () => {
+  const item = { status: "built", mergedAt: 1 };
+  const project = { repoUrl: "https://github.com/org/app", mergeReleases: null };
+  assert.equal(asksAboutReleases(item, project), true);
+  assert.equal(asksAboutReleases({ ...item, status: "active" }, project), false);
+  assert.equal(asksAboutReleases({ ...item, mergedAt: null }, project), false);
+  assert.equal(asksAboutReleases(item, { ...project, repoUrl: null }), false);
+  for (const mergeReleases of ["yes", "no"] as const) assert.equal(asksAboutReleases(item, { ...project, mergeReleases }), false);
+  assert.equal(asksAboutReleases(item, null), false);
+});
+
+test("a click right after the list changed doesn't count, and a key press always does", () => {
+  const click = (timeStamp: number, detail = 1) => ({ detail, timeStamp });
+  assert.equal(tooSoonAfterChange(click(1000), 1000), true);
+  assert.equal(tooSoonAfterChange(click(1499), 1000), true);
+  assert.equal(tooSoonAfterChange(click(1500), 1000), false);
+  // Made before the change and handled after it: the button under the pointer can already be another one.
+  assert.equal(tooSoonAfterChange(click(990), 1000), true);
+  assert.equal(tooSoonAfterChange(click(1001, 0), 1000), false);
+});
+
+test("projects count as other ones when one is added, gone, renamed or gets another repo", () => {
+  const app = { id: "p1", name: "App", slug: "app", repoUrl: null, mergeReleases: null };
+  const site = { id: "p2", name: "Site", slug: "site", repoUrl: "https://github.com/org/site", mergeReleases: null };
+  const key = projectsKey([app, site]);
+  assert.equal(projectsKey([site, app]), key);
+  assert.equal(projectsKey([{ ...app, mergeReleases: "yes" }, site] as (typeof app)[]), key);
+  for (const other of [[], [app], [{ ...app, id: "p3" }, site], [{ ...app, name: "Apps" }, site], [{ ...app, slug: "apps" }, site], [{ ...app, repoUrl: "https://github.com/org/app" }, site]]) {
+    assert.notEqual(projectsKey(other), key);
+  }
+});
+
+test("after a yes, the ticket is said to move only while it's going to", () => {
+  const moves = "Merged tickets now move to Released by themselves.";
+  assert.equal(releaseNote("yes", { status: "built" }, { mergesProblem: null }), `${moves} This one moves in a moment.`);
+  assert.equal(releaseNote("yes", { status: "released" }, { mergesProblem: null }), moves);
+  assert.equal(releaseNote("yes", { status: "built" }, { mergesProblem: "no_access" }), moves);
+  assert.equal(releaseNote("no", { status: "built" }, { mergesProblem: null }), "Merged tickets stay in Built until someone releases them.");
+});
+
+test("the edit popup sends only the fields that changed, so it never puts back someone else's edit", () => {
+  const before = { title: "Tests", body: "Run them" };
+  assert.deepEqual(changedFields(before, { title: "Tests", body: "Run them all" }), { body: "Run them all" });
+  assert.deepEqual(changedFields(before, { title: "Checks", body: "" }), { title: "Checks", body: "" });
+  assert.equal(changedFields(before, { ...before }), null);
 });

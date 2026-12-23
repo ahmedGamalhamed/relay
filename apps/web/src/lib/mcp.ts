@@ -7,6 +7,7 @@ import { READ_ONLY_REFUSAL, isReadOnly, mayCall } from "./access";
 import { getTokenWorkspace } from "./auth";
 import { recordActivity } from "./activity";
 import { getWorkspaceBrief } from "./brief";
+import { fileFollowUp, followUpsOf, leftovers } from "./follow-ups";
 import {
   assertHandoffExists,
   getLastSession,
@@ -59,7 +60,7 @@ function count(value: unknown) {
 // People paste links from the app where a tool wants an id or a project slug.
 function idsFromLinks(args: Record<string, unknown>) {
   const out = { ...args };
-  for (const key of ["id", "parentId", "project"]) {
+  for (const key of ["id", "parentId", "followsId", "project"]) {
     const link = typeof out[key] === "string" && (out[key] as string).match(/\/app\/(?:work|projects)\/([^/?#\s]+)/);
     if (link) out[key] = link[1];
   }
@@ -81,7 +82,7 @@ async function createWork(
   const project = await findProject(db, workspaceId, String(args.project || ""));
   if (!project) throw new Error("Project not found");
   const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
-  const item = await createWorkItem(db, workspaceId, actor, {
+  const input = {
     projectId: project.id,
     type,
     title: String(args.title || ""),
@@ -90,8 +91,19 @@ async function createWork(
     priority: text(args.priority),
     severity: text(args.severity),
     parentId: text(args.parentId),
-  });
+  };
+  const followsId = text(args.followsId);
+  const { item, existing } = followsId
+    ? await fileFollowUp(db, workspaceId, actor, followsId, input)
+    : { item: await createWorkItem(db, workspaceId, actor, input), existing: false };
+  if (existing) return { id: item.id, status: item.status, existing };
   return { id: item.id, status: item.status, ...(item.proof && { proof: (JSON.parse(item.proof) as Proof).reason }) };
+}
+
+// Added to the reply when a ticket is finished.
+async function unfiled(db: Db, workspaceId: string, workItemId: string, remaining: string[]) {
+  const found = leftovers(remaining, await followUpsOf(db, workspaceId, workItemId), workItemId);
+  return found ? { leftovers: found } : {};
 }
 
 // Pages and rules belong to one project or to the whole workspace.
@@ -152,6 +164,7 @@ async function callTool(
       brief: await getWorkspaceBrief(db, workspaceId, project.id),
       notes: notesForBrief(await listNotes(db, workspaceId, project.id)),
       work: open,
+      inbox: items.filter((item) => item.status === "inbox").length,
       inFlight: activeSessions.map(({ workItemId, actorName, machine }) => ({ workItemId, actorName, machine })),
       handoffs,
     });
@@ -389,12 +402,13 @@ async function callTool(
     assertAllowed("status", args.status, WORK_STATUSES);
     const list = (value: unknown) => (Array.isArray(value) ? value.map(String) : []);
     const text = (value: unknown) => (value ? String(value) : undefined);
+    const remaining = list(args.remaining);
     const handoff = {
       summary: String(args.summary || ""),
       nextAction: text(args.nextAction),
       resumeInstructions: text(args.resumeInstructions),
       done: list(args.done),
-      remaining: list(args.remaining),
+      remaining,
       filesTouched: list(args.filesTouched),
       decisions: list(args.decisions),
       blockers: list(args.blockers),
@@ -405,7 +419,8 @@ async function callTool(
     };
     const nextStatus = text(args.status) || ((args.blockers as string[])?.length ? "blocked" : null);
     const { status, says } = await leaveHandoff(db, item, handoff, nextStatus, by);
-    return { ok: true, status, ...(says && { proof: says }) };
+    const finished = args.status === "built" || args.status === "released";
+    return { ok: true, status, ...(says && { proof: says }), ...(finished ? await unfiled(db, workspaceId, item.id, remaining) : {}) };
   }
   if (name === "block_work") {
     if (!item) throw new Error("Work item not found");
@@ -422,9 +437,10 @@ async function callTool(
   }
   if (name === "mark_built") {
     if (!item) throw new Error("Work item not found");
-    await assertHandoffExists(db, item.id);
-    const { status, says } = await setStatus(db, item, "built", by);
-    return { ok: true, status, proof: says };
+    const latest = await assertHandoffExists(db, item.id);
+    // A merge can release the ticket between the handoff and this call, and that is the newer news.
+    const { status, says } = await setStatus(db, item, "built", by, { stays: "released" });
+    return { ok: true, status, proof: says, ...(await unfiled(db, workspaceId, item.id, latest.remaining)) };
   }
   throw new Error(`Unknown tool: ${name}`);
 }
