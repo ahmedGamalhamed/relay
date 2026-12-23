@@ -1,5 +1,5 @@
 // The app's rules that need no browser, so the tests can run them.
-import { readProof, type Proof } from "../lib/proof.ts";
+import { PASSED, readProof, type Proof } from "../lib/proof.ts";
 
 /** Where to send someone whose session ended, so they come back to the same screen. */
 export function signInPath({ pathname, search }: { pathname: string; search: string }) {
@@ -66,8 +66,15 @@ export const moved = <T extends { status: string; proof?: string | null }>(item:
   ({ ...item, status, proof: item.status === "built" && status === "released" ? item.proof : undefined });
 
 /** Why a built task has its verdict. The server says "current" when it decides, which stops being true later. */
-export const reasonWords = ({ verdict, reason }: Pick<Proof, "verdict" | "reason">) =>
-  verdict === "verified" ? "Checks passed on the code as it was when this was marked built." : reason;
+export const reasonWords = ({ reason }: Pick<Proof, "reason">) =>
+  reason === PASSED ? "Checks passed on the code as it was when this was marked built." : reason;
+
+/** What moved the task to the status it has, if a merge did. */
+export function mergeWords({ status, proof }: { status: string; proof?: string | null }) {
+  const merge = readProof(proof)?.merge;
+  if (merge?.to !== status) return null;
+  return merge.pr === null ? "Moved by the merge to main" : `Moved by the merge of PR ${merge.pr}`;
+}
 
 /** The plugin sends its agent's short name. */
 export const agentName = (name: string) => (name === "claude-code" ? "Claude Code" : name);

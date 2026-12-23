@@ -30,7 +30,7 @@ const RATE_LIMITED = 429;
 type Move = "built" | "released";
 type Ticket = Candidate & {
   row: WorkRow;
-  /** Null when no handoff was ever left. */
+  /** Null when nobody has said what is left: there is no handoff, or the latest was written without an agent's words. */
   remaining: string[] | null;
   // What tells that someone touched the ticket while GitHub was being asked.
   holder: string | null;
@@ -104,6 +104,7 @@ async function readTickets(db: Db, workspaceId: string, projectIds: string[]): P
           branch: handoffs.gitBranch,
           commit: handoffs.gitCommit,
           remaining: handoffs.remaining,
+          automatic: handoffs.automatic,
           at: handoffs.createdAt,
         })
         .from(handoffs)
@@ -154,7 +155,7 @@ async function readTickets(db: Db, workspaceId: string, projectIds: string[]): P
         handoffAt: latest?.at ?? null,
         shared: work.some((one) => one.branch === branch && one.projectId === row.projectId && one.workItemId !== row.id),
         row,
-        remaining: handoff ? parseJsonArray(handoff.remaining) : null,
+        remaining: handoff && !handoff.automatic ? parseJsonArray(handoff.remaining) : null,
         holder: holders.get(row.id) ?? null,
         handoffId: handoff?.id ?? null,
         checkpoint: checkpoint ?? null,
@@ -299,7 +300,7 @@ async function save(db: Db, project: ProjectRow, tickets: Ticket[], merges: Map<
       staying.push(db.update(workItems).set(fields).where(and(eq(workItems.id, ticket.id), onlyIf)));
       continue;
     }
-    const actor: By & { userId: string } = { type: "merge", userId, name: merge.pr ? `Merge of PR ${merge.pr}` : "Merge to main" };
+    const actor: By & { userId: string } = { type: "merge", userId, name: merge.pr ? `Merge of PR ${merge.pr}` : "Merge to main", pr: merge.pr, head: merge.head };
     try {
       await updateWorkItem(db, project.workspaceId, ticket.id, actor, { status: to }, { fields: { ...fields, mergeActed: to }, onlyIf });
     } catch (error) {

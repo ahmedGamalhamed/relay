@@ -12,7 +12,8 @@ export type Candidate = {
   /** Another ticket in the project, whatever its status, has work on this branch. */
   shared: boolean;
 };
-export type Merge = { at: number; pr: number | null; url: string };
+/** `head` is the pull request's last commit. A merge read back from the ticket doesn't have it. */
+export type Merge = { at: number; pr: number | null; url: string; head?: string };
 
 /** Requests left, and the time after which no new one starts. */
 export type Budget = { left: number; until: number };
@@ -23,7 +24,7 @@ type Pull = {
   number: number;
   html_url: string;
   merged_at: string | null;
-  head: { ref: string; repo: { id: number } | null };
+  head: { ref: string; sha: string; repo: { id: number } | null };
   base: { ref: string; repo: { id: number } };
 };
 type Commit = { sha: string; html_url: string; commit: { committer: { date: string } | null } };
@@ -105,7 +106,7 @@ export async function findMerges(
     const [newest] = pulls
       // The head filter names an owner, not a repo, so a fork can pass it. A deleted fork has no repo.
       .filter((pull) => pull.head.ref === branch && pull.base.ref === main && pull.head.repo?.id === pull.base.repo.id)
-      .map((pull) => ({ at: Date.parse(pull.merged_at ?? ""), pr: pull.number, url: pull.html_url }))
+      .map((pull) => ({ at: Date.parse(pull.merged_at ?? ""), pr: pull.number, url: pull.html_url, head: pull.head.sha }))
       .filter((merge) => merge.at > ticket.createdAt)
       .sort((a, b) => b.at - a.at);
     if (!newest) return null;

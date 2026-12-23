@@ -8,11 +8,15 @@ import { givenStatus } from "./given-status";
 import { handoffWrites, type WrittenHandoff } from "./handoff";
 import { now } from "./ids";
 import { ownChecks, type ProjectRow } from "./projects";
-import { cut, decideProof, fewChecks, isFailure, isNotHere, NOT_ARRIVED, placeOf, type CheckRow, type Proof, type Read } from "./proof";
+import { cut, decideProof, fewChecks, isFailure, isNotHere, NOT_ARRIVED, placeOf, UNSURE, type CheckRow, type Proof, type Read } from "./proof";
+import type { State } from "./runs";
 import type { WorkRow } from "./work";
 
-/** Whoever is signed in with a token is an agent. Only the signed-in app is a person. A merge on GitHub is neither. */
-export type By = { type: "agent" | "human" | "merge"; name: string };
+/**
+ * Whoever is signed in with a token is an agent. Only the signed-in app is a person. A merge on GitHub is neither: it has
+ * the pull request, if there was one, and that one's last commit, if it is known.
+ */
+export type By = { type: "agent" | "human"; name: string } | { type: "merge"; name: string; pr: number | null; head?: string };
 type Change = Partial<Omit<typeof workItems.$inferInsert, "id" | "status" | "proof" | "builtBy">>;
 
 /** The item is no longer as the caller read it, so nothing was written. */
@@ -49,7 +53,7 @@ async function readTask(db: Db, { id, projectId }: WorkRow) {
 /** A run with its computer's times made comparable with ours. */
 function readRun({ run, firstClaim }: { run: typeof agentRuns.$inferSelect; firstClaim: number | null }) {
   const { latest, earliest } = offsets(run, firstClaim);
-  const state = run.state ? (JSON.parse(run.state) as { contentId: string | null; idAt: number }) : null;
+  const state = run.state ? (JSON.parse(run.state) as State & { at: number; idAt: number }) : null;
   return {
     ...run,
     claims: claimsOf(run),
@@ -90,6 +94,13 @@ function lastContent(task: Task, workItemId: string): string | null {
   return others.every(({ endedAt }) => endedAt !== null && endedAt <= run.earliest(idAt)) ? contentId : null;
 }
 
+/** Whether the run last saw exactly this commit in its folder. Its content id then says what the commit holds. */
+function sawOnly(run: TaskRun | undefined, commit: string | undefined) {
+  const { state } = run ?? {};
+  // Read apart, the commit and the content id can be of different code.
+  return Boolean(state && commit && state.commit === commit && !state.uncommitted.length && state.at === state.idAt);
+}
+
 /** The run an agent's call is judged on: the one on the task with the newest status check. */
 const judgedRun = ({ item, runs }: Task): TaskRun | undefined =>
   runs
@@ -114,7 +125,15 @@ function judge(task: Task, by: By): Proof {
     return { ...check, earliest: run?.earliest(run.onComputer(check.ranAt)) };
   });
   const required = ownChecks(project);
-  if (by.type !== "agent") {
+  if (by.type === "merge") {
+    // The pull request can hold commits that the run never had, and the folder changes that were never pushed.
+    const run = lastRun(task);
+    const contentId = sawOnly(run, by.head) ? lastContent(task, item.id) : null;
+    const proof = decideProof({ checks, contentId, read: run?.read, required, fresh: true });
+    if (proof.reason === UNSURE) return { ...proof, reason: "Couldn't confirm that the checks ran on the code that was merged." };
+    return proof.verdict === "verified" ? { ...proof, reason: `Checks passed on the code that PR ${by.pr} merged.` } : proof;
+  }
+  if (by.type === "human") {
     const contentId = lastContent(task, item.id);
     const read = lastRun(task)?.read;
     const proof = decideProof({ checks, contentId, read, required, fresh: true });
@@ -204,7 +223,8 @@ function decide(task: Task, status: string, by: By, instead: string): { proof: P
   const before: Proof = item.proof ? JSON.parse(item.proof) : NONE;
   // An agent may have proven a built task since, but Verified stays.
   const kept = status === "built" ? item.status === "built" && (by.type !== "agent" || before.verdict === "verified") : DONE.includes(item.status);
-  if (kept && by.type !== "agent") return { proof: before, keep: true };
+  if (by.type === "merge") return { proof: { ...(kept ? before : small(judge(task, by))), merge: { pr: by.pr, to: status } }, keep: kept };
+  if (kept && by.type === "human") return { proof: before, keep: true };
 
   const proof = kept ? before : small(judge(task, by));
   const nothingNew = proof.verdict === "none" || proof.reason === NOT_ARRIVED;
@@ -220,7 +240,9 @@ function decide(task: Task, status: string, by: By, instead: string): { proof: P
   const again = status === "built" ? "mark it built again" : "mark it built again and release it";
   const lead = proof.verdict === "none" ? "" : `${noReport(task)} `;
   const stays = isNotHere(proof) ? " Otherwise it stays Unverified." : "";
-  const how = unclaimed ? lead + claimFirst(again) : howTo(task, proof, again, kept) + stays;
+  // Without a new claim it is still released then, and mark_built leaves such a task alone.
+  const thenAgain = status === "built" ? again : "set it to built with update_work and release it again";
+  const how = unclaimed ? lead + claimFirst(again) : howTo(task, proof, thenAgain, kept) + stays;
   // Marking a built task again without new facts says nothing against what was found before.
   const keep = kept || (nothingNew && item.status === "built" && status === "built");
   return { proof: keep ? before : proof, keep, says: says(status, proof, how, kept) };
@@ -280,7 +302,11 @@ export async function setStatus(
     const still = onlyIf ? sql`(${unchanged} AND EXISTS (SELECT 1 FROM work_items WHERE id = ${item.id} AND ${onlyIf}))` : unchanged;
     const { adds, ends = [] }: Writes = (await also?.(still, task.item)) ?? { adds: [] };
     const updatedAt = now();
-    const verdict = keep ? {} : { proof: proof && JSON.stringify(proof), builtBy: proof && marker(by) };
+    // A merge that releases a built task leaves its verdict and only adds itself.
+    const verdict = {
+      ...((!keep || by.type === "merge") && { proof: proof && JSON.stringify(proof) }),
+      ...(!keep && { builtBy: proof && marker(by) }),
+    };
     const update = db
       .update(workItems)
       .set({ ...givenStatus(status), ...fields, ...verdict, updatedAt })

@@ -1,7 +1,7 @@
 // Whether a task's checks passed, above its handoff.
 import { Link } from "react-router";
 import { readProof, type Proof } from "../../lib/proof";
-import { capitalize, isDone, reasonWords, verdictWords } from "../logic";
+import { capitalize, isDone, mergeWords, reasonWords, verdictWords } from "../logic";
 import { Checks, Panel, useSays } from "../parts";
 import type { Handoff, WorkItem } from "../types";
 
@@ -20,6 +20,7 @@ export function ProofPanel({ item, checks, handoff }: { item: WorkItem; checks: 
 
   const proof = readProof(item.proof);
   const verdict = proof?.verdict ?? "none";
+  const moved = mergeWords(item);
   // An automatic handoff has no words of the agent's own.
   const words = verdict === "unverified" && handoff?.facts && !handoff.automatic ? handoff : null;
   return (
@@ -33,6 +34,7 @@ export function ProofPanel({ item, checks, handoff }: { item: WorkItem; checks: 
         {proof?.rerun && (
           <p className="wrap-anywhere text-muted">Next, ask an agent with the plugin to claim this task, get <code className="font-mono text-[12.5px] text-fg">{proof.rerun}</code> to pass and mark it built again.</p>
         )}
+        {moved && <p className="text-muted">{moved}</p>}
         {item.builtBy && <p className="wrap-anywhere text-muted">Marked built by {item.builtBy}</p>}
       </div>
     </Panel>

@@ -129,7 +129,7 @@ export class FakeGithub {
           number: pull.number,
           html_url: `https://github.com/acme/app/pull/${pull.number}`,
           merged_at: pull.mergedAt,
-          head: { ref: pull.branch, repo: pull.headRepo === null ? null : { id: pull.headRepo ?? 1 } },
+          head: { ref: pull.branch, sha: pull.commits.at(-1), repo: pull.headRepo === null ? null : { id: pull.headRepo ?? 1 } },
           base: { ref: pull.base, repo: { id: 1 } },
         })),
       );

@@ -23,6 +23,7 @@ export type Read = { runId: string; at: number; earliest: number };
 export type Proof = {
   verdict: "verified" | "unverified" | "none"; reason: string; rerun: string | null;
   checks: Array<{ shown: string; subdir: string; result: CheckRow["result"]; full: boolean; ranOn: RanOn; ranAt: number }>;
+  merge?: { pr: number | null; to: string }; // the merge on GitHub that moved the task to a status. No pr: a commit on main
 };
 
 
@@ -56,6 +57,7 @@ export function readProof(stored: string | null | undefined): Proof | null {
     checks: checks.map(({ shown, subdir, result, full, ranOn, ranAt }) => ({
       shown, subdir: String(subdir ?? ""), result, full: full === true, ranOn: Object.hasOwn(ON, String(ranOn)) ? ranOn : "unknown", ranAt: new Date(ranAt).getTime() || 0,
     })),
+    ...(proof.merge && { merge: { pr: Number(proof.merge.pr) || null, to: String(proof.merge.to) } }),
   };
 }
 
@@ -166,6 +168,8 @@ function testReason(last: CheckRow | undefined, contentId: string): string {
 }
 
 export const NOT_ARRIVED = "The latest facts didn't arrive.";
+export const PASSED = "Checks passed on the current code.";
+export const UNSURE = "Couldn't confirm what the code looks like now.";
 
 /**
  * `required` are the project's own checks, and `fresh` says the latest facts arrived. `read` is when the content id was
@@ -194,7 +198,7 @@ export function decideProof(input: { checks: CheckRow[]; contentId: string | nul
     ranAt: row.ranAt,
   }));
   const unverified = (reason: string, rerun: string | null): Proof => ({ verdict: "unverified", reason, rerun, checks });
-  const verified: Proof = { verdict: "verified", reason: "Checks passed on the current code.", rerun: null, checks };
+  const verified: Proof = { verdict: "verified", reason: PASSED, rerun: null, checks };
 
   if (!fresh) return unverified(NOT_ARRIVED, null);
 
@@ -213,7 +217,7 @@ export function decideProof(input: { checks: CheckRow[]; contentId: string | nul
   const notHere = (row: CheckRow | undefined) => (row && isElsewhere(row) ? unverified(`${inFolder(row.shown, row.subdir)} ${NOT_HERE}`, null) : null);
   const lastTest = rows.filter((row) => row.kind === "test").at(-1);
   const last = notHere(lastTest ?? rows.at(-1));
-  if (contentId === null) return last ?? unverified("Couldn't confirm what the code looks like now.", required[0] ?? allTests(rows));
+  if (contentId === null) return last ?? unverified(UNSURE, required[0] ?? allTests(rows));
 
   const passes = rows.filter((row) => row.result === "passed" && row.contentId === contentId);
   if (required.length) {

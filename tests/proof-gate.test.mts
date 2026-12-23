@@ -548,7 +548,7 @@ test("an unproven release keeps its verdict, and the reply says how to change it
   const { data } = await relay.call(token, "update_work", { id: work, status: "released" });
   assert.equal(
     data.proof,
-    "Released, but Unverified. No test ran. To prove it, claim it with claim_work if this session hasn't, run all the project's tests on their own, without a pipe. Then mark it built again and release it.",
+    "Released, but Unverified. No test ran. To prove it, claim it with claim_work if this session hasn't, run all the project's tests on their own, without a pipe. Then set it to built with update_work and release it again.",
   );
 });
 
