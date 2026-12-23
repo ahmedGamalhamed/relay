@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { request as plainRequest } from "node:http";
 import { request as secureRequest } from "node:https";
 import { hostname } from "node:os";
-import { projectFolder, readState } from "./git.mjs";
+import { projectFolder, readPlace, readState } from "./git.mjs";
 import { couldHideFailure, log, openStore, settings } from "./store.mjs";
 
 export const VERSION = "0.1.0";
@@ -143,6 +143,7 @@ export function openSender(env) {
   const start = async (session, at, body, timeoutMs) => {
     const { verdict, body: reply } = await send(session, PATHS.start, envelope(at, body), timeoutMs);
     if (verdict !== "arrived") return { verdict };
+    session?.setProject(typeof reply.project === "string");
     if (Array.isArray(reply.checks)) session?.set("checks", JSON.stringify(reply.checks.filter((check) => typeof check === "string")));
     if (typeof reply.project === "string" && body.folder) store?.rememberProject(body.folder, reply.project);
     return { verdict, reply };
@@ -173,17 +174,57 @@ export function openSender(env) {
   };
 
   /**
-   * Sends what is unsent, oldest duties first, until all of `kinds` has arrived. The caller holds the lock. False means
-   * that something didn't arrive, and then nothing after it was sent either.
+   * Finds out whether a session has a project when no start of it got an answer. It asks as after a compaction, which
+   * claims nothing. `placeOf` gives where the session is, if it is the one that this process is about. False if no
+   * answer came, and undefined if nobody can tell what to ask, or the server refused it.
    */
-  const drain = async (session, { until, kinds = Object.keys(RANK), ownClaim = false, oldStarts = true }) => {
+  const learn = async (session, until, placeOf) => {
+    let place;
+    for (const item of session.items()) {
+      const { body } = ["start", "state"].includes(item.kind) ? session.readItem(item) : {};
+      if (body) place = { session: body.session, folder: body.folder, repo: body.repo ?? body.state?.repo ?? undefined, project: body.project };
+    }
+    const own = place ? undefined : placeOf?.();
+    if (!place && !own) return undefined;
+    const body = { ...(place ?? own), source: "compact" };
+    const at = session.now();
+    const { verdict } = await start(session, at, body, Math.min(ASK_FOR, until - performance.now()));
+    // Whoever looks here next may not know where the session was.
+    if (verdict === "later" && own) session.put("start", at, "", body);
+    return verdict === "arrived" || (verdict === "later" ? false : undefined);
+  };
+
+  /** Without a project only the checks are kept, in case it gets one. */
+  const forgetRest = (session) => {
+    for (const { kind, name, agent, at } of session.items()) {
+      if (!["state", "ended"].includes(kind)) continue;
+      session.remove(name);
+      if (kind === "ended" && agent === "main" && !(Number(session.get("started")) > at)) session.keepChecks();
+    }
+  };
+
+  /**
+   * Sends what is unsent, oldest duties first, until all of `kinds` has arrived. The caller holds the lock. False means
+   * that something didn't arrive, and then nothing after it was sent either. Of a session without a project only its
+   * start is ever sent, and while nobody knows whether it has one, that is asked first.
+   */
+  const drain = async (session, { until, kinds = Object.keys(RANK), ownClaim = false, oldStarts = true, placeOf }) => {
     const left = () => Math.min(ASK_FOR, until - performance.now());
+    const isOld = (item) => session.now() - item.at > (oldStarts ? WEEK : 600_000);
     let most = Infinity; // checks in one report
     for (;;) {
       if (session.get("quiet") !== null) return false;
-      const items = inOrder(session.items());
-      if (!items.some((item) => kinds.includes(item.kind))) return true;
+      const hasProject = session.hasProject();
+      if (hasProject === false) forgetRest(session);
+      const all = inOrder(session.items());
+      const items = hasProject ? all : all.filter((item) => item.kind === "start");
+      if (!(hasProject === false ? items : all).some((item) => kinds.includes(item.kind))) return true;
       if (left() <= 0) return false;
+      if (hasProject === null && all.length > items.length && (all[0].kind !== "start" || isOld(all[0]))) {
+        const known = await learn(session, until, placeOf);
+        if (!known) return known;
+        continue;
+      }
       const batch = [];
       for (const item of items) {
         if (left() <= 0) return false;
@@ -191,7 +232,8 @@ export function openSender(env) {
         const { body, broken } = session.readItem(item);
         if (body === null && !broken) continue;
         if (body === undefined) return false;
-        const expired = session.now() - item.at > WEEK || (item.kind === "start" && !oldStarts && session.now() - item.at > 600_000);
+        // A check that waited for a project has its week from then on.
+        const expired = item.kind === "start" ? isOld(item) : session.now() - Math.max(item.at, session.waitedUntil()) > WEEK;
         if (broken || expired) {
           drop(session, { ...item, body }, broken ? "it can't be read" : "it is too old");
           continue;
@@ -237,9 +279,10 @@ export function openSender(env) {
 
   /** Sends all of a session's items, unless another sender is at it. That one looks again before it stops. */
   const flush = async (session, until, options = {}) => {
-    while (session.items().length && performance.now() < until) {
+    const isWaiting = () => session.items().some((item) => item.kind !== "check" || session.hasProject() !== false);
+    while (isWaiting() && performance.now() < until) {
       const sent = await inTurn(session, 0, () => drain(session, { until, ...options }));
-      if (!sent) return sent;
+      if (!sent || session.hasProject() === false) return sent;
     }
     return true;
   };
@@ -251,7 +294,8 @@ export function openSender(env) {
   const waitingFor = (folder, kinds, until, work, id) => {
     const found = [];
     for (const session of store.sessions()) {
-      for (const item of session.items()) {
+      // One without a project has nothing to send.
+      for (const item of session.hasProject() === false ? [] : session.items()) {
         if (performance.now() >= until) return null;
         if (!kinds.includes(item.kind)) continue;
         const { body, broken } = session.readItem(item);
@@ -265,7 +309,16 @@ export function openSender(env) {
     return found;
   };
 
-  return { store, say, start, report, drain, inTurn, flush, waitingFor };
+  return { store, say, start, report, learn, drain, inTurn, flush, waitingFor };
+}
+
+/** Where a session is, as its start says it. Null outside a repo, unless the folder was opened with a project. */
+export function findPlace(store, id, cwd, timeoutMs) {
+  const place = readPlace(cwd, timeoutMs);
+  const folder = store?.hash(projectFolder(cwd));
+  const project = place?.repo ? undefined : folder && store.projectOf(folder);
+  if (!place && !project) return null;
+  return { commit: place?.commit, body: { session: id, folder, repo: place?.repo ?? undefined, project } };
 }
 
 function closeTurn(session, at) {
@@ -300,9 +353,11 @@ export async function runSender(env, job) {
   const session = store.session(id);
   if (session.get("quiet") !== null) return;
 
-  if (job.does === "state") {
+  const closes = job.closes && job.closes + session.ahead();
+  if (job.does === "state" && session.hasProject() === false) {
+    if (closes) closeTurn(session, closes);
+  } else if (job.does === "state") {
     const at = session.tick();
-    const closes = job.closes && job.closes + session.ahead();
     const facts = gather(store, session, cwd, agentId, 8_000, job.stopped);
     const [sent, sentAt] = (session.get(`sent-${facts.stateKey}`) ?? "").split(" ");
     // To the server a check after the last state means that the code may have changed, also once an edit is undone. So
@@ -313,7 +368,10 @@ export async function runSender(env, job) {
     else if (known) closeTurn(session, closes);
     else session.put("state", at, agentId, { session: id, agentId, ...facts, stopped: job.stopped, closes: facts.state && closes });
   }
-  if (job.does === "end") {
+  if (job.does === "end" && !agentId && session.hasProject() === false) {
+    // The session may be back already.
+    if (!(Number(session.get("started")) > job.at + session.ahead())) session.keepChecks(Date.now());
+  } else if (job.does === "end") {
     const isNoted = () => session.items().some((item) => item.kind === "ended" && item.agent === session.agentKey(agentId) && item.at >= job.at);
     // The hook notes a session's end right after starting this. If it was stopped before that, this does.
     for (let i = 0; i < 25 && !agentId && !isNoted(); i++) await new Promise((done) => setTimeout(done, 20));
@@ -327,7 +385,7 @@ export async function runSender(env, job) {
       if (agentId) session.set(`over-${session.agentKey(agentId)}`, "");
     }
   }
-  await flush(session, until);
+  await flush(session, until, { placeOf: () => findPlace(store, id, cwd, 1_500)?.body });
   if (job.does === "start") {
     for (const other of store.sessions()) if ((await flush(other, until, { oldStarts: false })) === false) break;
     store.sweep();

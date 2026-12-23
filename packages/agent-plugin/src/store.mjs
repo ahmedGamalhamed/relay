@@ -9,6 +9,7 @@ import { join } from "node:path";
 
 const DAY = 86_400_000;
 const WEEK = 7 * DAY;
+const MONTH = 30 * DAY; // The server keeps a session without a task that long too.
 const CLAIMS_LAST = 90 * DAY; // Claude Code can resume a session for 30 days, unless someone set more.
 const LONGEST_LOG = 90_000;
 const LOCK_LASTS = 60_000; // Longer than any process of ours lives, so an older lock was left by a killed one.
@@ -162,10 +163,13 @@ export function openStore(env) {
       return homes.some((home) => {
         if (read(join(home, "lost", keyOf(hash, work))) !== null) return true;
         return sessionsOf(home).some((session) => {
-          if (isOver() || (session.hasLost() && mayBeFor(session.name, UNSURE, work, id))) return true;
+          // Asked once for each session, as one without a project can have many checks.
+          let known;
+          const isFor = (task) => (TASK_KEY.test(task) ? mayBeFor(session.name, task, work, id) : (known ??= mayBeFor(session.name, UNSURE, work, id)));
+          if (isOver() || (session.hasLost() && isFor(UNSURE))) return true;
           return session.items().some((item) => {
             if (isOver()) return true;
-            if (!["check", "claimed"].includes(item.kind) || !mayBeFor(session.name, item.task, work, id)) return false;
+            if (!["check", "claimed"].includes(item.kind) || !isFor(item.task)) return false;
             const { body, broken } = session.readItem(item);
             return (body !== null || broken) && couldHideFailure(item, body);
           });
@@ -175,7 +179,10 @@ export function openStore(env) {
     /** The project a folder without a remote used last. */
     projectOf: (folder) => read(join(folders, folder)) || undefined,
     rememberProject: (folder, slug) => attempt(() => replace(folders, folder, slug)),
-    /** Clears what nobody will need: anything untouched for a week, whichever address it was for. */
+    /**
+     * Clears what nobody will need, whichever address it was for: anything untouched for a week, but the checks of a
+     * session without a project only after 30 days.
+     */
     sweep() {
       for (const owner of names(data).filter((name) => OWNER.test(name))) {
         for (const name of names(join(data, owner, "sessions"))) sweepSession(join(data, owner, "sessions", name));
@@ -219,13 +226,35 @@ const leaveMark = (folder, name) =>
 
 const forget = (path, after) => age(path) > after && remove(path);
 
+const kindOf = (name) => ITEM.exec(name)?.[1];
+const isLost = (name) => Object.values(LOST).includes(name);
+/** How long ago any of a folder's files was written. */
+const idleFor = (folder, files) => Math.min(...files.map((name) => age(join(folder, name))));
+const hasNoProject = (folder, files) => read(join(folder, "project")) === "none" && !files.some((name) => kindOf(name) === "claimed");
+
+function empty(folder) {
+  for (const name of names(folder)) remove(join(folder, name));
+  attempt(() => rmdirSync(folder));
+}
+
+/**
+ * Of a session without a project only its checks stay, in case it gets one, and the marks that say that one is missing.
+ * `last` is when the session last did something, which is what they are kept by.
+ */
+function keepChecks(folder, last) {
+  const files = names(folder);
+  const isKept = (name) => kindOf(name) === "check" || isLost(name);
+  const stays = (name) => isKept(name) || name === "lock" || name.endsWith(".tmp") || (name === "project" && files.some(isKept));
+  for (const name of files) if (!stays(name)) remove(join(folder, name));
+  attempt(() => utimesSync(join(folder, "project"), new Date(last), new Date(last)));
+  attempt(() => rmdirSync(folder));
+}
+
 function sweepSession(folder) {
   const files = names(folder);
-  if (files.every((name) => age(join(folder, name)) > WEEK)) {
-    for (const name of files) remove(join(folder, name));
-    attempt(() => rmdirSync(folder));
-    return;
-  }
+  const idle = idleFor(folder, files);
+  if (idle > MONTH || (idle > WEEK && !hasNoProject(folder, files))) return empty(folder);
+  if (idle > WEEK) keepChecks(folder, Date.now() - idle);
   // A command that was interrupted never gets a result, so its note stays.
   for (const name of files) if (name.startsWith("before-") || name.endsWith(".tmp")) forget(join(folder, name), DAY);
 }
@@ -236,6 +265,8 @@ function openSession(home, name, hash, others) {
   const lost = join(home, "lost");
   const path = (name) => join(folder, name);
   const has = (path) => read(path) !== null;
+  let answer = null; // about the project, in case it can't be written down
+  const answered = () => [read(path("project")), answer].find((text) => /^(none|yes)/.test(text ?? ""));
   const agentKey = (agentId) => (agentId ? hash(`agent\0${agentId}`).slice(0, 16) : "main");
   const session = {
     name,
@@ -274,6 +305,34 @@ function openSession(home, name, hash, others) {
 
     noteName: (toolUseId) => `before-${hash(`tool\0${toolUseId}`).slice(0, 32)}`,
     readNote: (toolUseId) => parse(session.get(session.noteName(toolUseId))),
+
+    /**
+     * Whether the session has a project: true, false, or null while nobody knows. A claim that is on its way counts, as
+     * its answer names one.
+     */
+    hasProject() {
+      const known = answered();
+      if (known?.startsWith("yes") || session.items().some((item) => item.kind === "claimed")) return true;
+      return known ? false : null;
+    },
+    /** Once a session has a project, it keeps it, also in another repo. */
+    setProject(has) {
+      const known = answered();
+      if (known?.startsWith("yes") || (known && !has)) return;
+      answer = has ? (known ? `yes ${session.now()}` : "yes") : "none";
+      // Another session can find this out for one that did nothing itself.
+      const idle = idleFor(folder, names(folder).filter((name) => name !== "lock"));
+      if (session.set("project", answer) && idle < Infinity) attempt(() => utimesSync(path("project"), new Date(), new Date(Date.now() - idle)));
+    },
+    /** When the reports that waited for a project could go out, or 0 if none had to wait. */
+    waitedUntil: () => Number(/^yes (\d+)$/.exec(answered() ?? "")?.[1] ?? 0),
+    /** Clears a session without a project that is over, except for its checks. */
+    keepChecks: (last = Date.now() - idleFor(folder, names(folder).filter((name) => name !== "lock"))) => keepChecks(folder, last),
+    /** Checks that waited for 30 days go, also if it is their own session that goes on. */
+    expire() {
+      const files = names(folder);
+      if (hasNoProject(folder, files) && idleFor(folder, files) > MONTH) empty(folder);
+    },
 
     /** The reports that haven't been confirmed, in no order. Their files' names say what they are. */
     items: () =>
@@ -320,6 +379,7 @@ function openSession(home, name, hash, others) {
     isContinued: () => has(path("resumed")) || others.some((home) => attempt(() => statSync(join(home, "sessions", name)))),
     /** The server has linked an agent to a task. What was lost before the session's first claim belongs to that one. */
     confirm(agentId, work) {
+      session.setProject(true);
       const key = session.taskKey(work);
       let saved = session.set(`task-${agentKey(agentId)}`, key);
       if (!agentId && session.get("first") === null) {
@@ -370,7 +430,7 @@ function openSession(home, name, hash, others) {
     /** Removes a finished session. A report written meanwhile keeps its folder. */
     clear() {
       const files = names(folder);
-      if (session.items().length || files.some((name) => Object.values(LOST).includes(name))) return;
+      if (session.items().length || files.some(isLost)) return;
       for (const name of files) if (!ITEM.test(name) && name !== "lock") remove(path(name));
     },
     /** After unlocking: an empty folder can go. */

@@ -58,5 +58,13 @@ if (process.env.DISK_FULL) {
   fs.writeFileSync = refuse;
   fs.appendFileSync = refuse;
 }
+// And one where not even an empty file can be made.
+if (process.env.NO_MARKS) {
+  const { openSync } = fs;
+  fs.openSync = (path, flags, ...rest) => {
+    if (flags === "a") throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+    return openSync(path, flags, ...rest);
+  };
+}
 syncBuiltinESMExports();
 process.on("exit", (code) => note("exit", { code, ms: now() }));

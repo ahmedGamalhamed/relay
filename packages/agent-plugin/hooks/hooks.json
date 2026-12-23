@@ -46,7 +46,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^(Bash|PowerShell|mcp__.+__(claim_work|resume_work|open_project))$",
+        "matcher": "^(Bash|PowerShell|mcp__.+__(claim_work|resume_work|open_project|create_project))$",
         "hooks": [
           {
             "type": "command",

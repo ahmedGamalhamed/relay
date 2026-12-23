@@ -80,31 +80,29 @@ const realFolder = (path) => {
 };
 
 async function sessionStarted(input, job) {
-  const { openSender } = await import("./sender.mjs");
-  const { projectFolder, readPlace } = await import("./git.mjs");
+  const { findPlace, openSender } = await import("./sender.mjs");
   const { store, start, drain, inTurn, waitingFor, say } = openSender(env);
   const session = store?.session(input.session_id);
+  session?.expire();
   const at = session?.tick(job.at) ?? job.at;
-  const place = readPlace(input.cwd, Math.min(1_500, left()));
-  const folder = store?.hash(projectFolder(input.cwd));
-  const project = place?.repo ? undefined : folder && store.projectOf(folder);
-  if (!place && !project) return;
+  const place = findPlace(store, input.session_id, input.cwd, Math.min(1_500, left()));
+  if (!place) return;
 
   session?.remove("quiet");
   session?.set("started", at);
-  if (session && session.get("since") === null && place?.commit) session.set("since", place.commit);
+  if (session && session.get("since") === null && place.commit) session.set("since", place.commit);
 
   // After /clear the old session's end may still be on its way, and until it is there the task looks taken.
   if (store) {
     const until = performance.now() + left() / 2;
-    for (const other of waitingFor(folder, ["ended"], until) ?? []) {
+    for (const other of waitingFor(place.body.folder, ["ended"], until) ?? []) {
       await inTurn(other, until, () => drain(other, { until, kinds: ["ended"], oldStarts: false }));
     }
   }
   const source = String(input.source ?? "startup");
   // It may have claimed something before, and its files are gone.
   if (!["startup", "clear", "compact"].includes(source)) session?.set("resumed", "");
-  const body = { session: input.session_id, source, folder, repo: place?.repo ?? undefined, project };
+  const body = { ...place.body, source };
   const { reply } = await start(session, at, body, left() - 200);
   // Tried again in the background: without it, a resumed session still counts as ended. A compaction changes nothing.
   if (source !== "compact" && reply) for (const item of session?.items() ?? []) if (item.kind === "start") session.remove(item.name);
@@ -122,6 +120,7 @@ async function sessionEnded(input, endedAt) {
   if (!store) return;
   const session = store.session(input.session_id);
   if (session.get("quiet") !== null || !session.isKnown()) return;
+  if (session.hasProject() === false) return session.keepChecks(Date.now());
   const folder = store.hash(projectFolder(input.cwd));
   session.put("ended", session.tick(endedAt), "", { session: input.session_id, folder, stopped: "ended" });
 }
@@ -178,7 +177,7 @@ async function afterTool(input, job) {
   if (input.hook_event_name !== "PostToolUse") return;
   const name = toolName(input.tool_name);
   if (CLAIMS.includes(name)) return claimed(input, job);
-  if (name === "open_project") return opened(input);
+  if (name === "open_project" || name === "create_project") return opened(input, job, name);
 }
 
 /** A tool's reply is a list of text blocks, or JSON as a string. */
@@ -350,7 +349,7 @@ async function afterCommand(input, job) {
       log(env, "A check couldn't be saved.");
       // Without a trace of it, a failure could go unnoticed. So the server has to know now.
       const hasFailed = rows().some((row) => row.result === "failed");
-      if (hasFailed && !session.markLost(task)) {
+      if (hasFailed && !session.markLost(task) && session.hasProject()) {
         const { openSender } = await import("./sender.mjs");
         await openSender(env).report(session, at, { session: id, agentId, folder: first.folder, checks: rows(null, false) }, left() - 100);
       }
@@ -386,18 +385,22 @@ async function claimed(input, job) {
   if (session.items().length) startSender({ ...job, does: "send" });
 }
 
-/** Remembers which project a folder without a remote belongs to. */
-async function opened(input) {
+/** Remembers which project a folder without a remote belongs to, and sends the checks that waited for a project. */
+async function opened(input, job, tool) {
   const reply = readReply(input.tool_response);
-  const { slug, name, repoUrl } = reply?.project ?? {};
+  const { slug, name, repoUrl } = (tool === "create_project" ? reply : reply?.project) ?? {};
   if (typeof slug !== "string" || !/^[a-z0-9-]{1,100}$/.test(slug)) return;
-  // Other services have a tool of this name too, and their project's name mustn't go to Versolle.
-  const isOurs = typeof name === "string" && (repoUrl === null || typeof repoUrl === "string") && typeof reply.created === "boolean" && Array.isArray(reply.context);
-  if (!isOurs) return;
+  // Other services have tools of these names too, and their project's name mustn't go to Versolle.
+  const isWhole = tool === "create_project" ? Object.keys(reply).length === 3 : typeof reply.created === "boolean" && Array.isArray(reply.context);
+  if (!isWhole || typeof name !== "string" || !(repoUrl === null || typeof repoUrl === "string")) return;
   const { openStore } = await import("./store.mjs");
   const { projectFolder } = await import("./git.mjs");
   const store = openStore(env);
   store?.rememberProject(store.hash(projectFolder(input.cwd)), slug);
+  const session = store?.session(input.session_id);
+  if (!session || session.hasProject()) return;
+  session.setProject(true);
+  if (session.items().length) startSender({ ...job, does: "send" });
 }
 
 /**
@@ -407,9 +410,10 @@ async function opened(input) {
 async function beforeStatus(input, work) {
   const { gather, openSender } = await import("./sender.mjs");
   const { isUnknown } = await import("./store.mjs");
-  const { store, say, drain, inTurn, report, waitingFor } = openSender(env);
+  const { store, say, learn, drain, inTurn, report, waitingFor } = openSender(env);
   const session = store?.session(input.session_id);
   if (!session || session.get("quiet") !== null) return;
+  if (session.hasProject() === false) return say("No status check sent: the session has no project.");
   const { session_id: id, agent_id: agentId } = input;
   const at = session.tick();
   const facts = gather(store, session, input.cwd, agentId, Math.min(3_000, left() - 1_000));
@@ -422,13 +426,17 @@ async function beforeStatus(input, work) {
     if (!other.healthy || (!arrived && store.hidesFailure(work, id, until))) return say("No status check sent: another session's report hasn't arrived.");
   }
   const sent = await inTurn(session, until, async () => {
+    if (session.hasProject() === null) {
+      await learn(session, until, () => ({ session: id, folder: facts.folder, repo: facts.state?.repo ?? undefined, project: facts.project }));
+    }
+    if (!session.hasProject()) return false;
     // Only an unknown result changes nothing when it is missing.
     if (!(await drain(session, { until, kinds })) && !session.items().every((item) => !kinds.includes(item.kind) || isUnknown(session.readItem(item).body))) return false;
     if (!session.healthy || store.hidesFailure(work, id, until)) return false;
     await report(session, at, { session: id, agentId, before: work, ...facts }, until - performance.now());
     return true;
   });
-  if (!sent) say("No status check sent: an earlier report hasn't arrived, or was lost.");
+  if (!sent) say("No status check sent: an earlier report hasn't arrived or was lost, or there is no project.");
 }
 
 let timer;
