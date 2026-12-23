@@ -2,6 +2,7 @@ ALTER TABLE projects ADD COLUMN required_checks TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE projects ADD COLUMN require_proof INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE work_items ADD COLUMN proof TEXT;
 ALTER TABLE work_items ADD COLUMN built_by TEXT;
+ALTER TABLE sessions ADD COLUMN run_id TEXT;
 ALTER TABLE handoffs ADD COLUMN facts TEXT;
 ALTER TABLE handoffs ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS agent_runs (
@@ -51,6 +52,7 @@ CREATE TABLE IF NOT EXISTS run_checks (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_session ON agent_runs(workspace_id, agent_session_id, agent_id);
 CREATE INDEX IF NOT EXISTS idx_agent_runs_project ON agent_runs(workspace_id, project_id, last_seen_at);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_folder ON agent_runs(workspace_id, folder_hash, last_seen_at);
 CREATE INDEX IF NOT EXISTS idx_agent_runs_work ON agent_runs(work_item_id);
 CREATE INDEX IF NOT EXISTS idx_agent_runs_taskless ON agent_runs(work_item_id, last_seen_at, id) WHERE work_item_id IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_run_checks_once ON run_checks(run_id, tool_use_id, check_id);

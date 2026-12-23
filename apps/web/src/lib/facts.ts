@@ -51,9 +51,10 @@ export function contentRead(run: Pick<Run, "id" | "claims" | "clockOffset">, idA
 const shared = sql<number>`EXISTS (SELECT 1 FROM agent_runs other
   WHERE other.workspace_id = agent_runs.workspace_id AND other.id <> agent_runs.id
     AND other.folder_hash = agent_runs.folder_hash AND other.machine IS agent_runs.machine
+    AND other.last_seen_at > agent_runs.last_seen_at - 600000
     AND other.started_at < agent_runs.last_seen_at + 600000
     AND (other.last_seen_at >= agent_runs.last_seen_at
-      OR (other.last_seen_at > agent_runs.last_seen_at - 600000 AND other.stopped IS NOT 'ended')))`.as("shared");
+      OR other.stopped IS NOT 'ended'))`.as("shared");
 
 // A subagent stops at a usage limit with its main session, which is the one that reports it.
 export const stoppedNow: SQL<Run["stopped"]> = sql`CASE WHEN agent_runs.stopped IS NOT 'ended' AND EXISTS (SELECT 1 FROM agent_runs main

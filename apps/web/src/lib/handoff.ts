@@ -107,6 +107,7 @@ export async function openSession(
     status: "active",
     startedAt: now(),
     endedAt: null,
+    runId: null,
   };
   const free = sql`NOT EXISTS (SELECT 1 FROM sessions WHERE workspace_id = ${item.workspaceId} AND status = 'active' AND work_item_id = ${item.id})`;
   const started = sql`EXISTS (SELECT 1 FROM sessions WHERE id = ${session.id})`;

@@ -112,7 +112,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   account_hint TEXT,
   status TEXT NOT NULL DEFAULT 'active',
   started_at INTEGER NOT NULL,
-  ended_at INTEGER
+  ended_at INTEGER,
+  run_id TEXT
 );
 CREATE TABLE IF NOT EXISTS handoffs (
   id TEXT PRIMARY KEY,
@@ -293,6 +294,7 @@ CREATE INDEX IF NOT EXISTS idx_revisions_entity ON revisions(entity_type, entity
 CREATE INDEX IF NOT EXISTS idx_revisions_workspace ON revisions(workspace_id, changed_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_session ON agent_runs(workspace_id, agent_session_id, agent_id);
 CREATE INDEX IF NOT EXISTS idx_agent_runs_project ON agent_runs(workspace_id, project_id, last_seen_at);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_folder ON agent_runs(workspace_id, folder_hash, last_seen_at);
 CREATE INDEX IF NOT EXISTS idx_agent_runs_work ON agent_runs(work_item_id);
 CREATE INDEX IF NOT EXISTS idx_agent_runs_taskless ON agent_runs(work_item_id, last_seen_at, id) WHERE work_item_id IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_run_checks_once ON run_checks(run_id, tool_use_id, check_id);
@@ -310,6 +312,7 @@ const ADDED_COLUMNS: Record<string, string[]> = {
   ],
   projects: ["repo_key TEXT", "merge_releases TEXT", "merges_checked_at INTEGER", "merges_problem TEXT", "required_checks TEXT NOT NULL DEFAULT '[]'", "require_proof INTEGER NOT NULL DEFAULT 0"],
   work_items: ["follows_id TEXT", "merged_at INTEGER", "merged_pr INTEGER", "merged_url TEXT", "merge_acted TEXT", "merge_basis TEXT", "merge_checked_at INTEGER", "proof TEXT", "built_by TEXT"],
+  sessions: ["run_id TEXT"],
   handoffs: ["facts TEXT", "automatic INTEGER NOT NULL DEFAULT 0"],
   api_tokens: ["client_name TEXT", "machine TEXT", "oauth_client_id TEXT", "refresh_hash TEXT", "expires_at INTEGER", "refresh_expires_at INTEGER", "access TEXT"],
   oauth_clients: ["registered_from TEXT", "last_token_at INTEGER"],

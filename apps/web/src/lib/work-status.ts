@@ -1,5 +1,5 @@
 // The one place a task's status changes, and where a built task is judged as proven or not.
-import { and, desc, eq, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
 import { agentRuns, projects, runChecks, sessions, workItems } from "../db/schema";
@@ -31,17 +31,14 @@ const asRead = (workItemId: string) => sql<string>`(
   FROM work_items WHERE id = ${workItemId})`;
 
 /** What is known about a task: its runs, everything they checked, and who has claimed it, newest first. */
-async function readTask(db: Db, { id, projectId, workspaceId }: WorkRow) {
+async function readTask(db: Db, { id, projectId }: WorkRow) {
   const [[current], [project], runs, checks, claims] = await db.batch([
     db.select({ item: workItems, was: asRead(id).as("as_read") }).from(workItems).where(eq(workItems.id, id)),
     db.select().from(projects).where(eq(projects.id, projectId)),
     db
       .select({ run: agentRuns, firstClaim })
       .from(agentRuns)
-      .where(
-        sql`${agentRuns.workspaceId} = ${workspaceId}
-          AND EXISTS (SELECT 1 FROM json_each(agent_runs.claims) WHERE json_extract(value, '$.work') = ${id})`,
-      ),
+      .where(inArray(agentRuns.id, db.select({ id: sessions.runId }).from(sessions).where(eq(sessions.workItemId, id)))),
     db.select().from(runChecks).where(eq(runChecks.workItemId, id)),
     db.select().from(sessions).where(eq(sessions.workItemId, id)).orderBy(desc(sessions.startedAt), sql`rowid DESC`),
   ]);

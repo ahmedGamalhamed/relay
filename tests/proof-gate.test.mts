@@ -32,14 +32,14 @@ async function setup() {
   return { relay, token };
 }
 
-async function send(token: string, over: Record<string, unknown> = {}) {
+async function send(token: string, over: Record<string, unknown> = {}, route = "agent/report") {
   const res = await handleApi(
-    new Request("https://relay.test/api/agent/report", {
+    new Request(`https://relay.test/api/${route}`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ v: "1.0.0", agent: "claude-code", session: "s1", folder: "f1", machine: "studio", sentAt: tick(), ...over }),
     }),
-    "agent/report",
+    route,
   );
   assert.equal(res.status, 200);
 }
@@ -1089,4 +1089,22 @@ test("an edit without a status never brings an old one back", async () => {
   stop();
   const { status, proof, title, body, priority } = stored(relay, work);
   assert.deepEqual([status, proof, title, body, priority], ["next", null, "Newer", "Changed", "urgent"]);
+});
+
+test("a run that has moved on still counts for every task it claimed, also without a check", async () => {
+  const { relay, token } = await setup();
+  const first = await claim(relay, token);
+  const second = await claim(relay, token);
+  await send(token, { stopped: "ended" });
+  // The same session goes on with its last task, and a subagent takes a third.
+  await send(token, { source: "resume", repo: REPO }, "agent/start");
+  const third = await claim(relay, token, { agentId: "helper" });
+  for (const [work, agentId] of [[first, ""], [second, ""], [third, "helper"]]) {
+    const claims = all(relay, "SELECT r.agent_id, s.id FROM sessions s JOIN agent_runs r ON r.id = s.run_id WHERE s.work_item_id = ?", work);
+    assert.equal(claims.length, work === second ? 2 : 1);
+    assert.deepEqual([...new Set(claims.map((row) => row.agent_id))], [agentId], work);
+    // Unverified, where a task that no run ever had says that nothing was recorded.
+    assert.equal((await patch(relay, `work/${work}`, { status: "built" })).status, 200);
+    assert.equal(verdict(relay, work)[1], "unverified", work);
+  }
 });

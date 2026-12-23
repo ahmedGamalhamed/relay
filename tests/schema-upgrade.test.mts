@@ -179,7 +179,7 @@ test("every database ends with the same tables, whichever files it already had",
   isSame("all files in order", startRelay((sqlite) => apply(sqlite, FILES)));
   isSame("0010 last", startRelay((sqlite) => (live(sqlite), apply(sqlite, [PLUGIN]))));
   const indexed = (table: string) => shape(fresh.sqlite, table).indexes.map((i: any) => `${i.unique ? "unique " : ""}${i.on.join(",")}`).sort();
-  assert.deepEqual(indexed("agent_runs"), ["unique workspace_id,agent_session_id,agent_id", "work_item_id", "work_item_id,last_seen_at,id", "workspace_id,project_id,last_seen_at"]);
+  assert.deepEqual(indexed("agent_runs"), ["unique workspace_id,agent_session_id,agent_id", "work_item_id", "work_item_id,last_seen_at,id", "workspace_id,folder_hash,last_seen_at", "workspace_id,project_id,last_seen_at"]);
   assert.deepEqual(indexed("run_checks"), ["unique run_id,tool_use_id,check_id", "work_item_id,ran_at"]);
 });
 

@@ -130,6 +130,7 @@ export const sessions = sqliteTable("sessions", {
   status: text("status").notNull().default("active"),
   startedAt: integer("started_at").notNull(),
   endedAt: integer("ended_at"),
+  runId: text("run_id"), // the plugin's run that made this claim, also after it moved on
 });
 
 // One row per session: what it has committed so far, sent by the git hook.

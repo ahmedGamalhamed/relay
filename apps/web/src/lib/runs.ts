@@ -243,6 +243,9 @@ function followNewest(db: Db, runId: string) {
     .where(eq(agentRuns.id, runId));
 }
 
+/** Notes on a claim which run made it, so that a task's runs are found without reading the others. */
+const claimedBy = (db: Db, sessionId: string, runId: string) => db.update(sessions).set({ runId }).where(eq(sessions.id, sessionId));
+
 /** The task the run held at a time on the computer's clock. What came before the first claim goes with that one. */
 const taskAt = (runId: string | SQL, at: SQL) => sql`(
   SELECT json_extract(value, '$.work') FROM agent_runs, json_each(agent_runs.claims) WHERE agent_runs.id = ${runId}
@@ -309,7 +312,7 @@ const readClaims = (db: Db, agent: Agent) =>
   db
     .select({
       session: sessions,
-      runId: sql<string>`run.id`.as("run_id"),
+      runId: sql<string>`run.id`.as("claim_run"), // not "run_id": a batch reads columns by name, and the session has one
       at: sql<number>`json_extract(claim.value, '$.at')`.as("claimed_at"),
       current: sql<number>`run.session_id = ${sessions.id}`.as("is_current"),
       // The run has ended since making it.
@@ -391,6 +394,7 @@ export async function resumeRun(db: Db, run: Run): Promise<{ held?: string }> {
           .update(agentRuns)
           .set({ workItemId: item.id, sessionId: session.id, claims: claimsWith(dated) })
           .where(and(eq(agentRuns.id, run.id), started)),
+        claimedBy(db, session.id, run.id),
       ];
     },
     running,
@@ -667,6 +671,7 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   // The claim can be older than checks that got here first.
   const link = claimed && [
     followNewest(db, run.id),
+    claimedBy(db, claimed.session, run.id),
     ...(agentId ? takeFromMain(db, run, main) : []),
     db
       .update(runChecks)
