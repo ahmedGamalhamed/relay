@@ -119,6 +119,8 @@ Paid plans are Worker secrets too.
 | `PADDLE_WEBHOOK_SECRET` | From the Paddle notification destination at `https://<your-host>/api/billing/webhook`, sent `subscription.created`, `subscription.updated`, `subscription.canceled` and `subscription.past_due` |
 | `RELAY_HOSTED` | `true` only on Versolle's own hosted site: inviting teammates then needs the paid plan. Add it last |
 
+Only a subscription to one of the two price ids turns a plan on, so the same Paddle account can sell other products. To change a price, make a new one in Paddle and swap the id here: people already subscribed keep their plan. While an id is missing, payments for that price are ignored, so set both before selling.
+
 For local development, put the same names in `apps/web/.dev.vars`.
 
 ## Google Analytics (set in Cloudflare)
@@ -132,7 +134,7 @@ Besides page views, the app sends `sign_up` and `login` (with `method`: `github`
 Nobody can delete an account in the app: they ask by email, and you do it by hand in the database. Check that the request comes from the account's own address.
 
 1. Delete the person's rows from `api_tokens` and `oauth_codes`, by `user_id`, first, so that no agent of theirs can write any more. Find the workspaces where they are the only member, and cancel the Paddle subscriptions of those. In each, delete the rows that belong to its tasks: `comments` and `handoffs`, by `work_item_id`.
-2. Then delete the rows with that `workspace_id` from `agent_runs`, `run_checks`, `checkpoints`, `sessions`, `activity`, `work_items`, `notes`, `context_pages`, `rules`, `revisions`, `projects`, `notifications`, `invites`, `oauth_codes`, `api_tokens` and `members`, and the workspace itself from `workspaces`. `agent_runs` and `run_checks` hold what the Claude Code plugin reported.
+2. Then delete the rows with that `workspace_id` from `agent_runs`, `run_checks`, `checkpoints`, `sessions`, `activity`, `work_items`, `notes`, `context_pages`, `rules`, `revisions`, `projects`, `notifications`, `invites`, `oauth_codes`, `api_tokens`, `paddle_subscriptions` and `members`, and the workspace itself from `workspaces`. `agent_runs` and `run_checks` hold what the Claude Code plugin reported.
 3. In workspaces that others still use, delete only the person's own rows, by `user_id`: `members` and `notifications`, and any `invites` sent to their address. Clear `assignee_id` in `work_items` where it is theirs. What they and their agents recorded there stays, including what the plugin reported. If they are the only owner, first agree with the others who becomes one.
 4. Delete the person from `users`, and from Firebase Authentication if they signed in with Google or email.
 

@@ -113,6 +113,7 @@ test("a database from the previous version gains the new columns and tables", as
   assert.ok(tables.includes("revisions"));
   assert.ok(tables.includes("oauth_clients"));
   assert.ok(tables.includes("oauth_codes"));
+  assert.ok(tables.includes("paddle_subscriptions"));
   for (const index of ["idx_projects_repo_key", "idx_api_tokens_client", "idx_oauth_clients_from", "idx_work_follows", "idx_sessions_work", "idx_comments_work"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
   // Rows from before keep what they had: no proof, nothing required, written by an agent.
   assert.deepEqual(rows(relay.sqlite, "SELECT title, status, proof, built_by FROM work_items WHERE id = 'i1'"), [
