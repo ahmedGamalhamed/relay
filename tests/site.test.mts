@@ -206,11 +206,11 @@ test("the privacy page lists every action the app records", () => {
   assert.match(readFileSync(join(web, "src/legal/privacy.md"), "utf8"), /starting a ticket in Claude/);
 });
 
-test("people hear in the app, before it starts, that their GitHub access will be used to see merges", () => {
+test("the app tells people their GitHub access is used to see merges", () => {
   const read = (path: string) => readFileSync(join(web, path), "utf8");
   const notice = read("src/app/MergeNotice.tsx");
-  assert.match(notice, /\bsoon\b/i);
-  assert.match(notice, /GitHub access/);
+  assert.match(notice, /Versolle uses the GitHub access/);
+  assert.doesNotMatch(notice, /\bsoon\b|\bwill\b/i);
   assert.match(notice, /href="\/privacy"/);
   assert.match(read("src/app/Shell.tsx"), /<MergeNotice /);
 });
