@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { Button } from "../../components/ui/Button";
 import { CopyButton } from "../../components/ui/CodeBox";
 import Dialog from "../../components/ui/Dialog";
-import { Input, Select } from "../../components/ui/controls";
+import { Field, Input, Select } from "../../components/ui/controls";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { track } from "../../lib/analytics";
 import { teamPrice } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
+import FormDialog from "../FormDialog";
 import { capitalize } from "../logic";
 import { PageHead, Panel } from "../parts";
 import type { Invite, Me, Token } from "../types";
@@ -40,12 +41,67 @@ function Secret({ value }: { value: string }) {
   );
 }
 
+/** The last step of a popup that made something to copy. A click outside doesn't close it: a token is shown only once. */
+function CopyDialog({ title, value, onClose, children }: { title: string; value: string; onClose: () => void; children: ReactNode }) {
+  return (
+    <Dialog keep title={title} onClose={onClose}>
+      <p className="mb-3 text-sm leading-relaxed text-muted">{children}</p>
+      <div data-first><Secret value={value} /></div>
+      <div className="mt-6 flex justify-end"><Button onClick={onClose}>Done</Button></div>
+    </Dialog>
+  );
+}
+
+function TokenDialog({ onCreated, onClose }: { onCreated: () => Promise<void>; onClose: () => void }) {
+  const [access, setAccess] = useState("full");
+  const [created, setCreated] = useState<string | null>(null);
+  if (created) return <CopyDialog title="Copy your token" value={created} onClose={onClose}>Copy this token now. It won't be shown again.</CopyDialog>;
+  return (
+    <FormDialog
+      stay
+      title="Create token"
+      action="Create token"
+      onClose={onClose}
+      save={async () => {
+        const { token } = await api<{ token: string }>("tokens", { method: "POST", body: { name: "Coding agent", access } });
+        setCreated(token);
+        await onCreated();
+      }}
+    >
+      <Field label="What the token can do">
+        <Select value={access} onChange={(event) => setAccess(event.target.value)}>
+          <option value="full">Full access</option>
+          <option value="read">Read only</option>
+        </Select>
+      </Field>
+    </FormDialog>
+  );
+}
+
+function InviteDialog({ onSent, onClose }: { onSent: () => Promise<void>; onClose: () => void }) {
+  const [email, setEmail] = useState("");
+  const [sent, setSent] = useState<{ url: string; emailed: boolean } | null>(null);
+  if (sent) return <CopyDialog title="Invite link" value={sent.url} onClose={onClose}>{sent.emailed ? "The invite was emailed. You can also share this link:" : "Email isn't set up, so send them this link:"}</CopyDialog>;
+  return (
+    <FormDialog
+      stay
+      title="Invite a teammate"
+      action="Invite"
+      onClose={onClose}
+      save={async () => {
+        setSent(await api<{ url: string; emailed: boolean }>("invites", { method: "POST", body: { email } }));
+        await onSent();
+      }}
+    >
+      <Field label="Teammate's email"><Input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="teammate@example.com" /></Field>
+    </FormDialog>
+  );
+}
+
 function Tokens() {
   const { me } = useWorkspace();
   const { data, error, reload } = useApi<Token[]>("tokens");
-  const [created, setCreated] = useState<string | null>(null);
-  const [access, setAccess] = useState("full");
-  const create = useAction();
+  const [creating, setCreating] = useState(false);
   const revoke = useAction();
   const drop = (token: Token) => {
     if (!confirm(`Revoke "${token.name}"? Agents using it lose access right away.`)) return;
@@ -54,33 +110,22 @@ function Tokens() {
       await reload();
     });
   };
-  const add = () =>
-    create.run(async () => {
-      const { token } = await api<{ token: string }>("tokens", { method: "POST", body: { name: "Coding agent", access } });
-      setCreated(token);
-      await reload();
-    });
   return (
     <Panel title="Agent tokens">
       <p className="text-sm leading-relaxed text-muted">An agent signs in with a token. <a href="/docs" className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg">See how to connect one</a></p>
       <div className="mt-4 flex flex-wrap items-center gap-3">
-        <Select aria-label="What the token can do" className="w-auto!" disabled={create.busy} value={access} onChange={(event) => setAccess(event.target.value)}>
-          <option value="full">Full access</option>
-          <option value="read">Read only</option>
-        </Select>
-        <Button disabled={create.busy} onClick={add}>Create token</Button>
+        <Button onClick={() => setCreating(true)}>Create token</Button>
         <Link to="/app/connect" className="text-sm text-fg underline decoration-faint underline-offset-4 hover:decoration-fg">Connect a computer</Link>
       </div>
-      <ErrorNote message={create.error} className="mt-4" />
       <ErrorNote message={revoke.error} className="mt-4" />
       <ErrorNote message={error?.message} retry={reload} className="mt-4" />
-      {created && <div className="mt-4 grid gap-2"><p className="text-sm">Copy this token now. It won't be shown again.</p><Secret value={created} /></div>}
       {!data && !error && <Loading what="tokens" />}
       {!!data?.length && (
         <ul className="mt-4 divide-y divide-line border-t border-line text-sm">
           {data.map((token) => <li key={token.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2.5"><span className="min-w-0 break-words">{token.name}</span><span className="flex shrink-0 items-center gap-3">{token.access !== null && <span className="rounded border border-line px-1.5 py-0.5 text-xs text-muted">Read only</span>}<span className="font-mono text-[12.5px] text-faint">{token.prefix}…</span>{(token.userId === me.user.id || me.user.role === "owner") && <Button kind="quiet" disabled={revoke.busy} onClick={() => drop(token)}>Revoke</Button>}</span></li>)}
         </ul>
       )}
+      {creating && <TokenDialog onCreated={reload} onClose={() => setCreating(false)} />}
     </Panel>
   );
 }
@@ -88,8 +133,7 @@ function Tokens() {
 function Team() {
   const { me, refresh } = useWorkspace();
   const invites = useApi<Invite[]>("invites");
-  const [email, setEmail] = useState("");
-  const [sent, setSent] = useState<{ url: string; emailed: boolean } | null>(null);
+  const [inviting, setInviting] = useState(false);
   const [removing, setRemoving] = useState<Me["members"][number] | null>(null);
   const { run, busy, error } = useAction();
   const owner = me.user.role === "owner";
@@ -103,16 +147,9 @@ function Team() {
       await api(`members/${id}`, { method: "DELETE" });
       await refresh();
     });
-  const invite = () =>
-    run(async () => {
-      setSent(await api<{ url: string; emailed: boolean }>("invites", { method: "POST", body: { email } }));
-      setEmail("");
-      await invites.reload();
-    });
-  const revoke = ({ id, url }: Invite) =>
+  const revoke = ({ id }: Invite) =>
     run(async () => {
       await api(`invites/${id}`, { method: "DELETE" });
-      if (sent?.url === url) setSent(null);
       await invites.reload();
     });
   return (
@@ -136,18 +173,8 @@ function Team() {
           );
         })}
       </ul>
-      <form
-        className="mt-4 flex gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!busy) void invite();
-        }}
-      >
-        <Input type="email" required aria-label="Teammate's email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="teammate@example.com" className="min-w-0" />
-        <Button type="submit" disabled={busy} className="min-h-10">Invite</Button>
-      </form>
+      <Button className="mt-4" onClick={() => setInviting(true)}>Invite teammate</Button>
       <ErrorNote message={error} className="mt-4" />
-      {sent && <div className="mt-4 grid gap-2"><p className="text-sm">{sent.emailed ? "The invite was emailed. You can also share this link:" : "Email isn't set up, so send them this link:"}</p><Secret value={sent.url} /></div>}
       <ErrorNote message={invites.error?.message} retry={invites.reload} className="mt-4" />
       {!!invites.data?.length && (
         <div className="mt-6">
@@ -162,6 +189,7 @@ function Team() {
           </ul>
         </div>
       )}
+      {inviting && <InviteDialog onSent={invites.reload} onClose={() => setInviting(false)} />}
       {removing && (
         <Dialog title={`Remove ${removing.user?.name || "this teammate"}?`} onClose={() => setRemoving(null)}>
           <p className="text-sm leading-relaxed text-muted">They lose access to {me.workspace.name} right away. To add them back, you'd send a new invite.</p>

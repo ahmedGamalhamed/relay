@@ -11,6 +11,7 @@ import { splitList } from "../../lib/github-url";
 import { siteName } from "../../lib/site";
 import { claudeLink, startPrompt } from "../../lib/start-link";
 import { api, useAction, useApi, useWorkspace } from "../api";
+import FormDialog from "../FormDialog";
 import { ago, asksAboutReleases, capitalize, mergeLabel, openTicketMerge, releaseNote, tooSoonAfterChange } from "../logic";
 import { HandoffCard, Missing, PageHead, Panel, passFocusTo, SavedText, Status } from "../parts";
 import type { Project, Session, WorkData, WorkItem } from "../types";
@@ -302,61 +303,59 @@ function Comments({ data, id }: { data: WorkData; id: string }) {
 const blank = { summary: "", nextAction: "", resumeInstructions: "", done: "", remaining: "", filesTouched: "", decisions: "", blockers: "", gitBranch: "", gitCommit: "" };
 
 function LeaveHandoff({ id }: { id: string }) {
+  const [writing, setWriting] = useState(false);
+  const [saved, setSaved] = useState(false);
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <Button kind="quiet" onClick={() => { setWriting(true); setSaved(false); }}>Leave a handoff</Button>
+      <p role="status" className="text-sm text-muted">{saved && "Saved. The next agent starts from it."}</p>
+      {writing && <HandoffDialog id={id} onSaved={() => setSaved(true)} onClose={() => setWriting(false)} />}
+    </div>
+  );
+}
+
+function HandoffDialog({ id, onSaved, onClose }: { id: string; onSaved: () => void; onClose: () => void }) {
   const { refresh } = useWorkspace();
   const [handoff, setHandoff] = useState(blank);
-  const [saved, setSaved] = useState(false);
-  const { run, busy, error } = useAction();
   const field = (name: keyof typeof blank) => ({
     value: handoff[name],
-    onChange: (event: { target: { value: string } }) => {
-      setHandoff({ ...handoff, [name]: event.target.value });
-      setSaved(false);
-    },
+    onChange: (event: { target: { value: string } }) => setHandoff({ ...handoff, [name]: event.target.value }),
   });
   return (
-    <Panel title="Leave a handoff">
-      <form
-        className="grid gap-4"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          if (busy) return;
-          const { done, remaining, filesTouched, decisions, blockers, ...text } = handoff;
-          const body = {
-            ...text,
-            done: splitList(done),
-            remaining: splitList(remaining),
-            filesTouched: splitList(filesTouched),
-            decisions: splitList(decisions),
-            blockers: splitList(blockers),
-          };
-          if (await run(() => api(`work/${id}/handoff`, { method: "POST", body }))) {
-            setHandoff(blank);
-            setSaved(true);
-            await refresh();
-          }
-        }}
-      >
-        <Field label="What changed"><Input required {...field("summary")} /></Field>
-        <Field label="Next step"><Input {...field("nextAction")} /></Field>
-        <details>
-          <summary className="min-h-9 cursor-pointer py-2 text-sm text-muted hover:text-fg">Add details</summary>
-          <div className="mt-3 grid gap-4 sm:grid-cols-2">
-            <Field label="Done, one per line"><Textarea {...field("done")} /></Field>
-            <Field label="Left, one per line"><Textarea {...field("remaining")} /></Field>
-            <Field label="Blockers, one per line"><Textarea {...field("blockers")} /></Field>
-            <Field label="Decisions, one per line"><Textarea {...field("decisions")} /></Field>
-            <Field label="Files, one per line"><Textarea {...field("filesTouched")} /></Field>
-            <Field label="How to resume"><Textarea {...field("resumeInstructions")} /></Field>
-            <Field label="Git branch"><Input {...field("gitBranch")} /></Field>
-            <Field label="Git commit"><Input {...field("gitCommit")} /></Field>
-          </div>
-        </details>
-        <ErrorNote message={error} />
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <Button type="submit" disabled={busy}>Save handoff</Button>
-          <p role="status" className="text-sm text-muted">{saved && "Saved. The next agent starts from it."}</p>
+    <FormDialog
+      title="Leave a handoff"
+      action="Save handoff"
+      onClose={onClose}
+      save={async () => {
+        const { done, remaining, filesTouched, decisions, blockers, ...text } = handoff;
+        const body = {
+          ...text,
+          done: splitList(done),
+          remaining: splitList(remaining),
+          filesTouched: splitList(filesTouched),
+          decisions: splitList(decisions),
+          blockers: splitList(blockers),
+        };
+        await api(`work/${id}/handoff`, { method: "POST", body });
+        await refresh();
+        onSaved();
+      }}
+    >
+      <Field label="What changed"><Input required {...field("summary")} /></Field>
+      <Field label="Next step"><Input {...field("nextAction")} /></Field>
+      <details>
+        <summary className="min-h-9 cursor-pointer py-2 text-sm text-muted hover:text-fg">Add details</summary>
+        <div className="mt-3 grid gap-4 sm:grid-cols-2">
+          <Field label="Done, one per line"><Textarea {...field("done")} /></Field>
+          <Field label="Left, one per line"><Textarea {...field("remaining")} /></Field>
+          <Field label="Blockers, one per line"><Textarea {...field("blockers")} /></Field>
+          <Field label="Decisions, one per line"><Textarea {...field("decisions")} /></Field>
+          <Field label="Files, one per line"><Textarea {...field("filesTouched")} /></Field>
+          <Field label="How to resume"><Textarea {...field("resumeInstructions")} /></Field>
+          <Field label="Git branch"><Input {...field("gitBranch")} /></Field>
+          <Field label="Git commit"><Input {...field("gitCommit")} /></Field>
         </div>
-      </form>
-    </Panel>
+      </details>
+    </FormDialog>
   );
 }
