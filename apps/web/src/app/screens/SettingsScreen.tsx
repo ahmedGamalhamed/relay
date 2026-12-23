@@ -220,7 +220,8 @@ const SETUP_CHECKS = 30;
 function Billing() {
   const { me, refresh } = useWorkspace();
   const { enabled, clientToken, environment, prices } = me.paddle;
-  const { paid, hosted } = me.billing;
+  const { paid, hosted, overdue } = me.billing;
+  const subscribed = paid || overdue;
   const { run, busy, error } = useAction();
   const [setup, setSetup] = useState<"waiting" | "slow" | null>(null);
   const period = useRef<"monthly" | "yearly">("monthly");
@@ -270,7 +271,7 @@ function Billing() {
   }, [setup, paid, refresh]);
   const open = (choice: "monthly" | "yearly" = "monthly") =>
     run(async () => {
-      if (paid) {
+      if (subscribed) {
         const { url } = await api<{ url: string }>("billing/portal", { method: "POST" });
         location.assign(url);
         return;
@@ -288,6 +289,7 @@ function Billing() {
     });
   let text = "There's no paid plan on this site, so there's nothing to pay.";
   if (paid) text = `This workspace has the ${me.workspace.plan} plan (${me.workspace.subscriptionStatus}).`;
+  else if (overdue) text = "Your last payment didn't go through, so the plan is off for now. Update your card, and the plan comes back on once the payment goes through.";
   else if (setup === "waiting") text = "Payment received. Turning on your plan, which takes a few seconds…";
   else if (setup === "slow") text = "Your payment went through and Paddle has emailed your receipt, but the plan isn't on yet. Reload this page in a minute.";
   else if (enabled) text = `Subscribe to invite teammates to this workspace: ${teamPrice.monthly.text}, or ${teamPrice.yearly.text}, which saves ${teamPrice.yearly.saving}.`;
@@ -295,8 +297,8 @@ function Billing() {
   return (
     <Panel title="Billing">
       <p className="text-sm leading-relaxed text-muted">{text}</p>
-      {enabled && paid && <Button className="mt-4" disabled={busy} onClick={() => open()}>Manage subscription</Button>}
-      {enabled && !paid && !setup && (
+      {enabled && subscribed && <Button className="mt-4" disabled={busy} onClick={() => open()}>{overdue ? "Update your card" : "Manage subscription"}</Button>}
+      {enabled && !subscribed && !setup && (
         <div className="mt-4 flex flex-wrap gap-2">
           <Button disabled={busy} onClick={() => open("yearly")}>Pay yearly, {teamPrice.yearly.text}</Button>
           <Button kind="quiet" disabled={busy} onClick={() => open("monthly")}>Pay monthly, {teamPrice.monthly.text}</Button>

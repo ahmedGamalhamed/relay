@@ -105,11 +105,22 @@ export function workspaceHasHostedPlan(workspace: { plan: string; subscriptionSt
   return workspace.plan === "hosted" && (workspace.subscriptionStatus === "active" || workspace.subscriptionStatus === "trialing");
 }
 
+// A renewal payment failed. Paddle keeps trying the card, so the fix is a new card, never a second subscription.
+export function workspacePaymentOverdue(workspace: { subscriptionStatus: string }) {
+  return workspace.subscriptionStatus === "past_due";
+}
+
 export function paddleApiBase() {
   return env.PADDLE_ENV === "production" ? "https://api.paddle.com" : "https://sandbox-api.paddle.com";
 }
 
-export async function createCustomerPortalSession(customerId: string, subscriptionId?: string | null) {
+type PortalUrls = {
+  general?: { overview?: string };
+  subscriptions?: Array<{ id: string; update_subscription_payment_method?: string }>;
+};
+
+// A link to Paddle's customer portal: to its card form for this subscription when updateCard is set.
+export async function createCustomerPortalSession(customerId: string, subscriptionId?: string | null, updateCard = false) {
   if (!env.PADDLE_API_KEY) throw new Error("Paddle API key is not configured");
   const res = await fetch(`${paddleApiBase()}/customers/${customerId}/portal-sessions`, {
     method: "POST",
@@ -120,11 +131,13 @@ export async function createCustomerPortalSession(customerId: string, subscripti
     body: JSON.stringify(subscriptionId ? { subscription_ids: [subscriptionId] } : {}),
   });
   const payload = (await res.json()) as {
-    data?: { urls?: { general?: { overview?: string } } };
+    data?: { urls?: PortalUrls };
     error?: { detail?: string };
   };
-  if (!res.ok || !payload.data?.urls?.general?.overview) {
+  const urls = payload.data?.urls;
+  if (!res.ok || !urls?.general?.overview) {
     throw new Error(payload.error?.detail || "Could not create a Paddle portal session");
   }
-  return payload.data.urls.general.overview;
+  const card = urls.subscriptions?.find((item) => item.id === subscriptionId)?.update_subscription_payment_method;
+  return (updateCard && card) || urls.general.overview;
 }
