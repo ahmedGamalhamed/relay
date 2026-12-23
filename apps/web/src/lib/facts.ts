@@ -3,7 +3,7 @@ import { and, desc, eq, gt, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import type { Db } from "../db";
 import { agentRuns, runChecks } from "../db/schema";
 import { sha256 } from "./crypto";
-import { decideProof, fewChecks, type Proof } from "./proof";
+import { decideProof, fewChecks, type Proof, type RanOn, type Read } from "./proof";
 import type { State } from "./runs";
 
 export type Run = typeof agentRuns.$inferSelect;
@@ -28,6 +28,24 @@ export type Facts = {
 
 /** The run's claims, oldest first. */
 export const claimsOf = (run: Pick<Run, "claims">): Claim[] => (run.claims ? JSON.parse(run.claims) : []);
+
+/** When we made the run's first claim. */
+export const firstClaim = sql<number | null>`(SELECT started_at FROM sessions WHERE id = json_extract(agent_runs.claims, '$[0].session'))`.as("first_claim");
+
+/**
+ * What makes a run's computer's times comparable with ours. With `latest` they can be too late, by as much as its
+ * quickest report was delayed. They can't be before `earliest`, because its first claim was reported after we made it.
+ */
+export function offsets(run: Pick<Run, "claims" | "clockOffset">, firstClaim: number | null) {
+  const latest = run.clockOffset ?? 0;
+  return { latest, earliest: firstClaim === null ? -Infinity : Math.min(latest, firstClaim - claimsOf(run)[0].at) };
+}
+
+/** When the run read the content id of its state. */
+export function contentRead(run: Pick<Run, "id" | "claims" | "clockOffset">, idAt: number, firstClaim: number | null): Read {
+  const { latest, earliest } = offsets(run, firstClaim);
+  return { runId: run.id, at: idAt + latest, earliest: idAt + earliest };
+}
 
 // Another run in the folder, seen within 10 minutes of this one's last report.
 const shared = sql<number>`EXISTS (SELECT 1 FROM agent_runs other
@@ -54,7 +72,7 @@ export const sawFirst = (agentId: string, at: number, others: number | undefined
 
 const findRuns = (db: Db, which: SQL | undefined, most = 1) =>
   db
-    .select({ run: agentRuns, shared, seenByOthers, stoppedNow: stoppedNow.as("stopped_now") })
+    .select({ run: agentRuns, shared, seenByOthers, stoppedNow: stoppedNow.as("stopped_now"), firstClaim })
     .from(agentRuns)
     .where(which)
     .orderBy(desc(agentRuns.lastSeenAt))
@@ -89,7 +107,7 @@ export function tasklessReads(db: Db, workspaceId: string, projectId: string, ex
   return [findRuns(db, eq(agentRuns.id, last)), db.select().from(runChecks).where(eq(runChecks.runId, last))] as const;
 }
 
-export type FoundRun = { run: Run; shared: number; seenByOthers: string; stoppedNow: Run["stopped"] };
+export type FoundRun = { run: Run; shared: number; seenByOthers: string; stoppedNow: Run["stopped"]; firstClaim: number | null };
 
 /**
  * One claim of a run, with how long it was held on the computer's clock and the commits first seen in that time. For a
@@ -146,11 +164,21 @@ export function readFacts(
     uncommitted: state.uncommitted,
     unpushed: state.unpushed,
     // Read after the next claim, the content is that task's.
-    checks: decideProof({ checks, contentId: state.idAt <= to ? state.contentId : null, required: [], fresh: true }).checks,
+    checks: decideProof({
+      checks,
+      contentId: state.idAt <= to ? state.contentId : null,
+      read: contentRead(run, state.idAt, found.firstClaim),
+      required: [],
+      fresh: true,
+    }).checks,
     shared: Boolean(found.shared),
     stopped: found.stoppedNow,
   };
 }
+
+/** What earlier facts have of the same run of a check. Its time can only have moved back, when a faster report corrected the clock. */
+export const knownCheck = (facts: Facts, { shown, subdir, ranAt }: Facts["checks"][number]) =>
+  facts.checks.findLast((check) => check.shown === shown && check.subdir === subdir && check.ranAt >= ranAt); // the nearest: they are newest first
 
 /**
  * The facts of an earlier claim, `before`, with what arrived after its handoff. Once the run's state was read for its
@@ -158,27 +186,23 @@ export function readFacts(
  */
 export function withLate(before: Facts, now: Facts, found: FoundRun, sessionId: string): Facts {
   const { shared, stopped } = before;
-  if (now.at - found.run.clockOffset! <= held(found, sessionId).to) return { ...now, shared, stopped };
-  // The same run of a check. Its time can only have moved back, when a faster report corrected the clock.
-  const known = ({ shown, subdir, ranAt }: Facts["checks"][number]) =>
-    before.checks.find((check) => check.shown === shown && check.subdir === subdir && check.ranAt >= ranAt);
-  return { ...before, checks: now.checks.map((check) => ({ ...check, ranOn: known(check)?.ranOn ?? check.ranOn })) };
+  const isMine = now.at - found.run.clockOffset! <= held(found, sessionId).to;
+  const ranOn = (check: Facts["checks"][number]): RanOn => {
+    const known = knownCheck(before, check);
+    if (!known) return check.ranOn;
+    if (!isMine) return known.ranOn;
+    if (check.ranOn !== "unknown") return check.ranOn;
+    // What was current stays so only for the same reading of git, which a corrected clock moved as far as the check.
+    const isSame = known.ranAt - check.ranAt === before.at - now.at;
+    return known.ranOn === "current" && !isSame ? "unknown" : known.ranOn;
+  };
+  return { ...(isMine ? now : before), shared, stopped, checks: now.checks.map((check) => ({ ...check, ranOn: ranOn(check) })) };
 }
 
 /** The facts of the run that last worked on a task. */
 export async function factsForWork(db: Db, workItemId: string): Promise<Facts | null> {
   const [runs, checks] = await db.batch(factReads(db, workItemId));
   return readFacts(runs[0], checks);
-}
-
-/**
- * The checks recorded for a task that has no verdict yet. `handedOver` are the facts of its handoffs: once the run has
- * moved on to another task, only those still say on which code its checks ran.
- */
-export async function checksForWork(db: Db, workItemId: string, handedOver: Facts | undefined): Promise<Proof["checks"]> {
-  const [runs, checks] = await db.batch(factReads(db, workItemId));
-  const facts = readFacts(runs[0], checks) ?? handedOver;
-  return fewChecks(facts?.checks ?? decideProof({ checks, contentId: null, required: [], fresh: true }).checks);
 }
 
 const MOST_UNTRACKED = 20;

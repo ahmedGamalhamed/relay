@@ -13,8 +13,13 @@ export type CheckRow = {
   contentId: string | null; listed: string | null; ranAt: number;
   runId?: string; earliest?: number;
 };
-/** On which code a check ran. "current" and "older" need both content ids, and "elsewhere" is a folder none of them covers. */
-type RanOn = "current" | "older" | "elsewhere" | "unknown";
+/**
+ * On which code a check ran. "current" and "older" need both content ids, and "older" also that the check surely ran
+ * before the current one was read. "elsewhere" is a folder no content id covers.
+ */
+export type RanOn = "current" | "older" | "elsewhere" | "unknown";
+/** When a run read the current content: `at` is comparable with its own checks, `earliest` with those of other runs. */
+export type Read = { runId: string; at: number; earliest: number };
 export type Proof = {
   verdict: "verified" | "unverified" | "none"; reason: string; rerun: string | null;
   checks: Array<{ shown: string; subdir: string; result: CheckRow["result"]; full: boolean; ranOn: RanOn; ranAt: number }>;
@@ -162,26 +167,31 @@ function testReason(last: CheckRow | undefined, contentId: string): string {
 
 export const NOT_ARRIVED = "The latest facts didn't arrive.";
 
-/** `required` are the project's own checks, and `fresh` says the latest facts arrived. */
-export function decideProof(input: { checks: CheckRow[]; contentId: string | null; required: string[]; fresh: boolean }): Proof {
-  const { contentId, fresh } = input;
+/**
+ * `required` are the project's own checks, and `fresh` says the latest facts arrived. `read` is when the content id was
+ * read. It only decides what is said of each check, never the verdict.
+ */
+export function decideProof(input: { checks: CheckRow[]; contentId: string | null; read?: Read; required: string[]; fresh: boolean }): Proof {
+  const { contentId, read, fresh } = input;
   const rows = [...input.checks].sort((a, b) => a.ranAt - b.ranAt || RANK[a.result] - RANK[b.result]);
   const required = input.required.map((text) => text.trim()).filter(Boolean);
 
   const latest = [...new Map(rows.map((row) => [row.checkId, row])).values()].sort((a, b) => b.ranAt - a.ranAt);
-  const ranOn = (row: Pick<CheckRow, "why" | "contentId">): RanOn => {
+  const ranOn = (row: CheckRow): RanOn => {
     if (row.why === "elsewhere") return "elsewhere";
     // Without the latest facts, the code may have changed since the content id that did arrive.
     if (!fresh || contentId === null || row.contentId === null) return "unknown";
-    return row.contentId === contentId ? "current" : "older";
+    if (row.contentId === contentId) return "current";
+    // After an edit, a check can have run on newer code than was read last.
+    return read && row.ranAt < (row.runId === read.runId ? read.at : read.earliest) ? "older" : "unknown";
   };
-  const checks = latest.map(({ shown, subdir, result, full, ranAt, ...row }) => ({
-    shown,
-    subdir,
-    result,
-    full,
+  const checks = latest.map((row) => ({
+    shown: row.shown,
+    subdir: row.subdir,
+    result: row.result,
+    full: row.full,
     ranOn: ranOn(row),
-    ranAt,
+    ranAt: row.ranAt,
   }));
   const unverified = (reason: string, rerun: string | null): Proof => ({ verdict: "unverified", reason, rerun, checks });
   const verified: Proof = { verdict: "verified", reason: "Checks passed on the current code.", rerun: null, checks };

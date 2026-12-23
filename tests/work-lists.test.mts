@@ -136,6 +136,7 @@ test("lists have the verdict and who marked it, without the checks and the recor
   }
   // The task's own page has the facts.
   assert.equal((await get(`work/${good}`)).latestHandoff.facts.branch, "main");
+  assert.deepEqual(said(readProof((await get(`work/${old}`)).item.proof)!.checks), ["passed on older code"]);
 });
 
 test("a verdict that can't be read breaks no list and no page, and never counts as Verified", async () => {
@@ -227,6 +228,113 @@ test("no screen shows a pass that can't count as a plain pass", async () => {
   await send({ session: "silent", checks: [check()] });
   assert.deepEqual(said((await get(`work/${silent}`)).checks), [NOT_KNOWN]);
   assert.deepEqual(said((await get("projects/app")).untracked.find((row: any) => row.machine === "edited").checks), [NOT_KNOWN]);
+});
+
+test("the checks so far never claim more than the verdict that a person's click gives right after", async () => {
+  const { relay, token, get, check, state, send, claim } = await reporting();
+  const passed = (session: string, over = {}) => send({ session, checks: [check(over)], state: state() });
+  const handOff = (work: string) => relay.call(token, "leave_handoff", { id: work, summary: "Search works" });
+  const again = async (work: string, agent: string) => {
+    const { data, error } = await relay.call(token, "claim_work", { id: work, agent });
+    assert.equal(error, undefined);
+    return data.session as string;
+  };
+  const edited = state({ contentId: "content-2", uncommitted: ["z.ts"] });
+  const cases: Record<string, { words: string; reason: string; make: (session: string) => Promise<string> }> = {
+    "nothing changed": {
+      words: "passed", reason: "Checks passed on the current code.",
+      make: async (session) => {
+        const work = await claim("Search", session);
+        await passed(session);
+        return work;
+      },
+    },
+    "handed off": {
+      words: "passed", reason: "Checks passed on the current code.",
+      make: async (session) => {
+        const work = await claim("Search", session);
+        await passed(session);
+        await handOff(work);
+        return work;
+      },
+    },
+    "edited since": {
+      words: "passed on older code", reason: "Code changed after the last passing check.",
+      make: async (session) => {
+        const work = await claim("Search", session);
+        await passed(session);
+        await send({ session, state: edited });
+        return work;
+      },
+    },
+    "edited, then tested, before the turn ends": {
+      words: NOT_KNOWN, reason: "Code changed after the last passing check.",
+      make: async (session) => {
+        const work = await claim("Search", session);
+        await send({ session, checks: [check({ contentId: "content-2" })] });
+        return work;
+      },
+    },
+    "the session went on to another task after a handoff": {
+      words: NOT_KNOWN, reason: "Couldn't confirm what the code looks like now.",
+      make: async (session) => {
+        const work = await claim("Search", session);
+        await passed(session);
+        await handOff(work);
+        await claim("Next", session);
+        await send({ session, state: edited });
+        return work;
+      },
+    },
+    "the session went on to another task without a handoff": {
+      words: NOT_KNOWN, reason: "Couldn't confirm what the code looks like now.",
+      make: async (session) => {
+        const work = await claim("Search", session);
+        await passed(session);
+        await claim("Next", session);
+        await send({ session, state: edited });
+        return work;
+      },
+    },
+    "an agent without the plugin has the task": {
+      words: NOT_KNOWN, reason: "Couldn't confirm what the code looks like now.",
+      make: async (session) => {
+        const work = await claim("Search", session);
+        await passed(session);
+        await handOff(work);
+        await again(work, "Codex");
+        return work;
+      },
+    },
+    "another computer took over, and the first session reports again": {
+      words: "passed on older code", reason: "Code changed after the last passing check.",
+      make: async (session) => {
+        const work = await claim("Search", session);
+        await passed(session);
+        await handOff(work);
+        await new Promise((done) => setTimeout(done, 20));
+        const theirs = await again(work, "Claude Code");
+        await send({ session: `${session}-2`, folder: "f2", machine: "laptop", claimed: { work, session: theirs }, state: state({ contentId: "content-9" }) });
+        await new Promise((done) => setTimeout(done, 20));
+        await send({ session, state: state() });
+        return work;
+      },
+    },
+  };
+  const wrong: string[] = [];
+  for (const [name, { words, reason, make }] of Object.entries(cases)) {
+    const work = await make(name);
+    const { checks } = await get(`work/${work}`);
+    await relay.api(`work/${work}`, { method: "PATCH", body: { status: "built" } });
+    const proof = readProof((await get(`work/${work}`)).item.proof)!;
+    assert.equal(proof.reason, reason, name);
+    if (said(checks).join() !== words) wrong.push(`${name}: ${said(checks)}`);
+    checks.forEach((entry: any, i: number) => {
+      assert.equal(proof.checks[i].shown, entry.shown);
+      if (entry.ranOn === "current" && proof.checks[i].ranOn !== "current") wrong.push(`${name}: current here, ${proof.checks[i].ranOn} in the verdict`);
+    });
+  }
+  assert.deepEqual(wrong, []);
 });
 
 test("a verdict whose latest facts didn't arrive shows no plain pass", async () => {

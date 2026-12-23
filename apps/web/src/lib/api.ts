@@ -55,10 +55,10 @@ import { json, readJson, readText, redirect } from "./http";
 import { id, now, slugify } from "./ids";
 import { createProject, projectReply, updateProject, type ProjectChange } from "./projects";
 import { createWorkItem, updateWorkItem } from "./work";
-import { DONE, leaveHandoff, type By } from "./work-status";
+import { checksSoFar, DONE, leaveHandoff, type By } from "./work-status";
 import { sessionBrief } from "./brief-text";
 import { FORGET_AFTER, parseReport, parseStart, reportRun } from "./runs";
-import { checksForWork, untrackedRuns } from "./facts";
+import { untrackedRuns } from "./facts";
 import { readProof } from "./proof";
 import { sendEmail } from "./email";
 import { getGithubOverview } from "./github";
@@ -815,7 +815,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       return json({
         item,
         // A built task's are in its proof.
-        checks: DONE.includes(item.status) ? [] : await checksForWork(db, item.id, handedOver),
+        checks: DONE.includes(item.status) ? [] : await checksSoFar(db, item, handedOver),
         comments: itemComments,
         handoffs: left,
         sessions: itemSessions,

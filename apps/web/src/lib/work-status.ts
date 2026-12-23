@@ -3,7 +3,7 @@ import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
 import { agentRuns, projects, runChecks, sessions, workItems } from "../db/schema";
-import { claimsOf } from "./facts";
+import { claimsOf, contentRead, firstClaim, knownCheck, offsets, type Facts } from "./facts";
 import { handoffWrites, type WrittenHandoff } from "./handoff";
 import { now } from "./ids";
 import { ownChecks, type ProjectRow } from "./projects";
@@ -32,10 +32,7 @@ async function readTask(db: Db, { id, projectId, workspaceId }: WorkRow) {
     db.select({ item: workItems, was: asRead(id).as("as_read") }).from(workItems).where(eq(workItems.id, id)),
     db.select().from(projects).where(eq(projects.id, projectId)),
     db
-      .select({
-        run: agentRuns,
-        firstClaim: sql<number | null>`(SELECT started_at FROM sessions WHERE id = json_extract(agent_runs.claims, '$[0].session'))`.as("first_claim"),
-      })
+      .select({ run: agentRuns, firstClaim })
       .from(agentRuns)
       .where(
         sql`${agentRuns.workspaceId} = ${workspaceId}
@@ -48,20 +45,17 @@ async function readTask(db: Db, { id, projectId, workspaceId }: WorkRow) {
   return { ...current, project, runs: runs.map(readRun), checks, claims };
 }
 
-/**
- * A run with its computer's times made comparable with ours. A run's stored times can be too late, by as much as its
- * quickest report was delayed. They can't be before `earliest`, because its first claim was reported after we made it.
- */
+/** A run with its computer's times made comparable with ours. */
 function readRun({ run, firstClaim }: { run: typeof agentRuns.$inferSelect; firstClaim: number | null }) {
-  const claims = claimsOf(run);
-  const latest = run.clockOffset ?? 0;
-  const offset = firstClaim === null ? -Infinity : Math.min(latest, firstClaim - claims[0].at);
+  const { latest, earliest } = offsets(run, firstClaim);
+  const state = run.state ? (JSON.parse(run.state) as { contentId: string | null; idAt: number }) : null;
   return {
     ...run,
-    claims,
-    state: run.state ? (JSON.parse(run.state) as { contentId: string | null; idAt: number }) : null,
+    claims: claimsOf(run),
+    state,
+    read: state ? contentRead(run, state.idAt, firstClaim) : undefined,
     onComputer: (at: number) => at - latest,
-    earliest: (at: number) => at + offset,
+    earliest: (at: number) => at + earliest,
   };
 }
 type Task = Awaited<ReturnType<typeof readTask>>;
@@ -80,15 +74,18 @@ function isFresh({ claims }: Task, run: TaskRun) {
   });
 }
 
+/** The run that made the task's last claim. */
+const lastRun = ({ runs, claims }: Task) => runs.find((run) => claimIn(run, claims[0]));
+
 /** The content the task was last seen with. Null when someone else may have changed it since. */
-function lastContent({ runs, claims }: Task, workItemId: string): string | null {
-  const run = runs.find((entry) => claimIn(entry, claims[0]));
+function lastContent(task: Task, workItemId: string): string | null {
+  const run = lastRun(task);
   if (!run?.state) return null;
   const { contentId, idAt } = run.state;
   // Once the run claimed another task, its folder is about that one.
   const last = run.claims.findLastIndex((claim) => claim.work === workItemId);
   if (idAt > (run.claims[last + 1]?.at ?? Infinity)) return null;
-  const others = claims.filter((session) => !claimIn(run, session));
+  const others = task.claims.filter((session) => !claimIn(run, session));
   return others.every(({ endedAt }) => endedAt !== null && endedAt <= run.earliest(idAt)) ? contentId : null;
 }
 
@@ -106,16 +103,27 @@ function judge(task: Task, by: By): Proof {
     return { ...check, earliest: run?.earliest(run.onComputer(check.ranAt)) };
   });
   const required = ownChecks(project);
-  if (by.type === "human") return decideProof({ checks, contentId: lastContent(task, item.id), required, fresh: true });
+  if (by.type === "human") return decideProof({ checks, contentId: lastContent(task, item.id), read: lastRun(task)?.read, required, fresh: true });
   const run = judgedRun(task);
-  return decideProof({ checks, contentId: run?.state?.contentId ?? null, required, fresh: run !== undefined && isFresh(task, run) });
+  return decideProof({ checks, contentId: run?.state?.contentId ?? null, read: run?.read, required, fresh: run !== undefined && isFresh(task, run) });
+}
+
+/**
+ * The checks of a task that has no verdict yet, as they would be in the one it gets if a person marks it built now.
+ * `handedOver` are the facts of its last handoff that has any: where that verdict can't tell the code any more, what was
+ * older then still is.
+ */
+export async function checksSoFar(db: Db, item: WorkRow, handedOver: Facts | undefined): Promise<Proof["checks"]> {
+  const { checks } = judge(await readTask(db, item), { type: "human", name: "" });
+  const wasOlder = (check: Proof["checks"][number]) => handedOver && knownCheck(handedOver, check)?.ranOn === "older";
+  return fewChecks(checks.map((check) => (check.ranOn === "unknown" && wasOlder(check) ? { ...check, ranOn: "older" } : check)));
 }
 
 /** A proof as it is stored. It is read with every task, so only some checks stay. */
 const small = (proof: Proof): Proof => ({ ...proof, reason: cut(proof.reason, 400), checks: fewChecks(proof.checks) });
 
 /** Whether the task's last claim came from a session that reports to us. */
-const lastClaimReports = ({ runs, claims }: Task) => runs.some((run) => claimIn(run, claims[0]));
+const lastClaimReports = (task: Task) => lastRun(task) !== undefined;
 
 /** Whom to ask instead of trying again. An agent can't release what a person marked built without proof. */
 function askPerson(status: string, built = false): string {

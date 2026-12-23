@@ -327,8 +327,9 @@ test("shows the latest run of each different check, newest first", () => {
 });
 
 test("says on which code a check ran, and only knows it when both contents are known and up to date", () => {
+  const read = { runId: "r1", at: 5000, earliest: 3000 };
   const ranOn = (more: Run, contentId: string | null, fresh = true) =>
-    decideProof({ checks: rows([pass("pnpm test", more)]), contentId, required: [], fresh }).checks[0].ranOn;
+    decideProof({ checks: rows([pass("pnpm test", { runId: "r1", ...more })]), contentId, read, required: [], fresh }).checks[0].ranOn;
   assert.equal(ranOn({}, "now"), "current");
   assert.equal(ranOn({ contentId: "old" }, "now"), "older");
   assert.equal(ranOn({ contentId: null }, "now"), "unknown");
@@ -337,6 +338,14 @@ test("says on which code a check ran, and only knows it when both contents are k
   // The code may have changed since the facts that did arrive.
   assert.equal(ranOn({}, "now", false), "unknown");
   for (const contentId of ["now", null]) assert.equal(ranOn({ contentId: null, why: "elsewhere" }, contentId), "elsewhere");
+
+  // Other code is only older if the check surely ran before the content was read. After an edit it can be newer.
+  const old = (ranAt: number, runId = "r1") => ranOn({ contentId: "old", ranAt, runId }, "now");
+  assert.deepEqual([old(4999), old(5000), old(6000)], ["older", "unknown", "unknown"]);
+  // Another run's time is the latest it can have run, and is held against the earliest that this one can have read.
+  assert.deepEqual([old(2999, "r2"), old(3000, "r2"), old(4999, "r2")], ["older", "unknown", "unknown"]);
+  const unread = decideProof({ checks: rows([pass("pnpm test", { contentId: "old" })]), contentId: "now", required: [], fresh: true });
+  assert.equal(unread.checks[0].ranOn, "unknown");
 });
 
 test("a check says in words what it is, and only a full pass on the current code is plainly passed", () => {
