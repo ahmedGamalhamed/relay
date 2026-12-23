@@ -146,9 +146,9 @@ const DRIZZLE = new URL("../apps/web/drizzle/", import.meta.url);
 const FILES = readdirSync(DRIZZLE).filter((file) => file.endsWith(".sql")).sort();
 const apply = (sqlite: any, files: string[]) => files.forEach((file) => sqlite.exec(readFileSync(new URL(file, DRIZZLE), "utf8")));
 const drizzle = (sqlite: any, upTo: string) => apply(sqlite, FILES.filter((file) => file.slice(0, 4) <= upTo));
-// versolle.com got the merges of 0011 before the plugin's 0010.
+// versolle.com already has every other file, such as 0011 and 0013, before the plugin's 0010.
 const PLUGIN = FILES.find((file) => file.startsWith("0010"))!;
-const live = (sqlite: any) => apply(sqlite, FILES.filter((file) => file !== PLUGIN && file.slice(0, 4) <= "0011"));
+const live = (sqlite: any) => apply(sqlite, FILES.filter((file) => file !== PLUGIN));
 
 // Columns and indexes by name, since an upgrade adds columns at the end.
 const shape = (sqlite: any, table: string) => ({
@@ -168,7 +168,7 @@ test("every database ends with the same tables, whichever files it already had",
   };
   const before: Record<string, (sqlite: any) => void> = {
     "from before both": (sqlite) => drizzle(sqlite, "0009"),
-    "live, with 0011 but not 0010": live,
+    "live, with all but 0010": live,
     "with 0010 but not 0011": (sqlite) => drizzle(sqlite, "0010"),
   };
   for (const [name, setup] of Object.entries(before)) {
@@ -176,7 +176,7 @@ test("every database ends with the same tables, whichever files it already had",
     await relay.devSignIn();
     isSame(name, relay);
   }
-  // The same through the files alone. The CLI runs those a database lacks, so the live one gets 0010 after 0011.
+  // The same through the files alone. The CLI runs those a database lacks, so the live one gets 0010 last.
   isSame("all files in order", startRelay((sqlite) => apply(sqlite, FILES)));
   isSame("0010 last", startRelay((sqlite) => (live(sqlite), apply(sqlite, [PLUGIN]))));
   const indexed = (table: string) => shape(fresh.sqlite, table).indexes.map((i: any) => `${i.unique ? "unique " : ""}${i.on.join(",")}`).sort();
