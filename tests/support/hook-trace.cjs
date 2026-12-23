@@ -18,6 +18,10 @@ if (slow > 1) {
   globalThis.setTimeout = (work, ms, ...args) => later(work, ms > 1000 ? ms * slow : ms, ...args);
 }
 
+// A computer whose clock is wrong by this much.
+const realNow = Date.now.bind(Date);
+if (process.env.SHIFT) Date.now = () => realNow() + Number(process.env.SHIFT);
+
 const { spawn, spawnSync } = childProcess;
 childProcess.spawn = (command, args, options) => {
   const child = spawn(command, args, options);
@@ -26,6 +30,8 @@ childProcess.spawn = (command, args, options) => {
 };
 childProcess.spawnSync = (command, args, options) => {
   note("spawnSync", { command });
+  // Claude Code stops a hook halfway, while git works.
+  if (process.env.STOP_AT_GIT) process.exit(0);
   return spawnSync(command, args, { ...options, timeout: options.timeout && options.timeout * slow });
 };
 for (const name of ["readFileSync", "readdirSync", "statSync", "lstatSync", "existsSync"]) {
@@ -33,6 +39,8 @@ for (const name of ["readFileSync", "readdirSync", "statSync", "lstatSync", "exi
   fs[name] = (path, ...rest) => {
     // Node's own loader reads the script's files.
     if (typeof path === "string" && !/agent-plugin[\\/](src|package\.json)/.test(path)) note("read", path);
+    // A busy disk.
+    if (process.env.READ_TAKES && /item-/.test(path)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.READ_TAKES));
     return real(path, ...rest);
   };
 }

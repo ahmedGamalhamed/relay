@@ -736,6 +736,36 @@ test("a listed command that is a check anyway stays that check", () => {
   one("! pnpm test", { kind: "listed", core: "! pnpm test" }, { listed: ["! pnpm test"] });
 });
 
+test("a check says every folder it works in", () => {
+  const at = (command: string, options: Options = {}) =>
+    parseChecks(command, { root: "/repo", exists: () => true, ...options }).map(({ places }) => [...new Set(places)].map((place) => place?.replace("/repo", ".") ?? null));
+  for (const [command, places] of [
+    ["pnpm test", ["."]],
+    ["cd web && pnpm test", ["./web"]],
+    ["pnpm -C web test", ["./web"]],
+    ["cd web && pnpm --dir=api test", ["./web/api"]],
+    ["npm test --prefix web", ["./web"]],
+    ["yarn --cwd web test", ["./web"]],
+    ["bun --cwd web test", ["./web"]],
+    ["make test -C web", ["./web"]],
+    ["go -C web test ./...", ["./web"]],
+    ["pnpm --filter ./web test", [".", "./web"]],
+    ["pnpm --filter '...{web}' test", [".", "./web"]],
+    ["npm test -w web", [".", "./web"]],
+    ["mvn test -pl web,api", [".", "./web,api", "./web", "./api"]],
+    ["cd $HERE && pnpm test", [null]],
+    ["pnpm -C $HERE test", [null]],
+  ] as Array<[string, unknown]>) {
+    const [found] = at(command);
+    assert.deepEqual(found.filter((place) => place !== "./web,api" && place !== "./...{web}"), (places as string[]).filter((place) => place !== "./web,api"), command);
+  }
+  // The project's own chain works in every folder it goes through.
+  const chain = "cd web && pnpm test && cd ../api && ./ci.sh";
+  assert.deepEqual(at(chain, { listed: [chain] })[0], [".", "./web", "./api"]);
+  const [own] = parseChecks("node tools/ci.js --only=api", { root: "/repo", listed: ["node tools/ci.js --only=api"], exists: (path: string) => /tools|api$/.test(path) });
+  assert.deepEqual(own.named.filter((path) => !path.includes("=")), ["/repo/tools/ci.js", "/repo/api"]);
+});
+
 test("a listed command that names a folder is also the check in that folder", () => {
   const checks = parseChecks("pnpm -C web test", { listed: ["pnpm -C web test"] });
   assert.deepEqual(

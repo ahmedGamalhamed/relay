@@ -3,7 +3,8 @@
 // changes anything, prints only the brief and the message that someone else has the task, and always ends with 0.
 // "versolle.mjs send" is the background process that sends reports, so that nobody waits for them.
 import { spawn } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -81,7 +82,7 @@ const realFolder = (path) => {
 async function sessionStarted(input, job) {
   const { openSender } = await import("./sender.mjs");
   const { projectFolder, readPlace } = await import("./git.mjs");
-  const { store, start, drain, inTurn, waitingIn, say } = openSender(env);
+  const { store, start, drain, inTurn, waitingFor, say } = openSender(env);
   const session = store?.session(input.session_id);
   const at = session?.tick(job.at) ?? job.at;
   const place = readPlace(input.cwd, Math.min(1_500, left()));
@@ -96,11 +97,13 @@ async function sessionStarted(input, job) {
   // After /clear the old session's end may still be on its way, and until it is there the task looks taken.
   if (store) {
     const until = performance.now() + left() / 2;
-    for (const other of waitingIn(folder, ["ended"])) {
+    for (const other of waitingFor(folder, ["ended"], until) ?? []) {
       await inTurn(other, until, () => drain(other, { until, kinds: ["ended"], oldStarts: false }));
     }
   }
   const source = String(input.source ?? "startup");
+  // It may have claimed something before, and its files are gone.
+  if (!["startup", "clear", "compact"].includes(source)) session?.set("resumed", "");
   const body = { session: input.session_id, source, folder, repo: place?.repo ?? undefined, project };
   const { reply } = await start(session, at, body, left() - 200);
   // Tried again in the background: without it, a resumed session still counts as ended. A compaction changes nothing.
@@ -128,7 +131,7 @@ async function prompted(input) {
   const { openStore } = await import("./store.mjs");
   const session = openStore(env)?.session(input.session_id);
   if (!session || session.get("quiet") !== null) return;
-  session.set("turn", Date.now());
+  session.set("turn", session.tick());
   const notice = session.get("notice");
   if (notice && session.remove("notice")) await print("UserPromptSubmit", notice.slice(0, 2_000));
 }
@@ -136,7 +139,10 @@ async function prompted(input) {
 async function subagentStopped(input, job) {
   const { openStore } = await import("./store.mjs");
   // Claude Code sends this for helpers of its own too. Only one that claimed a task has a run to end.
-  if (openStore(env)?.session(input.session_id).taskOf(input.agent_id || "none")) startSender({ ...job, does: "end", agentId: input.agent_id });
+  const { agent_id: agentId } = input;
+  const session = openStore(env)?.session(input.session_id);
+  if (!agentId || !session?.hasTask(agentId) || session.get(`over-${session.agentKey(agentId)}`) !== null) return;
+  startSender({ ...job, does: "end", agentId });
 }
 
 const isShell = (tool) => tool === "Bash" || tool === "PowerShell";
@@ -164,7 +170,7 @@ async function afterTool(input, job) {
       // It may have been a failed check, so nothing may be proven without it.
       const { openStore } = await import("./store.mjs");
       const session = openStore(env)?.session(input.session_id);
-      session?.markLost(session.agentKey(input.agent_id));
+      session?.markLost(session.taskNow(input.agent_id));
       throw error;
     }
   }
@@ -181,27 +187,20 @@ function readReply(reply) {
   return typeof text === "string" ? JSON.parse(text) : undefined;
 }
 
-/** The checks in a command, ready to be sent apart from their result. None of this gives away what else it holds. */
-async function readChecks(store, session, input) {
-  const command = input.tool_input?.command;
-  if (typeof command !== "string") return { checks: [] };
+/**
+ * The checks in a command, ready to be sent apart from their result. None of this gives away what else it holds. `tops`
+ * are the ways to write the repo's folder, each with the folder that the command starts in.
+ */
+async function readChecks(store, session, input, root, tops) {
   const { parseChecks } = await import("./checks.mjs");
-  const { repoRoot } = await import("./git.mjs");
-  const cwd = realFolder(input.cwd);
-  const repo = repoRoot(cwd);
-  const root = repo ?? cwd;
-  if (!repo && !store.projectOf(store.hash(root))) return { checks: [] };
-  // The command may name the folder the way Claude Code does, for instance through a link, or as it really is.
-  const asWritten = resolve(input.cwd, relative(cwd, root));
   let listed = [];
   try {
     listed = JSON.parse(session.get("checks") ?? "[]");
   } catch {}
   const shell = input.tool_name === "PowerShell" ? "powershell" : "bash";
-  const read = (top, from) => parseChecks(command, { shell, cwd: from, root: top, listed, exists: existsSync });
-  const found = [read(root, cwd), ...(asWritten === root ? [] : [read(asWritten, input.cwd)])].sort((a, b) => b.length - a.length)[0];
+  const read = ([top, cwd]) => parseChecks(input.tool_input.command, { shell, cwd, root: top, listed, exists: existsSync });
+  const found = tops.map(read).sort((a, b) => b.length - a.length)[0];
   if (!found.length) return { checks: [] };
-  const { createHash } = await import("node:crypto");
   const checks = found.map(({ kind, core, shown, exact, trimmed, subdir, full, whole, listed, why }) => {
     // The same everywhere when it says nothing more than what is sent. Otherwise nobody can guess the rest from it.
     const whichCommand = JSON.stringify([subdir, exact]);
@@ -210,7 +209,34 @@ async function readChecks(store, session, input) {
     const short = (text) => text && text.slice(0, 1_001);
     return { checkId, kind, core: short(core), shown: short(shown), subdir: short(subdir), full, whole, listed: short(listed), why };
   });
-  return { checks, root, folder: store.hash(root) };
+  // All that a result depends on, to see later whether another plugin changed the command. As a hash, since it holds
+  // the command as typed.
+  const command = store.hash(JSON.stringify(found.map(({ subdir, exact, full, whole, why }) => [subdir, exact, full, whole, why])));
+  return { checks, command, folder: store.hash(root), places: found.map(({ places, named }) => ({ places, named })) };
+}
+
+/** The same before the command has run, from the folder that Claude Code gives. */
+async function readFirst(store, session, input) {
+  if (typeof input.tool_input?.command !== "string") return { checks: [] };
+  const { repoRoot } = await import("./git.mjs");
+  const cwd = realFolder(input.cwd);
+  const repo = repoRoot(cwd);
+  const root = repo ?? cwd;
+  if (!repo && !store.projectOf(store.hash(root))) return { checks: [] };
+  const from = relative(root, cwd);
+  // The command may name the folder the way Claude Code does, for instance through a link, or as it really is.
+  const asWritten = resolve(input.cwd, relative(cwd, root));
+  const tops = [[root, cwd], ...(asWritten === root ? [] : [[asWritten, input.cwd]])];
+  return { ...(await readChecks(store, session, input, root, tops)), root, from };
+}
+
+/** For each check, whether it works in a folder that the repo's content id says nothing about. */
+async function findApart(root, places) {
+  const { leavesOut, repoRoot } = await import("./git.mjs");
+  const known = places.flatMap(({ places }) => places).filter((place) => place !== null);
+  const isLeftOut = leavesOut(root, known, Math.min(1_500, left() - 500));
+  const isElsewhere = (path) => repoRoot(statSync(path).isDirectory() ? path : dirname(path)) !== root;
+  return places.map(({ places, named }) => places.some((place) => place === null || isLeftOut(place)) || named.some(isElsewhere));
 }
 
 async function beforeCommand(input) {
@@ -218,26 +244,52 @@ async function beforeCommand(input) {
   const store = openStore(env);
   const session = store?.session(input.session_id);
   if (!session || session.get("quiet") !== null) return;
-  const { checks, root, folder } = await readChecks(store, session, input);
+  const { checks, command, root, from, folder, places } = await readFirst(store, session, input);
   if (!checks.length || typeof input.tool_use_id !== "string") return;
   const { contentId } = await import("./git.mjs");
-  const note = { checks, folder, contentId: contentId(root, Math.min(4_000, left() - 200)) };
-  session.set(session.noteName(input.tool_use_id), JSON.stringify(note));
+  const apart = await findApart(root, places);
+  const id = apart.every(Boolean) ? null : contentId(root, Math.min(4_000, left() - 200));
+  session.set(session.noteName(input.tool_use_id), JSON.stringify({ checks, command, folder, from, apart, contentId: id }));
 }
 
-/** The repo that a check began in. After the command the shell may be in another folder, or another repo. */
+/**
+ * The repo that a check began in, and the ways to write its folder. After the command the shell may be in another
+ * folder, or another repo.
+ */
 async function rootOf(store, folder, cwd) {
   const { repoRoot } = await import("./git.mjs");
   for (const start of [cwd, env.CLAUDE_PROJECT_DIR, process.cwd()]) {
     for (let at = start; at; ) {
       const root = repoRoot(at);
       if (!root) break;
-      if (store.hash(root) === folder) return root;
+      if (store.hash(root) === folder) return { root, written: [...new Set([root, ...parentsOf(at).filter((path) => realFolder(path) === root)])] };
       at = dirname(root) === root ? "" : dirname(root);
     }
   }
-  return null;
+  return { root: null, written: [] };
 }
+
+const parentsOf = (path) => (dirname(path) === path ? [path] : [path, ...parentsOf(dirname(path))]);
+
+/**
+ * The checks of a command that has run. `isAsNoted` says that it is still the one the note is about: another plugin can
+ * change a command before it runs, and then what was noted didn't run like that.
+ */
+async function readAgain(store, session, input, note) {
+  const { root, written } = await rootOf(store, note.folder, input.cwd);
+  if (!root || typeof input.tool_input?.command !== "string") return { root, ran: [], isAsNoted: false };
+  const tops = written.map((top) => [top, join(top, String(note.from))]);
+  const { checks, command } = await readChecks(store, session, input, root, tops);
+  return { root, ran: checks, isAsNoted: checks.length > 0 && command === note.command };
+}
+
+/** Whether a command commits. Looks at it piece by piece, as a pattern for all of it is slow on long ones. */
+const isCommit = (command) =>
+  typeof command === "string" &&
+  command.split(/[|;&\n]/).some((part) => {
+    const git = part.search(/\bgit\b/);
+    return git >= 0 && /\scommit\b/.test(part.slice(git));
+  });
 
 async function afterCommand(input, job) {
   const { log, openStore } = await import("./store.mjs");
@@ -245,42 +297,51 @@ async function afterCommand(input, job) {
   const session = store?.session(input.session_id);
   if (!session || session.get("quiet") !== null) return;
   const { session_id: id, agent_id: agentId, tool_use_id: toolUseId } = input;
-  const note = session.readNote(toolUseId);
-  const { checks, folder } = Array.isArray(note?.checks) ? note : await readChecks(store, session, input);
-  const isCommit = /\bgit\b[^|;&\n]*\scommit\b/.test(input.tool_input?.command ?? "");
-  const send = () => startSender({ ...job, agentId, does: isCommit ? "state" : "send" });
-  if (!checks.length || typeof toolUseId !== "string") return isCommit && send();
+  const found = session.readNote(toolUseId);
+  const note = Array.isArray(found?.checks) && typeof found.command === "string" ? found : null;
+  const first = note ?? (await readFirst(store, session, input));
+  const commits = isCommit(input.tool_input?.command);
+  const send = () => startSender({ ...job, agentId, does: commits ? "state" : "send" });
+  if (!first.checks.length || typeof toolUseId !== "string") return commits && send();
 
   const { outcomeOf, resultOf } = await import("./outcome.mjs");
-  const root = await rootOf(store, folder, input.cwd);
-  const outcome = outcomeOf(input, checks, (subdir) => (root ? join(root, subdir) : null));
+  const { root, ran, isAsNoted } = note ? await readAgain(store, session, input, note) : { root: first.root, ran: first.checks, isAsNoted: true };
+  const outcome = outcomeOf(input, ran, (subdir) => (root ? join(root, subdir) : null));
   if (outcome) {
     const at = session.tick();
+    const task = session.taskNow(agentId);
+    // Of a changed command nobody can tell whether what was noted passed. If it failed, both count as failed: what was
+    // noted and what really ran.
+    const UNCLEAR = { result: "unknown", why: "hidden" };
+    const isFailed = outcome.result === "failed";
+    const checks = isAsNoted || !isFailed ? first.checks : [...first.checks, ...ran.filter((check) => !first.checks.some(({ checkId }) => checkId === check.checkId))];
     const rows = (contentId, changed) =>
-      checks.map((check) => {
-        const { result, why } = resultOf(check, outcome);
+      checks.map((check, i) => {
+        const { result, why } = isAsNoted || isFailed ? resultOf(check, outcome) : UNCLEAR;
         const known = result === "passed" && changed ? { result: "unknown", why: "changed" } : { result, why };
-        return { ...check, ...known, toolUseId, contentId: result === "unknown" ? null : contentId, ranAt: at };
+        const isCovered = isAsNoted && note?.apart?.[i] === false;
+        return { ...check, ...known, toolUseId, contentId: known.result === "unknown" || !isCovered ? null : contentId, ranAt: at };
       });
     const save = (contentId = null, changed = false) =>
-      session.put("check", at, agentId, { session: id, agentId, folder, checks: rows(contentId, changed) }, session.noteName(toolUseId).slice(7));
+      session.put("check", at, agentId, { session: id, agentId, folder: first.folder, checks: rows(contentId, changed) }, session.noteName(toolUseId).slice(7), task);
     // A failure is kept at once, in case this is stopped while git works.
-    if (outcome.result === "failed") save();
+    const isKept = isFailed && save();
     const { contentId } = await import("./git.mjs");
     const isSure = rows().some((row) => row.result !== "unknown");
-    const after = isSure && note?.contentId && root ? contentId(root, Math.min(4_000, left() - 300)) : null;
+    const after = isSure && isAsNoted && note?.contentId ? contentId(root, Math.min(4_000, left() - 300)) : null;
     const same = after !== null && after === note.contentId;
-    if (!save(same ? after : null, after !== null && !same)) {
+    if (!save(same ? after : null, after !== null && !same) && !isKept) {
       log(env, "A check couldn't be saved.");
       // Without a trace of it, a failure could go unnoticed. So the server has to know now.
-      if (!session.markLost(session.agentKey(agentId))) {
+      const isHarmless = rows().every((row) => row.result === "passed");
+      if (!isHarmless && !session.markLost(task)) {
         const { openSender } = await import("./sender.mjs");
-        await openSender(env).report(session, at, { session: id, agentId, folder, checks: rows(null, false) }, left() - 100);
+        await openSender(env).report(session, at, { session: id, agentId, folder: first.folder, checks: rows(null, false) }, left() - 100);
       }
     }
   }
-  if (note) session.remove(session.noteName(toolUseId));
-  if (outcome || isCommit) send();
+  session.remove(session.noteName(toolUseId));
+  if (outcome || commits) send();
 }
 
 /** Links the session, or a subagent of it, to the task it claimed. */
@@ -295,13 +356,14 @@ async function claimed(input, job) {
   if (!session || session.get("quiet") !== null) return;
   const { session_id: id, agent_id: agentId, tool_use_id: toolUseId } = input;
   const at = session.tick();
-  session.set(`task-${session.agentKey(agentId)}`, work);
+  session.remove(`over-${session.agentKey(agentId)}`);
+  const task = session.taskKey(work);
   const body = { session: id, agentId, claimed: { work, session: reply.session } };
   const name = session.noteName(toolUseId).slice(7);
   // Kept at once, in case this is stopped while git works. Other senders wait a moment for the rest.
-  session.put("claimed", at, agentId, body, name);
+  session.put("claimed", at, agentId, body, name, task);
   const facts = gather(store, session, input.cwd, agentId, Math.min(1_300, left() - 800));
-  if (!session.put("claimed", at, agentId, { ...body, ...facts, gathered: true }, name)) session.markLost(session.agentKey(agentId));
+  if (!session.put("claimed", at, agentId, { ...body, ...facts, gathered: true }, name, task)) session.markLost(task);
   const until = performance.now() + left() - 100;
   await inTurn(session, until, () => drain(session, { until, kinds: ["claimed"], ownClaim: true }));
   if (session.items().length) startSender({ ...job, does: "send" });
@@ -309,8 +371,12 @@ async function claimed(input, job) {
 
 /** Remembers which project a folder without a remote belongs to. */
 async function opened(input) {
-  const slug = readReply(input.tool_response)?.project?.slug;
+  const reply = readReply(input.tool_response);
+  const { slug, name, repoUrl } = reply?.project ?? {};
   if (typeof slug !== "string" || !/^[a-z0-9-]{1,100}$/.test(slug)) return;
+  // Other services have a tool of this name too, and their project's name mustn't go to Versolle.
+  const isOurs = typeof name === "string" && (repoUrl === null || typeof repoUrl === "string") && typeof reply.created === "boolean" && Array.isArray(reply.context);
+  if (!isOurs) return;
   const { openStore } = await import("./store.mjs");
   const { projectFolder } = await import("./git.mjs");
   const store = openStore(env);
@@ -323,7 +389,7 @@ async function opened(input) {
  */
 async function beforeStatus(input, work) {
   const { gather, openSender } = await import("./sender.mjs");
-  const { store, say, drain, inTurn, report, waitingIn } = openSender(env);
+  const { store, say, drain, inTurn, report, waitingFor } = openSender(env);
   const session = store?.session(input.session_id);
   if (!session || session.get("quiet") !== null) return;
   const { session_id: id, agent_id: agentId } = input;
@@ -332,7 +398,9 @@ async function beforeStatus(input, work) {
   const until = performance.now() + left() - 100;
   const kinds = ["claimed", "check"];
   const mayVouch = () => session.healthy && !session.isLost(work);
-  for (const other of facts.folder ? waitingIn(facts.folder, kinds) : []) {
+  const others = waitingFor(facts.folder, kinds, until, work);
+  if (!others || store.hidesFailure(work, id, until)) return say("No status check sent: an earlier report couldn't be sent, or looking for one took too long.");
+  for (const other of others) {
     if (!(await inTurn(other, until, () => drain(other, { until, kinds, oldStarts: false })))) return say("No status check sent: an earlier report hasn't arrived.");
   }
   const sent = await inTurn(session, until, async () => {

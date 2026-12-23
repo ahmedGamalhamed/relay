@@ -1,6 +1,6 @@
 // What the script remembers between hooks, in the plugin's data folder: reports that haven't arrived yet, and a few
-// facts about each session. It holds no token, no path, no command as typed and no output. Nothing here throws: a full
-// disk or a broken file must not reach the person.
+// facts about each session. It holds no token, no path but a subfolder's name, no command as typed and no output. Nothing
+// here throws: a full disk or a broken file must not reach the person.
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   appendFileSync, closeSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync,
@@ -11,8 +11,13 @@ const DAY = 86_400_000;
 const WEEK = 7 * DAY;
 const LONGEST_LOG = 90_000;
 const LOCK_LASTS = 60_000; // Longer than any process of ours lives, so an older lock was left by a killed one.
-const TASK = /^wrk_[0-9a-f-]{36}$/;
-const ITEM = /^item-(start|claimed|check|state|ended)-(\d{1,15})-(\w+)-(\w+)$/;
+const TASK_KEY = /^[0-9a-f]{16}$/;
+const ITEM = /^item-(start|claimed|check|state|ended)-(\d{1,15})-(\w+)-(\w+?)(?:-(\w+))?$/;
+// Which task something belongs to: a task's key, or one of these. NONE is a session's time before its first claim, which
+// the server adds to that first task. UNSURE can be any task.
+const NONE = "none";
+const UNSURE = "unsure";
+const LOST = { [NONE]: "lost", [UNSURE]: "lost-any" }; // the files that say so in a session's folder
 // Nobody but the person can read these files, where the system knows such a thing.
 const FILE = { mode: 0o600 };
 const FOLDER = { recursive: true, mode: 0o700 };
@@ -127,22 +132,42 @@ export function openStore(env) {
   if (!key) return null;
   const hash = (text) => createHmac("sha256", key).update(text).digest("hex");
   // After a change of address or token the old reports stay behind here, and are never sent to the new one.
-  const home = join(data, hash(`owner\0${address}\0${token}`).slice(0, 32));
-  const sessions = join(home, "sessions");
-  const lost = join(home, "lost");
+  const owner = hash(`owner\0${address}\0${token}`).slice(0, 32);
+  const home = join(data, owner);
   const folders = join(home, "folders");
+  const others = names(data).filter((name) => OWNER.test(name) && name !== owner).map((name) => join(data, name));
+  const nameOf = (id) => createHash("sha256").update(id).digest("hex").slice(0, 32);
+  const sessionsOf = (home) => names(join(home, "sessions")).map((name) => openSession(home, name, hash, others));
 
   return {
     hash,
-    session: (id) => openSession(join(sessions, createHash("sha256").update(id).digest("hex").slice(0, 32)), hash, lost),
-    /** Every session with something unsent. */
-    waiting: () => names(sessions).map((name) => openSession(join(sessions, name), hash, lost)).filter((session) => session.items().length),
+    session: (id) => openSession(home, nameOf(id), hash, others),
+    /** Every session there is something of. */
+    sessions: () => sessionsOf(home),
+    /**
+     * Whether something that was never sent under another token or address could hide a failure of this task. It isn't
+     * sent any more, so nobody else will know. `until` is on performance.now(). In doubt it could.
+     */
+    hidesFailure(work, id, until) {
+      return others.some((home) => {
+        if (openSession(home, nameOf(id), hash, []).isLost(work)) return true;
+        return sessionsOf(home).some((session) =>
+          session.items().some((item) => {
+            if (performance.now() >= until) return true;
+            if (!["check", "claimed"].includes(item.kind)) return false;
+            if (!session.mayBeFor(item, work)) return false;
+            const { body, broken } = session.readItem(item);
+            return (body !== null || broken) && couldHideFailure(item, body);
+          }),
+        );
+      });
+    },
     /** The project a folder without a remote used last. */
     projectOf: (folder) => read(join(folders, folder)) || undefined,
     rememberProject: (folder, slug) => attempt(() => replace(folders, folder, slug)),
     /** Clears what nobody will need: anything untouched for a week, whichever address it was for. */
     sweep() {
-      for (const owner of names(data).filter((name) => /^[0-9a-f]{32}$/.test(name))) {
+      for (const owner of names(data).filter((name) => OWNER.test(name))) {
         for (const name of names(join(data, owner, "sessions"))) sweepSession(join(data, owner, "sessions", name));
         for (const name of names(join(data, owner, "lost"))) forget(join(data, owner, "lost", name), WEEK);
         attempt(() => rmdirSync(join(data, owner, "sessions")));
@@ -156,6 +181,13 @@ export function openStore(env) {
     },
   };
 }
+
+const OWNER = /^[0-9a-f]{32}$/;
+const keyOf = (hash, work) => hash(`task\0${work}`).slice(0, 16);
+
+/** Whether a task could look proven because this never arrived. A pass that is missing only makes it look less so. */
+export const couldHideFailure = ({ kind }, body) =>
+  kind === "claimed" || (kind === "check" && !(Array.isArray(body?.checks) && body.checks.every((check) => check?.result === "passed")));
 
 const forget = (path, after) => age(path) > after && remove(path);
 
@@ -171,8 +203,11 @@ function sweepSession(folder) {
 }
 
 /** What is kept of one session, a file for each thing, so that two scripts at once can't undo each other. */
-function openSession(folder, hash, lost) {
+function openSession(home, name, hash, others) {
+  const folder = join(home, "sessions", name);
+  const lost = join(home, "lost");
   const path = (name) => join(folder, name);
+  const has = (path) => read(path) !== null;
   const agentKey = (agentId) => (agentId ? hash(`agent\0${agentId}`).slice(0, 16) : "main");
   const session = {
     /** Turns false when something couldn't be written, so nobody can tell what is missing. */
@@ -189,10 +224,21 @@ function openSession(folder, hash, lost) {
       }
     },
     remove: (name) => remove(path(name)),
-    /** Now, but always later than any time this session used before, also when the computer's clock was set back. */
+    /** What to add to the computer's clock, which was set back since the session began. */
+    ahead() {
+      const ahead = Number(session.get("ahead"));
+      return ahead > 0 && ahead < 1e14 ? ahead : 0;
+    },
+    now: () => Date.now() + session.ahead(),
+    /** Now, but always later than any time this session used before, and as far from the real time as those. */
     tick(clock = Date.now()) {
       const last = Number(session.get("clock"));
-      const at = last > 0 && last < 1e14 ? Math.max(clock, last + 1) : clock;
+      let at = clock + session.ahead();
+      if (last < 1e14 && at <= last) {
+        // Scripts that run at once are never this far apart, so the clock was set back.
+        if (last - at > 10_000) session.set("ahead", last + 1 - clock);
+        at = last + 1;
+      }
       session.set("clock", at);
       return at;
     },
@@ -203,8 +249,8 @@ function openSession(folder, hash, lost) {
     /** The reports that haven't been confirmed, in no order. Their files' names say what they are. */
     items: () =>
       names(folder).flatMap((name) => {
-        const [, kind, at, agent] = ITEM.exec(name) ?? [];
-        return kind ? [{ name, kind, at: Number(at), agent }] : [];
+        const [, kind, at, agent, , task = UNSURE] = ITEM.exec(name) ?? [];
+        return kind ? [{ name, kind, at: Number(at), agent, task }] : [];
       }),
     /** The report, null if it is gone, or undefined if it can't be read. `broken` says it never will be. */
     readItem(item) {
@@ -213,9 +259,12 @@ function openSession(folder, hash, lost) {
       const body = parse(text);
       return body && typeof body === "object" ? { body, broken: false } : { body: null, broken: true };
     },
-    /** Keeps a report until it is confirmed. A new state or end takes the place of older ones. False if it can't. */
-    put(kind, at, agentId, body, id = randomBytes(6).toString("hex")) {
-      const name = `item-${kind}-${at}-${agentKey(agentId)}-${id}`;
+    /**
+     * Keeps a report until it is confirmed. A new state or end takes the place of older ones. False if it can't. `task`
+     * is in the file's name, to be known even if the file can't be read.
+     */
+    put(kind, at, agentId, body, id = randomBytes(6).toString("hex"), task = "") {
+      const name = `item-${kind}-${at}-${agentKey(agentId)}-${id}${task && `-${task}`}`;
       if (!session.set(name, JSON.stringify(body))) return false;
       if (["start", "state", "ended"].includes(kind)) {
         const others = session.items().filter((item) => item.kind === kind && item.agent === agentKey(agentId) && item.at < at);
@@ -224,28 +273,55 @@ function openSession(folder, hash, lost) {
       return true;
     },
 
-    /** The task an agent of this session claimed last. */
-    taskOf: (agentId) => TASK.exec(session.get(`task-${agentKey(agentId)}`) ?? "")?.[0] ?? null,
+    taskKey: (work) => keyOf(hash, work),
+    /** Whether a report is about this task, or nobody knows about which. */
+    mayBeFor: (item, work) => !TASK_KEY.test(item.task) || item.task === session.taskKey(work),
+    /** Whether an agent of this session has claimed a task, also if the server doesn't know yet. */
+    hasTask: (agentId) =>
+      has(path(`task-${agentKey(agentId)}`)) || session.items().some((item) => item.kind === "claimed" && item.agent === agentKey(agentId)),
+    /** Whose task the server will add a check to that an agent runs now. */
+    taskNow(agentId) {
+      const own = agentId && session.hasTask(agentId) ? agentId : "";
+      if (session.items().some((item) => item.kind === "claimed" && item.agent === agentKey(own))) return UNSURE;
+      const claimed = own || !agentId || !session.isContinued() ? session.get(`task-${agentKey(own)}`) : UNSURE;
+      if (claimed === null) return session.isContinued() || session.hasTask(own) ? UNSURE : NONE;
+      return TASK_KEY.test(claimed) ? claimed : UNSURE;
+    },
+    /** Whether there may be claims from before that nobody here knows of. */
+    isContinued: () => has(path("resumed")) || others.some((home) => attempt(() => statSync(join(home, "sessions", name)))),
+    /** The server has linked an agent to a task. What was lost before the session's first claim belongs to that one. */
+    confirm(agentId, work) {
+      const key = session.taskKey(work);
+      let saved = session.set(`task-${agentKey(agentId)}`, key);
+      if (!agentId && session.get("first") === null) {
+        saved &&= session.set("first", key);
+        if (has(path(LOST[NONE])) && session.markLost(key)) session.remove(LOST[NONE]);
+      }
+      // Without that, the next loss would be taken for another task's.
+      if (!saved) session.markLost(UNSURE);
+    },
     /**
-     * Notes that a check will never arrive, so that nothing is proven without it. An empty file, because one can often
-     * still be made on a full disk.
+     * Notes that something which could hide a failure of the task will never arrive, so that it isn't proven without
+     * it. An empty file, because one can often still be made on a full disk.
      */
-    markLost(agent) {
-      const [task] = [`task-${agent}`, "task-main"].map(session.get).filter((name) => TASK.test(name ?? ""));
-      const [where, name] = task ? [lost, task] : [folder, "lost"];
+    markLost(task) {
+      const known = task === NONE ? (session.get("first") ?? NONE) : task;
+      const [where, name] = TASK_KEY.test(known) ? [lost, known] : [folder, LOST[known] ?? LOST[UNSURE]];
       return attempt(() => {
         mkdirSync(where, FOLDER);
         closeSync(openSync(join(where, name), "a", FILE.mode));
         return true;
       }, false);
     },
-    isLost: (task) => read(path("lost")) !== null || read(join(lost, task)) !== null,
+    isLost: (work) => Object.values(LOST).some((name) => has(path(name))) || has(join(lost, session.taskKey(work))),
 
     /** Waits for its turn to send for this session. False if that takes too long. `until` is on performance.now(). */
     async lock(until) {
       for (;;) {
         try {
           writeFileSync(path("lock"), String(process.pid), { ...FILE, flag: "wx" });
+          // Also when this process is cut short.
+          process.once("exit", session.unlock);
           return true;
         } catch (error) {
           if (error.code === "ENOENT" && attempt(() => (mkdirSync(folder, FOLDER), true))) continue;
@@ -259,14 +335,17 @@ function openSession(folder, hash, lost) {
         await new Promise((done) => setTimeout(done, 25));
       }
     },
-    unlock: () => read(path("lock")) === String(process.pid) && remove(path("lock")),
+    unlock() {
+      process.off("exit", session.unlock);
+      if (read(path("lock")) === String(process.pid)) remove(path("lock"));
+    },
 
     /** Whether anything was ever reported of it. Outside a repo and without a project nothing is. */
     isKnown: () => names(folder).some((name) => /^(started|since|task-|item-)/.test(name)),
     /** Removes a finished session. A report written meanwhile keeps its folder. */
     clear() {
       const files = names(folder);
-      if (session.items().length || files.includes("lost")) return;
+      if (session.items().length || files.some((name) => Object.values(LOST).includes(name))) return;
       for (const name of files) if (!ITEM.test(name) && name !== "lock") remove(path(name));
     },
     /** After unlocking: an empty folder can go. */

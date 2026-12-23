@@ -5,7 +5,7 @@ import { request as plainRequest } from "node:http";
 import { request as secureRequest } from "node:https";
 import { hostname } from "node:os";
 import { projectFolder, readState } from "./git.mjs";
-import { log, openStore, settings } from "./store.mjs";
+import { couldHideFailure, log, openStore, settings } from "./store.mjs";
 
 export const VERSION = "0.1.0";
 const LONGEST_BODY = 60_000; // The server takes 64 KB.
@@ -135,6 +135,8 @@ export function openSender(env) {
     if (body.state && stateKey) session.set(`sent-${stateKey}`, fingerprint);
     if (typeof reply.notice === "string" && reply.notice) session.set("notice", reply.notice);
     if (typeof reply.project === "string" && body.folder) store.rememberProject(body.folder, reply.project);
+    // It names the project of a claim that it knows. Another server's claim changes nothing there.
+    if (body.claimed && typeof reply.project === "string") session.confirm(body.agentId, body.claimed.work);
     return verdict;
   };
 
@@ -184,17 +186,18 @@ export function openSender(env) {
       if (left() <= 0) return false;
       const batch = [];
       for (const item of items) {
+        if (left() <= 0) return false;
         if (batch.length === most || (batch.length && item.kind !== "check")) break;
         const { body, broken } = session.readItem(item);
         if (body === null && !broken) continue;
         if (body === undefined) return false;
-        const expired = Date.now() - item.at > WEEK || (item.kind === "start" && !oldStarts && Date.now() - item.at > 600_000);
+        const expired = session.now() - item.at > WEEK || (item.kind === "start" && !oldStarts && session.now() - item.at > 600_000);
         if (broken || expired) {
-          drop(session, item, broken ? "it can't be read" : "it is too old");
+          drop(session, { ...item, body }, broken ? "it can't be read" : "it is too old");
           continue;
         }
         // The hook that saw the claim is still reading git for it.
-        if (item.kind === "claimed" && !body.gathered && !ownClaim && Date.now() - item.at < 3_000) return false;
+        if (item.kind === "claimed" && !body.gathered && !ownClaim && session.now() - item.at < 3_000) return false;
         const [first] = batch;
         if (first && (first.body.agentId !== body.agentId || first.body.folder !== body.folder)) break;
         batch.push({ ...item, body });
@@ -217,7 +220,7 @@ export function openSender(env) {
   const drop = (session, item, why) => {
     say(`Dropped a report (${item.kind}): ${why}.`);
     // Without it the task could look proven when it isn't.
-    if (["check", "claimed"].includes(item.kind) && !session.markLost(item.agent)) session.healthy = false;
+    if (couldHideFailure(item, item.body) && !session.markLost(item.task)) session.healthy = false;
     session.remove(item.name);
   };
 
@@ -241,11 +244,28 @@ export function openSender(env) {
     return true;
   };
 
-  /** Other sessions in this folder that still have something of these kinds to send. */
-  const waitingIn = (folder, kinds) =>
-    store.waiting().filter((session) => session.items().some((item) => kinds.includes(item.kind) && session.readItem(item).body?.folder === folder));
+  /**
+   * The sessions with something of these kinds to send that is about this folder, can be about this task, or can't be
+   * read. Null if looking takes too long.
+   */
+  const waitingFor = (folder, kinds, until, work) => {
+    const found = [];
+    for (const session of store.sessions()) {
+      for (const item of session.items()) {
+        if (performance.now() >= until) return null;
+        if (!kinds.includes(item.kind)) continue;
+        const { body, broken } = session.readItem(item);
+        const isOurs = body === undefined || broken || body?.folder === folder || (work && session.mayBeFor(item, work));
+        if (!isOurs) continue;
+        found.push(session);
+        break;
+      }
+      if (performance.now() >= until) return null;
+    }
+    return found;
+  };
 
-  return { store, say, start, report, drain, inTurn, flush, waitingIn };
+  return { store, say, start, report, drain, inTurn, flush, waitingFor };
 }
 
 function closeTurn(session, at) {
@@ -262,7 +282,7 @@ export function gather(store, session, cwd, agentId, timeoutMs, stopped = null) 
   const folder = store.hash(root);
   const project = state.repo ? undefined : store.projectOf(folder);
   // A subagent without a task of its own reports on the main session's folder.
-  const stateKey = session.agentKey(session.taskOf(agentId) ? agentId : "");
+  const stateKey = session.agentKey(session.hasTask(agentId) ? agentId : "");
   const fingerprint = createHash("sha256").update(JSON.stringify([state, stopped, folder])).digest("hex");
   return { folder, project, state, stateKey, fingerprint };
 }
@@ -282,11 +302,12 @@ export async function runSender(env, job) {
 
   if (job.does === "state") {
     const at = session.tick();
+    const closes = job.closes && job.closes + session.ahead();
     const facts = gather(store, session, cwd, agentId, 8_000, job.stopped);
     const known = !session.items().some((item) => item.kind === "state") && session.get(`sent-${facts.stateKey}`) === facts.fingerprint;
     if (!facts.state && !(job.stopped && session.isKnown())) say("No state sent: git didn't answer, or this isn't a git repo.");
-    else if (known) closeTurn(session, job.closes);
-    else session.put("state", at, agentId, { session: id, agentId, ...facts, stopped: job.stopped, closes: facts.state && job.closes });
+    else if (known) closeTurn(session, closes);
+    else session.put("state", at, agentId, { session: id, agentId, ...facts, stopped: job.stopped, closes: facts.state && closes });
   }
   if (job.does === "end") {
     const isNoted = () => session.items().some((item) => item.kind === "ended" && item.agent === session.agentKey(agentId) && item.at >= job.at);
@@ -299,12 +320,12 @@ export async function runSender(env, job) {
       const body = { session: id, agentId, ...facts, stopped: "ended" };
       if (!session.put("ended", at, agentId, body)) await report(session, at, body, ASK_FOR);
       // Claude Code can say more than once that a subagent stopped.
-      if (agentId) session.remove(`task-${session.agentKey(agentId)}`);
+      if (agentId) session.set(`over-${session.agentKey(agentId)}`, "");
     }
   }
   await flush(session, until);
   if (job.does === "start") {
-    for (const other of store.waiting()) if ((await flush(other, until, { oldStarts: false })) === false) break;
+    for (const other of store.sessions()) if ((await flush(other, until, { oldStarts: false })) === false) break;
     store.sweep();
   }
 }

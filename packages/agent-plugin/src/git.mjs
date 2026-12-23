@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 
 const LIMIT_MS = 4_000; // The hooks that wait have 5 s, which also has to start Node and send a request.
 const MOST = 50;
@@ -52,7 +52,7 @@ function run(repo, { temp, deadline }, args, { settings = [], env = {}, input } 
     maxBuffer: 2 ** 30,
     windowsHide: true,
   });
-  if (result.error || result.status !== 0) throw result.error ?? new Error(`git ${args[0]} failed`);
+  if (result.error || result.status !== 0) throw result.error ?? Object.assign(new Error(`git ${args[0]} failed`), { status: result.status });
   return result.stdout;
 }
 
@@ -255,6 +255,32 @@ export const repoRoot = (cwd) => attempt(() => locate(cwd).root);
 
 /** The same, or the folder itself outside a git repo. */
 export const projectFolder = (cwd) => repoRoot(cwd) ?? attempt(() => realpathSync.native(cwd), cwd);
+
+/**
+ * Says of folders whether this repo's content id leaves out what is in them. That goes for another repo's, a linked
+ * worktree's, and those where a new file would be ignored. In doubt it does.
+ */
+export function leavesOut(root, folders, timeoutMs = LIMIT_MS) {
+  const inside = new Map(); // where each folder really is, from the repo's root
+  for (const folder of new Set(folders)) {
+    if (repoRoot(folder) === root) inside.set(folder, relative(root, realpathSync.native(folder)).split(sep).join("/"));
+  }
+  const names = [...new Set(inside.values())].filter(Boolean);
+  const ignored = names.length ? within(timeoutMs, (job) => new Set(ignoredIn(locate(root), job, names))) : new Set();
+  return (folder) => !inside.has(folder) || ignored === null || ignored.has(inside.get(folder));
+}
+
+function ignoredIn(repo, job, names) {
+  const probe = "/versolle-probe";
+  const input = names.map((name) => `./${name}${probe}\0`).join("");
+  try {
+    const out = run(repo, job, ["check-ignore", "--no-index", "-z", "--stdin"], { settings: EXACT, input }).toString();
+    return out.split("\0").filter(Boolean).map((path) => path.slice(2, -probe.length));
+  } catch (error) {
+    if (error.status === 1) return []; // none of them
+    throw error;
+  }
+}
 
 /** Which repo a folder belongs to and its latest commit, without working out its content. Null outside a git repo. */
 export function readPlace(cwd, timeoutMs = LIMIT_MS) {

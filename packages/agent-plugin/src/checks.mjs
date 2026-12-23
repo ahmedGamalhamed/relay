@@ -81,6 +81,10 @@ const POWERSHELL_KEEPS = new Set(
 const ASSIGNMENT = /^([A-Za-z_]\w*)\+?=/;
 const DURATION = /^\d+(\.\d+)?[smhd]?$/;
 
+/**
+ * Each check also has `places`: every folder it is known to work in, or null for one that can't be worked out. `named`
+ * are other files and folders that the project's own check mentions. Neither is meant to leave the computer.
+ */
 export function parseChecks(command, { shell = "bash", cwd, root, listed = [], exists } = {}) {
   const powershell = shell === "powershell";
   const isPowershellCd = (words) => POWERSHELL_CD.has(words[0].value.toLowerCase());
@@ -98,7 +102,9 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
   // A missing folder outside the repo is followed all the same, so that the checks run there are dropped.
   const missingInRepo = (path) => missing(path) && folders.inRepo(path) !== null;
 
-  const add = (check, at, unsure = false) => {
+  const visited = [folders.start];
+
+  const add = (check, at, unsure = false, places = [at], named = []) => {
     const subdir = at === null ? "" : folders.inRepo(at);
     if (subdir === null) return; // it ran outside this repo
     const exact = [...changes, check.exact].join(" && ");
@@ -109,10 +115,18 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     const listed = changes.length ? null : check.listed;
     // Listing a command doesn't change whether it was trimmed, which its id depends on.
     const { said = check.shown, ...rest } = check;
-    found.push({ ...rest, subdir, exact, trimmed: said !== exact, full, whole, listed, doubtful });
+    found.push({ ...rest, subdir, exact, trimmed: said !== exact, full, whole, listed, doubtful, places, named });
   };
-  const addListed = (text, unsure) =>
-    add({ kind: "listed", core: text, shown: text, exact: text, full: true, whole: true, listed: text }, folder, unsure);
+  const addListed = (text, unsure, places, words = []) => {
+    const check = { kind: "listed", core: text, shown: text, exact: text, full: true, whole: true, listed: text };
+    add(check, folder, unsure, places, existing(folder, words.map((word) => word.value)));
+  };
+  /** What those words name on the disk. A path that starts with two slashes may be on another computer. */
+  const existing = (from, words) =>
+    [...new Set(words.flatMap((word) => [word, ...word.split(/=|::/)]))]
+      .filter((word) => word && !/^[/\\]{2}/.test(word))
+      .map((word) => folders.join(from, word))
+      .filter((path) => path !== null && exists?.(path));
 
   const followCd = ({ words, safe }, timed) => {
     // "timeout cd" looks for a program called cd, so the shell doesn't move.
@@ -120,6 +134,7 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     // PowerShell carries on after a failed cd, in the folder it was in.
     if (powershell ? missing(next) : missingInRepo(next)) lost = true;
     else folder = next;
+    visited.push(next);
   };
 
   const addRecognised = (run, words, env, preserved, listedAs = null) => {
@@ -145,8 +160,11 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
       whole,
       listed: listedAs,
     };
-    add(check, at, preserved);
+    add(check, at, preserved, placesOf(run, at), listedAs === null ? [] : existing(at, words.map((word) => word.value)));
   };
+
+  /** Where a check works: its folder, and the packages it picks by their folder. */
+  const placesOf = (run, at) => [at, ...existing(at, run.picks.flatMap((pick) => pick.split(/[{}[\]!^,]|\.\.\./)))];
 
   const recogniseWords = (words) => {
     let first = 0;
@@ -157,10 +175,10 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
   // A listed command that is a check anyway stays that check, so that its failures outlive the list.
   const addOwn = (text, words, preserved, unsure) => {
     const { run, env } = recogniseWords(words);
-    if (!run) return addListed(text, unsure);
+    if (!run) return addListed(text, unsure, undefined, words);
     if (run.folder === undefined) return addRecognised(run, words, env, preserved, text);
     // "pnpm -C web test" runs in another folder, but the project's check is the command as written, from this one.
-    addListed(text, unsure);
+    addListed(text, unsure, [folder, ...placesOf(run, folders.join(folder, run.folder))], words);
     addRecognised(run, words, env, preserved);
   };
 
@@ -202,6 +220,11 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
   if (isListed && chain) addListed(all);
   // A listed chain also gives the checks inside it, so that its pass clears their failures.
   segments.forEach(readSegment);
+  if (isListed && chain) {
+    const [own, ...inside] = found;
+    own.places = [...visited, ...inside.flatMap((check) => check.places)];
+    own.named = existing(folder, segments.flat().map((word) => word.value)).concat(inside.flatMap((check) => check.named));
+  }
 
   return found.map(({ doubtful, ...check }, index) => {
     // The project's own command is judged as a whole, not by what the commands inside it hide.
@@ -321,6 +344,7 @@ function recognise(words) {
 function wordReader(words) {
   const runner = Object.hasOwn(RUNNER_OPTIONS, words[0]) ? words[0] : undefined;
   const args = [];
+  const picks = []; // values of options that say which package, often by its folder
   let i = 1;
   let folder;
 
@@ -340,14 +364,16 @@ function wordReader(words) {
           args.push({ value, runner: own });
         }
         if (folderOptions.includes(option)) folder = value ?? "";
+        else if (values.includes(option) && value) picks.push(value);
       }
     },
-    /** The check found. `folderAfter` are folder options also read after the script or target. */
-    check(kind, core, tool, { suffix = false, folderAfter = [] } = {}) {
+    /** The check found. `folderAfter` and `valuesAfter` are options also read after the script or target. */
+    check(kind, core, tool, { suffix = false, folderAfter = [], valuesAfter = [] } = {}) {
       const rest = words.slice(i);
       for (let j = 0; j < rest.length && rest[j] !== "--"; j++) {
         const [option, attached] = rest[j].split(/=(.*)/s);
         if (folderAfter.includes(option)) folder = attached ?? rest[j + 1] ?? "";
+        else if (valuesAfter.includes(option)) picks.push(attached ?? rest[j + 1] ?? "");
       }
       let all = [...args, ...rest.map((value) => ({ value, runner: false }))];
       const every = ALL_PACKAGES[words[0]];
@@ -360,7 +386,7 @@ function wordReader(words) {
         }
       }
       const said = core.join(" ");
-      return { kind, core: said, said, tool, runner, suffix, folder, args: all };
+      return { kind, core: said, said, tool, runner, suffix, folder, picks, args: all };
     },
   };
 }
@@ -404,7 +430,8 @@ function packageCheck(name, reader) {
   // The core is shown as what to run again, so it keeps "run" where leaving it out runs something else.
   const keepRun = (name === "bun" && ran) || (name === "npm" && base + suffix !== "test");
   const core = [name, ...(keepRun ? ["run"] : []), base + suffix];
-  return reader.check(SCRIPT_KINDS[base], core, "script", { suffix: Boolean(suffix), folderAfter: name === "npm" ? folderOptions : [] });
+  const after = name === "npm" ? { folderAfter: folderOptions, valuesAfter: values } : {};
+  return reader.check(SCRIPT_KINDS[base], core, "script", { suffix: Boolean(suffix), ...after });
 }
 
 /** "python -m pytest" and "uv run pytest". */
@@ -427,7 +454,7 @@ function buildToolCheck(name, reader) {
   }
   const sub = reader.take();
   if (!Object.hasOwn(SUBCOMMANDS[name], sub)) return null;
-  const check = reader.check(SUBCOMMANDS[name][sub], [name, sub], tool, { folderAfter: folderOptions });
+  const check = reader.check(SUBCOMMANDS[name][sub], [name, sub], tool, { folderAfter: folderOptions, valuesAfter: values });
   // Without ./... go checks one package, so only the full form is the same check.
   return name === "go" ? { ...check, core: `${check.said} ./...` } : check;
 }

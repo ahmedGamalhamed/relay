@@ -7,7 +7,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
-import { contentId, publicAddress, readState } from "../packages/agent-plugin/src/git.mjs";
+import { contentId, leavesOut, publicAddress, readState } from "../packages/agent-plugin/src/git.mjs";
 
 // Starting git takes most of the time here, up to a second each on a busy Windows computer. So repos are built once and
 // copied, and settings are written straight to the file.
@@ -452,6 +452,25 @@ test("a repo inside the folder counts only when its content is committed", () =>
   repo.git("add", "inner");
   rmSync(join(inner.path, ".git"), { recursive: true, force: true, maxRetries: 5 });
   assert.equal(id(repo.path), null);
+});
+
+test("the folders whose files the content id says nothing about", () => {
+  const repo = copyOf(one, "parts");
+  for (const file of ["seen/a", "seen/deep/a", "with space/a", "ignored/a", "ignored/deep/a", "all but one/.gitkeep", "all but one/a", "Case/a"]) repo.write(file, "");
+  repo.write(".gitignore", "ignored/\nall but one/*\n!.gitkeep\ncase\n");
+  repoAt(join(repo.path, "inner")).git("init", "-q");
+  repoAt(join(repo.path, "worktree"));
+  repo.git("worktree", "add", "-q", join(repo.path, "worktree"), "-b", "parts");
+  repo.write("worktree/deep/a", "");
+  const left = ["ignored", "ignored/deep", "all but one", "inner", "worktree", "worktree/deep", "missing", "..", "../.."];
+  const seen = ["", "seen", "seen/deep", "with space", "Case", "seen/../seen"];
+  const isLeftOut = leavesOut(repo.path, [...left, ...seen].map((name) => join(repo.path, name)), LIMIT);
+  for (const name of left) assert.equal(isLeftOut(join(repo.path, name)), true, name);
+  for (const name of seen) assert.equal(isLeftOut(join(repo.path, name)), false, name);
+  // A folder nobody asked about, and no time to ask git.
+  assert.equal(isLeftOut(join(repo.path, "web")), true);
+  assert.equal(leavesOut(repo.path, [join(repo.path, "seen")], 0)(join(repo.path, "seen")), true);
+  assert.deepEqual(readdirSync(temp), []);
 });
 
 test("a worktree of the same repo inside the folder counts for nothing", () => {

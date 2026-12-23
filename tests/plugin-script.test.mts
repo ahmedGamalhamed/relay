@@ -8,7 +8,7 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { after, before, describe, test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { outcomeOf } from "../packages/agent-plugin/src/outcome.mjs";
 import { DEFAULT_URL, openStore, settings } from "../packages/agent-plugin/src/store.mjs";
 import { VERSION } from "../packages/agent-plugin/src/sender.mjs";
@@ -85,7 +85,7 @@ async function world(t: TestContext, { name = "app", answer }: { name?: string; 
     if (reply.hang) return void open.add(res);
     if (reply.wait) await sleep(reply.wait);
     res.writeHead(reply.status ?? 200, { "content-type": "application/json" });
-    const usual = call.path === "/api/agent/start" ? { text: "THE BRIEF", project: "app", checks: [] } : { ok: true };
+    const usual = call.path === "/api/agent/start" ? { text: "THE BRIEF", project: "app", checks: [] } : { ok: true, ...(call.body.claimed && { project: "app" }) };
     res.end(typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body ?? usual));
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -146,12 +146,12 @@ async function world(t: TestContext, { name = "app", answer }: { name?: string; 
     await quietly(fix, done, extra);
     return id as string;
   };
-  const claim = (over: Json = {}, ids = { work: WORK, session: CLAIM }) =>
+  const claim = (over: Json = {}, ids = { work: WORK, session: CLAIM }, extra: Json = {}) =>
     quietly("mcp-claim", {
       tool_input: { id: ids.work },
       tool_response: [{ type: "text", text: JSON.stringify({ work: { id: ids.work, title: "TITLE-SECRET" }, session: ids.session, rules: [] }) }],
       ...over,
-    });
+    }, extra);
   const markBuilt = (over: Json = {}, extra: Json = {}) =>
     quietly("mcp-claim-before", { tool_name: "mcp__plugin_versolle_relay__mark_built", tool_input: { id: WORK }, ...over }, extra);
   const reports = () => calls.filter((call) => call.path === "/api/agent/report").map((call) => call.body);
@@ -182,6 +182,9 @@ const readdirSafe = (path: string) => { try { return readdirSync(path); } catch 
 const readSafe = (path: string) => { try { return readFileSync(path, "utf8"); } catch { return ""; } };
 const results = (w: World) => w.checks().map((check) => [check.shown, check.subdir, check.result, check.why]);
 const contextOf = (out: string) => JSON.parse(out).hookSpecificOutput;
+/** What open_project answers. The test with the real API checks that this is right. */
+const opened = (slug: string) => [{ type: "text", text: JSON.stringify({ project: { slug, name: "My app", repoUrl: null }, created: false, rules: [], context: [], notes: [], work: [] }) }];
+const REFUSED: Reply = { status: 400, body: { error: "Invalid report" } };
 const DOWN: Reply = { status: 500, body: { error: "Down" } };
 
 /** Nothing that must stay on the computer is in a request, in a stored file or in a process's arguments. */
@@ -307,16 +310,75 @@ describe("the script", { concurrency: TOGETHER }, () => {
     assert.ok(w.checks().every((check) => check.contentId));
   });
 
-  test("a check in an inner repo is held against the repo it began in", async (t) => {
+  /** Folders whose files this repo's content id doesn't cover: another repo's, a linked worktree's and ignored ones. */
+  const addOthers = (w: World) => {
+    for (const name of ["inner", "nested", "out", "held"]) {
+      mkdirSync(join(w.repo, name, "src"), { recursive: true });
+      w.write(`${name}/package.json`, '{"scripts":{"test":"x"}}');
+    }
+    for (const name of ["inner", "nested"]) execFileSync("git", ["init", "-q"], { cwd: join(w.repo, name), env: env as NodeJS.ProcessEnv });
+    w.git("worktree", "add", "-q", ".claude/worktrees/x", "-b", "x");
+    w.write("held/.gitkeep", "");
+    w.write(".gitignore", "inner\nnested\nout/\nheld/*\n!.gitkeep\n");
+    w.write("inner/check.sh", "x");
+  };
+
+  test("a check in a folder that the repo's content leaves out has no content id", async (t) => {
     const w = await world(t);
-    const inner = join(w.repo, "inner");
-    mkdirSync(inner);
-    execFileSync("git", ["init", "-q"], { cwd: inner, env: env as NodeJS.ProcessEnv });
-    writeFileSync(join(w.repo, ".gitignore"), "inner\n");
-    await w.quietly("bash-pass-before", { tool_use_id: "t1", tool_input: { command: "cd inner && pnpm test" } });
-    await w.quietly("bash-pass", { tool_use_id: "t1", tool_input: { command: "cd inner && pnpm test" }, cwd: inner });
-    assert.equal(w.checks()[0].result, "passed");
-    assert.match(w.checks()[0].contentId, /^[0-9a-f]{64}$/);
+    addOthers(w);
+    const x = ".claude/worktrees/x";
+    for (const command of [
+      `cd ${x} && pnpm test`, `pnpm -C ${x} test`, `npm --prefix ${x}/web test`, `cd ${w.repo.replaceAll("\\", "/")}/${x} && pnpm test`,
+      "cd inner && pnpm test", "pnpm --dir=inner test", "make -C nested test", "cd nested/src && pnpm test",
+      "cd out && pnpm test", "cd out/src && pnpm test", "cd held && pnpm test", "yarn --cwd held test",
+    ]) {
+      const from = w.checks().length;
+      await w.command("bash-pass", { command });
+      const [check] = w.checks().slice(from);
+      assert.deepEqual([check.result, check.contentId], ["passed", null], command);
+    }
+    // The session itself in an ignored folder.
+    await w.command("bash-pass", { over: { cwd: join(w.repo, "out") } });
+    assert.deepEqual([w.checks().at(-1)!.subdir, w.checks().at(-1)!.contentId], ["out", null]);
+    // A failure there counts, and a folder of the repo itself is as before.
+    await w.command("bash-fail", { command: `cd ${x} && pnpm typecheck` });
+    assert.deepEqual([w.checks().at(-1)!.result, w.checks().at(-1)!.contentId], ["failed", null]);
+    await w.command("bash-pass", { command: "cd out && pnpm test && cd ../web && pnpm test" });
+    assert.deepEqual(w.checks().slice(-2).map((check) => [check.subdir, Boolean(check.contentId)]), [["out", false], ["web", true]]);
+  });
+
+  test("the project's own check that works in such a folder has no content id either", async (t) => {
+    const ownChecks = ["cd inner && pnpm test", "pnpm -C inner test", "pnpm --filter ./out test", "./inner/check.sh", "cd web && pnpm test", "node web/b.ts"];
+    const w = await world(t, { answer: ({ path }) => (path.endsWith("start") ? { body: { text: "B", project: "app", checks: ownChecks } } : undefined) });
+    addOthers(w);
+    await w.hook("session-start-startup");
+    await w.settled();
+    for (const command of ownChecks) await w.command("bash-pass", { command });
+    const own = w.checks().filter((check) => check.listed);
+    assert.deepEqual(own.map((check) => [check.listed, Boolean(check.contentId)]), ownChecks.map((text) => [text, /web/.test(text)]));
+  });
+
+  /** A command that another plugin changed after our first hook had seen it. */
+  const rewritten = async (w: World, fix: string, first: string, ran: string, over: Json = {}) => {
+    const tool_use_id = `rewritten_${w.calls.length}`;
+    await w.quietly("bash-pass-before", { tool_use_id, tool_input: { command: first } });
+    const from = w.checks().length;
+    await w.quietly(fix, { tool_use_id, tool_input: { command: ran }, ...over });
+    return w.checks().slice(from).map((check) => [check.shown, check.subdir, check.result, check.why, Boolean(check.contentId)]);
+  };
+
+  test("a command that was changed before it ran proves nothing, and its failure stays", async (t) => {
+    const w = await world(t);
+    for (const ran of ["pnpm test 2>&1 | tail -5", "pnpm test; true", "pnpm test one.test.ts", "cd web && pnpm test", "shorten pnpm test", "pnpm typecheck"]) {
+      assert.deepEqual(await rewritten(w, "bash-pass", "pnpm test", ran), [["pnpm test", "", "unknown", "hidden", false]], ran);
+    }
+    assert.deepEqual(await rewritten(w, "bash-fail", "pnpm test", "shorten pnpm test"), [["pnpm test", "", "failed", null, false]]);
+    assert.deepEqual(await rewritten(w, "bash-fail", "pnpm test", "pnpm test 2>&1 | tail -5"), [["pnpm test", "", "failed", null, false]]);
+    // What really ran failed too.
+    assert.deepEqual(await rewritten(w, "bash-fail", "pnpm test", "pnpm typecheck"), [["pnpm test", "", "failed", null, false], ["pnpm typecheck", "", "failed", null, false]]);
+    // Nothing that matters is different, also when the shell has moved meanwhile.
+    assert.deepEqual(await rewritten(w, "bash-pass", "pnpm test", "pnpm test 2>&1"), [["pnpm test", "", "passed", null, true]]);
+    assert.deepEqual(await rewritten(w, "bash-pass", "cd web && pnpm test", "cd web && pnpm test", { cwd: join(w.repo, "web") }), [["pnpm test", "web", "passed", null, true]]);
   });
 
   test("a project reached through a link", async (t) => {
@@ -325,7 +387,9 @@ describe("the script", { concurrency: TOGETHER }, () => {
     symlinkSync(w.repo, link, "junction");
     const run = `cd ${link.replaceAll("\\", "/")}/web && pnpm test`;
     await w.command("bash-fail", { command: run, over: { cwd: link } });
-    assert.deepEqual(results(w), [["pnpm test", "web", "failed", null]]);
+    await w.command("bash-pass", { command: run, over: { cwd: link } });
+    assert.deepEqual(results(w), [["pnpm test", "web", "failed", null], ["pnpm test", "web", "passed", null]]);
+    assert.ok(w.checks()[1].contentId);
   });
 
   test("a command that never started has no result", async (t) => {
@@ -385,7 +449,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
     await w.quietly("stop-failure-overloaded");
     await w.quietly("stop");
     assert.deepEqual(w.reports().map((report) => report.stopped), ["limit", "error", undefined]);
-    assertPrivate(w, "429", "Overloaded");
+    assertPrivate(w, "Request rejected", "API Error", "Overloaded");
   });
 
   test("a claim is linked by the ids in the tool's reply, and comes with the state", async (t) => {
@@ -469,6 +533,164 @@ describe("the script", { concurrency: TOGETHER }, () => {
     await w.claim({}, next);
     await w.markBuilt({ tool_input: { id: next.work } });
     assert.equal(w.reports().at(-1)!.before, next.work);
+  });
+
+  const other = { work: `wrk_${uuid(8)}`, session: `ses_${uuid(9)}` };
+  /** Marks a task built, and says whether the status check was sent. */
+  const vouches = async (w: World, work = WORK, extra: Json = {}, over: Json = {}) => {
+    const from = w.reports().length;
+    await w.markBuilt({ tool_input: { id: work }, ...over }, extra);
+    return w.reports().slice(from).some((report) => report.before === work);
+  };
+
+  test("a pass that is lost holds nothing back", async (t) => {
+    const w = await world(t);
+    await w.claim();
+    w.self.answer = ({ body }) => (body.checks ? REFUSED : undefined);
+    await w.command("bash-pass");
+    assert.deepEqual([w.items(), await vouches(w)], [[], true]);
+    // Not a pass as far as anyone knows.
+    await w.command("bash-piped");
+    assert.equal(await vouches(w), false);
+  });
+
+  test("a failure lost before any claim holds back the session's first task only", async (t) => {
+    const w = await world(t);
+    w.self.answer = ({ body }) => (body.checks ? REFUSED : undefined);
+    await w.command("bash-fail");
+    await w.claim();
+    assert.equal(await vouches(w), false);
+    await w.claim({}, other);
+    assert.deepEqual([await vouches(w, other.work), await vouches(w)], [true, false]);
+  });
+
+  test("a claim the server didn't know takes no lost failure with it", async (t) => {
+    const w = await world(t);
+    w.self.answer = ({ body }) => (body.checks ? REFUSED : body.claimed ? { body: { ok: true } } : undefined);
+    await w.command("bash-fail");
+    await w.claim();
+    w.self.answer = () => undefined;
+    // For the server, this is the session's first claim, and the failure goes with it.
+    await w.claim({}, other);
+    assert.equal(await vouches(w, other.work), false);
+  });
+
+  test("a lost failure belongs to the task it ran for, not to the one claimed since", async (t) => {
+    const w = await world(t);
+    await w.claim();
+    w.self.answer = () => DOWN;
+    await w.command("bash-fail");
+    await w.claim({}, other);
+    w.self.answer = ({ body }) => (body.checks ? REFUSED : undefined);
+    await w.quietly("stop");
+    assert.deepEqual([await vouches(w), await vouches(w, other.work)], [false, true]);
+  });
+
+  test("in a resumed session a lost failure holds every task back, as nobody here knows its claims", async (t) => {
+    const w = await world(t);
+    await w.claim();
+    await w.quietly("session-end-exit");
+    await w.hook("session-start-resume");
+    await w.settled();
+    w.self.answer = ({ body }) => (body.checks ? REFUSED : undefined);
+    await w.command("bash-fail");
+    await w.claim({}, other);
+    assert.deepEqual([await vouches(w), await vouches(w, other.work)], [false, false]);
+  });
+
+  test("after a change of token, what the old one couldn't send holds its task back", async (t) => {
+    const next = { CLAUDE_PLUGIN_OPTION_TOKEN: "rly_other" };
+    const w = await world(t);
+    await w.claim();
+    w.self.answer = ({ auth }) => (auth === `Bearer ${TOKEN}` ? DOWN : undefined);
+    const fresh = { session_id: "s2" };
+    await w.command("bash-pass");
+    assert.equal(await vouches(w, WORK, next, fresh), true, "a pass hides nothing");
+    await w.command("bash-fail");
+    assert.equal(await vouches(w, WORK, next, fresh), false);
+    assert.equal(await vouches(w, other.work, next, fresh), true, "it belongs to another task");
+    // One that can't be read could be anything, but its name says whose it is.
+    const clear = () => w.files().filter((file) => basename(file).startsWith("item-")).forEach((file) => rmSync(join(w.data, file)));
+    const item = w.files().find((file) => basename(file).startsWith("item-check"))!;
+    clear();
+    writeFileSync(join(w.data, item), "{ br");
+    assert.deepEqual([await vouches(w, WORK, next, fresh), await vouches(w, other.work, next, fresh)], [false, true]);
+    clear();
+    // An unsent claim, and a failure of a session without any.
+    await w.claim({ session_id: "s3" }, other);
+    assert.deepEqual([await vouches(w, WORK, next, fresh), await vouches(w, other.work, next, fresh)], [true, false]);
+    clear();
+    await w.command("bash-fail", { over: { session_id: "s4" } });
+    assert.deepEqual([await vouches(w, WORK, next, fresh), await vouches(w, other.work, next, fresh)], [false, false]);
+    assert.ok(w.calls.every((call) => call.auth === `Bearer ${TOKEN}` || !(call.body.checks || call.body.claimed)), "nothing old goes to the new one");
+  });
+
+  test("a failure that was lost under the old token still counts", async (t) => {
+    const w = await world(t);
+    await w.claim();
+    w.self.answer = ({ body }) => (body.checks ? REFUSED : undefined);
+    await w.command("bash-fail");
+    assert.equal(await vouches(w, WORK, { CLAUDE_PLUGIN_OPTION_TOKEN: "rly_other" }, { session_id: "s2" }), false);
+  });
+
+  test("an unsent check of this session holds its task back, also one from another folder", async (t) => {
+    const w = await world(t);
+    await w.claim();
+    const second = `${w.repo}-second`;
+    cpSync(blank, second, { recursive: true });
+    w.self.answer = ({ body }) => (body.checks ? DOWN : undefined);
+    await w.command("bash-fail", { over: { cwd: second } });
+    assert.equal(await vouches(w), false);
+    // Also if nobody knows which task it was for.
+    await w.hook("session-start-resume", { session_id: "s4" });
+    await w.settled();
+    await w.command("bash-fail", { over: { session_id: "s4", cwd: second } });
+    assert.equal(await vouches(w, other.work, {}, { session_id: "s7" }), false);
+    w.files().filter((file) => basename(file).startsWith("item-")).forEach((file) => rmSync(join(w.data, file)));
+    // This session's own go first in any case, also those known to be for another task.
+    await w.claim({ session_id: "s5" }, { work: other.work, session: `ses_${uuid(10)}` });
+    await w.command("bash-fail", { over: { session_id: "s5", cwd: second } });
+    assert.deepEqual([await vouches(w, WORK, {}, { session_id: "s5" }), await vouches(w, WORK, {}, { session_id: "s6" })], [false, true]);
+    w.files().filter((file) => basename(file).startsWith("item-")).forEach((file) => rmSync(join(w.data, file)));
+    // And so does another session's, if it was for this task.
+    await w.claim({ session_id: "s2", cwd: second });
+    await w.command("bash-fail", { over: { session_id: "s2", cwd: second } });
+    assert.deepEqual([await vouches(w, WORK, {}, { session_id: "s3" }), await vouches(w, other.work, {}, { session_id: "s3" })], [false, true]);
+  });
+
+  test("a failure is kept before git runs, in case the hook is stopped then", async (t) => {
+    const w = await world(t, { answer: () => DOWN });
+    await w.command("bash-fail", { during: async () => {
+      const id = "stopped";
+      await w.quietly("bash-pass-before", { tool_use_id: id, tool_input: { command: "pnpm typecheck" } });
+      await w.quietly("bash-fail", { tool_use_id: id }, { STOP_AT_GIT: "1" });
+      assert.equal(w.items().length, 1);
+    } });
+  });
+
+  test("a claim is sent once its facts are there, or soon after without them", async (t) => {
+    const w = await world(t);
+    await w.claim({}, undefined, { STOP_AT_GIT: "1" });
+    const named = (at: number) => {
+      const old = w.files().find((file) => basename(file).startsWith("item-claimed"))!;
+      cpSync(join(w.data, old), join(w.data, "kept"));
+      rmSync(join(w.data, old));
+      cpSync(join(w.data, "kept"), join(w.data, old.replace(/item-claimed-\d+/, `item-claimed-${at}`)));
+    };
+    named(Date.now() + 60_000);
+    await w.quietly("stop");
+    assert.equal(w.calls.length, 0, "the hook may still be reading git");
+    named(Date.now() - 10_000);
+    await w.quietly("stop");
+    assert.deepEqual(w.reports().map((report) => Boolean(report.claimed)), [true, false]);
+  });
+
+  test("pnpm -r with no package that has the script is no pass", async (t) => {
+    const w = await world(t);
+    const over = { tool_response: { stdout: "", stderr: "", interrupted: false } };
+    await w.command("bash-pass", { command: "pnpm -r test", over });
+    await w.command("bash-pass", { command: "pnpm -r test", over: { tool_response: { ...over.tool_response, stdout: "a test$ vitest\na test: Done" } } });
+    assert.deepEqual(w.checks().map((check) => check.result), ["unknown", "passed"]);
   });
 
   test("one refused check doesn't take others with it", async (t) => {
@@ -555,7 +777,11 @@ describe("the script", { concurrency: TOGETHER }, () => {
   test("a folder without a remote uses the project it was opened with", async (t) => {
     const w = await world(t);
     w.git("remote", "remove", "origin");
-    await w.quietly("mcp-claim", { tool_name: "mcp__plugin_versolle_relay__open_project", tool_input: {}, tool_response: [{ type: "text", text: '{"project":{"slug":"my-app","name":"My app"}}' }] });
+    await w.quietly("mcp-claim", { tool_name: "mcp__plugin_versolle_relay__open_project", tool_input: {}, tool_response: opened("my-app") });
+    // Another service has a tool of that name too.
+    for (const text of ['{"project":{"slug":"client-merger","id":7}}', '{"project":{"slug":"client-merger","name":"Merger"},"created":true}']) {
+      await w.quietly("mcp-claim", { tool_name: "mcp__figma__open_project", tool_input: {}, tool_response: [{ type: "text", text }] });
+    }
     await w.hook("session-start-startup");
     await w.settled();
     assert.equal(w.calls[0].body.project, "my-app");
@@ -713,6 +939,20 @@ describe("the script", { concurrency: TOGETHER }, () => {
     assert.ok(w.checks()[1].ranAt <= times[0]);
   });
 
+  test("after the clock was set back, times keep the same distance from the real ones", async (t) => {
+    const w = await world(t);
+    const HALF_HOUR = 1_800_000;
+    await w.command("bash-pass", { extra: { SHIFT: String(HALF_HOUR) } });
+    await w.command("bash-fail");
+    // Twenty minutes later.
+    await w.quietly("stop", {}, { SHIFT: "1200000" });
+    // How far each is ahead of now, give or take the time a busy computer needs.
+    const ahead = w.calls.map((call) => Math.round((call.body.sentAt - call.at) / 300_000));
+    assert.deepEqual(ahead, [6, 6, 10]);
+    const times = w.reports().map((report) => report.sentAt);
+    assert.ok(times[0] < times[1] && times[1] < times[2]);
+  });
+
   test("many unsent checks go in reports of at most 64 KB", async (t) => {
     const w = await world(t, { answer: () => DOWN });
     await w.command("bash-pass", { command: Array.from({ length: 400 }, () => "pnpm test").join(" && ") });
@@ -799,11 +1039,15 @@ describe("the script", { concurrency: TOGETHER }, () => {
   test("a result that the script can't work out leaves its mark", async (t) => {
     const w = await world(t);
     await w.claim();
-    await w.command("bash-fail", {
-      during: () => writeFileSync(join(w.data, w.files().find((file) => basename(file).startsWith("before-"))!), '{"checks":[{}]}'),
-    });
+    const failWith = (note: string) =>
+      w.command("bash-fail", { during: () => writeFileSync(join(w.data, w.files().find((file) => basename(file).startsWith("before-"))!), note) });
+    // Half a note is as good as none.
+    await failWith('{"checks":[{}]}');
+    assert.deepEqual(results(w), [["pnpm typecheck", "", "failed", null]]);
+    assert.ok(!w.files().some((file) => basename(file).startsWith("before-")));
+    await failWith('{"checks":[null],"command":"x","folder":"x"}');
     await w.markBuilt();
-    assert.deepEqual([w.checks(), w.reports().some((report) => report.before)], [[], false]);
+    assert.deepEqual([w.checks().length, w.reports().some((report) => report.before)], [1, false]);
     assert.match(w.log(), /Something went wrong: TypeError\./);
   });
 
@@ -824,6 +1068,17 @@ describe("the script", { concurrency: TOGETHER }, () => {
     }
     assert.equal(w.reports().slice(from).length, 3);
     assert.ok(!existsSync(lock));
+  });
+
+  test("a script that runs out of time gives its lock back", async (t) => {
+    const w = await world(t);
+    // Its process id can soon belong to another program, and then the lock would look in use.
+    const code = `import { openStore } from ${JSON.stringify(pathToFileURL(join(here, "../packages/agent-plugin/src/store.mjs")).href)};
+      const session = openStore(process.env).session("s1");
+      if (await session.lock(0)) process.exit(0);
+      process.exit(1);`;
+    execFileSync(process.execPath, ["--input-type=module", "-e", code], { env: { ...env, CLAUDE_PLUGIN_DATA: w.data, CLAUDE_PLUGIN_OPTION_TOKEN: TOKEN } as NodeJS.ProcessEnv });
+    assert.deepEqual(w.files().filter((file) => basename(file) === "lock"), []);
   });
 
   test("old files are cleared, unsent ones after a week, and the log stays small", async (t) => {
@@ -889,8 +1144,35 @@ describe("time limits", { concurrency: false }, () => {
     w.self.answer = () => undefined;
     const from = w.calls.length;
     await w.quietly("stop");
-    const sent = w.reports().slice(-w.calls.slice(from).length);
-    assert.ok(sent.some((report) => report.checks) && sent.some((report) => report.claimed));
+    const sent = w.calls.slice(from).map(({ body }) => (body.source ? "start" : body.claimed ? "claimed" : body.checks ? "checks" : (body.stopped ?? "state")));
+    assert.deepEqual(sent, ["start", "claimed", "checks", "state", "ended"], `${w.files().join("\n")}\n${w.log()}`);
+  });
+
+  test("many waiting sessions and a slow disk don't hold a status change up", async (t) => {
+    const w = await world(t, { answer: () => DOWN });
+    await w.command("bash-fail");
+    const [item] = w.files().filter((file) => basename(file).startsWith("item-"));
+    const sessions = dirname(dirname(item));
+    for (let i = 0; i < 150; i++) {
+      const copy = join(w.data, sessions, i.toString(16).padStart(32, "0"));
+      mkdirSync(copy);
+      cpSync(join(w.data, item), join(copy, basename(item)));
+    }
+    w.self.answer = () => undefined;
+    const run = await w.hook("mcp-claim-before", { session_id: "s2", tool_name: "mcp__relay__mark_built", tool_input: { id: WORK } }, { SLOW: "1", READ_TAKES: "60" });
+    assert.ok(run.ms < 5_000, `took ${Math.round(run.ms)} ms`);
+    assert.ok(!w.reports().some((report) => report.before));
+  });
+
+  test("a very long command doesn't hold anything up", async (t) => {
+    const w = await world(t);
+    for (const text of ["git ".repeat(75_000), "git -c a=b ".repeat(27_000), "a ".repeat(150_000)]) {
+      const run = await w.hook("bash-pass", { tool_input: { command: text } }, { SLOW: "1" });
+      assert.ok(run.ms < 2_500, `took ${Math.round(run.ms)} ms`);
+    }
+    assert.equal(w.calls.length, 0);
+    await w.quietly("bash-pass", { tool_input: { command: "git -C . add -A && git -c a=b commit -qm x" } });
+    assert.equal(w.reports().filter((report) => report.state).length, 1);
   });
 });
 
@@ -904,7 +1186,10 @@ test("with only the token set, requests go to versolle.com", () => {
 test("what counts as never started, and what is a failure that only says so", () => {
   const root = join(folder, "outcome");
   mkdirSync(join(root, "empty"), { recursive: true });
+  mkdirSync(join(root, "bare"));
   writeFileSync(join(root, "package.json"), '{"scripts":{"test":"x"}}');
+  writeFileSync(join(root, "bare/package.json"), "{}");
+  const BARE = { subdir: "bare" };
   const missing = 'npm error Missing script: "test"\nnpm error\nnpm error To see a list of scripts, run:\nnpm error   npm run';
   const outcome = (core: string, error: string, { tool = "Bash", subdir = "", shown = core } = {}) =>
     outcomeOf({ hook_event_name: "PostToolUseFailure", tool_name: tool, tool_input: {}, error }, [{ core, shown, subdir }], (sub: string) => join(root, sub))?.result ?? null;
@@ -914,17 +1199,18 @@ test("what counts as never started, and what is a failure that only says so", ()
   const cmd = (word: string) => `'${word}' is not recognized as an internal or external command,\r\noperable program or batch file.`;
   const parser = fixture("powershell-parser-error").error as string;
   for (const [core, error, over] of [
-    ["npm test", `Exit code 1\n${missing}`],
-    ["npm test", `Exit code 1\n${missing.replaceAll("npm error", "npm ERR!")}`],
-    ["pnpm test", "Exit code 1\n ERR_PNPM_NO_SCRIPT  Missing script: test"],
+    ["npm test", `Exit code 1\n${missing}`, BARE],
+    ["npm test", `Exit code 1\n${missing.replaceAll("npm error", "npm ERR!")}`, BARE],
+    ["npm test", `Exit code 1\nnpm WARN config something\n${missing}`, BARE],
+    ["pnpm test", "Exit code 1\n ERR_PNPM_NO_SCRIPT  Missing script: test", BARE],
     ["pnpm lint", `Exit code 1\n${cmd("lint")}\nundefined\n[ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL] Command "lint" not found`],
-    ["pnpm -r lint", 'Exit code 1\nScope: 2 of 3 workspace projects\n[ERR_PNPM_RECURSIVE_RUN_NO_SCRIPT] None of the selected packages has a "lint" script'],
+    ["pnpm -r lint", 'Exit code 1\n[WARN] Something else\nScope: 2 of 3 workspace projects\n[ERR_PNPM_RECURSIVE_RUN_NO_SCRIPT] None of the selected packages has a "lint" script'],
     ["pnpm typecheck", "Exit code 1\nAlready up to date\n\nDone in 96ms using pnpm v11.8.0"],
     ["pnpm typecheck", "Exit code 1"],
     ["pnpm test", "Exit code 1\n[ERR_PNPM_NO_PKG_MANIFEST] No package.json found in C:\\x\\empty\n[ERROR] Command failed", { subdir: "empty" }],
     ["npm test", "Exit code 127\nnpm error code ENOENT\nnpm error syscall open\nnpm error path C:\\x\\empty\\package.json", { subdir: "empty" }],
-    ["yarn test", 'Exit code 1\nyarn run v1.22.22\nerror Command "test" not found.\ninfo Visit https://yarnpkg.com'],
-    ["bun run test", 'Exit code 1\nerror: Script not found "test"'],
+    ["yarn test", 'Exit code 1\nyarn run v1.22.22\nerror Command "test" not found.\ninfo Visit https://yarnpkg.com', BARE],
+    ["bun run test", 'Exit code 1\nerror: Script not found "test"', BARE],
     ["pytest", "Exit code 127\n/usr/bin/bash: line 1: pytest: command not found"],
     ["pytest", "Exit code 127\n/usr/bin/bash: line 1: pytest: command not found\nShell cwd was reset to C:\\Users\\sam\\code"],
     ["pytest", "Exit code 127\n(eval):1: command not found: pytest"],
@@ -932,13 +1218,34 @@ test("what counts as never started, and what is a failure that only says so", ()
     ["pnpm test", `Exit code 1\n${cmd("pnpm")}`],
     ["pytest", powershell("pytest"), PS],
     ["pnpm test", parser, PS],
+    ["python3 -m pytest", "Exit code 1\n/usr/bin/python3: No module named pytest"],
+    ["pnpm exec tsc", 'Exit code 1\n[ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL] Command "tsc" not found'],
   ] as Array<[string, string, Json?]>) assert.equal(outcome(core, error, over), null, `${core}: ${error}`);
+  const { outputs } = JSON.parse(readFileSync(join(here, "fixtures/never-started.json"), "utf8"));
+  for (const { command, shell, error } of outputs) assert.equal(outcome(command, error, { tool: shell }), null, `${shell}, ${command}: ${error}`);
   for (const [core, error, over] of [
     ["npm test", `Exit code 1\n\n> app@1.0.0 test\n> npm run unit\n\n${missing}`],
     ["npm test", 'Exit code 1\nnpm error Missing script: "unit"'],
     ["npm test", `Exit code 1\n${missing}`, { shown: "npm test --silent" }],
     ["pnpm test", "Exit code 1\n$ pnpm run test\n[ERR_PNPM_NO_SCRIPT] Missing script: test"],
     ["pnpm test", "Exit code 1\n$ vitest\n'vitest' is not recognized as an internal or external command,\noperable program or batch file."],
+    // The script is there. With the announcements turned off, this comes from inside it.
+    ["npm test", `Exit code 1\n${missing}`],
+    ["pnpm test", "Exit code 1\n[ERR_PNPM_NO_SCRIPT] Missing script: test"],
+    ["pnpm -r test", 'Exit code 1\n[ERR_PNPM_RECURSIVE_RUN_NO_SCRIPT] None of the selected packages has a "test" script'],
+    ["yarn test", 'Exit code 1\nUsage Error: Couldn\'t find a script named "test".'],
+    ["bun run test", 'Exit code 1\nerror: Script not found "test"'],
+    // Which package that is, and what it holds, isn't known.
+    ["pnpm lint", "Exit code 1", { shown: "pnpm lint --filter" }],
+    ["npm run lint", 'Exit code 1\nnpm error Missing script: "lint"\n1 failed'],
+    ["pnpm exec vitest run", 'Exit code 1\n[ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL] Command "tsc" not found'],
+    ["pnpm exec tsc", "Exit code 1\n[ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL] Command failed with exit code 1: tsc"],
+    ["pnpm exec tsc", 'Exit code 2\na.ts(1,1): error TS2304\n[ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL] Command "tsc" not found'],
+    ["npm run lint", 'Exit code 1\nnpm warn something\n1 problem\nnpm error Missing script: "lint"'],
+    ["python -m pytest", "Exit code 1\nE   /usr/bin/python: No module named pytest"],
+    ["python -m pytest", "Exit code 1\n/usr/bin/python: No module named pytest\n1 failed"],
+    ["python -m pytest", "Exit code 1\n/usr/bin/python: No module named requests"],
+    ["pytest", "Exit code 1\n/usr/bin/python: No module named pytest"],
     // The script is there, so it ran and said nothing.
     ["pnpm test", "Exit code 1"],
     ["pnpm test", "Exit code 1\n[ERR_PNPM_NO_PKG_MANIFEST] No package.json found in C:\\x"],
@@ -1027,6 +1334,71 @@ describe("with the real API", { concurrency: false }, () => {
     await run("session-end-exit");
     assert.equal((relay.sqlite.prepare("SELECT stopped FROM agent_runs").get() as Json).stopped, "ended");
     assert.ok(w.calls.every((call) => !call.raw.includes("SECRET")));
+  });
+
+  /** Marks a task built after a handoff, and gives the verdict. */
+  const verdictOf = async (r: Awaited<ReturnType<typeof real>>, id: string) => {
+    await r.tool("leave_handoff", { id, summary: "Done", nextAction: "None" });
+    return (await r.tool("mark_built", { id })).proof as string;
+  };
+
+  test("a pass in a worktree or an ignored repo doesn't verify the folder around it", async (t) => {
+    const r = await real(t);
+    const { w, start, tool, extra, task } = r;
+    await start("session-start-startup", "s1");
+    w.git("worktree", "add", "-q", ".claude/worktrees/x", "-b", "x");
+    w.write(".gitignore", "inner\n");
+    mkdirSync(join(w.repo, "inner"));
+    execFileSync("git", ["init", "-q"], { cwd: join(w.repo, "inner"), env: env as NodeJS.ProcessEnv });
+    for (const inside of [".claude/worktrees/x", "inner"]) {
+      const id = await task(inside);
+      await tool("claim_work", { id });
+      await w.command("bash-pass", { command: `cd ${inside} && pnpm test`, extra });
+      w.write(`${inside}/a.ts`, "broken\n");
+      assert.match(await verdictOf(r, id), /^Built, but Unverified\. Couldn't confirm which code was tested/, inside);
+    }
+  });
+
+  test("a failure that a replaced token couldn't send, and a rewritten command, don't end in Verified", async (t) => {
+    const r = await real(t);
+    const { w, relay, start, tool, task, command } = r;
+    await start("session-start-startup", "s1");
+    const first = await task("Rewritten");
+    await tool("claim_work", { id: first });
+    await w.quietly("bash-pass-before", { tool_use_id: "r" }, r.extra);
+    await w.quietly("bash-pass", { tool_use_id: "r", tool_input: { command: "pnpm test 2>&1 | tail -5" } }, r.extra);
+    assert.match(await verdictOf(r, first), /^Built, but Unverified/);
+    const id = await task("Search");
+    await tool("claim_work", { id });
+    await command("bash-pass");
+    const answer = w.self.answer;
+    w.self.answer = () => ({ status: 401, body: { error: "Unauthorized" } });
+    await command("bash-fail");
+    w.self.answer = answer;
+    r.extra.CLAUDE_PLUGIN_OPTION_TOKEN = (await relay.token("Second")).token;
+    await start("session-start-resume", "s1");
+    assert.match(await verdictOf(r, id), /^Built, but Unverified/);
+  });
+
+  test("a tool that isn't installed leaves no failure, and a clock set back does no harm", async (t) => {
+    const r = await real(t);
+    const { w, start, tool, task, command, extra } = r;
+    r.extra.SHIFT = "1800000";
+    await start("session-start-startup", "s1");
+    const id = await task("Search");
+    await tool("claim_work", { id });
+    delete r.extra.SHIFT;
+    await w.command("bash-fail", { command: "python -m pytest", over: { error: "Exit code 1\n/usr/bin/python: No module named pytest" }, extra });
+    await command("bash-pass");
+    assert.equal(await verdictOf(r, id), "Verified. Checks passed on the current code.");
+  });
+
+  test("a folder without a remote uses the project that open_project really names", async (t) => {
+    const { w, start, tool } = await real(t);
+    w.git("remote", "remove", "origin");
+    await tool("open_project", { project: "app" });
+    await start("session-start-startup", "s1");
+    assert.equal(w.calls.at(-1)!.body.project, "app");
   });
 
   test("after /clear with a slow end, the new session finds the task free", async (t) => {

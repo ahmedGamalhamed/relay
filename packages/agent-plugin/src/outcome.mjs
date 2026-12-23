@@ -1,7 +1,7 @@
 // Reads from a finished command how it went. Claude Code gives no exit code when a command works, and says "worked" in
 // some cases where nobody can tell. Whatever isn't sure is unknown.
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const UNKNOWN = (why = null) => ({ result: "unknown", why });
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -46,7 +46,7 @@ function neverStarted(tool, error, checks, folderOf) {
   if (tool === "PowerShell" && isParserError(output)) return true;
   return checks.some((check) => {
     const words = check.core.split(" ");
-    return isNoCommand(tool, code, output, escaped(words[0])) || isNoScript(check, words, output, folderOf);
+    return isNoCommand(tool, code, output, escaped(words[0])) || isNoModule(words, output) || isNoScript(check, words, output, folderOf);
   });
 }
 
@@ -70,40 +70,63 @@ function isNoCommand(tool, code, output, name) {
   return code === "127" && new RegExp(`^(${shells.join("|")})$`).test(output);
 }
 
+/** Python's whole answer to "python -m pytest" without pytest. */
+const isNoModule = ([, option, name], output) =>
+  option === "-m" && new RegExp(`^(([A-Za-z]:)?[\\\\/][^:\\n]*[\\\\/])?[Pp]ython[\\d.]*(\\.exe)?: No module named ${escaped(name)}$`).test(output);
+
 const PNPM_FIRST = /^(Scope: .*|Already up to date|Done in .* using pnpm .*|Lockfile .*|✓ .*|\s*)$/;
+// Warnings about settings and versions, which can come before and between the lines of the message.
+const WARNING = { npm: /^npm (warn|WARN) /, pnpm: /^\[WARN\] / };
+const NO_PACKAGE = {
+  npm: /^npm (error|ERR!) code ENOENT\nnpm (error|ERR!) syscall open\n/,
+  pnpm: /^\[?ERR_PNPM_NO_(PKG|IMPORTER)_MANIFEST/,
+};
 
 /** Whether the package manager found no such script, or no package at all. */
 function isNoScript({ core, shown, subdir }, words, output, folderOf) {
   const [manager] = words;
-  // Without the lines that announce a script, a message could come from inside it.
-  if (!["pnpm", "npm", "yarn", "bun"].includes(manager) || /\s(-s|--silent)\b/.test(shown) || words.includes("exec")) return false;
-  const name = escaped(words.at(-1));
-  const lines = output.split("\n");
+  if (!["pnpm", "npm", "yarn", "bun"].includes(manager)) return false;
+  // Without the lines that announce a script, a message could come from inside it. And which package was meant by a
+  // name isn't known here, so neither is whether it has the script.
+  if (/\s(-s|--silent|-F|--filter|-w|--workspace)\b/.test(shown)) return false;
+  const lines = output.split("\n").filter((line) => !WARNING[manager]?.test(line));
   while (manager === "pnpm" && lines.length && PNPM_FIRST.test(lines[0])) lines.shift();
   const said = lines.join("\n");
+  const folder = folderOf(subdir);
+  if (!folder) return false;
+  if (NO_PACKAGE[manager]?.test(said)) return !existsSync(join(folder, "package.json"));
+  const runs = words.includes("exec") ? words[words.indexOf("exec") + 1] : words.at(-1);
+  const name = escaped(runs);
+  // Announcements can also be turned off in a settings file. Where the script exists, it ran.
+  if (hasScript(folder, runs)) return false;
+  if (manager === "pnpm" && isNoProgram(name, said)) return true;
+  if (words.includes("exec")) return false;
   if (manager === "yarn") return new RegExp(`^(yarn run v\\S+\\n)?(error Command "${name}" not found\\.|Usage Error: Couldn't find a script named "${name}"\\.)`).test(said);
   if (manager === "bun") return new RegExp(`^error: Script not found "${name}"`).test(said);
-
-  const folder = folderOf(subdir);
-  const manifest = folder && join(folder, "package.json");
-  if (manager === "npm") {
-    if (new RegExp(`^npm (error|ERR!) Missing script: "${name}"`).test(said)) return true;
-    return /^npm (error|ERR!) code ENOENT\nnpm (error|ERR!) syscall open\n/.test(said) && manifest !== null && !existsSync(manifest);
-  }
+  if (manager === "npm") return new RegExp(`^npm (error|ERR!) Missing script: "${name}"(\\nnpm .*)*$`).test(said);
   if (new RegExp(`^\\[?ERR_PNPM_NO_SCRIPT\\]? +Missing script: "?${name}"?(\\n|$)`).test(said)) return true;
   if (new RegExp(`^\\[?ERR_PNPM_RECURSIVE_RUN_NO_SCRIPT\\]? +None of the .*packages has a "${name}" script`).test(said)) return true;
-  // For a name that isn't a script pnpm looks for a program.
-  const noProgram = `^('${name}' is not recognized as .*\\n.*\\n)?(undefined\\n)?\\[?ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL\\]? +Command "${name}" not found$`;
-  if (new RegExp(noProgram).test(said)) return true;
-  if (/^\[?ERR_PNPM_NO_(PKG|IMPORTER)_MANIFEST/.test(said)) return manifest !== null && !existsSync(manifest);
   // pnpm 11 says nothing at all when there is no "test" script.
-  return said === "" && manifest !== null && !hasScript(manifest, words.at(-1));
+  return said === "";
 }
 
-function hasScript(manifest, name) {
+/** pnpm looks for a program after "exec", and for a name that isn't a script. Windows adds its own message. */
+function isNoProgram(name, said) {
+  const windows = `'${name}' is not recognized as an internal or external command,\\noperable program or batch file\\.`;
+  const [first, ...more] = said.replace(new RegExp(`(^|\\n)${windows}(?=\\n|$)`), "").replace(/(^|\n)undefined(?=\n|$)/, "").trim().split("\n");
+  return !more.length && new RegExp(`^\\[?ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL\\]? +Command "${name}" not found$`).test(first);
+}
+
+/** Whether the nearest package.json has the script. It has if nobody can tell. */
+function hasScript(folder, name) {
+  let at = folder;
+  while (!existsSync(join(at, "package.json"))) {
+    if (dirname(at) === at) return false;
+    at = dirname(at);
+  }
   try {
-    return JSON.parse(readFileSync(manifest, "utf8")).scripts?.[name] !== undefined;
+    return JSON.parse(readFileSync(join(at, "package.json"), "utf8")).scripts?.[name] !== undefined;
   } catch {
-    return true; // Can't tell, so it is a failure.
+    return true;
   }
 }
