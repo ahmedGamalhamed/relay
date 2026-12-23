@@ -12,7 +12,7 @@ This guide covers what each agent reads, the built-in ways to move things across
 | MCP servers | `claude mcp add`, stored in `~/.claude.json` or `.mcp.json` | `[mcp_servers]` in `~/.codex/config.toml` |
 | Reopen a session | `claude --continue`, `claude --resume` | `codex resume`, `codex resume --last` |
 
-Sources: Anthropic's [memory](https://code.claude.com/docs/en/memory) and [sessions](https://code.claude.com/docs/en/sessions) docs, and OpenAI's [AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md) and [memories](https://learn.chatgpt.com/docs/customization/memories?surface=cli) docs, read December 21, 2026.
+Sources: Anthropic's [memory](https://code.claude.com/docs/en/memory) and [sessions](https://code.claude.com/docs/en/sessions) docs, and OpenAI's [AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md) and [memories](https://learn.chatgpt.com/docs/customization/memories?surface=cli) docs, read December 23, 2026.
 
 Everything in the table lives on one computer. Nothing in it syncs between the two agents, or between your machines.
 
@@ -31,12 +31,16 @@ That works on older Claude Code versions too. [AGENTS.md vs CLAUDE.md](/guides/a
 
 ## Step 2: move the setup and the session across
 
-Both companies now ship ways to carry things from Claude Code to Codex:
+Both companies now ship ways to carry things across:
 
 - **Codex's import.** Run `/import` in an idle Codex CLI session, or use Settings > Import in the desktop app. It brings over recent Claude Code chats, turns instruction files into AGENTS.md and `settings.json` into `config.toml`, and copies skills, commands, MCP config and project memories. Your Claude Code setup is left as it was. Review permissions, MCP sign-ins and hooks afterwards ([OpenAI's import docs](https://learn.chatgpt.com/docs/import)).
 - **OpenAI's Claude Code plugin.** [codex-plugin-cc](https://github.com/openai/codex-plugin-cc) adds `/codex:*` commands to Claude Code. `/codex:review` asks Codex to review the current work, and `/codex:transfer` turns the current Claude Code session into a Codex thread and prints the `codex resume` command to continue it. Its use counts toward your Codex limits.
 
-Both are snapshots. They copy what exists at that moment, in one direction. A rule you add in Claude Code tomorrow, a note Codex saves on Thursday, or a task you finish in one, doesn't reach the other until you copy it again.
+- **Claude Code's import.** `/import codex` goes the other way, and brings instruction files, MCP servers, commands, subagents and skills into Claude Code. Its docs don't list past chats or memories ([commands reference](https://code.claude.com/docs/en/commands)).
+
+[Moving from Claude Code to Codex](/guides/claude-code-to-codex-migration) covers what each import copies and what to check afterwards.
+
+These are copies, and each goes one way. The ChatGPT desktop app can keep a Claude Code import up to date automatically, but nothing Codex learns goes back: a note Codex saves on Thursday, or a task it finishes, doesn't reach Claude Code.
 
 ## Step 3: keep one shared memory between them
 
@@ -70,7 +74,7 @@ If running out of usage is what sends you to the other agent, see [what to do wh
 
 ### Can Claude Code and Codex share context?
 
-Not on their own: each keeps its own instructions, memory and sessions on the local computer. Share rules through AGENTS.md, copy setup and sessions across with Codex's `/import` or `/codex:transfer`, and use a shared MCP service for notes, tasks and handoffs that change every day.
+Not on their own: each keeps its own instructions, memory and sessions on the local computer. Share rules through AGENTS.md, copy setup and sessions across with `/import` or `/codex:transfer`, and use a shared MCP service for notes, tasks and handoffs that change every day.
 
 ### Does Codex read CLAUDE.md?
 
