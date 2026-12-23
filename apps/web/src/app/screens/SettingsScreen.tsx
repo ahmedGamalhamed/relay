@@ -222,11 +222,13 @@ function Billing() {
   const { enabled, clientToken, environment, prices } = me.paddle;
   const { paid, hosted, overdue } = me.billing;
   const subscribed = paid || overdue;
+  const owner = me.user.role === "owner";
+  const canPay = enabled && owner;
   const { run, busy, error } = useAction();
   const [setup, setSetup] = useState<"waiting" | "slow" | null>(null);
   const period = useRef<"monthly" | "yearly">("monthly");
   useEffect(() => {
-    if (!enabled || !clientToken || paddleJs()) return;
+    if (!canPay || !clientToken || paddleJs()) return;
     const script = document.createElement("script");
     script.src = "https://cdn.paddle.com/paddle/v2/paddle.js";
     script.async = true;
@@ -241,7 +243,7 @@ function Billing() {
       });
     };
     document.body.appendChild(script);
-  }, [enabled, clientToken, environment]);
+  }, [canPay, clientToken, environment]);
   useEffect(() => {
     const completed = (event: Event) => {
       setSetup("waiting");
@@ -288,7 +290,10 @@ function Billing() {
       paddle.Checkout.open({ items: [{ priceId: prices[choice], quantity: 1 }], customData: { workspace_id: me.workspace.id } });
     });
   let text = "There's no paid plan on this site, so there's nothing to pay.";
-  if (paid) text = `This workspace has the ${me.workspace.plan} plan (${me.workspace.subscriptionStatus}).`;
+  if (!owner && paid) text = `This workspace has the ${me.workspace.plan} plan (${me.workspace.subscriptionStatus}). An owner manages it.`;
+  else if (!owner && overdue) text = "The last payment didn't go through, so the plan is off for now. An owner can update the card here.";
+  else if (!owner && enabled) text = "Inviting teammates needs the paid plan. An owner can subscribe here.";
+  else if (paid) text = `This workspace has the ${me.workspace.plan} plan (${me.workspace.subscriptionStatus}).`;
   else if (overdue) text = "Your last payment didn't go through, so the plan is off for now. Update your card, and the plan comes back on once the payment goes through.";
   else if (setup === "waiting") text = "Payment received. Turning on your plan, which takes a few seconds…";
   else if (setup === "slow") text = "Your payment went through and Paddle has emailed your receipt, but the plan isn't on yet. Reload this page in a minute.";
@@ -297,8 +302,8 @@ function Billing() {
   return (
     <Panel title="Billing">
       <p className="text-sm leading-relaxed text-muted">{text}</p>
-      {enabled && subscribed && <Button className="mt-4" disabled={busy} onClick={() => open()}>{overdue ? "Update your card" : "Manage subscription"}</Button>}
-      {enabled && !subscribed && !setup && (
+      {canPay && subscribed && <Button className="mt-4" disabled={busy} onClick={() => open()}>{overdue ? "Update your card" : "Manage subscription"}</Button>}
+      {canPay && !subscribed && !setup && (
         <div className="mt-4 flex flex-wrap gap-2">
           <Button disabled={busy} onClick={() => open("yearly")}>Pay yearly, {teamPrice.yearly.text}</Button>
           <Button kind="quiet" disabled={busy} onClick={() => open("monthly")}>Pay monthly, {teamPrice.monthly.text}</Button>

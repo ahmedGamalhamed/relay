@@ -493,6 +493,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "billing/portal" && method === "POST") {
+    if (user.role !== "owner") return json({ error: "Only owners can open billing" }, 403);
     const workspace = await db.select().from(workspaces).where(eq(workspaces.id, user.workspaceId)).get();
     if (!workspace?.paddleCustomerId) return json({ error: "No Paddle customer is linked to this workspace" }, 400);
     try {
