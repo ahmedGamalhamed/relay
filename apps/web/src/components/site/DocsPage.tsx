@@ -156,7 +156,7 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
       box: (
         <div className="space-y-5 leading-relaxed text-muted">
           <div>{turnOffHere}</div>
-          <p>If you also connected Claude Code with <InlineCode>claude mcp add</InlineCode> or through claude.ai, that connection stays on. Type <InlineCode>/mcp</InlineCode> in Claude Code in that repo and turn it off there too.</p>
+          <p>If you also connected Claude Code with <InlineCode>claude mcp add</InlineCode> or through claude.ai, that connection stays on. Run <InlineCode>claude</InlineCode> in a terminal in that repo, type <InlineCode>/mcp</InlineCode> and turn it off there too. In the Claude desktop app and in cloud sessions, this may not turn off a claude.ai connection. Disconnect Versolle in claude.ai's connector settings, or don't use those for this repo.</p>
           <p>Codex and other agents you connected can still add the repo, so don't use them there while they're connected to Versolle.</p>
         </div>
       ),

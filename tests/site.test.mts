@@ -265,6 +265,12 @@ test("every page that says what the plugin sends also says what it sends from a 
   }
 });
 
+test("the docs say how to turn off a connection without the plugin, and where that isn't enough", () => {
+  const off = saying(repo("apps/web/src/components/site/DocsPage.tsx"), /If you also connected Claude Code/);
+  for (const words of ["in a terminal in that repo", "/mcp", "In the Claude desktop app and in cloud sessions, this may not turn off a claude.ai connection", "claude.ai's connector settings"]) assert.ok(off.includes(words), words);
+  assert.match(repo("apps/web/src/use-cases/client-projects.md"), /\[turn that connection off there too\]\(\/docs#plugin-off\)/);
+});
+
 test("the docs name the test commands that the plugin recognizes, and no other", async () => {
   const { parseChecks, TESTS } = await import("../packages/agent-plugin/src/checks.mjs");
   const { testCommands, testScripts } = await import("../apps/web/src/lib/commands.ts");

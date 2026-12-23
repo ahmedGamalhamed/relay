@@ -33,7 +33,7 @@ This matters, so here is exactly what Versolle does and doesn't do:
 - **A connected agent could ask for another project.** Access covers your whole workspace, and can't yet be limited to one project.
 - **Don't invite a client to a workspace that holds other clients.** Everyone in it can see every project.
 - **From a repo you haven't added, the Claude Code plugin reports only that a session started:** the repo's address, your computer's name and a few technical ids. In a session that has a project, it reports the branch, commit titles, file names and check results. These reports never contain code.
-- **Claude can add a repo too,** by opening it in Versolle. To keep Claude Code from doing that, [turn the plugin off there](/docs#plugin-off). If you also connected Claude Code without the plugin, turn that connection off there too. Codex and other agents you connected can still add it, so don't use them in that repo while they're connected to Versolle.
+- **Claude can add a repo too,** by opening it in Versolle. To keep Claude Code from doing that, [turn the plugin off there](/docs#plugin-off). If you also connected Claude Code without the plugin, [turn that connection off there too](/docs#plugin-off). Codex and other agents you connected can still add it, so don't use them in that repo while they're connected to Versolle.
 - **Start a new Claude Code session for each client.** Once a session has a project, the plugin also reports from other repos that session works in.
 - **If a contract says project data must stay on systems you control,** [host Versolle yourself](/use-cases/self-hosted), or leave that client out.
 
