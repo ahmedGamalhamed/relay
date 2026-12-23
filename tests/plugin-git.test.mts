@@ -603,7 +603,7 @@ test("the state says what changed since the session started, and no more", () =>
     root: repo.path,
     branch: "main",
     commit: third,
-    commits: [{ id: third, subject: "Third" }, { id: second, subject: "Second: with a colon" }],
+    commits: [{ id: third, subject: "Third", made: madeOn(repo, third, "main") }, { id: second, subject: "Second: with a colon", made: madeOn(repo, second, "main") }],
     files: ["a.ts", "new/d.ts", "c.ts", "b.ts"],
     uncommitted: ["a.ts", "new/d.ts"],
     unpushed: 2,
@@ -624,6 +624,138 @@ test("the state says what changed since the session started, and no more", () =>
   const { commits, files, repo: address } = state(repo.path, third);
   assert.deepEqual({ commits, files }, missing);
   assert.equal(address, null, "no remote");
+});
+
+/** The mark a commit should have: when git says it was committed, and the branch. */
+const madeOn = (repo: Repo, commit: string, branch: string) => ({ at: Number(repo.git("show", "-s", "--format=%ct", commit)) * 1000, branch });
+/** The commits since `since`, newest first, each with the branch it was made on here, or null. */
+const makers = (repo: Repo, since: string) =>
+  Object.fromEntries(state(repo.path, since).commits.map(({ subject, made }: any) => [subject, made?.branch ?? null]));
+
+/** This folder's repo, a teammate's clone, and the server both push to. */
+function team(name: string) {
+  const mine = copyOf(one, name);
+  const hub = join(folder, `${name}-hub`);
+  mine.git("clone", "-q", "--bare", ".", hub);
+  mine.git("remote", "add", "origin", hub);
+  mine.git("push", "-q", "-u", "origin", "main");
+  mine.git("clone", "-q", hub, join(folder, `${name}-mate`));
+  const mate = repoAt(join(folder, `${name}-mate`));
+  const start = mine.head();
+  const save = (repo: Repo, message: string) => {
+    repo.write(`${message}.ts`, message);
+    repo.commit(message);
+  };
+  /** A pull request that somebody merges on the server. */
+  const merge = (...how: string[]) => {
+    mate.git("fetch", "-q");
+    mate.git("merge", "-q", ...how, "origin/feature");
+    if (how.includes("--squash")) mate.git("commit", "-q", "-m", "Squashed");
+    mate.git("push", "-q");
+  };
+  return { mine, mate, start, save, merge };
+}
+
+test("a pulled commit has no mark, and a merged one keeps the branch it was made on", () => {
+  const { mine, mate, start, save, merge } = team("pulls");
+  save(mate, "Mate");
+  mate.git("push", "-q");
+  // All in one go, so nothing was reported on the way.
+  mine.git("checkout", "-q", "-b", "feature");
+  save(mine, "Own");
+  mine.git("push", "-q", "origin", "feature");
+  mine.git("checkout", "-q", "main");
+  mine.git("pull", "-q");
+  assert.deepEqual(makers(mine, start), { Mate: null });
+  merge("--no-ff", "-m", "Merge PR");
+  mine.git("pull", "-q");
+  assert.deepEqual(makers(mine, start), { "Merge PR": null, Mate: null, Own: "feature" });
+  // Merged by hand here, which makes a commit. A pull that has to merge isn't the task's work.
+  mine.git("checkout", "-q", "-b", "other", start);
+  save(mine, "Aside");
+  mine.git("checkout", "-q", "main");
+  mine.git("merge", "-q", "-m", "By hand", "other");
+  save(mate, "Later");
+  mate.git("push", "-q");
+  mine.git("pull", "-q", "--no-rebase", "--no-edit");
+  const { Own, Aside, Later, "By hand": hand, ...rest } = makers(mine, start);
+  assert.deepEqual([Own, Aside, Later, hand], ["feature", "other", null, "main"]);
+  assert.deepEqual(Object.values(rest), [null, null, null]);
+});
+
+test("after a squash merge the pulled commit has no mark", () => {
+  const { mine, start, save, merge } = team("squash");
+  mine.git("checkout", "-q", "-b", "feature");
+  save(mine, "Own");
+  mine.git("push", "-q", "origin", "feature");
+  merge("--squash");
+  mine.git("checkout", "-q", "main");
+  mine.git("pull", "-q");
+  assert.deepEqual(makers(mine, start), { Squashed: null });
+});
+
+test("a rebase, an amend, a cherry-pick and a revert make commits, and a fast-forward makes none", () => {
+  const { mine, mate, start, save } = team("rewrites");
+  save(mine, "Own");
+  save(mate, "Mate");
+  mate.git("push", "-q");
+  mine.git("pull", "-q", "--rebase", "origin", "main");
+  assert.deepEqual(makers(mine, start), { Own: "main", Mate: null });
+  mine.git("commit", "-q", "--amend", "-m", "Amended");
+  mine.git("revert", "--no-edit", "HEAD");
+  assert.deepEqual(makers(mine, start), { 'Revert "Amended"': "main", Amended: "main", Mate: null });
+  // Off any branch.
+  mine.git("checkout", "-q", "--detach");
+  save(mine, "Loose");
+  assert.equal(makers(mine, start).Loose, "detached HEAD");
+  const loose = mine.git("rev-parse", "HEAD");
+  mine.git("checkout", "-q", "main");
+  mine.git("cherry-pick", "--ff", loose);
+  assert.equal(makers(mine, start).Loose, "detached HEAD", "it was made before the fast-forward");
+  mine.git("reset", "-q", "--hard", "HEAD~1");
+  mine.git("cherry-pick", "-x", loose);
+  assert.equal(makers(mine, start).Loose, "main");
+  save(mate, "Theirs");
+  mate.git("push", "-q");
+  mine.git("fetch", "-q");
+  mine.git("checkout", "-q", "-b", "ff", "origin/main~1");
+  mine.git("cherry-pick", "--ff", "origin/main");
+  assert.deepEqual(makers(mine, start), { Theirs: null, Mate: null });
+});
+
+test("a helper's commit from its own worktree has a mark there, and none in the folder it was merged into", () => {
+  const { mine, start } = team("helper");
+  const path = join(folder, "helper-worktree");
+  mine.git("worktree", "add", "-q", path, "-b", "helper");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: path, stdio: "pipe" });
+  writeFileSync(join(path, "h.ts"), "h");
+  git("add", "-A");
+  git("commit", "-q", "-m", "Helper");
+  assert.equal((state(path, start).commits[0] as any).made.branch, "helper");
+  mine.git("merge", "-q", "helper");
+  assert.deepEqual(makers(mine, start), { Helper: null });
+});
+
+test("a branch made for work that is already committed takes it along", () => {
+  const { mine, start, save } = team("moved");
+  save(mine, "Own");
+  mine.git("checkout", "-q", "-b", "feature");
+  assert.deepEqual(makers(mine, start), { Own: "feature" });
+});
+
+test("without HEAD's log, or with one that has fallen behind, no commit has a mark", () => {
+  const { mine, start, save } = team("no-log");
+  save(mine, "Own");
+  mine.git("-c", "core.logAllRefUpdates=false", "commit", "-q", "--allow-empty", "-m", "Quiet");
+  assert.equal(makers(mine, start).Own, "main");
+  const log = join(mine.path, ".git/logs/HEAD");
+  const text = readFileSync(log, "utf8");
+  writeFileSync(log, text.split("\n").slice(0, -2).join("\n") + "\n");
+  assert.deepEqual(makers(mine, start), { Quiet: null, Own: null });
+  writeFileSync(log, "\0\0 not a log\n");
+  assert.deepEqual(makers(mine, start), { Quiet: null, Own: null });
+  rmSync(log);
+  assert.deepEqual(makers(mine, start), { Quiet: null, Own: null });
 });
 
 test("an address is sent without its login, or not at all", () => {

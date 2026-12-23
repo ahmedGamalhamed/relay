@@ -115,6 +115,13 @@ Tasks built without the plugin, including every task built before it, show **No 
 **State** means: branch, latest commit, commits since the session started, changed and uncommitted files, number of
 unpushed commits, and the folder's content id.
 
+**Whose commit it is.** The commits since the start include other people's that were pulled in. HEAD's own log, a file in
+the repo's git folder, says which were made in this folder, when and on which branch: by a commit, an amend, a cherry-pick,
+a revert, a rebase, or a merge that makes a commit. A pull, a fast-forward, a reset and a checkout make none. Only a commit
+made here after the claim stands for the task: it goes in the task's log, and gives its handoff the branch and commit that
+merges are found by. The others stay in the facts. Without the log nobody can tell, so then no commit counts and nothing
+moves. What an agent names in its handoff, and what the git hook reports, counts as before.
+
 "No" means the sending carries on by itself, even if Claude Code exits straight after.
 
 If sending fails, the script keeps unsent check results in the plugin's data folder and sends them next time. State is
@@ -254,8 +261,9 @@ say "may include another session's changes". A verdict still holds, because the 
   how the session started, the time of each report, how it stopped (limit, error or ended) and whether its last turn was open.
 - **Folder:** repo address without a login, a hash of the folder path, and for a folder without a remote the slug of the
   project it used last.
-- **State:** branch, latest commit, ids and subjects of up to 50 commits, names of up to 50 files and which of them are not
-  committed, the number of unpushed commits, and the content id from section 3.
+- **State:** branch, latest commit, ids and subjects of up to 50 commits, for those made in the folder also when and on
+  which branch, names of up to 50 files and which of them are not committed, the number of unpushed commits, and the content
+  id from section 3.
 - **Checks:** the recognised command, its kind, the subfolder it ran in, the comparison id from section 7, passed, failed or
   unknown and why, whether it was full, the content id it ran on, and when.
 - **Task:** the ids of the task claimed or being marked, and of the claim.

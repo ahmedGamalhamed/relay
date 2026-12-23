@@ -3,7 +3,7 @@ import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import type { Db } from "../db";
 import { activity, agentRuns, checkpoints, handoffs, projects, sessions, workItems } from "../db/schema";
-import { addCommit, claimRefusal, FILE_LIMIT, gitDetails, pickSession, recoveredHandoff, type Checkpoint, type Commit, type Left } from "./checkpoint";
+import { addCommit, claimRefusal, FILE_LIMIT, gitDetails, latestGit, pickSession, recoveredHandoff, type Checkpoint, type Commit, type Left } from "./checkpoint";
 import { broughtNothing, factReads, readFacts, stoppedNow, withLate, type Facts } from "./facts";
 import { repoKey } from "./github-url";
 import { id, now, parseJsonArray } from "./ids";
@@ -215,14 +215,17 @@ export async function handoffWrites(db: Db, item: { id: string; workspaceId: str
   const last = await getLastSession(db, item.id);
   const open = last?.status === "active" ? last : null;
   const known = last && (await readClaim(db, item.id, last.id));
-  const git = gitDetails(written, open && known ? known.saved : null);
+  const named = gitDetails(written, open && known ? known.saved : null);
+  // The claim can have ended already, as when an agent corrects its handoff.
+  const own = known?.facts && !named.gitBranch && !named.gitCommit ? latestGit(known.saved, known.facts) : null;
+  const git = own ? { ...named, gitBranch: own.gitBranch, gitCommit: own.gitCommit } : named;
   const row = handoffRow(
     item.id,
     open?.id || null,
     {
       ...written,
+      // Not the branch the folder is on now: that can be main, or somebody else's. It stays in the facts.
       ...git,
-      gitBranch: git.gitBranch || known?.facts?.branch || null,
       machine: written.machine || open?.machine,
       agent: written.agent || open?.actorName,
     },
@@ -318,12 +321,14 @@ export async function recordCommit(db: Db, workspaceId: string, repo: string | n
 /**
  * Adds commits, oldest first, to a session's checkpoint and its task's activity. The git hook and the plugin can both
  * report a commit, even at the same moment, so the activity's id comes from the commit and a second one is left out.
+ * `seen` says when the session first saw a commit: one made before that doesn't take its place as the latest.
  */
 export async function addCommits(
   db: Db,
   workspaceId: string,
   session: { id: string; workItemId: string; actorName: string },
   commits: Commit[],
+  seen: Record<string, number> = {},
 ) {
   const entries = commits.map((commit) => ({ commit, id: `act_${session.workItemId}_${commit.commit.slice(0, 7).toLowerCase()}` }));
   // The checkpoint is read first. Two writers at the same moment can still overwrite each other's, which can lose a
@@ -333,7 +338,11 @@ export async function addCommits(
   const known = new Set(logged.map((row) => row.id));
   const fresh = entries.filter((entry) => !known.has(entry.id));
   if (!fresh.length) return;
-  const next = fresh.slice(1).reduce((point, entry) => addCommit(point, entry.commit), addCommit(previous, fresh[0].commit));
+  const next = fresh.reduce<Checkpoint | null>((point, { commit }) => {
+    const added = addCommit(point, commit);
+    if (!point || commit.madeAt === undefined || commit.madeAt >= (seen[point.gitCommit] ?? 0)) return added;
+    return { ...added, gitBranch: point.gitBranch, gitCommit: point.gitCommit, subject: point.subject };
+  }, previous)!;
   const row = { ...next, filesTouched: JSON.stringify(next.filesTouched), updatedAt: now() };
   // Together, so that a failed write leaves the commit to be added next time.
   await db.batch([

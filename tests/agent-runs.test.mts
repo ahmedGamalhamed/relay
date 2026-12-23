@@ -37,8 +37,11 @@ async function send(token: string | null, body: unknown, headers: Record<string,
 let last = 0;
 const tick = () => (last = Math.max(Date.now(), last + 1));
 const report = (over: Record<string, unknown> = {}) => ({ v: "1.0.0", agent: "claude-code", session: "s1", sentAt: tick(), ...over });
-const state = (over: Record<string, unknown> = {}) => ({
-  repo: REPO, branch: "main", commit: A, commits: [], files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
+/** Marks commits as made in the folder just now, as the plugin does, unless they say otherwise. */
+const made = (commits: any[] = [], branch: unknown = "main", at = tick()) => commits.map((commit) => ({ made: { at, branch }, ...commit }));
+const state = ({ commits, ...over }: Record<string, any> = {}) => ({
+  repo: REPO, branch: "main", commit: A, files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
+  commits: made(commits, over.branch),
 });
 const check = (over: Record<string, unknown> = {}) => ({
   toolUseId: "toolu_1", checkId: "k1", shown: "pnpm test", core: "pnpm test", subdir: "", kind: "test", full: true, whole: true,
@@ -207,6 +210,7 @@ test("a bad report gives 400 and stores nothing", async () => {
     report({ state: state({ commits: [{ id: "x", subject: "y" }] }) }), report({ state: state({ files: [1] }) }),
     report({ state: state({ uncommitted: "a.ts" }) }), report({ state: state({ unpushed: "2" }) }),
     report({ state: state({ contentId: 5 }) }),
+    ...["feat", { at: "now", branch: "feat" }, { at: 1 }].map((made) => report({ state: state({ commits: [{ id: A, subject: "One", made }] }) })),
     report({ checks: {} }), report({ checks: [null] }),
     ...[
       { toolUseId: "" }, { checkId: 1 }, { shown: undefined }, { core: "" }, { subdir: null }, { kind: 2 }, { full: "yes" },
@@ -438,6 +442,16 @@ test("a commit already stored by the git hook isn't added to the activity twice"
   assert.deepEqual(await (await hook(B, "Two")).json(), { recorded: true, work: run(relay).work_item_id });
   assert.deepEqual(commitsLogged(relay), [`${A.slice(0, 7)} One`, `${B.slice(0, 7)} Two`]);
   assert.equal(all(relay, "SELECT commits FROM checkpoints")[0].commits, 2);
+});
+
+test("a commit that isn't marked as made in the folder is stored, but isn't the task's", async () => {
+  const { relay, token } = await setup();
+  await send(token, report());
+  await claim(relay, token);
+  const pulled = [{ id: B, subject: "Pulled", made: null }, { id: A, subject: "Older plugin", made: undefined }];
+  assert.equal((await send(token, report({ state: state({ commits: pulled }) }))).status, 200);
+  assert.deepEqual(saved(relay).commits, [{ id: B, subject: "Pulled" }, { id: A, subject: "Older plugin" }]);
+  assert.deepEqual([commitsLogged(relay), all(relay, "SELECT * FROM checkpoints").length], [[], 0]);
 });
 
 test("commits are left alone once the handoff has ended the claim", async () => {

@@ -4,7 +4,7 @@ import type { Db } from "../db";
 import { agentRuns, runChecks } from "../db/schema";
 import { sha256 } from "./crypto";
 import { decideProof, fewChecks, type Proof, type RanOn, type Read } from "./proof";
-import type { State } from "./runs";
+import type { SeenCommit, State } from "./runs";
 
 export type Run = typeof agentRuns.$inferSelect;
 /**
@@ -17,7 +17,7 @@ export type Facts = {
   at: number; // when git was read
   branch: string;
   commit: string | null;
-  commits: Array<{ id: string; subject: string }>;
+  commits: SeenCommit[]; // "made" is only on the task's own work, and its time is on our clock
   files: string[];
   uncommitted: string[];
   unpushed: number | null;
@@ -70,6 +70,12 @@ const seenByOthers = sql<string>`(SELECT json_group_object(id, at) FROM (
 /** In one folder a session and its subagents all see each commit. It belongs to the one that saw it first. */
 export const sawFirst = (agentId: string, at: number, others: number | undefined) =>
   others === undefined || at < others || (at === others && !agentId);
+
+/**
+ * Whether a commit was made in the folder after a claim. A pull brings back commits of earlier tasks too, which this
+ * run may never have seen.
+ */
+export const madeSince = (made: SeenCommit["made"], claimedAt: number) => made !== undefined && made.at > claimedAt;
 
 const findRuns = (db: Db, which: SQL | undefined, most = 1) =>
   db
@@ -153,10 +159,13 @@ export function readFacts(
   const state: (State & { at: number; idAt: number }) | null = found?.run.state ? JSON.parse(found.run.state) : null;
   if (!found || !state?.at) return null;
   const { run } = found;
-  const { commits: mine, to } = held(found, sessionId);
-  const commits = state.commits.filter((commit) => mine.has(commit.id));
+  const { commits: mine, from, to } = held(found, sessionId);
+  const offset = run.clockOffset ?? 0;
+  const commits = state.commits
+    .filter((commit) => mine.has(commit.id))
+    .map(({ made, ...commit }) => (madeSince(made, from) ? { ...commit, made: { ...made!, at: made!.at + offset } } : commit));
   return {
-    at: state.at + (run.clockOffset ?? 0),
+    at: state.at + offset,
     branch: state.branch,
     commit: state.commit,
     commits,

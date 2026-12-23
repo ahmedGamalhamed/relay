@@ -466,7 +466,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
         v: VERSION, agent: "claude-code", session: "s1",
         state: {
           repo: "https://github.com/acme/app.git", branch: "main", commit: w.git("rev-parse", "HEAD"),
-          commits: [{ id: w.git("rev-parse", "HEAD"), subject: "Second" }], files: ["a.ts"], uncommitted: [], unpushed: null,
+          commits: [{ id: w.git("rev-parse", "HEAD"), subject: "Second", made: { at: Number(w.git("show", "-s", "--format=%ct")) * 1000, branch: "main" } }], files: ["a.ts"], uncommitted: [], unpushed: null,
         },
       },
     );

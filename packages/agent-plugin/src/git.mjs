@@ -75,7 +75,7 @@ function locate(cwd) {
     const path = value.trim().replace(/^"(.*)"$/, "$1").replaceAll("\\\\", "\\");
     if (realpathSync.native(resolve(dir, path)) !== root) throw new Error("The content is in another folder");
   }
-  return { root, common, index: join(dir, "index"), objects: join(common, "objects"), usesLfs };
+  return { root, common, index: join(dir, "index"), log: join(dir, "logs", "HEAD"), objects: join(common, "objects"), usesLfs };
 }
 
 /** In a linked worktree or a submodule .git is a file that names the real folder. */
@@ -236,12 +236,13 @@ export function readState(cwd, since, timeoutMs = LIMIT_MS) {
     const address = attempt(() => publicAddress(git("remote", "get-url", "origin").trim()));
     const isNew = /^[0-9a-f]{40,64}$/.test(since ?? "") && commit && since !== commit;
     const commits = isNew ? attempt(() => readCommits(git, since), []) : [];
+    const made = commits.length ? attempt(() => madeHere(repo, commits, commit, branch), new Map()) : new Map();
     return {
       repo: address,
       root: repo.root,
       branch,
       commit,
-      commits: commits.map(({ id, subject }) => ({ id, subject })),
+      commits: commits.map(({ id, subject }) => ({ id, subject, made: made.get(id) })),
       files: firstFiles(repo, [...uncommitted, ...commits.flatMap(({ files }) => files)]),
       uncommitted: firstFiles(repo, uncommitted),
       unpushed,
@@ -330,6 +331,32 @@ function readStatus(text) {
     unpushed: header("ab") ? Number(/^\+(\d+)/.exec(header("ab"))[1]) : null,
     uncommitted: lines.filter((line) => line[0] in fields).map((line) => line.split(" ").slice(fields[line[0]]).join(" ")),
   };
+}
+
+// What git logs when it makes a commit. Moving to one that exists, as a pull or a fast-forward does, is logged in other words.
+const MAKES = /^(?:(?:commit(?: \([\w-]+\))?|cherry-pick|revert|(?:rebase|pull).*? \((?:pick|reword|edit|squash|fixup|continue|merge)\)): (?!fast-forward$)|merge .*?: Merge made by )/;
+
+/**
+ * Which of these commits were made in this folder, when, and on which branch, from the log git keeps of its HEAD. The
+ * others came from elsewhere, for instance with a pull. A log that doesn't end at the latest commit says nothing.
+ */
+function madeHere(repo, commits, latest, branch) {
+  const made = new Map();
+  const left = new Set(commits.map(({ id }) => id));
+  const lines = readFileSync(repo.log, "utf8").trimEnd().split("\n");
+  if (lines.at(-1).split(" ")[1] !== latest) return made;
+  let on = branch;
+  for (let i = lines.length - 1; i >= 0 && left.size; i--) {
+    const [, from, to, seconds, what] = /^(\w+) (\w+) .*? (\d+) [+-]\d+\t(.*)$/.exec(lines[i]) ?? [];
+    if (left.has(to) && MAKES.test(what)) {
+      made.set(to, { at: seconds * 1000, branch: on });
+      left.delete(to);
+    }
+    // Before a switch it was the other branch. One that starts at the same commit takes the work along.
+    const before = from !== to && /^checkout: moving from (\S+) to /.exec(what)?.[1];
+    if (before) on = /^[0-9a-f]{40,64}$/.test(before) ? "detached HEAD" : before;
+  }
+  return made;
 }
 
 /** The commits made on top of `since`, newest first. None if the branch no longer comes from it, as after a rebase. */

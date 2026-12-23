@@ -135,6 +135,8 @@ async function readTickets(db: Db, workspaceId: string, projectIds: string[]): P
 
   // Oldest first, so the latest one of each ticket stays.
   const latestHandoffs = new Map(handoffRows.map((one) => [one.workItemId, one]));
+  // A session that ended with no commit of its own doesn't change which work the ticket is about.
+  const latestGit = new Map(handoffRows.filter((one) => !one.automatic || one.branch || one.commit).map((one) => [one.workItemId, one]));
   const latestCheckpoints = new Map(checkpointRows.map((one) => [one.workItemId, one]));
   const holders = new Map(sessionRows.map((one) => [one.workItemId, one.id]));
   const work = [...handoffRows, ...checkpointRows];
@@ -144,7 +146,8 @@ async function readTickets(db: Db, workspaceId: string, projectIds: string[]): P
       const handoff = latestHandoffs.get(row.id);
       const checkpoint = latestCheckpoints.get(row.id);
       // Commits after the handoff are later work, and an older merge mustn't cover them.
-      const latest = checkpoint && checkpoint.at > (handoff?.at ?? 0) ? checkpoint : handoff;
+      const named = latestGit.get(row.id);
+      const latest = checkpoint && checkpoint.at > (named?.at ?? 0) ? checkpoint : named;
       const branch = latest?.branch || null;
       return {
         id: row.id,

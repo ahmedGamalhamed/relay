@@ -4,7 +4,7 @@ import { and, eq, inArray, isNull, lt, sql, type SQL, type SQLWrapper } from "dr
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
 import { agentRuns, apiTokens, projects, runChecks, sessions, workItems } from "../db/schema";
-import { claimsOf, fingerprint, sawFirst, type Claim, type Run } from "./facts";
+import { claimsOf, fingerprint, madeSince, sawFirst, type Claim, type Run } from "./facts";
 import { canonicalRepoUrl } from "./github-url";
 import { addCommits, openSession, recoverClaim } from "./handoff";
 import { id, now } from "./ids";
@@ -12,9 +12,14 @@ import { person, shortTitle } from "./plain-text";
 import { matchProject, projectsByAge, type ProjectRow } from "./projects";
 import type { CheckRow } from "./proof";
 
+/**
+ * `made` is only on a commit that was made in the session's folder: when, on the computer's clock, and on which branch.
+ * One without it was pulled in, or nobody can tell.
+ */
+export type SeenCommit = { id: string; subject: string; made?: { at: number; branch: string } };
 /** A folder's git facts, as packages/agent-plugin/src/git.mjs reads them, without the folder's path. */
 export type State = {
-  repo: string | null; branch: string; commit: string | null; commits: Array<{ id: string; subject: string }>;
+  repo: string | null; branch: string; commit: string | null; commits: SeenCommit[];
   files: string[]; uncommitted: string[]; unpushed: number | null; contentId: string | null;
 };
 export type Report = {
@@ -77,7 +82,11 @@ function parseState(value: unknown): State {
     commit: state.commit === null ? null : commitId(state.commit, "commit"),
     commits: list(state.commits ?? [], "commits").map((entry) => {
       const commit = object(entry, "commits");
-      return { id: commitId(commit.id, "commits"), subject: text(commit.subject, 200, "commits") };
+      const made = optional(commit.made, (value) => {
+        const { at, branch } = object(value, "commits");
+        return { at: number(at, "commits"), branch: text(branch, 200, "commits") };
+      });
+      return { id: commitId(commit.id, "commits"), subject: text(commit.subject, 200, "commits"), ...(made && { made }) };
     }),
     files: files(state.files, "files"),
     uncommitted: files(state.uncommitted, "uncommitted"),
@@ -556,14 +565,14 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   const holds = claims.sort((a, b) => a.at - b.at).at(-1);
   if (holds && facts) {
     const seen: Record<string, number> = JSON.parse(run.commitsSeen ?? "{}");
-    const known = new Set(claimed ? [] : previous?.commits.map((commit) => commit.id));
+    const known = new Set(claimed ? [] : previous?.commits.filter((commit) => commit.made).map((commit) => commit.id));
     const others = runs.filter((other) => other.id !== run.id).map((other): typeof seen => JSON.parse(other.commitsSeen ?? "{}"));
-    // Only what this run was the first to see, and after the claim, is this task's.
-    const isMine = (commit: string) => {
-      const at = seen[commit] ?? sentAt;
-      return at > holds.at && others.every((other) => sawFirst(run.agentId, at, other[commit]));
+    // Only what was made in this folder after the claim, and this run was the first to see, is this task's.
+    const isMine = ({ id, made }: SeenCommit) => {
+      const at = seen[id] ?? sentAt;
+      return madeSince(made, holds.at) && at > holds.at && others.every((other) => sawFirst(run.agentId, at, other[id]));
     };
-    const fresh = facts.commits.filter((commit) => !known.has(commit.id) && isMine(commit.id)).reverse();
+    const fresh = facts.commits.filter((commit) => !known.has(commit.id) && isMine(commit)).reverse();
     const session = fresh.length
       ? await db
           .select()
@@ -579,10 +588,12 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
         fresh.map((commit) => ({
           commit: commit.id,
           subject: commit.subject,
-          branch: facts.branch || "detached HEAD",
+          branch: commit.made!.branch || "detached HEAD",
           files: facts.files,
           machine: report.machine || run.machine,
+          madeAt: commit.made!.at,
         })),
+        seen,
       );
     }
   }

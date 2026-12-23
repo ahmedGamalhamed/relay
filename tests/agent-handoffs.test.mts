@@ -39,8 +39,11 @@ async function post(token: string, route: string, over: Record<string, unknown>)
 const send = (token: string, over: Record<string, unknown> = {}) => post(token, "report", over);
 const start = (token: string, over: Record<string, unknown> = {}) => post(token, "start", { source: "resume", repo: REPO, ...over });
 
-const state = (over: Record<string, unknown> = {}) => ({
-  repo: REPO, branch: "main", commit: A, commits: [], files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
+/** Marks commits as made in the folder just now, as the plugin does, unless they say otherwise. */
+const made = (commits: any[] = [], branch: unknown = "main", at = tick()) => commits.map((commit) => ({ made: { at, branch }, ...commit }));
+const state = ({ commits, ...over }: Record<string, any> = {}) => ({
+  repo: REPO, branch: "main", commit: A, files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
+  commits: made(commits, over.branch),
 });
 const check = (toolUseId: string, ranAt: number, over: Record<string, unknown> = {}) => ({
   toolUseId, checkId: toolUseId, shown: "pnpm test", core: "pnpm test", subdir: "", kind: "test", full: true, whole: true,
@@ -65,6 +68,7 @@ async function resume(db: any, relay: Relay, session = "s1") {
 }
 const handoffs = (relay: Relay, work: string) =>
   all(relay, "SELECT * FROM handoffs WHERE work_item_id = ? ORDER BY created_at", work).map((row) => ({ ...row, facts: row.facts && JSON.parse(row.facts) })) as any[];
+const factCommits = (relay: Relay, work: string) => handoffs(relay, work)[0].facts.commits.map((commit: any) => commit.subject);
 const active = (relay: Relay, work: string) =>
   all(relay, "SELECT id FROM sessions WHERE work_item_id = ? AND status = 'active'", work).map((row) => row.id);
 const owners = (relay: Relay) =>
@@ -184,7 +188,8 @@ test("claiming a second task leaves an automatic handoff on the first and frees 
   const second = await claim(relay, token, "Second");
   const [handoff, ...more] = handoffs(relay, first.work);
   assert.equal(more.length, 0);
-  assert.deepEqual([handoff.automatic, handoff.next_action, handoff.session_id, handoff.git_branch], [1, "", first.session, "feat"]);
+  // Nothing was committed, so the branch is only in the facts.
+  assert.deepEqual([handoff.automatic, handoff.next_action, handoff.session_id, handoff.git_branch, handoff.facts.branch], [1, "", first.session, null, "feat"]);
   assert.equal(handoff.summary, "Recorded automatically. The agent moved on to another task without a handoff.");
   assert.deepEqual(handoff.facts.uncommitted, ["a.ts"]);
   assert.deepEqual([active(relay, first.work), active(relay, second.work)], [[], [second.session]]);
@@ -210,14 +215,14 @@ test("leave_handoff keeps the agent's words and adds the facts, and a later chec
   const sentAt = tick();
   await send(token, {
     sentAt,
-    state: state({ branch: "feat", commit: B, commits: [{ id: B, subject: "Two" }], files: ["a.ts", "b.ts"], uncommitted: ["b.ts"], unpushed: 1 }),
+    state: state({ branch: "feat", commit: B, commits: [{ id: B, subject: "Two", made: { at: sentAt, branch: "feat" } }], files: ["a.ts", "b.ts"], uncommitted: ["b.ts"], unpushed: 1 }),
   });
   await relay.call(token, "leave_handoff", { id: work, summary: "Search works", nextAction: "Add the menu" });
   const [handoff] = handoffs(relay, work);
   assert.deepEqual([handoff.summary, handoff.next_action, handoff.automatic], ["Search works", "Add the menu", 0]);
   const { clock_offset: offset } = run(relay);
   assert.deepEqual(handoff.facts, {
-    at: sentAt + offset, branch: "feat", commit: B, commits: [{ id: B, subject: "Two" }], files: ["a.ts", "b.ts"], uncommitted: ["b.ts"], unpushed: 1,
+    at: sentAt + offset, branch: "feat", commit: B, commits: [{ id: B, subject: "Two", made: { at: sentAt + offset, branch: "feat" } }], files: ["a.ts", "b.ts"], uncommitted: ["b.ts"], unpushed: 1,
     checks: [{ shown: "pnpm test", subdir: "", result: "passed", full: true, ranOn: "current", ranAt: ranAt + offset }],
     shared: false, stopped: null,
   });
@@ -624,7 +629,7 @@ test("commits from before the claim never land on the task, even when a state le
   await send(token, { state: state({ branch: "feat", commit: D, commits: [mine, between, early] }) });
   assert.deepEqual(commitsLogged(relay, work), ["Mine"]);
   await relay.call(token, "leave_handoff", { id: work, summary: "Done" });
-  assert.deepEqual(handoffs(relay, work)[0].facts.commits, [mine]);
+  assert.deepEqual(factCommits(relay, work), ["Mine"]);
 });
 
 test("a commit that comes with a repeated claim still reaches the task", async () => {
@@ -644,10 +649,10 @@ test("a second task doesn't take the first one's commits, and the first doesn't 
   await send(token, { state: state({ commits: [two, one] }) });
   // The claim is late: the commit since then moves to its task's log, and stays out of the first one's facts.
   await send(token, { sentAt: claimedAt, claimed: second });
-  assert.deepEqual(handoffs(relay, first.work)[0].facts.commits, [one]);
+  assert.deepEqual(factCommits(relay, first.work), ["One"]);
   assert.deepEqual(commitsLogged(relay, second.work), ["Two"]);
   await send(token, { stopped: "ended" });
-  assert.deepEqual(handoffs(relay, second.work)[0].facts.commits, [two]);
+  assert.deepEqual(factCommits(relay, second.work), ["Two"]);
 });
 
 test("with no commits of its own, a task isn't handed files that only earlier commits touched", async () => {
@@ -1031,8 +1036,8 @@ test("in one folder, a subagent's commit stays off the main session's task, and 
     assert.deepEqual([commitsLogged(relay, main.work), commitsLogged(relay, sub.work)], [["Main's"], ["Sub's"]]);
     await send(token, { stopped: "ended" });
     const [[a], [b]] = [handoffs(relay, main.work), handoffs(relay, sub.work)];
-    assert.deepEqual([a.facts.commits, a.git_commit], [[ours], B]);
-    assert.deepEqual([b.facts.commits, b.git_commit], [[theirs], C]);
+    assert.deepEqual([factCommits(relay, main.work), a.git_commit], [["Main's"], B]);
+    assert.deepEqual([factCommits(relay, sub.work), b.git_commit], [["Sub's"], C]);
   }
 });
 

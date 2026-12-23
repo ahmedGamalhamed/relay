@@ -50,8 +50,11 @@ async function send(token: string, over: Record<string, unknown> = {}) {
   assert.equal((await post(token, "report", base(over))).status, 200);
 }
 
-const state = (over: Record<string, unknown> = {}) => ({
-  repo: REPO, branch: "main", commit: A, commits: [], files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
+/** Marks commits as made in the folder just now, as the plugin does, unless they say otherwise. */
+const made = (commits: any[] = [], branch: unknown = "main", at = tick()) => commits.map((commit) => ({ made: { at, branch }, ...commit }));
+const state = ({ commits, ...over }: Record<string, any> = {}) => ({
+  repo: REPO, branch: "main", commit: A, files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
+  commits: made(commits, over.branch),
 });
 const check = (toolUseId: string, over: Record<string, unknown> = {}) => ({
   toolUseId, checkId: toolUseId, shown: "pnpm test", core: "pnpm test", subdir: "", kind: "test", full: true, whole: true,

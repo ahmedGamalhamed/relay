@@ -20,7 +20,7 @@ const check = (over: Record<string, unknown> = {}) => ({
 });
 /** The folder on the task's branch, with everything committed. */
 const state = (over: Record<string, unknown> = {}) => ({
-  repo: REPO, branch: "feature", commit: HEAD, commits: [{ id: HEAD, subject: "Add search" }], files: ["a.ts"], uncommitted: [], unpushed: 0,
+  repo: REPO, branch: "feature", commit: HEAD, commits: [{ id: HEAD, subject: "Add search", made: { at: tick(), branch: "feature" } }], files: ["a.ts"], uncommitted: [], unpushed: 0,
   contentId: "content-1", ...over,
 });
 
@@ -221,6 +221,165 @@ test("a session that ended without a handoff never said its work is done, so a m
   await look();
   // It shows the merge, and stays for a person or the next session to finish.
   assert.deepEqual([verdict(work)[0], row(work).merged_pr], ["active", 34]);
+});
+
+// A teammate's commit that a pull brought to main. The plugin reports it without saying that it was made here.
+const PULLED = "c".repeat(40);
+const pulled = (over: Record<string, unknown> = {}) =>
+  state({ branch: "main", commit: PULLED, commits: [{ id: PULLED, subject: "Someone else's work" }], contentId: "content-main", ...over });
+const onMain = (relay: any, commit = PULLED) =>
+  void (relay.github.commits[commit] = { date: new Date(Date.now() + 5000).toISOString(), onMain: true });
+const gitOf = (relay: any) => ({ ...(relay.sqlite.prepare("SELECT git_branch, git_commit FROM handoffs ORDER BY created_at DESC LIMIT 1").get() as object) });
+
+test("a pulled commit doesn't release a task whose pull request is still open", async () => {
+  for (const releases of ["yes", null]) {
+    const { relay, token, send, patch, claim, merge, look, row, page } = await setup();
+    if (releases) await patch("projects/app", { mergeReleases: releases });
+    const work = await claim();
+    await send({ checks: [check()], state: state() });
+    await send({ state: pulled() });
+    await relay.call(token, "leave_handoff", { id: work, summary: "PR is open", nextAction: "Merge the PR", remaining: [], status: "built" });
+    assert.deepEqual(gitOf(relay), { git_branch: "feature", git_commit: HEAD });
+    onMain(relay);
+    relay.github.pulls.push({ number: 34, branch: "feature", base: "main", mergedAt: null, commits: [HEAD] });
+    await look();
+    // Without a merge nobody is asked whether it released anything either.
+    assert.deepEqual([row(work).status, row(work).merged_at, (await page(work)).moved], ["built", null, null]);
+    // The teammate's commit isn't in the task's log. It stays in the facts.
+    assert.deepEqual(relay.sqlite.prepare("SELECT body FROM activity WHERE kind = 'commit'").all().map((one: any) => one.body), ["aaaaaaa Add search"]);
+    assert.match((relay.sqlite.prepare("SELECT facts FROM handoffs").get() as any).facts, /Someone else's work/);
+    relay.github.pulls.length = 0;
+    await merge();
+    assert.deepEqual([row(work).status, row(work).merged_pr], [releases ? "released" : "built", 34]);
+  }
+});
+
+test("a pulled commit doesn't release a task that has nothing committed", async () => {
+  for (const branch of ["main", "feature"]) {
+    const { relay, token, send, patch, claim, merge, look, row } = await setup();
+    await patch("projects/app", { mergeReleases: "yes" });
+    const work = await claim();
+    await send({ state: pulled({ branch, uncommitted: ["a.ts"] }) });
+    await relay.call(token, "leave_handoff", { id: work, summary: "Not committed", nextAction: "Commit", remaining: ["Commit it"], status: "built" });
+    onMain(relay);
+    await look();
+    assert.deepEqual([row(work).status, row(work).merged_at], ["built", null]);
+    // A pull request from the branch the folder happened to be on isn't this task's either.
+    await merge([PULLED]);
+    assert.deepEqual([row(work).status, row(work).merged_at], ["built", null], branch);
+  }
+});
+
+test("after a merge, going back to main and pulling keeps the merge on the task", async () => {
+  const { relay, send, claim, merge, look, row, verdict } = await setup();
+  const work = await claim();
+  await send({ checks: [check()], state: state() });
+  await merge();
+  await send({ state: pulled() });
+  onMain(relay);
+  await send({ stopped: "ended" });
+  assert.deepEqual(gitOf(relay), { git_branch: "feature", git_commit: HEAD });
+  await look();
+  assert.deepEqual([verdict(work)[0], row(work).merged_pr], ["active", 34]);
+});
+
+test("a later session that only looked doesn't hide the branch a merge is found by", async () => {
+  const { relay, token, send, claim, handOff, merge, row } = await setup();
+  const work = await claim();
+  await send({ state: state() });
+  await handOff(work, { gitCommit: undefined, remaining: ["Merge it"] });
+  const { data } = await relay.call(token, "claim_work", { id: work, agent: "Claude Code" });
+  await send({ session: "s2", claimed: { work, session: data.session } });
+  await send({ session: "s2", state: pulled() });
+  await send({ session: "s2", stopped: "ended" });
+  assert.equal(relay.sqlite.prepare("SELECT count(*) AS n FROM handoffs").get()!.n, 2);
+  await merge();
+  assert.deepEqual([row(work).status, row(work).merged_pr], ["active", 34]);
+});
+
+test("a corrected handoff keeps the task's own branch and commit, unless it names others", async () => {
+  const { relay, token, send, claim, merge, row } = await setup();
+  const work = await claim();
+  await send({ checks: [check()], state: state() });
+  const hand = (args: Record<string, unknown> = {}) =>
+    relay.call(token, "leave_handoff", { id: work, summary: "PR is open", nextAction: "Merge the PR", remaining: [], status: "built", ...args });
+  await hand();
+  await send({ state: pulled() });
+  await hand({ gitBranch: "renamed" });
+  assert.deepEqual(gitOf(relay), { git_branch: "renamed", git_commit: null });
+  await hand();
+  assert.deepEqual(gitOf(relay), { git_branch: "feature", git_commit: HEAD });
+  await merge();
+  assert.equal(row(work).merged_pr, 34);
+});
+
+test("a commit made in the folder before the claim is an earlier task's, however late it is seen", async () => {
+  const { relay, token, send, patch, claim, look, row } = await setup();
+  await patch("projects/app", { mergeReleases: "yes" });
+  const before = { id: OTHER, subject: "The task before", made: { at: tick(), branch: "earlier" } };
+  const work = await claim();
+  // Its pull request was merged with a merge commit, and a pull brings it back.
+  await send({ state: pulled({ commits: [{ id: PULLED, subject: "Merge pull request 33" }, before] }) });
+  await relay.call(token, "leave_handoff", { id: work, summary: "Not committed", nextAction: "Commit", status: "built" });
+  assert.deepEqual(gitOf(relay), { git_branch: null, git_commit: null });
+  relay.github.pulls.push({ number: 33, branch: "earlier", base: "main", mergedAt: new Date(Date.now() + 5000).toISOString(), commits: [OTHER] });
+  onMain(relay, OTHER);
+  await look();
+  assert.deepEqual([row(work).status, row(work).merged_at], ["built", null]);
+});
+
+test("a commit first seen after the switch back to main keeps the branch it was made on", async () => {
+  for (const ended of [false, true]) {
+    const { relay, token, send, claim } = await setup();
+    const work = await claim();
+    const own = { id: HEAD, subject: "Add search", made: { at: tick(), branch: "feature" } };
+    // Merged with a merge commit and pulled, all in one turn.
+    const seen = pulled({ commits: [{ id: PULLED, subject: "Merge pull request 34" }, own] });
+    const [turn, end] = [tick(), tick()];
+    if (ended) await send({ sentAt: end, stopped: "ended" });
+    await send({ sentAt: ended ? turn : tick(), state: seen });
+    if (!ended) await relay.call(token, "leave_handoff", { id: work, summary: "Merged", nextAction: "None" });
+    assert.deepEqual(gitOf(relay), { git_branch: "feature", git_commit: HEAD }, String(ended));
+  }
+});
+
+test("an older commit that a pull brings back doesn't replace the newer work on another branch", async () => {
+  const { relay, send, claim } = await setup();
+  await claim();
+  const first = { id: HEAD, subject: "Add search", made: { at: tick(), branch: "feature" } };
+  await send({ state: state({ commits: [first] }) });
+  await send({ state: state({ branch: "second", commit: OTHER, commits: [{ id: OTHER, subject: "Second", made: { at: tick(), branch: "second" } }] }) });
+  await send({ state: pulled({ commits: [{ id: PULLED, subject: "Merge pull request 34" }, first] }) });
+  await send({ stopped: "ended" });
+  assert.deepEqual(gitOf(relay), { git_branch: "second", git_commit: OTHER });
+});
+
+test("an older commit that nobody had seen yet doesn't replace the newer work either", async () => {
+  for (const ended of [false, true]) {
+    const { relay, token, send, claim } = await setup();
+    const work = await claim();
+    // Committed and left again in one command, so no report has it.
+    const first = { id: HEAD, subject: "Add search", made: { at: tick(), branch: "feature" } };
+    await send({ state: state({ branch: "second", commit: OTHER, commits: [{ id: OTHER, subject: "Second", made: { at: tick(), branch: "second" } }] }) });
+    await send({ state: state({ branch: "main", commits: [] }) });
+    const seen = { state: pulled({ commits: [{ id: PULLED, subject: "Merge pull request 34" }, first] }) };
+    await send(seen);
+    if (ended) await send({ stopped: "ended" });
+    else await relay.call(token, "leave_handoff", { id: work, summary: "One of two is merged", nextAction: "Merge the other" });
+    assert.deepEqual(gitOf(relay), { git_branch: "second", git_commit: OTHER }, String(ended));
+    assert.equal(relay.sqlite.prepare("SELECT count(*) AS n FROM activity WHERE kind = 'commit'").get()!.n, 2);
+  }
+});
+
+test("work committed to main itself still counts once it is pushed", async () => {
+  const { relay, token, send, patch, claim, look, row } = await setup();
+  await patch("projects/app", { mergeReleases: "yes" });
+  const work = await claim();
+  await send({ checks: [check()], state: state({ branch: "main", commits: [{ id: HEAD, subject: "Add search", made: { at: tick(), branch: "main" } }] }) });
+  await relay.call(token, "leave_handoff", { id: work, summary: "Pushed", nextAction: "None", status: "built" });
+  onMain(relay, HEAD);
+  await look();
+  assert.deepEqual([row(work).status, row(work).merged_pr], ["released", null]);
 });
 
 test("a follow-up filed as built waits in Inbox where proof is required, and a person can accept it", async () => {

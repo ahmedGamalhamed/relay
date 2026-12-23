@@ -2,11 +2,13 @@
 // They fill in a handoff's git details, and stand in for the handoff when a session dies without one.
 
 import type { Facts } from "./facts";
+import type { SeenCommit } from "./runs";
 
 export const FILE_LIMIT = 50;
 const QUIET_AFTER = 2 * 60 * 60_000;
 
-export type Commit = { branch: string; commit: string; subject: string; files: string[]; machine: string | null; workId?: string };
+/** `madeAt` is only known from the plugin. It is on the computer's clock. */
+export type Commit = { branch: string; commit: string; subject: string; files: string[]; machine: string | null; workId?: string; madeAt?: number };
 export type Checkpoint = {
   gitBranch: string;
   gitCommit: string;
@@ -65,14 +67,19 @@ export function gitDetails(
   };
 }
 
-/** Git details for an automatic handoff. A session that has ended gets no checkpoints, so its last commits are only in the facts. */
-function latestGit(saved: SavedCheckpoint | null, facts: Facts | null) {
-  const newest = facts?.commits[0];
-  const newer = !saved || facts?.commits.some((commit) => commit.id === saved.gitCommit) || (facts?.at ?? 0) > (saved.updatedAt ?? 0);
-  if (!facts || !newest || !newer) return { ...gitDetails({}, saved), gitBranch: saved?.gitBranch || facts?.branch || null };
+/**
+ * Git details for a handoff that names none, from the task's own commits only. A session that has ended gets no
+ * checkpoints, so its last commits are only in the facts.
+ */
+export function latestGit(saved: SavedCheckpoint | null, facts: Facts | null) {
+  const madeAt = (commit?: SeenCommit) => commit?.made?.at ?? 0;
+  const own = facts?.commits.reduce<SeenCommit | undefined>((newest, commit) => (madeAt(commit) > madeAt(newest) ? commit : newest), undefined);
+  const last = facts?.commits.find((commit) => commit.id === saved?.gitCommit);
+  // A pull can bring back an older one of its own, from another branch.
+  if (!facts || !own?.made || own.made.at < (madeAt(last) || (saved?.updatedAt ?? 0))) return gitDetails({}, saved);
   return {
-    gitBranch: facts.branch || "detached HEAD",
-    gitCommit: newest.id,
+    gitBranch: own.made.branch || "detached HEAD",
+    gitCommit: own.id,
     filesTouched: [...new Set([...(saved?.filesTouched || []), ...facts.files])].slice(0, FILE_LIMIT),
   };
 }

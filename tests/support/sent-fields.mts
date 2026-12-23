@@ -20,6 +20,8 @@ export const SENT: Record<string, RegExp> = {
   "state.commit": /the latest commit's id/,
   "state.commits.id": /the ids and subject lines of up to 50 commits/,
   "state.commits.subject": /the ids and subject lines of up to 50 commits/,
+  "state.commits.made.at": /made in the folder itself, it also sends when that was/,
+  "state.commits.made.branch": /made in the folder itself, it also sends when that was and on which branch/,
   "state.files": /the names of up to 50 files/,
   "state.uncommitted": /not committed yet/,
   "state.unpushed": /how many commits aren't pushed/,

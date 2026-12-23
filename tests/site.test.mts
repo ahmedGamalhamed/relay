@@ -230,7 +230,8 @@ test("the privacy page names everything the Claude Code plugin sends, what its r
   for (const kept of ["your code", "diffs", "command output", "conversations", "environment variables", "any other command"]) assert.ok(never.includes(kept), kept);
   // The plugin's tools send what Claude writes, and that can hold any of these.
   for (const written of ["notes", "tasks", "handoffs", "whatever Claude writes"]) assert.ok(never.includes(written), written);
-  assert.match(saying(plugin, /subject lines/), /other people's commits that you pull in/);
+  assert.match(saying(plugin, /subject lines/), /other people's commits that you pull in\. For a commit that was made in the folder itself, it also sends when that was and on which branch/);
+  assert.match(repo("apps/web/src/components/site/DocsPage.tsx"), /which of those commits were made in that folder, when and on which branch/);
   assert.match(plugin, /`pnpm test --token`/);
   assert.match(section(privacy, "How long we keep it"), /once 30 days have passed since its last report/);
   const rights = section(privacy, "Your choices and rights");
