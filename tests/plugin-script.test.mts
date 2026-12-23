@@ -184,6 +184,7 @@ async function world(t: TestContext, { name = "app", answer, started = true }: {
     open.clear();
   };
   return {
+    session: (id = "s1") => openStore({ CLAUDE_PLUGIN_DATA: data, CLAUDE_PLUGIN_OPTION_URL: url, CLAUDE_PLUGIN_OPTION_TOKEN: TOKEN })!.session(id),
     self, repo, data, url, calls, reports, checks, raw, input, hook, settled, quietly, command, claim, markBuilt, git, files, stored, traced, letGo,
     log: () => readSafe(join(data, "log")),
     items: () => files().filter((file) => basename(file).startsWith("item-")).map((file) => basename(file)),
@@ -886,6 +887,21 @@ describe("the script", { concurrency: TOGETHER }, () => {
   const createProject = (w: World, reply: Json = { slug: "app", name: "App", repoUrl: "https://github.com/acme/app" }) =>
     w.quietly("mcp-claim", { tool_name: "mcp__plugin_versolle_relay__create_project", tool_input: {}, tool_response: [{ type: "text", text: JSON.stringify(reply) }] });
 
+  /** A session that has run already, without running it: its repo has no project, or nobody knows if `has` is null. */
+  const ranBefore = (w: World, id = "s1", has: boolean | null = false) => {
+    const session = w.session(id);
+    session.set("started", String(session.tick()));
+    if (has !== null) session.setProject(has);
+    return session;
+  };
+  const keep = (session: ReturnType<World["session"]>, result: string, { id = "s1", agentId = "", at = session.tick(), shown = `pnpm ${result}` } = {}) => {
+    session.put("check", at, agentId, { session: id, agentId: agentId || undefined, checks: [{ shown, result, ranAt: at }] });
+    return at;
+  };
+  const noProject = (t: TestContext) => world(t, { started: false, answer: (call) => (isStart(call) ? NONE : undefined) });
+  /** How long ago a session's newest file was written, in days. */
+  const idleDays = (w: World) => Math.min(...w.files().filter((file) => file.includes("sessions")).map((file) => (Date.now() - statSync(join(w.data, file)).mtimeMs) / 86_400_000));
+
   test("a repo without a project sends only its start, and only its checks stay on the computer", async (t) => {
     const w = await world(t, { started: false, answer: (call) => (isStart(call) ? NONE : undefined) });
     const before = w.git("rev-parse", "HEAD");
@@ -910,23 +926,121 @@ describe("the script", { concurrency: TOGETHER }, () => {
   });
 
   test("a project made in the middle of a session: its earlier checks go out with their own times, and the rest is as always", async (t) => {
-    for (const make of ["create_project", "open_project"]) {
-      const w = await world(t, { started: false, answer: (call) => (isStart(call) ? NONE : undefined) });
-      await w.hook("session-start-startup");
-      await w.command("bash-fail");
-      await w.command("bash-pass");
-      const ranAt = w.items().map((name) => Number(name.split("-")[2])).sort((a, b) => a - b);
-      // Other services have tools of these names.
-      await createProject(w, { slug: "client-merger", name: "Merger", repoUrl: null, id: 7 });
-      assert.equal(w.calls.length, 1);
-      if (make === "create_project") await createProject(w);
-      else await w.quietly("mcp-claim", { tool_name: `mcp__relay__${make}`, tool_input: {}, tool_response: opened("app") });
-      assert.deepEqual(w.checks().map((check) => [check.result, check.ranAt]), [["failed", ranAt[0]], ["passed", ranAt[1]]]);
-      await w.quietly("stop");
-      await w.quietly("session-end-exit");
-      assert.deepEqual(w.calls.map(kindOf), ["startup", "checks", "state", "ended"]);
-      assert.deepEqual(sessionFiles(w), []);
-    }
+    const w = await noProject(t);
+    const session = ranBefore(w);
+    const ranAt = [keep(session, "failed"), keep(session, "passed")];
+    // Other services have tools of these names. The server doesn't know their projects, and never hears a name.
+    await createProject(w, { slug: "client-merger", name: "Merger", repoUrl: null, id: 7 });
+    assert.deepEqual(w.calls.map(kindOf), ["compact"]);
+    assert.ok(!w.calls[0].raw.includes("merger"));
+    w.self.answer = () => undefined;
+    // The server decides, so a new field in the answer does no harm.
+    await createProject(w, { slug: "app", name: "App", repoUrl: "https://github.com/acme/app", colour: "red" });
+    assert.deepEqual(w.checks().map((check) => check.ranAt), ranAt);
+    await w.quietly("stop");
+    await w.quietly("session-end-exit");
+    assert.deepEqual(w.calls.map(kindOf), ["compact", "compact", "checks", "state", "ended"]);
+  });
+
+  test("open_project lets the checks go only if the project is in this workspace", async (t) => {
+    const w = await noProject(t);
+    keep(ranBefore(w), "failed");
+    const open = () => w.quietly("mcp-claim", { tool_name: "mcp__other__open_project", tool_input: {}, tool_response: opened("app") });
+    await open();
+    assert.deepEqual(w.calls.map(kindOf), ["compact"]);
+    w.self.answer = () => undefined;
+    await open();
+    assert.deepEqual(w.calls.map(kindOf), ["compact", "compact", "checks"]);
+  });
+
+  test("a folder without a remote remembers the project made for it, if the server knows it", async (t) => {
+    const w = await noProject(t);
+    w.git("remote", "remove", "origin");
+    ranBefore(w);
+    await createProject(w, { slug: "client-merger", name: "Merger", repoUrl: null });
+    await w.hook("session-start-startup", { session_id: "s2" });
+    await w.settled();
+    assert.equal(w.calls.at(-1)!.body.project, undefined);
+    w.self.answer = ({ path, body }) => (path.endsWith("start") ? { body: { text: "B", project: body.project ?? null, checks: [] } } : undefined);
+    await createProject(w, { slug: "my-app", name: "My app", repoUrl: null });
+    await w.hook("session-start-startup", { session_id: "s3" });
+    await w.settled();
+    assert.equal(w.calls.at(-1)!.body.project, "my-app");
+  });
+
+  test("a claim from a repo without a project takes no state along until the server knows its project", async (t) => {
+    const w = await noProject(t);
+    ranBefore(w).set("since", w.git("rev-parse", "HEAD"));
+    w.write("client-file.ts", "x\n");
+    w.git("add", "-A");
+    w.git("commit", "-qm", "Client subject");
+    // The task is another server's, or another workspace's.
+    w.self.answer = (call) => (isStart(call) ? NONE : { body: { ok: true } });
+    await w.claim();
+    await w.quietly("stop");
+    assert.deepEqual(w.calls.map(kindOf), ["claimed"]);
+    assert.ok(!("state" in w.calls[0].body));
+    assertPrivate(w, "client-file", "Client subject", w.git("rev-parse", "HEAD"));
+
+    // One of ours, but the server fails for the state: it comes again, as it was at the claim.
+    let fails = true;
+    w.self.answer = (call) => (isStart(call) ? NONE : call.body.state && fails ? DOWN : undefined);
+    await w.claim({ session_id: "s2" });
+    fails = false;
+    w.write("later.ts", "x\n");
+    await w.quietly("stop", { session_id: "s2" });
+    const sent = w.calls.slice(1);
+    const first = sent[0].body;
+    assert.ok(first.claimed && !first.state);
+    const arrived = sent.find((call) => call.body.state && sent.indexOf(call) > 1)!.body;
+    assert.equal(arrived.sentAt, first.sentAt);
+    assert.ok(!arrived.state.uncommitted.includes("later.ts"));
+    assert.ok(sent.at(-1)!.body.state.uncommitted.includes("later.ts"));
+  });
+
+  test("what a session did while its claim waited isn't lost", async (t) => {
+    const w = await noProject(t);
+    keep(ranBefore(w), "failed");
+    w.self.answer = () => DOWN;
+    await w.claim();
+    w.write("a.ts", "edited\n");
+    await w.quietly("stop");
+    await w.quietly("session-end-exit");
+    w.self.answer = () => undefined;
+    const from = w.calls.length;
+    await w.hook("session-start-startup", { session_id: "s2" });
+    await w.settled();
+    assert.deepEqual(w.calls.slice(from).filter(({ body }) => body.session === "s1").map(({ body }) => [Boolean(body.claimed), Boolean(body.state), Boolean(body.checks), body.stopped]), [
+      [true, false, false, undefined], [false, true, false, undefined], [false, false, true, undefined], [false, true, false, undefined], [false, false, false, "ended"],
+    ]);
+  });
+
+  test("a waiting claim that can't be read lets nothing else out", async (t) => {
+    const w = await noProject(t);
+    keep(ranBefore(w), "failed");
+    w.self.answer = () => DOWN;
+    await w.claim();
+    const claim = w.files().find((file) => basename(file).startsWith("item-claimed"))!;
+    writeFileSync(join(w.data, claim), "{ br");
+    w.self.answer = (call) => (isStart(call) ? NONE : undefined);
+    const from = w.calls.length;
+    await w.quietly("stop");
+    assert.deepEqual(w.calls.slice(from).map(kindOf), []);
+    assert.deepEqual(w.items().map((name) => name.split("-")[1]), ["check"]);
+  });
+
+  test("reports with a failure go first, whoever ran them", async (t) => {
+    const w = await world(t, { started: false });
+    const session = ranBefore(w);
+    const ranAt = [
+      keep(session, "passed", { agentId: "a1" }), keep(session, "failed"), keep(session, "passed"), keep(session, "failed", { agentId: "a2" }), keep(session, "passed", { agentId: "a2" }),
+    ];
+    session.setProject(true);
+    await w.quietly("stop");
+    const sent = w.reports().filter((report) => report.checks);
+    assert.deepEqual(sent.map((report) => [report.agentId, ...report.checks.map((check: Json) => ranAt.indexOf(check.ranAt))]), [[undefined, 1], ["a2", 3], ["a1", 0], [undefined, 2], ["a2", 4]]);
+    // The server takes no check for newer than its report.
+    for (const report of sent) assert.equal(report.sentAt, Math.max(...report.checks.map((check: Json) => check.ranAt)));
   });
 
   test("a turn that was open when the project came still counts as open", async (t) => {
@@ -934,6 +1048,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
     await w.hook("session-start-startup");
     await w.quietly("user-prompt");
     await w.quietly("pre-compact");
+    w.self.answer = () => undefined;
     await createProject(w);
     await w.quietly("session-end-exit");
     assert.deepEqual(w.reports().map((report) => [report.stopped, report.open]), [["ended", true]]);
@@ -951,17 +1066,17 @@ describe("the script", { concurrency: TOGETHER }, () => {
       const from = w.calls.length;
       await w.quietly("session-end-exit");
       assert.deepEqual(w.calls.slice(from).map(kindOf), reply ? ["startup"] : ["startup", "checks", "state", "ended"]);
-      assert.deepEqual(sessionFiles(w), reply ? ["check", "project"] : []);
+      assert.deepEqual(sessionFiles(w), reply ? ["check", "project"] : ["project"]);
     }
   });
 
   test("a session that never asked asks once, and that claims nothing", async (t) => {
     for (const reply of [undefined, NONE]) {
       const w = await world(t, { started: false, answer: (call) => (isStart(call) ? reply : undefined) });
-      await w.command("bash-fail");
-      await w.command("bash-pass");
+      keep(ranBefore(w, "s1", null), "failed");
       await w.quietly("stop");
-      assert.deepEqual(w.calls.map(kindOf), reply ? ["compact"] : ["compact", "checks", "checks", "state"]);
+      if (reply) await w.quietly("stop");
+      assert.deepEqual(w.calls.map(kindOf), reply ? ["compact"] : ["compact", "checks", "state"]);
       assert.equal(w.calls[0].body.repo, "https://github.com/acme/app.git");
     }
     // Before a status change too, or a session whose token was replaced couldn't vouch for its task.
@@ -970,72 +1085,78 @@ describe("the script", { concurrency: TOGETHER }, () => {
     assert.deepEqual(w.calls.map(kindOf), ["compact", "before"]);
   });
 
-  test("another session finds out for one that is gone and never got an answer", async (t) => {
+  test("another session finds out for one that is gone and never got an answer, and that is no activity", async (t) => {
     for (const reply of [undefined, NONE]) {
-      const w = await world(t, { started: false, answer: () => DOWN });
-      await w.hook("session-start-startup", { session_id: "gone" });
-      await w.command("bash-fail", { over: { session_id: "gone" } });
-      await w.quietly("session-end-exit", { session_id: "gone" });
-      const [name] = w.files().filter((file) => file.includes("item-start"));
-      cpSync(join(w.data, name), join(w.data, name.replace(/item-start-\d+/, `item-start-${Date.now() - 3_600_000}`)));
-      rmSync(join(w.data, name));
-      w.self.answer = (call) => (isStart(call) ? reply : undefined);
-      const from = w.calls.length;
+      const w = await world(t, { started: false, answer: (call) => (isStart(call) ? reply : undefined) });
+      const gone = ranBefore(w, "gone", null);
+      const body = { session: "gone", folder: "f", repo: "https://github.com/acme/app.git" };
+      gone.put("start", Date.now() - 3_600_000, "", { ...body, source: "startup" });
+      keep(gone, "failed", { id: "gone" });
+      gone.put("ended", gone.tick(), "", { ...body, repo: undefined, stopped: "ended" });
+      rest(w, 5);
       await w.hook("session-start-startup", { session_id: "new" });
-      await w.settled();
-      const sent = w.calls.slice(from).filter(({ body }) => body.session === "gone").map(kindOf);
+      await w.quietly("session-end-exit", { session_id: "new" });
+      const sent = w.calls.filter(({ body }) => body.session === "gone").map(kindOf);
       assert.deepEqual(sent, reply ? ["compact"] : ["compact", "checks", "ended"]);
+      if (reply) assert.ok(idleDays(w) > 4.9, `${idleDays(w)} days`);
     }
   });
 
   test("kept checks stay 30 days after the session's last activity, and nothing else of it does", async (t) => {
-    for (const how of ["ended", "crashed"]) {
-      const w = await world(t, { started: false, answer: (call) => (isStart(call) ? NONE : undefined) });
-      const next = async (session_id: string) => {
-        await w.hook("session-start-startup", { session_id });
-        await w.quietly("session-end-exit", { session_id });
-      };
-      await w.hook("session-start-startup");
-      await w.command("bash-fail");
-      if (how === "ended") await w.quietly("session-end-exit");
-      rest(w, 8);
-      await next("s2");
-      assert.deepEqual(sessionFiles(w), ["check", "project"], how);
-      // The clean-up isn't an activity.
-      const [project] = w.files().filter((file) => basename(file) === "project");
-      assert.ok(Date.now() - statSync(join(w.data, project)).mtimeMs > 7 * 86_400_000);
-      rest(w, 29);
-      await next("s3");
-      assert.deepEqual(sessionFiles(w), ["check", "project"], how);
-      rest(w, 31);
-      await next("s4");
-      assert.deepEqual(sessionFiles(w), [], how);
-      // Also when it is that session itself that goes on.
-      await w.hook("session-start-startup", { session_id: "s5" });
-      await w.command("bash-fail", { over: { session_id: "s5" } });
-      rest(w, 31);
-      await w.hook("session-start-resume", { session_id: "s5" });
-      await w.settled();
-      assert.deepEqual(w.items(), [], how);
+    const w = await noProject(t);
+    for (const id of ["ended", "crashed"]) {
+      const session = ranBefore(w, id);
+      session.set("since", "a".repeat(40));
+      keep(session, "failed", { id });
     }
+    await w.quietly("session-end-exit", { session_id: "ended" });
+    const kept = ["check", "check", "project", "project"];
+    for (const [days, left] of [[8, kept], [29, kept], [31, []]] as const) {
+      rest(w, days);
+      await w.hook("session-start-startup", { session_id: "new" });
+      await w.quietly("session-end-exit", { session_id: "new" });
+      assert.deepEqual(sessionFiles(w), left, `after ${days} days`);
+      // The clean-up is no activity.
+      if (left.length) assert.ok(idleDays(w) > days - 0.1);
+    }
+    // Also when it is that session itself that goes on.
+    keep(ranBefore(w), "failed");
+    rest(w, 31);
+    await w.hook("session-start-resume");
+    await w.settled();
+    assert.deepEqual(w.items(), []);
+  });
+
+  test("every start cleans up, also outside a repo and with a read-only token", async (t) => {
+    const w = await noProject(t);
+    const plain = join(dirname(w.repo), "plain");
+    mkdirSync(plain);
+    const old = () => {
+      keep(ranBefore(w, "old"), "failed", { id: "old" });
+      rest(w, 31);
+    };
+    old();
+    await w.hook("session-start-startup", { cwd: plain });
+    await w.settled();
+    assert.deepEqual([w.items(), w.calls.length], [[], 0]);
+    old();
+    w.self.answer = () => ({ status: 403, body: { error: "This connection is read-only. Ask the person." } });
+    await w.hook("session-start-startup");
+    await w.settled();
+    assert.ok(!w.items().some((name) => name.startsWith("item-check")));
   });
 
   test("a check that was kept for weeks still goes out", async (t) => {
-    const w = await world(t, { started: false, answer: (call) => (isStart(call) ? NONE : undefined) });
-    await w.hook("session-start-startup");
-    await w.command("bash-fail");
-    const [check] = w.files().filter((file) => file.includes("item-check"));
-    cpSync(join(w.data, check), join(w.data, check.replace(/item-check-\d+/, `item-check-${Date.now() - 20 * 86_400_000}`)));
-    rmSync(join(w.data, check));
+    const w = await noProject(t);
+    keep(ranBefore(w), "failed", { at: Date.now() - 20 * 86_400_000 });
     await w.quietly("session-end-exit");
-    await w.hook("session-start-resume");
-    await w.settled();
-    // The server is down just then, and the check still isn't too old.
+    // The server is down when the project comes, and the check still isn't too old.
+    w.session().setProject(true);
     w.self.answer = () => DOWN;
-    await createProject(w);
+    await w.quietly("stop");
     w.self.answer = () => undefined;
     await w.quietly("stop");
-    assert.deepEqual(w.checks().map((check) => check.result).at(-1), "failed");
+    assert.equal(w.checks().at(-1)!.result, "failed");
     assert.deepEqual(w.items(), []);
   });
 
@@ -1045,6 +1166,25 @@ describe("the script", { concurrency: TOGETHER }, () => {
     await w.settled();
     await w.quietly("bash-fail", {}, { DISK_FULL: "1", NO_MARKS: "1" });
     assert.deepEqual(w.calls.map(kindOf), ["startup"]);
+  });
+
+  test("a full disk is no reason to send an end while nobody knows about a project", async (t) => {
+    const w = await world(t, { started: false, answer: () => DOWN });
+    ranBefore(w, "s1", null);
+    w.self.answer = (call) => (isStart(call) ? NONE : undefined);
+    await w.quietly("session-end-exit", {}, { DISK_FULL: "1" });
+    assert.deepEqual(w.reports(), []);
+  });
+
+  test("a session keeps its project after an end and a resume", async (t) => {
+    const w = await world(t, { started: false });
+    ranBefore(w, "s1", true);
+    await w.quietly("session-end-exit");
+    w.self.answer = (call) => (isStart(call) ? NONE : undefined);
+    await w.hook("session-start-resume");
+    await w.settled();
+    await w.command("bash-pass");
+    assert.deepEqual(w.calls.map(kindOf), ["ended", "resume", "checks"]);
   });
 
   test("once a session has a project, it is as always in another repo too", async (t) => {
@@ -1179,8 +1319,8 @@ describe("the script", { concurrency: TOGETHER }, () => {
     assert.ok(!rest.some((entry) => entry.pid === first.pid && entry.what === "spawnSync"), "no git at all in the hook");
     assert.equal(run.out, "");
     assert.deepEqual(w.reports().slice(1).map(({ stopped, open, state }) => [stopped, open, state]), [["ended", undefined, undefined]]);
-    // Nothing of a finished session stays.
-    assert.deepEqual(w.files().filter((file) => file.includes("sessions")), []);
+    // Of a finished session only one word stays: that it had a project.
+    assert.deepEqual(w.files().filter((file) => file.includes("sessions")).map((file) => basename(file)), ["project"]);
     assertPrivate(w);
   });
 
@@ -1676,7 +1816,7 @@ describe("with the real API", { concurrency: false }, () => {
     return r;
   };
   /** Claims a task, passes the tests on an edit, and marks it built: the failure from before must count. */
-  const assertCounts = async (r: Awaited<ReturnType<typeof real>>, what: string) => {
+  const assertCounts = async (r: Awaited<ReturnType<typeof real>>, what: string, andThen = false) => {
     const id = await r.task("Search");
     await r.tool("claim_work", { id });
     r.w.write("a.ts", "fixed\n");
@@ -1684,38 +1824,98 @@ describe("with the real API", { concurrency: false }, () => {
     assert.match(await verdictOf(r, id), /^Built, but Unverified\. pnpm lint failed and hasn't passed since/, what);
     const { facts } = r.relay.sqlite.prepare("SELECT facts FROM handoffs").get() as Json;
     assert.deepEqual(JSON.parse(facts).checks.map((check: Json) => `${check.shown}: ${check.result}`).sort(), ["pnpm lint: failed", "pnpm test: passed"], what);
+    if (!andThen) return;
     // Once it passes, the task is as good as any.
     await r.w.command("bash-pass", { command: "pnpm lint", extra: r.extra });
     assert.match(await verdictOf(r, id), /^Verified/, what);
   };
 
   test("a failure from before there was a project counts for the task that is claimed then", async (t) => {
-    await assertCounts(await without(t), "a claim alone");
-    for (const [name, args] of [["open_project", { name: "Other" }], ["create_project", { name: "Other" }]] as const) {
+    await assertCounts(await without(t), "a claim alone", true);
+    for (const name of ["open_project", "create_project"]) {
       const r = await without(t);
-      await r.tool(name, { ...args, repoUrl: "https://github.com/client/other", agent: "claude-code" });
+      await r.tool(name, { name: "Other", repoUrl: "https://github.com/client/other", agent: "claude-code" });
       assert.equal(r.w.checks().length, 1, `${name} lets the check go`);
-      await assertCounts(r, name);
+      if (name === "open_project") await assertCounts(r, name);
     }
   });
 
-  test("it counts too in a session that ended or crashed and then went on", async (t) => {
-    for (const how of ["ended", "crashed", "crashed two weeks ago"]) {
-      const r = await without(t);
-      if (how === "ended") await r.run("session-end-exit");
-      if (how.endsWith("ago")) {
-        const at = new Date(Date.now() - 14 * 86_400_000);
-        const [check] = r.w.files().filter((file) => file.includes("item-check"));
-        const body = JSON.parse(readFileSync(join(r.w.data, check), "utf8"));
-        body.checks[0].ranAt = Number(at);
-        rmSync(join(r.w.data, check));
-        writeFileSync(join(r.w.data, check.replace(/item-check-\d+/, `item-check-${Number(at)}`)), JSON.stringify(body));
-        for (const file of r.w.files().filter((file) => file.includes("sessions"))) utimesSync(join(r.w.data, file), at, at);
-        await r.start("session-start-startup", "s2");
-      }
-      await r.start("session-start-resume", "s1");
-      await assertCounts(r, how);
-    }
+  test("it counts too in a session that ended, or crashed two weeks ago, and then went on", async (t) => {
+    const ended = await without(t);
+    await ended.run("session-end-exit");
+    await ended.start("session-start-resume", "s1");
+    await assertCounts(ended, "ended");
+
+    const r = await without(t);
+    const at = new Date(Date.now() - 14 * 86_400_000);
+    const [check] = r.w.files().filter((file) => file.includes("item-check"));
+    const body = JSON.parse(readFileSync(join(r.w.data, check), "utf8"));
+    body.checks[0].ranAt = Number(at);
+    rmSync(join(r.w.data, check));
+    writeFileSync(join(r.w.data, check.replace(/item-check-\d+/, `item-check-${Number(at)}`)), JSON.stringify(body));
+    for (const file of r.w.files().filter((file) => file.includes("sessions"))) utimesSync(join(r.w.data, file), at, at);
+    await r.start("session-start-startup", "s2");
+    await r.start("session-start-resume", "s1");
+    await assertCounts(r, "crashed");
+  });
+
+  test("a task claimed in another workspace leaves nothing of the repo here", async (t) => {
+    const r = await without(t);
+    const commit = () => {
+      r.w.git("add", "-A");
+      r.w.git("commit", "-qm", "Client subject");
+    };
+    r.w.write("client-file.ts", "x\n");
+    commit();
+    await r.relay.devSignIn("other@example.com", "Other");
+    await r.relay.addProject("other/app");
+    const { token } = await r.relay.token();
+    const { id } = (await r.relay.call(token, "create_work", { project: "app", type: "task", title: "Theirs" })).data as Json;
+    const { data } = await r.relay.call(token, "claim_work", { id });
+    await r.run("mcp-claim", { tool_input: { id }, tool_response: [{ type: "text", text: JSON.stringify(data) }] });
+    await r.run("stop");
+    assert.equal(r.w.reports().length, 1);
+    const [run, ...more] = r.relay.sqlite.prepare("SELECT state, project_id, work_item_id, commits_seen FROM agent_runs").all() as Json[];
+    assert.deepEqual([{ ...run }, more.length], [{ state: null, project_id: null, work_item_id: null, commits_seen: null }, 0]);
+    assert.ok(r.w.calls.every((call) => !/Client subject|client-file/.test(call.raw)));
+  });
+
+  test("the first claim in a repo without a project gets the commits made after it, and only those", async (t) => {
+    const r = await without(t);
+    const commit = async (subject: string) => {
+      r.w.write("a.ts", `${subject}\n`);
+      r.w.git("add", "-A");
+      r.w.git("commit", "-qm", subject);
+      await r.w.command("bash-pass", { command: "git commit -qm x", extra: r.extra });
+    };
+    await commit("Before the claim");
+    const id = await r.task("Search");
+    await r.tool("claim_work", { id });
+    await commit("After the claim");
+    await r.run("stop");
+    const found = r.relay.sqlite.prepare("SELECT * FROM checkpoints").all().map((row) => JSON.stringify(row));
+    assert.deepEqual([found.length, found[0]?.includes("After the claim")], [1, true]);
+  });
+
+  test("a pass never gets there without the failure that waited with it", async (t) => {
+    const r = await real(t);
+    const { w } = r;
+    w.git("remote", "set-url", "origin", "https://github.com/client/other.git");
+    await r.start("session-start-startup", "s1");
+    await w.command("subagent-bash-pass", { extra: r.extra });
+    await w.command("bash-fail", { command: "pnpm lint", extra: r.extra });
+    const id = await r.task("Search");
+    const answer = w.self.answer;
+    w.self.answer = (call) => (call.body.checks?.some((check: Json) => check.result === "failed") ? DOWN : answer(call));
+    await r.tool("claim_work", { id });
+    assert.notEqual(await clicked(r, id), PASSED);
+    w.self.answer = answer;
+    await r.run("stop");
+    const { proof } = r.relay.sqlite.prepare("SELECT proof FROM work_items WHERE id = ?").get(id) as Json;
+    assert.equal(JSON.parse(proof).verdict, "unverified");
+    // Judged again with everything there.
+    assert.equal((await r.relay.api(`work/${id}`, { method: "PATCH", body: { status: "active" } })).status, 200);
+    assert.match(await clicked(r, id), /^pnpm lint failed/);
   });
 
   test("a check on an edit that is then undone counts until the turn ends, and never against the agent's own mark", async (t) => {

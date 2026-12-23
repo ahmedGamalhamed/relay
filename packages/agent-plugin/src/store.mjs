@@ -307,14 +307,16 @@ function openSession(home, name, hash, others) {
     readNote: (toolUseId) => parse(session.get(session.noteName(toolUseId))),
 
     /**
-     * Whether the session has a project: true, false, or null while nobody knows. A claim that is on its way counts, as
-     * its answer names one.
+     * Whether the session has a project: true, false, or null while nobody knows. That is so again while a claim is on
+     * its way, as its answer can name one.
      */
     hasProject() {
       const known = answered();
-      if (known?.startsWith("yes") || session.items().some((item) => item.kind === "claimed")) return true;
-      return known ? false : null;
+      if (known?.startsWith("yes")) return true;
+      return known && !session.items().some((item) => item.kind === "claimed") ? false : null;
     },
+    /** Whether the server has said if there is one. */
+    hasAnswer: () => answered() !== undefined,
     /** Once a session has a project, it keeps it, also in another repo. */
     setProject(has) {
       const known = answered();
@@ -427,11 +429,11 @@ function openSession(home, name, hash, others) {
 
     /** Whether anything was ever reported of it. Outside a repo and without a project nothing is. */
     isKnown: () => names(folder).some((name) => /^(started|since|task-|item-)/.test(name)),
-    /** Removes a finished session. A report written meanwhile keeps its folder. */
+    /** Removes a finished session. A report written meanwhile stays, and so does its project, in case it goes on. */
     clear() {
       const files = names(folder);
       if (session.items().length || files.some(isLost)) return;
-      for (const name of files) if (!ITEM.test(name) && name !== "lock") remove(path(name));
+      for (const name of files) if (!ITEM.test(name) && name !== "lock" && name !== "project") remove(path(name));
     },
     /** After unlocking: an empty folder can go. */
     tidy: () => attempt(() => rmdirSync(folder)),

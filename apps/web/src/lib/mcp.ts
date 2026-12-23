@@ -164,6 +164,7 @@ async function callTool(
       { name: String(args.name || ""), description: args.description ? String(args.description) : undefined, repoUrl: args.repoUrl ? String(args.repoUrl) : null },
       whoFor(token, args),
     );
+    // The Claude Code plugin reads these three (opened() in versolle.mjs), and installed copies can be older than this.
     return { slug: project.slug, name: project.name, repoUrl: project.repoUrl };
   }
   if (name === "update_project") {

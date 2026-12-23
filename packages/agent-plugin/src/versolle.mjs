@@ -86,7 +86,8 @@ async function sessionStarted(input, job) {
   session?.expire();
   const at = session?.tick(job.at) ?? job.at;
   const place = findPlace(store, input.session_id, input.cwd, Math.min(1_500, left()));
-  if (!place) return;
+  // Every start also sends what other sessions left, and cleans up.
+  if (!place) return store && startSender({ ...job, does: "start" });
 
   session?.remove("quiet");
   session?.set("started", at);
@@ -376,7 +377,8 @@ async function claimed(input, job) {
   const body = { session: id, agentId, claimed: { work, session: reply.session } };
   const name = session.noteName(toolUseId).slice(7);
   if (!session.noteClaim(work)) session.markLost(task);
-  // Kept at once, in case this is stopped while git works. Other senders wait a moment for the rest.
+  // Kept at once, in case this is stopped while git works. Other senders wait a moment for the rest. The facts stay here
+  // until the server knows the task's project.
   session.put("claimed", at, agentId, body, name, task);
   const facts = gather(store, session, input.cwd, agentId, Math.min(1_300, left() - 800));
   if (!session.put("claimed", at, agentId, { ...body, ...facts, gathered: true }, name, task)) session.markLost(task);
@@ -385,22 +387,25 @@ async function claimed(input, job) {
   if (session.items().length) startSender({ ...job, does: "send" });
 }
 
-/** Remembers which project a folder without a remote belongs to, and sends the checks that waited for a project. */
+/**
+ * Remembers which project a folder without a remote belongs to. If the session had no project, it may have one now. The
+ * server says so: the tool can be another server's, or another workspace's.
+ */
 async function opened(input, job, tool) {
+  const isNew = tool === "create_project";
   const reply = readReply(input.tool_response);
-  const { slug, name, repoUrl } = (tool === "create_project" ? reply : reply?.project) ?? {};
+  const { slug, name, repoUrl } = (isNew ? reply : reply?.project) ?? {};
   if (typeof slug !== "string" || !/^[a-z0-9-]{1,100}$/.test(slug)) return;
   // Other services have tools of these names too, and their project's name mustn't go to Versolle.
-  const isWhole = tool === "create_project" ? Object.keys(reply).length === 3 : typeof reply.created === "boolean" && Array.isArray(reply.context);
+  const isWhole = isNew || (typeof reply.created === "boolean" && Array.isArray(reply.context));
   if (!isWhole || typeof name !== "string" || !(repoUrl === null || typeof repoUrl === "string")) return;
   const { openStore } = await import("./store.mjs");
   const { projectFolder } = await import("./git.mjs");
   const store = openStore(env);
-  store?.rememberProject(store.hash(projectFolder(input.cwd)), slug);
-  const session = store?.session(input.session_id);
-  if (!session || session.hasProject()) return;
-  session.setProject(true);
-  if (session.items().length) startSender({ ...job, does: "send" });
+  if (!store) return;
+  // A new project's answer has less to tell it by, so there the folder waits for the server's answer.
+  if (!isNew) store.rememberProject(store.hash(projectFolder(input.cwd)), slug);
+  if (isNew || !store.session(input.session_id).hasProject()) startSender({ ...job, does: "ask", project: slug });
 }
 
 /**
@@ -426,12 +431,13 @@ async function beforeStatus(input, work) {
     if (!other.healthy || (!arrived && store.hidesFailure(work, id, until))) return say("No status check sent: another session's report hasn't arrived.");
   }
   const sent = await inTurn(session, until, async () => {
-    if (session.hasProject() === null) {
-      await learn(session, until, () => ({ session: id, folder: facts.folder, repo: facts.state?.repo ?? undefined, project: facts.project }));
-    }
+    const placeOf = () => ({ session: id, folder: facts.folder, repo: facts.state?.repo ?? undefined, project: facts.project });
+    const arrived = await drain(session, { until, kinds, placeOf });
+    // With nothing to send, nobody has asked yet.
+    if (arrived && session.hasProject() === null) await learn(session, until, placeOf);
     if (!session.hasProject()) return false;
     // Only an unknown result changes nothing when it is missing.
-    if (!(await drain(session, { until, kinds })) && !session.items().every((item) => !kinds.includes(item.kind) || isUnknown(session.readItem(item).body))) return false;
+    if (!arrived && !session.items().every((item) => !kinds.includes(item.kind) || isUnknown(session.readItem(item).body))) return false;
     if (!session.healthy || store.hidesFailure(work, id, until)) return false;
     await report(session, at, { session: id, agentId, before: work, ...facts }, until - performance.now());
     return true;

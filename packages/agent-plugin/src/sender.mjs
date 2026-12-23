@@ -95,15 +95,18 @@ function parts(list) {
 
 const RANK = { start: 1, claimed: 2, check: 3, state: 4, ended: 5 };
 
-/** Unsent items in the order to send them. What came before a session ended goes before it started again. */
-function inOrder(items) {
+/**
+ * Unsent items in the order to send them. What came before a session ended goes before it started again. Checks that
+ * failed go before the others: a person could mark the task built in between, and then a pass must not be alone there.
+ */
+function inOrder(items, hasFailed) {
   const start = items.find((item) => item.kind === "start");
   const ended = items.filter((item) => start && item.kind === "ended" && item.agent === "main" && item.at < start.at);
   const again = Math.max(0, ...ended.map((item) => item.at));
-  const key = (item) => [Number(item.at > again), RANK[item.kind], item.at];
+  const keys = new Map(items.map((item) => [item, [Number(item.at > again), RANK[item.kind], Number(item.kind === "check" && !hasFailed(item)), item.at]]));
   return [...items].sort((a, b) => {
-    const [x, y] = [key(a), key(b)];
-    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+    const [x, y] = [keys.get(a), keys.get(b)];
+    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || x[3] - y[3];
   });
 }
 
@@ -144,7 +147,8 @@ export function openSender(env) {
     const { verdict, body: reply } = await send(session, PATHS.start, envelope(at, body), timeoutMs);
     if (verdict !== "arrived") return { verdict };
     session?.setProject(typeof reply.project === "string");
-    if (Array.isArray(reply.checks)) session?.set("checks", JSON.stringify(reply.checks.filter((check) => typeof check === "string")));
+    // Nothing is written for a session without a project: this isn't always its own doing, and it is kept by its age.
+    if (session?.hasProject() && Array.isArray(reply.checks)) session.set("checks", JSON.stringify(reply.checks.filter((check) => typeof check === "string")));
     if (typeof reply.project === "string" && body.folder) store?.rememberProject(body.folder, reply.project);
     return { verdict, reply };
   };
@@ -156,7 +160,7 @@ export function openSender(env) {
     if (kind === "check") {
       for (const checks of parts(items.flatMap((item) => item.body.checks))) {
         // Dated like the newest of them, so that sending them again gives the same report.
-        const verdict = await report(session, items.at(-1).at, { ...body, checks }, timeoutMs());
+        const verdict = await report(session, Math.max(...items.map((item) => item.at)), { ...body, checks }, timeoutMs());
         if (verdict !== "arrived") return verdict;
       }
       return "arrived";
@@ -166,6 +170,15 @@ export function openSender(env) {
       if (reply?.notice) session.set("notice", reply.notice);
       return verdict;
     }
+    // The task can be another server's, or another workspace's. So the state goes only once the answer names a project,
+    // as it was at the claim. If it doesn't arrive then, the claim stays here and goes again, with the state.
+    if (kind === "claimed" && !session.hasProject()) {
+      const { state, stateKey, fingerprint, ...claim } = body;
+      const verdict = await report(session, at, claim, timeoutMs());
+      if (verdict !== "arrived" || !state || !session.hasProject()) return verdict;
+      const { claimed, ...facts } = body;
+      return report(session, at, facts, timeoutMs());
+    }
     // The last turn is still open, or its report didn't arrive.
     if (kind === "ended" && items[0].agent === "main" && session.get("turn") !== null) body.open = true;
     const verdict = await report(session, at, body, timeoutMs());
@@ -174,9 +187,21 @@ export function openSender(env) {
   };
 
   /**
-   * Finds out whether a session has a project when no start of it got an answer. It asks as after a compaction, which
-   * claims nothing. `placeOf` gives where the session is, if it is the one that this process is about. False if no
-   * answer came, and undefined if nobody can tell what to ask, or the server refused it.
+   * Asks whether a session has a project, as after a compaction, which claims nothing. False if no answer came, and
+   * undefined if the server refused it. `isOwn` says that this process is about that session: then it asks again later,
+   * as whoever looks here next may not know where the session was.
+   */
+  const ask = async (session, place, until, isOwn) => {
+    const body = { ...place, source: "compact" };
+    const at = session.now();
+    const { verdict } = await start(session, at, body, Math.min(ASK_FOR, until - performance.now()));
+    if (verdict === "later" && isOwn && !session.items().some((item) => item.kind === "start")) session.put("start", at, "", body);
+    return verdict === "arrived" || (verdict === "later" ? false : undefined);
+  };
+
+  /**
+   * Asks when no start of a session got an answer. `placeOf` gives where the session is, if this process is about it.
+   * Also undefined if nobody can tell what to ask.
    */
   const learn = async (session, until, placeOf) => {
     let place;
@@ -185,13 +210,7 @@ export function openSender(env) {
       if (body) place = { session: body.session, folder: body.folder, repo: body.repo ?? body.state?.repo ?? undefined, project: body.project };
     }
     const own = place ? undefined : placeOf?.();
-    if (!place && !own) return undefined;
-    const body = { ...(place ?? own), source: "compact" };
-    const at = session.now();
-    const { verdict } = await start(session, at, body, Math.min(ASK_FOR, until - performance.now()));
-    // Whoever looks here next may not know where the session was.
-    if (verdict === "later" && own) session.put("start", at, "", body);
-    return verdict === "arrived" || (verdict === "later" ? false : undefined);
+    return place || own ? ask(session, place ?? own, until, Boolean(own)) : undefined;
   };
 
   /** Without a project only the checks are kept, in case it gets one. */
@@ -205,22 +224,31 @@ export function openSender(env) {
 
   /**
    * Sends what is unsent, oldest duties first, until all of `kinds` has arrived. The caller holds the lock. False means
-   * that something didn't arrive, and then nothing after it was sent either. Of a session without a project only its
-   * start is ever sent, and while nobody knows whether it has one, that is asked first.
+   * that something didn't arrive, and then nothing after it was sent either. Without a project only starts and claims
+   * are ever sent, as their answer can name one. If neither is there and nobody knows, that is asked first.
    */
   const drain = async (session, { until, kinds = Object.keys(RANK), ownClaim = false, oldStarts = true, placeOf }) => {
     const left = () => Math.min(ASK_FOR, until - performance.now());
     const isOld = (item) => session.now() - item.at > (oldStarts ? WEEK : 600_000);
     let most = Infinity; // checks in one report
+    const failed = new Map();
+    const hasFailed = (item) => {
+      if (!failed.has(item.name)) {
+        const { body } = left() > 0 ? session.readItem(item) : {};
+        failed.set(item.name, !body || couldHideFailure(item, body));
+      }
+      return failed.get(item.name);
+    };
     for (;;) {
       if (session.get("quiet") !== null) return false;
       const hasProject = session.hasProject();
       if (hasProject === false) forgetRest(session);
-      const all = inOrder(session.items());
-      const items = hasProject ? all : all.filter((item) => item.kind === "start");
+      const all = inOrder(session.items(), hasFailed);
+      const items = hasProject ? all : all.filter((item) => ["start", "claimed"].includes(item.kind));
       if (!(hasProject === false ? items : all).some((item) => kinds.includes(item.kind))) return true;
       if (left() <= 0) return false;
-      if (hasProject === null && all.length > items.length && (all[0].kind !== "start" || isOld(all[0]))) {
+      const tells = all[0].kind === "claimed" || (all[0].kind === "start" && !isOld(all[0]));
+      if (hasProject === null && !session.hasAnswer() && all.length > items.length && !tells) {
         const known = await learn(session, until, placeOf);
         if (!known) return known;
         continue;
@@ -279,7 +307,10 @@ export function openSender(env) {
 
   /** Sends all of a session's items, unless another sender is at it. That one looks again before it stops. */
   const flush = async (session, until, options = {}) => {
-    const isWaiting = () => session.items().some((item) => item.kind !== "check" || session.hasProject() !== false);
+    const isWaiting = () => {
+      const items = session.items();
+      return items.some((item) => item.kind !== "check") || (items.length > 0 && session.hasProject() !== false);
+    };
     while (isWaiting() && performance.now() < until) {
       const sent = await inTurn(session, 0, () => drain(session, { until, ...options }));
       if (!sent || session.hasProject() === false) return sent;
@@ -309,7 +340,7 @@ export function openSender(env) {
     return found;
   };
 
-  return { store, say, start, report, learn, drain, inTurn, flush, waitingFor };
+  return { store, say, start, report, ask, learn, drain, inTurn, flush, waitingFor };
 }
 
 /** Where a session is, as its start says it. Null outside a repo, unless the folder was opened with a project. */
@@ -344,15 +375,22 @@ export function gather(store, session, cwd, agentId, timeoutMs, stopped = null) 
 export async function runSender(env, job) {
   setTimeout(() => process.exit(0), LIVES).unref();
   const until = LIVES - 2_000;
-  const { store, say, flush, report } = openSender(env);
+  const { store, say, ask, inTurn, flush, report } = openSender(env);
   const { session: id, agentId, cwd } = job;
   if (!store) {
     if (job.does === "end") say("Nothing sent: the data folder can't be used.");
     return;
   }
   const session = store.session(id);
-  if (session.get("quiet") !== null) return;
+  // A start goes on for the other sessions, and for the clean-up.
+  if (session.get("quiet") !== null && job.does !== "start") return;
 
+  if (job.does === "ask") {
+    const found = findPlace(store, id, cwd, 1_500)?.body ?? { session: id, folder: store.hash(projectFolder(cwd)) };
+    // A repo's address says enough. A project's name goes along only where there is none, as the server prefers it.
+    const place = found.repo ? found : { ...found, project: job.project };
+    if (!found.repo || !session.hasProject()) await inTurn(session, until, () => ask(session, place, until, true));
+  }
   const closes = job.closes && job.closes + session.ahead();
   if (job.does === "state" && session.hasProject() === false) {
     if (closes) closeTurn(session, closes);
@@ -380,7 +418,7 @@ export async function runSender(env, job) {
       const at = session.tick(job.at);
       const facts = agentId ? gather(store, session, cwd, agentId, 8_000) : { folder: store.hash(projectFolder(cwd)) };
       const body = { session: id, agentId, ...facts, stopped: "ended" };
-      if (!session.put("ended", at, agentId, body)) await report(session, at, body, ASK_FOR);
+      if (!session.put("ended", at, agentId, body) && session.hasProject()) await report(session, at, body, ASK_FOR);
       // Claude Code can say more than once that a subagent stopped.
       if (agentId) session.set(`over-${session.agentKey(agentId)}`, "");
     }
