@@ -1891,6 +1891,8 @@ describe("with the real API", { concurrency: false }, () => {
     await commit("Before the claim");
     const id = await r.task("Search");
     await r.tool("claim_work", { id });
+    // Git's log has whole seconds, and a commit in the claim's own second doesn't count as made after it.
+    await new Promise((done) => setTimeout(done, 1_020 - (Date.now() % 1_000)));
     await commit("After the claim");
     await r.run("stop");
     const found = r.relay.sqlite.prepare("SELECT * FROM checkpoints").all().map((row) => JSON.stringify(row));
