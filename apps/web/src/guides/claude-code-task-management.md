@@ -32,7 +32,7 @@ This keeps one backlog for people and agents. Trackers are built around people, 
 
 ## Task Master
 
-[Task Master](https://github.com/eyaltoledano/claude-task-master) turns a product spec into a list of tasks with dependencies, which the agent works through over MCP. It supports Claude Code and Codex. It's licensed MIT with the Commons Clause, and at the time of writing it hasn't had a release since spring 2026. Good for breaking a new project into steps; it doesn't track sessions or handoffs.
+[Task Master](https://github.com/eyaltoledano/claude-task-master) turns a product spec into a list of tasks with dependencies, which the agent works through over MCP. It supports Claude Code and Codex. It's licensed MIT with the Commons Clause, and at the time of writing it hasn't had a release since spring 2026. Good for breaking a new project into steps; it doesn't track sessions or handoffs. [Beads and its alternatives](/guides/beads-alternatives) covers the trackers built around dependencies between tasks.
 
 ## Versolle
 

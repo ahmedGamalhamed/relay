@@ -13,7 +13,7 @@ The harder case is a long task where the summary keeps losing things. This guide
 
 `/new` and `/reset` are other names for `/clear`, so "clear or new session" isn't a choice you have to make. The old conversation is saved either way, and `/resume` brings it back.
 
-Anthropic gives the same rule: a new task gets a new session ([session management and 1M context](https://claude.com/blog/using-claude-code-session-management-and-1m-context)).
+Anthropic gives the same rule: a new task gets a new session ([session management and 1M context](https://claude.com/resources/articles/using-claude-code-session-management-and-1m-context)).
 
 ## What survives a compact
 
