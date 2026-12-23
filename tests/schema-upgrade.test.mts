@@ -7,6 +7,7 @@ const columns = (sqlite: any, table: string) =>
   (sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
 const objects = (sqlite: any, type: string) =>
   (sqlite.prepare("SELECT name FROM sqlite_master WHERE type = ?").all(type) as Array<{ name: string }>).map((r) => r.name);
+type Relay = ReturnType<typeof startRelay>;
 const rows = (sqlite: any, sql: string) => sqlite.prepare(sql).all().map((row: object) => ({ ...row }));
 
 test("a database from the previous version gains the new columns and tables", async () => {
@@ -141,11 +142,12 @@ test("a database from the previous version gains the new columns and tables", as
 });
 
 const DRIZZLE = new URL("../apps/web/drizzle/", import.meta.url);
-const drizzle = (sqlite: any, upTo: string) => {
-  for (const file of readdirSync(DRIZZLE).sort()) {
-    if (file.endsWith(".sql") && file.slice(0, 4) <= upTo) sqlite.exec(readFileSync(new URL(file, DRIZZLE), "utf8"));
-  }
-};
+const FILES = readdirSync(DRIZZLE).filter((file) => file.endsWith(".sql")).sort();
+const apply = (sqlite: any, files: string[]) => files.forEach((file) => sqlite.exec(readFileSync(new URL(file, DRIZZLE), "utf8")));
+const drizzle = (sqlite: any, upTo: string) => apply(sqlite, FILES.filter((file) => file.slice(0, 4) <= upTo));
+// versolle.com got the merges of 0011 before the plugin's 0010.
+const PLUGIN = FILES.find((file) => file.startsWith("0010"))!;
+const live = (sqlite: any) => apply(sqlite, FILES.filter((file) => file !== PLUGIN && file.slice(0, 4) <= "0011"));
 
 // Columns and indexes by name, since an upgrade adds columns at the end.
 const shape = (sqlite: any, table: string) => ({
@@ -155,21 +157,48 @@ const shape = (sqlite: any, table: string) => ({
   ),
 });
 
-test("new, upgraded and migration-file databases have the same tables", async () => {
+test("every database ends with the same tables, whichever files it already had", async () => {
   const fresh = startRelay();
   await fresh.devSignIn();
-  const upgraded = startRelay((sqlite) => drizzle(sqlite, "0009"));
-  await upgraded.devSignIn();
-  const migrated = startRelay((sqlite) => drizzle(sqlite, "0011"));
-  for (const table of ["agent_runs", "run_checks", "work_items", "projects", "handoffs", "sessions", "comments"]) {
-    const expected = shape(fresh.sqlite, table);
-    assert.ok(expected.columns.length, table);
-    assert.deepEqual(shape(upgraded.sqlite, table), expected, `upgraded ${table}`);
-    assert.deepEqual(shape(migrated.sqlite, table), expected, `drizzle ${table}`);
+  const tables = objects(fresh.sqlite, "table").filter((table) => !table.startsWith("sqlite_"));
+  for (const table of ["agent_runs", "run_checks", "work_items", "projects", "handoffs", "sessions", "comments"]) assert.ok(tables.includes(table), table);
+  const isSame = (name: string, { sqlite }: Relay) => {
+    for (const table of tables) assert.deepEqual(shape(sqlite, table), shape(fresh.sqlite, table), `${name}: ${table}`);
+  };
+  const before: Record<string, (sqlite: any) => void> = {
+    "from before both": (sqlite) => drizzle(sqlite, "0009"),
+    "live, with 0011 but not 0010": live,
+    "with 0010 but not 0011": (sqlite) => drizzle(sqlite, "0010"),
+  };
+  for (const [name, setup] of Object.entries(before)) {
+    const relay = startRelay(setup);
+    await relay.devSignIn();
+    isSame(name, relay);
   }
+  // The same through the files alone. The CLI runs those a database lacks, so the live one gets 0010 after 0011.
+  isSame("all files in order", startRelay((sqlite) => apply(sqlite, FILES)));
+  isSame("0010 last", startRelay((sqlite) => (live(sqlite), apply(sqlite, [PLUGIN]))));
   const indexed = (table: string) => shape(fresh.sqlite, table).indexes.map((i: any) => `${i.unique ? "unique " : ""}${i.on.join(",")}`).sort();
   assert.deepEqual(indexed("agent_runs"), ["unique workspace_id,agent_session_id,agent_id", "work_item_id", "work_item_id,last_seen_at,id", "workspace_id,project_id,last_seen_at"]);
   assert.deepEqual(indexed("run_checks"), ["unique run_id,tool_use_id,check_id", "work_item_id,ran_at"]);
+});
+
+test("the live database keeps its tasks and what is known of their merges", async () => {
+  const relay = startRelay((sqlite) => {
+    live(sqlite);
+    sqlite.exec(`
+      INSERT INTO projects (id, workspace_id, name, slug, merge_releases, created_at) VALUES ('p1', 'w1', 'App', 'app', 'yes', 1);
+      INSERT INTO work_items (id, workspace_id, project_id, type, title, status, follows_id, merged_at, merged_pr, merge_acted, created_at, updated_at)
+        VALUES ('i1', 'w1', 'p1', 'task', 'Merged', 'released', 'i0', 5, 34, 'released', 1, 1);
+    `);
+  });
+  await relay.devSignIn();
+  assert.deepEqual(rows(relay.sqlite, "SELECT status, follows_id, merged_at, merged_pr, merge_acted, proof, built_by FROM work_items"), [
+    { status: "released", follows_id: "i0", merged_at: 5, merged_pr: 34, merge_acted: "released", proof: null, built_by: null },
+  ]);
+  assert.deepEqual(rows(relay.sqlite, "SELECT merge_releases, required_checks, require_proof FROM projects WHERE id = 'p1'"), [
+    { merge_releases: "yes", required_checks: "[]", require_proof: 0 },
+  ]);
 });
 
 test("two projects can't share a repo key in one workspace", async () => {
