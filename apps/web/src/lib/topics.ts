@@ -36,6 +36,15 @@ export async function assertNameFree(db: Db, workspaceId: string, name: string, 
   if (other && other.id !== topicId) throw new Error(other.removedAt ? NAME_REMOVED : NAME_TAKEN);
 }
 
+/** Refuses one more live topic in a full workspace, whether it is new or restored. */
+export async function assertRoomForTopic(db: Db, workspaceId: string): Promise<void> {
+  const [{ live }] = await db
+    .select({ live: count() })
+    .from(topics)
+    .where(and(eq(topics.workspaceId, workspaceId), isNull(topics.removedAt)));
+  if (live >= TOPIC_LIMITS.topics) throw new Error(TOPICS_FULL);
+}
+
 function assertName(name: string) {
   const problem = topicNameProblem(name);
   if (problem) throw new Error(problem);
@@ -63,7 +72,8 @@ function record(db: Db, action: "create" | "update" | "remove", topic: TopicRow,
   });
 }
 
-// Changes the fields sent. A topic always has a description, so an empty one keeps the old.
+// Changes the fields sent. A topic always has a description, so an empty one keeps the old. Sending what is already
+// there writes nothing: an agent repeating itself must not fill the history or reorder the list.
 async function change(
   db: Db,
   old: TopicRow,
@@ -72,13 +82,13 @@ async function change(
 ): Promise<TopicRow> {
   const description = fields.description?.trim();
   assertLengths(description, fields.guide);
-  const next = {
+  const sent = {
     name: fields.name ?? old.name,
     description: description || old.description,
     guide: fields.guide ?? old.guide,
-    updatedAt: now(),
-    updatedBy: who.name,
   };
+  if (sent.name === old.name && sent.description === old.description && sent.guide === old.guide) return old;
+  const next = { ...sent, updatedAt: now(), updatedBy: who.name };
   await record(db, "update", { ...old, ...next }, old, who);
   await db.update(topics).set(next).where(eq(topics.id, old.id));
   return { ...old, ...next };
@@ -105,11 +115,7 @@ export async function saveTopic(
   const description = input.description?.trim();
   if (!description) throw new Error("Invalid topic: a new topic needs a description of what it covers and when to open it");
   assertLengths(description, input.guide);
-  const [{ live }] = await db
-    .select({ live: count() })
-    .from(topics)
-    .where(and(eq(topics.workspaceId, workspaceId), isNull(topics.removedAt)));
-  if (live >= TOPIC_LIMITS.topics) throw new Error(TOPICS_FULL);
+  await assertRoomForTopic(db, workspaceId);
 
   const created = now();
   const topic: TopicRow = {

@@ -4,7 +4,7 @@ import { contextPages, notes, projects, revisions, rules, topics } from "../db/s
 import { canonicalRepoUrl, repoKey } from "./github-url";
 import { isRepoConflict } from "./repo-conflict";
 import { id, now } from "./ids";
-import { assertNameFree } from "./topics";
+import { assertNameFree, assertRoomForTopic } from "./topics";
 
 export type Who = { name: string; machine: string | null };
 export type EntityType = "note" | "context" | "rule" | "project" | "topic";
@@ -160,6 +160,7 @@ export async function restoreRevision(
       .get();
     if (!current) throw new Error("Topic not found");
     await assertNameFree(db, workspaceId, snapshot.name, entityId);
+    if (current.removedAt && !snapshot.removedAt) await assertRoomForTopic(db, workspaceId);
     await db
       .update(topics)
       .set({ name: snapshot.name, description: snapshot.description, guide: snapshot.guide, removedAt: snapshot.removedAt ?? null, updatedAt: stamp, updatedBy: who.name })

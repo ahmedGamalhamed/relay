@@ -741,6 +741,9 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (topicMatch && method === "PATCH") {
     const body = await readJson<{ name?: string; description?: string; guide?: string }>(request);
     return writeAs(async () => {
+      for (const field of ["name", "description", "guide"] as const) {
+        if (body[field] !== undefined && typeof body[field] !== "string") throw new Error(`Invalid ${field}: send it as text`);
+      }
       await updateTopic(db, user.workspaceId, topicMatch[1], who(user), body);
       return json({ ok: true });
     });

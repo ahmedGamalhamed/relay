@@ -98,6 +98,48 @@ test("the 51st topic is refused and says what to do", async () => {
   assert.equal((await create("seo")).status, 201);
 });
 
+test("restoring a removed topic can't take the workspace past 50", async () => {
+  const { relay, json, create, list, history } = await setup();
+  const { id, workspaceId } = await json(await create("seo"));
+  await relay.api(`topics/${id}`, { method: "DELETE", body: {} });
+  const insert = relay.sqlite.prepare(
+    "INSERT INTO topics (id, workspace_id, name, description, guide, created_at, updated_at) VALUES (?, ?, ?, 'd', '', 1, 1)",
+  );
+  for (let i = 0; i < 50; i++) insert.run(`top_${i}`, workspaceId, `topic-${i}`);
+  const [removal] = await history(id);
+  await refused(relay.api(`revisions/${removal.id}/restore`, { method: "POST" }), /50 topics/);
+  assert.deepEqual((await list("?removed=1")).map((t: any) => t.id), [id]);
+  assert.equal((await list()).length, 50);
+});
+
+test("a change that isn't text is refused", async () => {
+  const { json, create, edit, list } = await setup();
+  const { id } = await json(await create("seo"));
+  await refused(edit(id, { name: null }), /^Invalid name/);
+  await refused(edit(id, { description: 5 }), /^Invalid description/);
+  await refused(edit(id, { guide: 5 }), /^Invalid guide/);
+  const [topic] = await list();
+  assert.equal(topic.name, "seo");
+  assert.equal(topic.guide, "");
+});
+
+test("saving a topic without changing it writes nothing", async () => {
+  const { relay, history } = await setup();
+  const { saveTopic } = await import("../apps/web/src/lib/topics.ts");
+  const { getDb } = await import("../apps/web/src/db/index.ts");
+  const db = await getDb(relay.env.DB as any);
+  const member = relay.sqlite.prepare("SELECT workspace_id, user_id FROM members").get() as any;
+  const save = () =>
+    saveTopic(db, member.workspace_id, member.user_id, { name: "codex", machine: null }, { name: "seo", description: "Search", byAgent: true });
+  const first = await save();
+  relay.sqlite.prepare("UPDATE topics SET updated_at = 1").run();
+  const again = await save();
+  assert.equal(again.created, false);
+  assert.equal(again.topic.updatedAt, 1);
+  assert.equal((relay.sqlite.prepare("SELECT updated_at FROM topics").get() as any).updated_at, 1);
+  assert.deepEqual((await history(first.topic.id)).map((r: any) => r.action), ["create"]);
+});
+
 test("a removed topic keeps its name, leaves the list and comes back on restore", async () => {
   const { relay, json, create, list, history } = await setup();
   const { id } = await json(await create("seo"));
