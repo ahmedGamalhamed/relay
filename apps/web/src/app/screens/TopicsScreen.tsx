@@ -48,7 +48,7 @@ export function TopicDialog({ topic, removed, save, restore, onClose }: DialogPr
   return (
     <FormDialog
       title={topic ? "Edit topic" : "Add topic"}
-      action={taken ? "Restore it" : "Save"}
+      action={taken ? null : "Save"}
       onClose={onClose}
       save={async () => {
         if (taken) return restore?.(taken.id);
@@ -56,27 +56,37 @@ export function TopicDialog({ topic, removed, save, restore, onClose }: DialogPr
         if (change) await save(change);
       }}
     >
-      <Field label="Name">
-        <Input
-          required
-          autoCapitalize="none"
-          spellCheck={false}
-          value={now.name}
-          onChange={(event) => {
-            // Stops the form from being sent while the name can't be used.
-            event.target.setCustomValidity(topicNameProblem(event.target.value) ?? "");
-            setNow({ ...now, name: event.target.value });
-          }}
-        />
-      </Field>
-      {now.name && <ErrorNote message={problem} />}
-      {taken && <p role="status" className="text-sm text-muted">A removed topic has this name</p>}
-      <Hinted label="Description" hint="What it covers and when an agent should open it">
-        {(hint) => <Textarea required={!taken} aria-describedby={hint} value={now.description} onChange={(event) => setNow({ ...now, description: event.target.value })} />}
-      </Hinted>
-      <Hinted label="Guide" hint="What belongs here and how to write a note for it">
-        {(hint) => <Textarea className="min-h-48!" aria-describedby={hint} value={now.guide} onChange={(event) => setNow({ ...now, guide: event.target.value })} />}
-      </Hinted>
+      <div>
+        <Field label="Name">
+          <Input
+            required
+            autoCapitalize="none"
+            spellCheck={false}
+            value={now.name}
+            onChange={(event) => {
+              // Stops the form from being sent while the name can't be used.
+              event.target.setCustomValidity(topicNameProblem(event.target.value) ?? "");
+              setNow({ ...now, name: event.target.value });
+            }}
+          />
+        </Field>
+        {now.name && problem && <ErrorNote message={problem} className="mt-2" />}
+        <div className={taken ? "mt-2 flex flex-wrap items-center justify-between gap-3" : undefined}>
+          {/* Always on the page, so that a screen reader hears it when it fills. */}
+          <p role="status" className="text-sm text-muted">{taken ? "A removed topic has this name" : ""}</p>
+          {taken && <Button type="submit">Restore it</Button>}
+        </div>
+      </div>
+      {!taken && (
+        <>
+          <Hinted label="Description" hint="What it covers and when an agent should open it">
+            {(hint) => <Textarea required aria-describedby={hint} value={now.description} onChange={(event) => setNow({ ...now, description: event.target.value })} />}
+          </Hinted>
+          <Hinted label="Guide" hint="What belongs here and how to write a note for it">
+            {(hint) => <Textarea className="min-h-48!" aria-describedby={hint} value={now.guide} onChange={(event) => setNow({ ...now, guide: event.target.value })} />}
+          </Hinted>
+        </>
+      )}
     </FormDialog>
   );
 }

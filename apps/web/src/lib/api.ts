@@ -128,6 +128,16 @@ function matchesQuery(item: WorkRow, query: string) {
 
 const who = (user: { name: string }): Who => ({ name: user.name, machine: null });
 
+// The app's cards name the person who wrote a row. An agent's row carries the agent's name already.
+async function withCreators<T extends { agent: string | null; createdByUserId: string | null }>(db: Awaited<ReturnType<typeof getDb>>, rows: T[]) {
+  const ids = [...new Set(rows.flatMap((row) => (!row.agent && row.createdByUserId) || []))];
+  const found = (
+    await Promise.all(inBatches(ids).map((batch) => db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, batch))))
+  ).flat();
+  const names = new Map(found.map((user) => [user.id, user.name]));
+  return rows.map((row) => ({ ...row, createdBy: (!row.agent && names.get(row.createdByUserId ?? "")) || null }));
+}
+
 // Turns the errors the writers throw on purpose into the right status.
 async function writeAs(run: () => Promise<Response>): Promise<Response> {
   try {
@@ -680,7 +690,8 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "notes" && method === "GET") {
     const removed = url.searchParams.get("removed") === "1";
     const topicId = url.searchParams.get("topicId") || undefined;
-    return json(await listNotes(db, user.workspaceId, url.searchParams.get("projectId") || null, { removed, topicId }));
+    const rows = await listNotes(db, user.workspaceId, url.searchParams.get("projectId") || null, { removed, topicId });
+    return json(await withCreators(db, rows));
   }
 
   if (route === "notes" && method === "POST") {
@@ -723,7 +734,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
   if (route === "topics" && method === "GET") {
     const removed = url.searchParams.get("removed") === "1";
-    return json(await listTopics(db, user.workspaceId, { removed }));
+    return json(await withCreators(db, await listTopics(db, user.workspaceId, { removed })));
   }
 
   if (route === "topics" && method === "POST") {

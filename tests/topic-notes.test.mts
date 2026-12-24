@@ -324,3 +324,25 @@ test("another workspace can't move a note into this topic or read its notes", as
   assert.equal(row(theirs.id).topic_id, null);
   assert.equal(row(note.id).topic_id, topic.id);
 });
+
+test("the app's lists name the person who wrote a row, and no one for an agent's", async () => {
+  const { relay, token, json, topic, add, list } = await setup();
+  const person = (relay.sqlite.prepare("SELECT name FROM users").get() as { name: string }).name;
+  const note = await add({ topicId: topic.id });
+  const corrected = await relay.call(token, "save_note", { id: note.id, title: note.title, body: "Brand goes last", scope: "topic", topic: "seo", agent: "codex" });
+  assert.equal(corrected.error, undefined);
+  const [listed] = await list(`?topicId=${topic.id}`);
+  assert.equal(listed.createdBy, person);
+  assert.notEqual(listed.updatedBy, person);
+  assert.equal(listed.updatedBy, (relay.sqlite.prepare("SELECT updated_by FROM notes WHERE id = ?").get(note.id) as any).updated_by);
+
+  await relay.call(token, "save_topic", { name: "performance", description: "Speed", agent: "codex" });
+  const rows = await json(await relay.api("topics"));
+  const byName = Object.fromEntries(rows.map((row: any) => [row.name, row]));
+  assert.equal(byName.performance.createdBy, null);
+  assert.equal(byName.seo.createdBy, person);
+
+  // Someone who is gone has no name to show.
+  relay.sqlite.prepare("UPDATE notes SET created_by_user_id = 'usr_gone' WHERE id = ?").run(note.id);
+  assert.equal((await list(`?topicId=${topic.id}`))[0].createdBy, null);
+});

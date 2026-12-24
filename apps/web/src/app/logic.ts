@@ -62,9 +62,11 @@ export function ago(time: number, now = Date.now()) {
 }
 
 /** Who wrote a note or a topic, and who has changed it since when that is someone else. */
-export function noteByline(note: { agent: string | null; machine: string | null; updatedBy: string | null }) {
-  const writer = `${note.agent ?? note.updatedBy ?? "someone"}${note.machine ? ` on ${note.machine}` : ""}`;
-  return note.agent && note.updatedBy && note.updatedBy !== note.agent ? `${writer} · changed by ${note.updatedBy}` : writer;
+export function noteByline(note: { agent: string | null; machine: string | null; updatedBy: string | null; createdBy?: string | null }) {
+  const name = note.agent ?? note.createdBy;
+  // A person has no computer to name. With neither name, the last to change it is all there is to show.
+  const writer = !note.agent && note.createdBy ? note.createdBy : `${note.agent ?? note.updatedBy ?? "someone"}${note.machine ? ` on ${note.machine}` : ""}`;
+  return name && note.updatedBy && note.updatedBy !== name ? `${writer} · changed by ${note.updatedBy}` : writer;
 }
 
 export function mergeLabel({ mergedAt, mergedPr }: { mergedAt: number | null; mergedPr: number | null }) {

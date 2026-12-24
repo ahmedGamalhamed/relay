@@ -100,3 +100,9 @@ test("a note's byline names its writer, and whoever changed it since", () => {
   assert.equal(noteByline({ agent: null, machine: null, updatedBy: "Ahmed" }), "Ahmed");
   assert.equal(noteByline({ agent: null, machine: null, updatedBy: null }), "someone");
 });
+
+test("a note a person wrote keeps their name after someone else changes it", () => {
+  assert.equal(noteByline({ agent: null, machine: null, updatedBy: "claude-code", createdBy: "Ahmed" }), "Ahmed · changed by claude-code");
+  assert.equal(noteByline({ agent: null, machine: null, updatedBy: "Ahmed", createdBy: "Ahmed" }), "Ahmed");
+  assert.equal(noteByline({ agent: "codex", machine: "laptop", updatedBy: "Ahmed", createdBy: null }), "codex on laptop · changed by Ahmed");
+});

@@ -122,6 +122,8 @@ export type NoteRow = {
   agent: string | null;
   machine: string | null;
   updatedBy: string | null;
+  /** The person who wrote it. Null when an agent did. */
+  createdBy: string | null;
   updatedAt: number;
   removedAt: number | null;
 };
@@ -136,6 +138,8 @@ export type Topic = {
   agent: string | null;
   machine: string | null;
   updatedBy: string | null;
+  /** The person who wrote it. Null when an agent did. */
+  createdBy: string | null;
   updatedAt: number;
   removedAt: number | null;
 };
