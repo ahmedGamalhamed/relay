@@ -13,6 +13,8 @@ const READ_TOOLS: readonly (typeof MCP_TOOLS)[number][] = [
   "list_work",
   "get_work",
   "search_notes",
+  "list_topics",
+  "read_topic",
 ];
 
 export const READ_ONLY_REFUSAL = "This connection is read-only. Ask the person to connect with full access if you need to change something.";

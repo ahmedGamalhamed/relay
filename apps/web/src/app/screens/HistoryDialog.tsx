@@ -2,13 +2,13 @@ import { Button } from "../../components/ui/Button";
 import Dialog from "../../components/ui/Dialog";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { ago } from "../logic";
-import type { Revision } from "../types";
+import { ago, restoreMovesNote } from "../logic";
+import type { NoteRow, Revision } from "../types";
 
 const verbs = { create: "created", update: "changed", remove: "removed", restore: "restored" };
-const fields = ["title", "name", "body", "description", "repoUrl", "mergeReleases", "enforcement"];
+const fields = ["title", "name", "body", "description", "guide", "repoUrl", "mergeReleases", "enforcement"];
 
-export function HistoryDialog({ entityType, entityId, onClose, onRestored }: { entityType: Revision["entityType"]; entityId: string; onClose: () => void; onRestored?: () => void }) {
+export function HistoryDialog({ entityType, entityId, place, onClose, onRestored }: { entityType: Revision["entityType"]; entityId: string; place?: Pick<NoteRow, "projectId" | "topicId">; onClose: () => void; onRestored?: () => void }) {
   const { data, error, reload } = useApi<Revision[]>(`revisions?entityType=${entityType}&entityId=${entityId}`);
   const { refresh } = useWorkspace();
   const restore = useAction();
@@ -35,6 +35,7 @@ export function HistoryDialog({ entityType, entityId, onClose, onRestored }: { e
               {revision.action !== "create" && <Button kind="quiet" disabled={restore.busy} onClick={() => put(revision.id)}>Restore</Button>}
             </div>
             {revision.reason && <p className="mt-1 break-words text-[13px] text-muted">Reason: {revision.reason}</p>}
+            {place && restoreMovesNote(revision, place) && <p className="mt-1 break-words text-[13px] text-muted">Restoring this also moves the note back to where it was filed then.</p>}
             {revision.snapshot && (
               <dl className="mt-2 grid gap-1.5">
                 {fields.filter((key) => typeof revision.snapshot![key] === "string" && revision.snapshot![key]).map((key) => (

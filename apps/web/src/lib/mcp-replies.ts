@@ -9,6 +9,15 @@ const LIST_LIMIT = 30;
 const COMMENT_LIMIT = 5;
 const FACT_LIMIT = 20; // Entries in each list of a handoff's facts.
 const CLOSED = ["released", "dropped"];
+// A topic holds up to 300 notes of 8,000 characters, so a reply carries only some of them in full.
+export const TOPIC_BUDGET = 8000;
+export const TOPIC_TITLES = 100;
+const TOPIC_IDS = 20;
+const TOPIC_IDS_BUDGET = 24000;
+// Stands for the id and JSON around a note that is sent in full.
+const NOTE_WRAPPER = 70;
+// Every session reads the topic list, so long descriptions must not fill it.
+export const TOPICS_BRIEF_BUDGET = 3000;
 
 type Item = {
   id: string;
@@ -144,22 +153,91 @@ export function openReply(input: {
   created: boolean;
   brief: WorkspaceBrief;
   notes: unknown;
+  topics: Array<{ name: string; description?: string }>;
   work: Item[];
   inbox: number;
   inFlight: Array<{ workItemId: string | null; actorName: string; machine: string | null }>;
   handoffs: Record<string, Handoff>;
 }) {
-  const { project, created, brief, notes, work, inbox, inFlight, handoffs } = input;
+  const { project, created, brief, notes, topics, work, inbox, inFlight, handoffs } = input;
   const resumes = Object.fromEntries(Object.entries(handoffs).map(([itemId, handoff]) => [itemId, resume(handoff)]));
   return {
     project: { slug: project.slug, name: project.name, repoUrl: project.repoUrl },
     created,
     ...briefReply(brief, true),
     notes,
+    topics,
     ...listReply(work, []),
     ...(inbox ? { inbox } : {}),
     ...(inFlight.length ? { inFlight } : {}),
     ...(Object.keys(resumes).length ? { handoffs: resumes } : {}),
     ...(created ? { next: `New project: replace its context page (write_context id=${brief.context.find((page) => page.scope === "project")?.id ?? "<ctx id>"}) with what you learn from the README and the stack.` } : {}),
+  };
+}
+
+/** Every topic's name, in the order given, with descriptions until the budget is used. */
+export function topicsForBrief(topics: Array<{ name: string; description: string }>, budget = TOPICS_BRIEF_BUDGET) {
+  let used = 0;
+  return topics.map(({ name, description }): { name: string; description?: string } =>
+    (used += name.length + description.length) <= budget ? { name, description } : { name },
+  );
+}
+
+type FoundNote = { id: string; title: string; body: string; projectId: string | null; topicId: string | null };
+
+/** A search's notes. Topic notes are long and shared by every project, so only the first ones bring their text. */
+export function notesFound(rows: FoundNote[], topicNames: Map<string, string>, budget = TOPIC_BUDGET): object[] {
+  let used = 0;
+  return rows.map(({ id, title, body, projectId, topicId }) => {
+    if (!topicId) return { id, title, body, scope: projectId ? "project" : "workspace" };
+    const fits = (used += body.length) <= budget;
+    return { id, title, ...(fits ? { body } : {}), scope: "topic", topic: topicNames.get(topicId) };
+  });
+}
+
+type TopicNote = { id: string; title: string; body: string };
+
+// How many of the leading notes go in full. Titles count too, or a topic of short notes would go out whole. The first
+// one goes in full even when it alone passes the budget, so paging always moves on.
+function inFull(notes: TopicNote[], budget: number) {
+  let size = 0;
+  const over = notes.findIndex((note, i) => (size += note.title.length + note.body.length + NOTE_WRAPPER) > budget && i > 0);
+  return over < 0 ? notes.length : over;
+}
+
+/** One topic's notes, newest first: the leading ones in full, the next by title. With ids, those notes, in full while they fit. */
+export function topicReply(
+  topic: { name: string; description: string; guide: string },
+  notes: TopicNote[],
+  opts: { ids?: string[]; offset?: number },
+): object {
+  const full = ({ id, title, body }: TopicNote) => ({ id, title, body });
+  const brief = ({ id, title }: TopicNote) => ({ id, title });
+  if (opts.ids) {
+    if (opts.ids.length > TOPIC_IDS) throw new Error(`Invalid ids: ${TOPIC_IDS} at most`);
+    const ids = [...new Set(opts.ids)];
+    const found = ids.map((id) => notes.find((note) => note.id === id));
+    const missing = ids.filter((_, i) => !found[i]);
+    const asked = found.flatMap((note) => (note ? [note] : []));
+    const whole = inFull(asked, TOPIC_IDS_BUDGET);
+    const titles = asked.slice(whole).map(brief);
+    return {
+      notes: asked.slice(0, whole).map(full),
+      ...(titles.length ? { titles } : {}),
+      ...(missing.length ? { missing } : {}),
+    };
+  }
+  const offset = opts.offset ?? 0;
+  const rest = notes.slice(offset);
+  const whole = inFull(rest, TOPIC_BUDGET);
+  const titles = rest.slice(whole, whole + TOPIC_TITLES).map(brief);
+  const more = rest.length - whole - titles.length;
+  // Later pages go to an agent that has read what the topic is for.
+  const { name, description, guide } = topic;
+  return {
+    ...(offset ? {} : { name, description, guide }),
+    notes: rest.slice(0, whole).map(full),
+    titles,
+    ...(more ? { more } : {}),
   };
 }

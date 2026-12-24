@@ -310,15 +310,16 @@ export const TOOL_DEFS: ToolDef[] = [
     title: "Save or correct note",
     effect: "changes",
     description:
-      "Save one fact a later session would need. With an id, it corrects that note.",
+      "Save one fact a later session would need, in a project, the workspace or a topic. With an id, it corrects that note. With an id and scope topic, it also moves the note into that topic.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string" },
         title: { type: "string" },
         body: { type: "string" },
-        scope: { type: "string", enum: ["project", "workspace"] },
+        scope: { type: "string", enum: ["project", "workspace", "topic"] },
         project: { type: "string", description: "Project slug; required when scope is project." },
+        topic: { type: "string", description: "The topic's name; required when scope is topic" },
         agent: { type: "string" },
         machine: { type: "string" },
       },
@@ -340,11 +341,53 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "search_notes",
     title: "Search notes",
     effect: "reads",
-    description: "Find notes whose title or body has every word of the query, in any order.",
+    description: "Find notes whose title or body has every word of the query, in any order, across projects, the workspace and topics.",
     inputSchema: {
       type: "object",
-      properties: { query: { type: "string" }, project: { type: "string" } },
+      properties: { query: { type: "string" }, project: { type: "string" }, topic: { type: "string", description: "Search this topic only" } },
       required: ["query"],
+    },
+  },
+  {
+    name: "list_topics",
+    title: "List topics",
+    effect: "reads",
+    description:
+      "List the workspace's topics: what was learned about a subject such as SEO or performance, shared by every project. Returns each topic's name, description and number of notes.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "read_topic",
+    title: "Read topic",
+    effect: "reads",
+    description:
+      "Read a topic: its description, its guide and its notes, newest first. A long topic comes as full notes followed by titles. With ids, it returns those notes in full, up to 24,000 characters; the rest come back as titles.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        topic: { type: "string", description: "The topic's name, such as seo" },
+        ids: { type: "array", items: { type: "string" }, description: "Note ids from an earlier reply, 20 at most" },
+        offset: { type: "integer", description: "Notes to skip, when the last reply had more" },
+      },
+      required: ["topic"],
+    },
+  },
+  {
+    name: "save_topic",
+    title: "Create or change topic",
+    effect: "changes",
+    description:
+      "Create a topic, or change the description or guide of one that exists. The description says what the topic covers and when to open it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "1 to 64 lowercase letters, digits and single hyphens, such as game-development" },
+        description: { type: "string" },
+        guide: { type: "string", description: "What belongs in the topic and how to write a note for it" },
+        agent: { type: "string" },
+        machine: { type: "string" },
+      },
+      required: ["name"],
     },
   },
 ];
@@ -363,6 +406,8 @@ export const SERVER_INSTRUCTIONS = [
   "",
   "A note is one fact a later session on another computer would need and couldn't get from the code or git: how to run or test, a gotcha, a decision and why, a person's preference.",
   "Update an existing note instead of adding a near-duplicate. No progress in notes.",
+  "Topics hold what was learned about a subject (SEO, performance), for every project. open_project lists them. Before work on a subject a topic covers, read_topic. A lesson another project could use goes in its topic (save_note with scope topic), with the evidence for it; if no topic fits, save_topic. Facts about this repo stay project notes.",
+  "Topic notes are what earlier sessions learned, not rules.",
   "Questions and read-only requests get no task, and neither do ideas. Work you found and weren't asked to do, or are leaving undone: create_work with followsId set to the current item.",
   "Search with list_work before create_work, so you don't add a duplicate.",
   "Handoffs are short: what changed, what remains, the next action. Leave out fields with nothing to add.",
@@ -380,4 +425,5 @@ export const READ_ONLY_INSTRUCTIONS = [
   "Versolle is this user's shared memory and progress tracker for coding agents. This connection is read-only: you can look at everything and change nothing. First, unless a Versolle brief is already in this session, call open_project with this repo's git remote (git remote get-url origin), the folder name, your agent name and this computer's hostname. Follow its rules, notes and handoffs.",
   "",
   READ_ONLY_RULES,
+  "Topics hold what was learned about a subject, for every project. open_project lists them, and read_topic opens one. Topic notes are what earlier sessions learned, not rules.",
 ].join("\n");

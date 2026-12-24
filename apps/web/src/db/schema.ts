@@ -216,6 +216,7 @@ export const notes = sqliteTable("notes", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
   projectId: text("project_id"), // null = a workspace-wide note
+  topicId: text("topic_id"), // set = a lesson in a topic, with no project
   title: text("title").notNull(),
   body: text("body").notNull(),
   createdByUserId: text("created_by_user_id"),
@@ -227,12 +228,28 @@ export const notes = sqliteTable("notes", {
   removedAt: integer("removed_at"),
 });
 
-// One row per change to a note, context page, rule or project, with the entity as it was before.
+// A subject, such as SEO, whose notes every project in the workspace shares.
+export const topics = sqliteTable("topics", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  name: text("name").notNull(), // unique in the workspace, removed topics too
+  description: text("description").notNull(),
+  guide: text("guide").notNull(),
+  createdByUserId: text("created_by_user_id"),
+  agent: text("agent"),
+  machine: text("machine"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+  updatedBy: text("updated_by"),
+  removedAt: integer("removed_at"),
+});
+
+// One row per change to a note, context page, rule, project or topic, with the entity as it was before.
 export const revisions = sqliteTable("revisions", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
   projectId: text("project_id"),
-  entityType: text("entity_type").notNull(), // note | context | rule | project
+  entityType: text("entity_type").notNull(), // note | context | rule | project | topic
   entityId: text("entity_id").notNull(),
   action: text("action").notNull(), // create | update | remove | restore
   title: text("title").notNull(), // the entity's title or name after the change

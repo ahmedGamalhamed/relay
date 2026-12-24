@@ -97,6 +97,22 @@ test("a database from the previous version gains the new columns and tables", as
         started_at INTEGER NOT NULL,
         ended_at INTEGER
       );
+      CREATE TABLE notes (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_by_user_id TEXT,
+        agent TEXT,
+        machine TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT,
+        removed_at INTEGER
+      );
+      INSERT INTO notes (id, workspace_id, title, body, created_at, updated_at)
+        VALUES ('note_old', 'w1', 'Run the tests', 'pnpm test', 1, 1);
     `);
   });
   await relay.devSignIn();
@@ -110,11 +126,18 @@ test("a database from the previous version gains the new columns and tables", as
   for (const column of ["merge_releases", "merges_checked_at", "merges_problem"]) assert.ok(columns(relay.sqlite, "projects").includes(column), column);
   const tables = objects(relay.sqlite, "table");
   assert.ok(tables.includes("notes"));
+  // A row from before topics is in no topic.
+  assert.deepEqual(
+    { ...(relay.sqlite.prepare("SELECT title, body, topic_id FROM notes WHERE id = 'note_old'").get() as object) },
+    { title: "Run the tests", body: "pnpm test", topic_id: null },
+  );
+  assert.ok(tables.includes("topics"));
+  assert.ok(columns(relay.sqlite, "notes").includes("topic_id"));
   assert.ok(tables.includes("revisions"));
   assert.ok(tables.includes("oauth_clients"));
   assert.ok(tables.includes("oauth_codes"));
   assert.ok(tables.includes("paddle_subscriptions"));
-  for (const index of ["idx_projects_repo_key", "idx_api_tokens_client", "idx_oauth_clients_from", "idx_work_follows", "idx_sessions_work", "idx_comments_work"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
+  for (const index of ["idx_projects_repo_key", "idx_api_tokens_client", "idx_oauth_clients_from", "idx_work_follows", "idx_sessions_work", "idx_comments_work", "idx_topics_name", "idx_notes_topic"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
   // Rows from before keep what they had: no proof, nothing required, written by an agent.
   assert.deepEqual(rows(relay.sqlite, "SELECT title, status, proof, built_by FROM work_items WHERE id = 'i1'"), [
     { title: "Old task", status: "built", proof: null, built_by: null },
@@ -140,13 +163,19 @@ test("a database from the previous version gains the new columns and tables", as
   // One command can hold several checks.
   check.run("c2", "k2");
   assert.throws(() => check.run("c3", "k1"), /UNIQUE/);
+  // Its workspace is older than the sign-in above, so hand it to that person's to read it through the app.
+  relay.sqlite.exec("UPDATE notes SET workspace_id = (SELECT id FROM workspaces)");
+  const read = (await (await relay.api("notes")).json()) as any[];
+  assert.deepEqual(read.map(({ id, title, body, topicId }) => ({ id, title, body, topicId })), [
+    { id: "note_old", title: "Run the tests", body: "pnpm test", topicId: null },
+  ]);
 });
 
 const DRIZZLE = new URL("../apps/web/drizzle/", import.meta.url);
 const FILES = readdirSync(DRIZZLE).filter((file) => file.endsWith(".sql")).sort();
 const apply = (sqlite: any, files: string[]) => files.forEach((file) => sqlite.exec(readFileSync(new URL(file, DRIZZLE), "utf8")));
 const drizzle = (sqlite: any, upTo: string) => apply(sqlite, FILES.filter((file) => file.slice(0, 4) <= upTo));
-// versolle.com already has every other file, such as 0011 and 0013, before the plugin's 0010.
+// versolle.com already has every other file, such as 0011, 0013 and 0014, before the plugin's 0010.
 const PLUGIN = FILES.find((file) => file.startsWith("0010"))!;
 const live = (sqlite: any) => apply(sqlite, FILES.filter((file) => file !== PLUGIN));
 
@@ -184,16 +213,22 @@ test("every database ends with the same tables, whichever files it already had",
   assert.deepEqual(indexed("run_checks"), ["unique run_id,tool_use_id,check_id", "work_item_id,ran_at"]);
 });
 
-test("the live database keeps its tasks and what is known of their merges", async () => {
+test("the live database keeps its tasks, what is known of their merges, and its topics", async () => {
   const relay = startRelay((sqlite) => {
     live(sqlite);
     sqlite.exec(`
       INSERT INTO projects (id, workspace_id, name, slug, merge_releases, created_at) VALUES ('p1', 'w1', 'App', 'app', 'yes', 1);
       INSERT INTO work_items (id, workspace_id, project_id, type, title, status, follows_id, merged_at, merged_pr, merge_acted, created_at, updated_at)
         VALUES ('i1', 'w1', 'p1', 'task', 'Merged', 'released', 'i0', 5, 34, 'released', 1, 1);
+      INSERT INTO topics (id, workspace_id, name, description, guide, created_at, updated_at) VALUES ('t1', 'w1', 'seo', 'Search', '', 1, 1);
+      INSERT INTO notes (id, workspace_id, topic_id, title, body, created_at, updated_at) VALUES ('n1', 'w1', 't1', 'Titles', 'Short', 1, 1);
     `);
+    // Without the plugin's tables, as on versolle.com.
+    assert.ok(!objects(sqlite, "table").includes("agent_runs"));
   });
   await relay.devSignIn();
+  assert.ok(objects(relay.sqlite, "table").includes("agent_runs"));
+  assert.deepEqual(rows(relay.sqlite, "SELECT topics.name, notes.title FROM notes JOIN topics ON topics.id = notes.topic_id"), [{ name: "seo", title: "Titles" }]);
   assert.deepEqual(rows(relay.sqlite, "SELECT status, follows_id, merged_at, merged_pr, merge_acted, proof, built_by FROM work_items"), [
     { status: "released", follows_id: "i0", merged_at: 5, merged_pr: 34, merge_acted: "released", proof: null, built_by: null },
   ]);

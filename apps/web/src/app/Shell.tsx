@@ -1,4 +1,4 @@
-import { Bell, CircleAlert, FileText, House, Inbox, Menu, Plug, Plus, Radio, Search, Settings } from "lucide-react";
+import { Bell, BookOpen, CircleAlert, FileText, House, Inbox, Menu, Plug, Plus, Radio, Search, Settings } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
 import Dialog from "../components/ui/Dialog";
@@ -19,6 +19,7 @@ const screens = [
   { to: "/app/needs-you", label: "Needs you", icon: CircleAlert },
   { to: "/app/in-flight", label: "In flight", icon: Radio },
   { to: "/app/context", label: "Context and rules", icon: FileText },
+  { to: "/app/topics", label: "Topics", icon: BookOpen },
   { to: "/app/notifications", label: "Notifications", icon: Bell },
 ];
 const row = "flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm transition-colors lg:min-h-8";

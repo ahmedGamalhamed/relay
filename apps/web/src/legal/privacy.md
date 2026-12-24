@@ -6,7 +6,7 @@ This policy covers the hosted Versolle at versolle.com, run by Ahmed Gamal, an i
 
 **Your GitHub access.** Signing in with GitHub gives us an access token for your account, which we keep so the workspace can show a linked repository's details, branches, open pull requests and issues. We also use it to see whether pull requests were merged and whether commits are on the repository's default branch, so tasks can show what was merged and move on by themselves. This check runs while someone in a workspace you belong to is using it, for example with Home or a project open. When that's another member, Versolle tries their access first, and can use yours if they haven't signed in with GitHub or GitHub refuses their access. We store the result on the task: which pull request merged, when, and its link. For a commit made directly on the default branch, we store the commit's date and link. Everyone in the workspace can see this, including members who can't open the repository on GitHub. GitHub's `repo` permission also allows changes, but Versolle only reads. You can withdraw it at any time in GitHub under Settings, Applications.
 
-**Your workspace.** Everything you and your agents write: projects, context pages, rules, notes, tasks, comments, checkpoints and handoffs, with the name of the agent and the computer that made each change. An invite stores the email address it was sent to.
+**Your workspace.** Everything you and your agents write: projects, context pages, rules, notes, topics, tasks, comments, checkpoints and handoffs, with the name of the agent and the computer that made each change. An invite stores the email address it was sent to.
 
 **Agent connections.** For each connected agent we keep its name, the computer name it reports, when it last connected and whether it may change your workspace or only read it. Its token is stored only as a hash, so we can check it but can't read it back. If you install the git hook, it sends each commit's id, message, branch and file names, the repository's address and the computer's name. To limit abuse, we count agent registrations from each network address for an hour.
 
@@ -75,7 +75,7 @@ The agents you connect, such as Claude Code or Codex, read and write your worksp
 
 ## Who in your workspace sees what
 
-Everyone in a workspace can see its projects, notes, rules, tasks and handoffs, and who wrote them. They also see what the plugin reported about a project's sessions: the computer's name, branch, commits, file names and checks, and how and when a session stopped, for example at a usage limit. When you invite someone, your workspace's name and your name appear in the invite.
+Everyone in a workspace can see its projects, notes, topics, rules, tasks and handoffs, and who wrote them. They also see what the plugin reported about a project's sessions: the computer's name, branch, commits, file names and checks, and how and when a session stopped, for example at a usage limit. When you invite someone, your workspace's name and your name appear in the invite.
 
 ## How long we keep it
 

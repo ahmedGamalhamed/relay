@@ -21,6 +21,19 @@ export type Severity = (typeof SEVERITIES)[number];
 export const MEMBER_ROLES = ["owner", "member"] as const;
 export type MemberRole = (typeof MEMBER_ROLES)[number];
 
+export const TOPIC_LIMITS = { topics: 50, notes: 300, noteBody: 8000, noteTitle: 160, guide: 4000, description: 200, name: 64 } as const;
+
+/** Why a topic can't have this name, or null when it can. A name doubles as a skill name. */
+export function topicNameProblem(name: string): string | null {
+  const valid = (value: string) =>
+    value.length <= TOPIC_LIMITS.name && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(value) && value !== "anthropic-skills";
+  if (valid(name)) return null;
+  if (name === "anthropic-skills") return "Invalid topic name: that name is reserved";
+  const suggestion = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-/, "").slice(0, TOPIC_LIMITS.name).replace(/-$/, "");
+  const rule = `Invalid topic name: use 1 to ${TOPIC_LIMITS.name} lowercase letters, digits and single hyphens.`;
+  return valid(suggestion) ? `${rule} Try "${suggestion}".` : rule;
+}
+
 export type HandoffPayload = {
   summary: string;
   done: string[];
@@ -72,4 +85,7 @@ export const MCP_TOOLS = [
   "save_note",
   "remove_note",
   "search_notes",
+  "list_topics",
+  "read_topic",
+  "save_topic",
 ] as const;

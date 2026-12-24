@@ -74,8 +74,9 @@ import {
   workspacePaymentOverdue,
 } from "./paddle";
 import { siteName } from "./site";
-import { getNote, listNotes, removeNote, saveNote } from "./notes";
+import { getNote, listNotes, removeNote, saveNote, TOPIC_FULL } from "./notes";
 import { writeContext, writeRule } from "./pages";
+import { listTopics, removeTopic, saveTopic, TOPIC_REMOVED, TOPICS_FULL, updateTopic } from "./topics";
 import { listRevisions, recentChanges, restoreRevision, type EntityType, type Who } from "./revisions";
 
 type WorkRow = typeof workItems.$inferSelect;
@@ -145,6 +146,16 @@ const who = (user: { name: string }): Who => ({ name: user.name, machine: null }
 // Work and project routes take the app's own sign-in and no token, so whoever uses them is a person.
 const person = (user: { name: string }): By => ({ type: "human", name: user.name });
 
+// The app's cards name the person who wrote a row. An agent's row carries the agent's name already.
+async function withCreators<T extends { agent: string | null; createdByUserId: string | null }>(db: Awaited<ReturnType<typeof getDb>>, rows: T[]) {
+  const ids = [...new Set(rows.flatMap((row) => (!row.agent && row.createdByUserId) || []))];
+  const found = (
+    await Promise.all(inBatches(ids).map((batch) => db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, batch))))
+  ).flat();
+  const names = new Map(found.map((user) => [user.id, user.name]));
+  return rows.map((row) => ({ ...row, createdBy: (!row.agent && names.get(row.createdByUserId ?? "")) || null }));
+}
+
 // Turns the errors the writers throw on purpose into the right status.
 async function writeAs(run: () => Promise<Response>): Promise<Response> {
   try {
@@ -152,7 +163,7 @@ async function writeAs(run: () => Promise<Response>): Promise<Response> {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Request failed";
     if (message.endsWith("not found")) return json({ error: message }, 404);
-    if (message.startsWith("Invalid ")) return json({ error: message }, 400);
+    if (message.startsWith("Invalid ") || [TOPICS_FULL, TOPIC_REMOVED, TOPIC_FULL].includes(message)) return json({ error: message }, 400);
     if (message === "Another project already uses this repo") return json({ error: message }, 409);
     if (message.startsWith("Nothing was saved: ")) return json({ error: message }, 409);
     if (message === "Nothing to restore" || message === "Title is required") return json({ error: message }, 400);
@@ -715,17 +726,20 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
   if (route === "notes" && method === "GET") {
     const removed = url.searchParams.get("removed") === "1";
-    return json(await listNotes(db, user.workspaceId, url.searchParams.get("projectId") || null, { removed }));
+    const topicId = url.searchParams.get("topicId") || undefined;
+    const rows = await listNotes(db, user.workspaceId, url.searchParams.get("projectId") || null, { removed, topicId });
+    return json(await withCreators(db, rows));
   }
 
   if (route === "notes" && method === "POST") {
-    const body = await readJson<{ title: string; body: string; projectId?: string | null }>(request);
+    const body = await readJson<{ title: string; body: string; projectId?: string | null; topicId?: string | null }>(request);
     return writeAs(async () =>
       json(
         await saveNote(db, user.workspaceId, user.id, who(user), {
           title: String(body.title || "").trim(),
           body: String(body.body ?? ""),
           projectId: body.projectId || null,
+          topicId: body.topicId ? String(body.topicId) : null,
         }),
         201,
       ),
@@ -751,6 +765,43 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const body = await readJson<{ reason?: string }>(request).catch(() => ({}) as { reason?: string });
     return writeAs(async () => {
       await removeNote(db, user.workspaceId, noteMatch[1], who(user), body.reason?.trim() || "Removed in the app");
+      return json({ ok: true });
+    });
+  }
+
+  if (route === "topics" && method === "GET") {
+    const removed = url.searchParams.get("removed") === "1";
+    return json(await withCreators(db, await listTopics(db, user.workspaceId, { removed })));
+  }
+
+  if (route === "topics" && method === "POST") {
+    const body = await readJson<{ name: string; description: string; guide?: string }>(request);
+    return writeAs(async () => {
+      const { topic } = await saveTopic(db, user.workspaceId, user.id, who(user), {
+        name: String(body.name || ""),
+        description: String(body.description ?? ""),
+        guide: String(body.guide ?? ""),
+        createOnly: true,
+      });
+      return json(topic, 201);
+    });
+  }
+
+  const topicMatch = route.match(/^topics\/([^/]+)$/);
+  if (topicMatch && method === "PATCH") {
+    const body = await readJson<{ name?: string; description?: string; guide?: string }>(request);
+    return writeAs(async () => {
+      for (const field of ["name", "description", "guide"] as const) {
+        if (body[field] !== undefined && typeof body[field] !== "string") throw new Error(`Invalid ${field}: send it as text`);
+      }
+      await updateTopic(db, user.workspaceId, topicMatch[1], who(user), body);
+      return json({ ok: true });
+    });
+  }
+  if (topicMatch && method === "DELETE") {
+    const body = await readJson<{ reason?: string }>(request).catch(() => ({}) as { reason?: string });
+    return writeAs(async () => {
+      await removeTopic(db, user.workspaceId, topicMatch[1], who(user), body.reason?.trim() || "Removed in the app");
       return json({ ok: true });
     });
   }

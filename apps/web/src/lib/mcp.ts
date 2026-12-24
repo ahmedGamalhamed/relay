@@ -19,10 +19,21 @@ import { id, now } from "./ids";
 import { listNotes, notesForBrief, removeNote, saveNote, searchNotes } from "./notes";
 import { READ_ONLY_INSTRUCTIONS, SERVER_INSTRUCTIONS, TOOL_DEFS, describeTool } from "./mcp-tools";
 import type { Who } from "./revisions";
-import { briefReply, listReply, openReply, replyText, startReply, workReply } from "./mcp-replies";
+import {
+  briefReply,
+  listReply,
+  notesFound,
+  openReply,
+  replyText,
+  startReply,
+  topicReply,
+  topicsForBrief,
+  workReply,
+} from "./mcp-replies";
 import { parseEdits, writeContext, writeRule } from "./pages";
 import type { Proof } from "./proof";
 import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
+import { getTopicByName, listTopicNames, listTopics, liveTopic, saveTopic } from "./topics";
 import { assertAllowed, createWorkItem, updateWorkItem } from "./work";
 import { leaveHandoff, setStatus, type By } from "./work-status";
 import { siteName } from "./site";
@@ -64,12 +75,23 @@ function idsFromLinks(args: Record<string, unknown>) {
     const link = typeof out[key] === "string" && (out[key] as string).match(/\/app\/(?:work|projects)\/([^/?#\s]+)/);
     if (link) out[key] = link[1];
   }
+  const topic = typeof out.topic === "string" && out.topic.match(/\/app\/topics\/([^/?#\s]+)/);
+  if (topic) out.topic = topic[1];
   return out;
 }
 
 async function findProject(db: Db, workspaceId: string, key: string) {
   const rows = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
   return rows.find((row) => row.id === key || row.slug === key) || null;
+}
+
+// An agent that guessed a name gets the ones there are, so its next call can be right.
+async function findTopic(db: Db, workspaceId: string, name: string, readOnly: boolean) {
+  const topic = await getTopicByName(db, workspaceId, name);
+  if (topic) return topic;
+  const names = (await listTopicNames(db, workspaceId)).map((row) => row.name);
+  const none = `no topics yet.${readOnly ? "" : " save_topic creates one."}`;
+  throw new Error(`Topic not found. This workspace has${names.length ? `: ${names.join(", ")}` : ` ${none}`}`);
 }
 
 async function createWork(
@@ -163,6 +185,7 @@ async function callTool(
       created,
       brief: await getWorkspaceBrief(db, workspaceId, project.id),
       notes: notesForBrief(await listNotes(db, workspaceId, project.id)),
+      topics: topicsForBrief(await listTopicNames(db, workspaceId)),
       work: open,
       inbox: items.filter((item) => item.status === "inbox").length,
       inFlight: activeSessions.map(({ workItemId, actorName, machine }) => ({ workItemId, actorName, machine })),
@@ -198,6 +221,18 @@ async function callTool(
     return { slug: changed.slug, name: changed.name, repoUrl: changed.repoUrl };
   }
   if (name === "save_note") {
+    const text = {
+      id: args.id ? String(args.id) : undefined,
+      title: String(args.title || "").trim(),
+      body: String(args.body ?? ""),
+      byAgent: true,
+    };
+    if (args.scope === "topic") {
+      if (!args.topic) throw new Error("topic is required for a topic note");
+      const topic = await findTopic(db, workspaceId, String(args.topic), isReadOnly(token));
+      const note = await saveNote(db, workspaceId, userId, whoFor(token, args), { ...text, projectId: null, topicId: topic.id });
+      return { id: note.id, title: note.title, scope: "topic", topic: topic.name };
+    }
     const scope = args.scope === "workspace" ? "workspace" : "project";
     let projectId: string | null = null;
     if (scope === "project") {
@@ -206,13 +241,12 @@ async function callTool(
       if (!project) throw new Error("Project not found");
       projectId = project.id;
     }
-    const note = await saveNote(db, workspaceId, userId, whoFor(token, args), {
-      id: args.id ? String(args.id) : undefined,
-      title: String(args.title || "").trim(),
-      body: String(args.body ?? ""),
-      projectId,
-      byAgent: true,
-    });
+    const note = await saveNote(db, workspaceId, userId, whoFor(token, args), { ...text, projectId });
+    // A topic note corrected this way stays in its topic, and the reply says so.
+    if (note.topicId) {
+      const { name: topic } = await liveTopic(db, workspaceId, note.topicId);
+      return { id: note.id, title: note.title, scope: "topic", topic };
+    }
     return { id: note.id, title: note.title, scope: note.projectId ? "project" : "workspace" };
   }
   if (name === "remove_note") {
@@ -222,8 +256,40 @@ async function callTool(
   if (name === "search_notes") {
     const project = args.project ? await findProject(db, workspaceId, String(args.project)) : null;
     if (args.project && !project) throw new Error("Project not found");
-    const found = await searchNotes(db, workspaceId, project?.id ?? null, String(args.query || ""));
-    return found.map((n) => ({ id: n.id, title: n.title, body: n.body, scope: n.projectId ? "project" : "workspace" }));
+    const topic = args.topic ? await findTopic(db, workspaceId, String(args.topic), isReadOnly(token)) : null;
+    const found = await searchNotes(db, workspaceId, project?.id ?? null, String(args.query || ""), topic?.id);
+    const topics = found.some((note) => note.topicId) ? await listTopicNames(db, workspaceId) : [];
+    return notesFound(found, new Map(topics.map((row) => [row.id, row.name])));
+  }
+  if (name === "list_topics") {
+    const rows = await listTopics(db, workspaceId);
+    return rows.map(({ name, description, notes }) => ({ name, description, notes }));
+  }
+  if (name === "read_topic") {
+    const topic = await findTopic(db, workspaceId, String(args.topic || ""), isReadOnly(token));
+    const notes = await listNotes(db, workspaceId, null, { topicId: topic.id });
+    // Some clients send null for the optional fields they don't use.
+    const ids = args.ids ?? undefined;
+    // Ignoring a wrong one would answer with the first page, which reads as the notes that were asked for.
+    if (ids !== undefined && !(Array.isArray(ids) && ids.every((id) => typeof id === "string"))) {
+      throw new Error("Invalid ids: send a list of note ids");
+    }
+    return topicReply(topic, notes, { ids, offset: count(args.offset) });
+  }
+  if (name === "save_topic") {
+    // Dropping a wrong one would answer as if it had been saved.
+    const text = (field: "description" | "guide") => {
+      const value = args[field] ?? undefined;
+      if (value !== undefined && typeof value !== "string") throw new Error(`Invalid ${field}: send it as text`);
+      return value;
+    };
+    const { topic, created } = await saveTopic(db, workspaceId, userId, whoFor(token, args), {
+      name: String(args.name || ""),
+      description: text("description"),
+      guide: text("guide"),
+      byAgent: true,
+    });
+    return { name: topic.name, description: topic.description, created };
   }
   if (name === "get_workspace_brief") {
     const project = args.project ? await findProject(db, workspaceId, String(args.project)) : null;
