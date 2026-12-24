@@ -204,3 +204,84 @@ test("a Versolle payment without a usable time or workspace", async () => {
   for (const workspace of [undefined, null, {}, { workspace_id: 7 }]) assert.equal((await send({ workspace })).status, 200);
   assert.deepEqual(plan(), FREE);
 });
+
+const billing = async (relay: Awaited<ReturnType<typeof startBilling>>["relay"]) => ((await (await relay.api("me")).json()) as any).billing;
+
+test("only a failed payment marks the plan as overdue", async () => {
+  const { relay, send } = await startBilling();
+  assert.equal((await billing(relay)).overdue, false);
+  await send();
+  assert.equal((await billing(relay)).overdue, false);
+  await send({ status: "past_due", type: "subscription.past_due" });
+  assert.deepEqual(await billing(relay), { hosted: false, paid: false, overdue: true });
+  await send({ status: "canceled" });
+  assert.equal((await billing(relay)).overdue, false);
+});
+
+test("inviting after a failed payment asks for a new card, not a new subscription", async () => {
+  const { relay, send } = await startBilling();
+  relay.env.RELAY_HOSTED = "true";
+  const invite = async () => {
+    const reply = await relay.api("invites", { method: "POST", body: { email: "pat@example.com" } });
+    return [reply.status, ((await reply.json()) as any).error];
+  };
+  assert.deepEqual(await invite(), [402, "Subscribe to the hosted plan before inviting teammates"]);
+  await send({ status: "past_due", type: "subscription.past_due" });
+  const [status, error] = await invite();
+  assert.equal(status, 402);
+  assert.match(error, /payment didn't go through/);
+  assert.doesNotMatch(error, /subscribe/i);
+});
+
+test("the billing button opens the card form while a payment is overdue, and the overview otherwise", async () => {
+  const { relay, send } = await startBilling();
+  relay.env.PADDLE_API_KEY = "pdl_test_key";
+  const asked: Array<{ url: string; body: unknown }> = [];
+  let subscriptions: unknown = [
+    { id: "sub_other", update_subscription_payment_method: "https://paddle.test/other" },
+    { id: "sub_a", update_subscription_payment_method: "https://paddle.test/card" },
+  ];
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    asked.push({ url: String(url), body: JSON.parse(String(init.body)) });
+    return Response.json({ data: { urls: { general: { overview: "https://paddle.test/overview" }, subscriptions } } });
+  }) as typeof fetch;
+  const open = async () => ((await (await relay.api("billing/portal", { method: "POST" })).json()) as any).url;
+  await send();
+  assert.equal(await open(), "https://paddle.test/overview");
+  await send({ status: "past_due", type: "subscription.past_due" });
+  assert.equal(await open(), "https://paddle.test/card");
+  assert.deepEqual(asked[1], { url: "https://sandbox-api.paddle.com/customers/ctm_a/portal-sessions", body: { subscription_ids: ["sub_a"] } });
+  // Without a card link, the overview still lets them manage the subscription.
+  for (const missing of [[], undefined, [{ id: "sub_a" }]]) {
+    subscriptions = missing;
+    assert.equal(await open(), "https://paddle.test/overview");
+  }
+});
+
+test("only an owner can open billing", async () => {
+  const { relay, workspaceId, send } = await startBilling();
+  relay.env.PADDLE_API_KEY = "pdl_test_key";
+  await send();
+  let asked = 0;
+  globalThis.fetch = (async () => {
+    asked += 1;
+    return Response.json({ data: { urls: { general: { overview: "https://paddle.test/overview" } } } });
+  }) as typeof fetch;
+  const open = async () => {
+    const reply = await relay.api("billing/portal", { method: "POST" });
+    return [reply.status, await reply.json()];
+  };
+  assert.deepEqual(await open(), [200, { url: "https://paddle.test/overview" }]);
+
+  await relay.devSignIn("pat@example.com");
+  await relay.joinWorkspace(workspaceId);
+  for (const status of ["active", "past_due"]) {
+    await send({ status });
+    assert.deepEqual(await open(), [403, { error: "Only owners can open billing" }]);
+  }
+  assert.equal(asked, 1);
+
+  // Made an owner, the same person can.
+  relay.sqlite.prepare("UPDATE members SET role = 'owner' WHERE workspace_id = ?").run(workspaceId);
+  assert.equal((await open())[0], 200);
+});

@@ -132,7 +132,7 @@ export type Me = {
   members: { id: string; role: string; user: { id: string; name: string; email: string } | null }[];
   workspaces: { id: string; name: string; role: string }[];
   paddle: { enabled: boolean; clientToken: string | null; environment: "production" | "sandbox"; prices: { monthly: string | null; yearly: string | null } };
-  billing: { hosted: boolean; paid: boolean };
+  billing: { hosted: boolean; paid: boolean; overdue: boolean };
   unreadNotifications?: number;
   agentConnected: boolean;
 };
