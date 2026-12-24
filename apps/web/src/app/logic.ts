@@ -65,9 +65,14 @@ export const verdictWords = ({ status, proof }: { status: string; proof?: string
 export const moved = <T extends { status: string; proof?: string | null }>(item: T, status: string): T =>
   ({ ...item, status, proof: item.status === "built" && status === "released" ? item.proof : undefined });
 
-/** Why a built task has its verdict. The server says "current" when it decides, which stops being true later. */
-export const reasonWords = ({ reason }: Pick<Proof, "reason">) =>
-  reason === PASSED ? "Checks passed on the code as it was when this was marked built." : reason;
+/**
+ * Why a built task has its verdict. The server says "current" when it decides, which stops being true later. A mark by a
+ * person, `builtBy`, can come after an edit that the agent hasn't reported yet.
+ */
+export function reasonWords({ reason }: Pick<Proof, "reason">, builtBy: string | null = null) {
+  if (reason !== PASSED) return reason;
+  return builtBy ? "Checks passed on the code as the agent last reported it." : "Checks passed on the code as it was when this was marked built.";
+}
 
 /** What moved the task to the status it has, if a merge did. */
 export function mergeWords({ status, proof }: { status: string; proof?: string | null }) {

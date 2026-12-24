@@ -577,3 +577,11 @@ test("a listed check clears its failure from another computer, in the same folde
   const plain = report(listed[0], "passed", 2, [], "");
   assert.equal(decide(plain).reason, failed("pnpm test --filter=api"));
 });
+
+test("the reason for a person's mark speaks of the code the agent last reported", async () => {
+  const { reasonWords } = await import("../apps/web/src/app/logic.ts");
+  const proof = { reason: "Checks passed on the current code." };
+  assert.equal(reasonWords(proof, null), "Checks passed on the code as it was when this was marked built.");
+  assert.equal(reasonWords(proof, "Sam"), "Checks passed on the code as the agent last reported it.");
+  assert.equal(reasonWords({ reason: "No test ran." }, "Sam"), "No test ran.");
+});

@@ -27,12 +27,12 @@ export function ProofPanel({ item, checks, handoff }: { item: WorkItem; checks: 
     <Panel title={<>{capitalize(item.status)} · <span className={verdict === "verified" ? "text-ok" : ""}>{verdictWords(item)}</span></>}>
       <div className="grid gap-3.5 text-sm">
         {proof && verdict !== "none"
-          ? <p className="wrap-anywhere">{reasonWords(proof)}</p>
+          ? <p className="wrap-anywhere">{reasonWords(proof, item.builtBy)}</p>
           : <p className="text-muted">No checks were recorded for this task. With the <Link to="/app/connect" className="text-fg underline underline-offset-4">Claude Code plugin</Link>, a task shows whether its tests passed.</p>}
         {!!proof?.checks.length && <Checks checks={proof.checks} />}
         {words && <p className="wrap-anywhere"><span className="text-muted">{says(words)}:</span> “{words.summary}”</p>}
         {proof?.rerun && (
-          <p className="wrap-anywhere text-muted">Next, ask an agent with the plugin to claim this task, get <code className="font-mono text-[12.5px] text-fg">{proof.rerun}</code> to pass and mark it built again.</p>
+          <p className="wrap-anywhere text-muted">Next, ask an agent with the plugin to claim this task, get <code className="font-mono text-[12.5px] text-fg">{proof.rerun}</code> to pass and mark it built again{item.status === "released" && ", then release it"}.</p>
         )}
         {moved && <p className="text-muted">{moved}</p>}
         {item.builtBy && <p className="wrap-anywhere text-muted">Marked built by {item.builtBy}</p>}
