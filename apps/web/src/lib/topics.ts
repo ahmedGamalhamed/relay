@@ -20,7 +20,7 @@ const named = (db: Db, workspaceId: string, name: string) =>
     .where(and(eq(topics.workspaceId, workspaceId), eq(topics.name, name)))
     .get();
 
-async function liveTopic(db: Db, workspaceId: string, topicId: string): Promise<TopicRow> {
+export async function liveTopic(db: Db, workspaceId: string, topicId: string): Promise<TopicRow> {
   const topic = await db
     .select()
     .from(topics)

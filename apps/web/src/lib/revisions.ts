@@ -5,6 +5,7 @@ import { canonicalRepoUrl, repoKey } from "./github-url";
 import { isRepoConflict } from "./repo-conflict";
 import { id, now } from "./ids";
 import { assertNameFree, assertRoomForTopic } from "./topics";
+import { touchTopics } from "./notes";
 
 export type Who = { name: string; machine: string | null };
 export type EntityType = "note" | "context" | "rule" | "project" | "topic";
@@ -146,10 +147,22 @@ export async function restoreRevision(
       .where(and(eq(notes.id, entityId), eq(notes.workspaceId, workspaceId)))
       .get();
     if (!current) throw new Error("Note not found");
+    // The version's place comes back with its text, unless its project is gone. Old versions have no topicId.
+    const gone =
+      snapshot.projectId &&
+      !(await db
+        .select({ id: projects.id })
+        .from(projects)
+        .where(and(eq(projects.id, snapshot.projectId), eq(projects.workspaceId, workspaceId)))
+        .get());
+    const place = gone
+      ? { projectId: current.projectId, topicId: current.topicId }
+      : { projectId: snapshot.projectId ?? null, topicId: snapshot.topicId ?? null };
     await db
       .update(notes)
-      .set({ title: snapshot.title, body: snapshot.body, removedAt: snapshot.removedAt ?? null, updatedAt: stamp, updatedBy: who.name })
+      .set({ ...place, title: snapshot.title, body: snapshot.body, removedAt: snapshot.removedAt ?? null, updatedAt: stamp, updatedBy: who.name })
       .where(eq(notes.id, entityId));
+    await touchTopics(db, current.topicId, place.topicId);
     title = snapshot.title;
     projectId = current.projectId;
   } else if (entityType === "topic") {

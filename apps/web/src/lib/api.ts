@@ -69,7 +69,7 @@ import {
   workspacePaymentOverdue,
 } from "./paddle";
 import { siteName } from "./site";
-import { getNote, listNotes, removeNote, saveNote } from "./notes";
+import { getNote, listNotes, removeNote, saveNote, TOPIC_FULL } from "./notes";
 import { writeContext, writeRule } from "./pages";
 import { listTopics, removeTopic, saveTopic, TOPIC_REMOVED, TOPICS_FULL, updateTopic } from "./topics";
 import { listRevisions, recentChanges, restoreRevision, type EntityType, type Who } from "./revisions";
@@ -135,7 +135,7 @@ async function writeAs(run: () => Promise<Response>): Promise<Response> {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Request failed";
     if (message.endsWith("not found")) return json({ error: message }, 404);
-    if (message.startsWith("Invalid ") || message === TOPICS_FULL || message === TOPIC_REMOVED) return json({ error: message }, 400);
+    if (message.startsWith("Invalid ") || [TOPICS_FULL, TOPIC_REMOVED, TOPIC_FULL].includes(message)) return json({ error: message }, 400);
     if (message === "Another project already uses this repo") return json({ error: message }, 409);
     if (message === "Nothing to restore" || message === "Title is required") return json({ error: message }, 400);
     throw error;
@@ -679,17 +679,19 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
   if (route === "notes" && method === "GET") {
     const removed = url.searchParams.get("removed") === "1";
-    return json(await listNotes(db, user.workspaceId, url.searchParams.get("projectId") || null, { removed }));
+    const topicId = url.searchParams.get("topicId") || undefined;
+    return json(await listNotes(db, user.workspaceId, url.searchParams.get("projectId") || null, { removed, topicId }));
   }
 
   if (route === "notes" && method === "POST") {
-    const body = await readJson<{ title: string; body: string; projectId?: string | null }>(request);
+    const body = await readJson<{ title: string; body: string; projectId?: string | null; topicId?: string | null }>(request);
     return writeAs(async () =>
       json(
         await saveNote(db, user.workspaceId, user.id, who(user), {
           title: String(body.title || "").trim(),
           body: String(body.body ?? ""),
           projectId: body.projectId || null,
+          topicId: body.topicId ? String(body.topicId) : null,
         }),
         201,
       ),
