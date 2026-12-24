@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterSignIn, asksAboutReleases, changedField, changedFields, errorText, mergeLabel, opensCapture, openTicketMerge, projectsKey, releaseNote, signInPath, tooSoonAfterChange } from "../apps/web/src/app/logic.ts";
+import { afterSignIn, asksAboutReleases, changedField, changedFields, errorText, mergeLabel, noteByline, opensCapture, openTicketMerge, projectsKey, releaseNote, signInPath, tooSoonAfterChange } from "../apps/web/src/app/logic.ts";
 
 test("signing in again returns to the same screen", () => {
   const path = signInPath({ pathname: "/app/work/1", search: "?a=1" });
@@ -92,4 +92,11 @@ test("the edit popup sends only the fields that changed, so it never puts back s
   assert.deepEqual(changedFields(before, { title: "Tests", body: "Run them all" }), { body: "Run them all" });
   assert.deepEqual(changedFields(before, { title: "Checks", body: "" }), { title: "Checks", body: "" });
   assert.equal(changedFields(before, { ...before }), null);
+});
+
+test("a note's byline names its writer, and whoever changed it since", () => {
+  assert.equal(noteByline({ agent: "codex", machine: "laptop", updatedBy: "codex" }), "codex on laptop");
+  assert.equal(noteByline({ agent: "codex", machine: "laptop", updatedBy: "claude-code" }), "codex on laptop · changed by claude-code");
+  assert.equal(noteByline({ agent: null, machine: null, updatedBy: "Ahmed" }), "Ahmed");
+  assert.equal(noteByline({ agent: null, machine: null, updatedBy: null }), "someone");
 });

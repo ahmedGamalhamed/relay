@@ -28,6 +28,7 @@ const screens = new Map([
   ["needs-you", "Needs you"],
   ["in-flight", "In flight"],
   ["context", "Context and rules"],
+  ["topics", "Topics"],
   ["notifications", "Notifications"],
   ["connect", "Connect"],
   ["settings", "Settings"],
@@ -35,11 +36,12 @@ const screens = new Map([
 const named = new Map([
   ["projects", "Project"],
   ["work", "Ticket"],
+  ["topics", "Topic"],
 ]);
 
 const inApp = (path: string) => /^\/app(\/|$)/.test(path);
 
-/** An app screen without the ticket or project it shows. An address we don't know may hold anything, so none of it is kept. */
+/** An app screen without the ticket, project or topic it shows. An address we don't know may hold anything, so none of it is kept. */
 function appScreen(path: string) {
   const [first = "", name, ...more] = path.split("/").slice(2);
   if (!name && !more.length && screens.has(first)) return { path: first ? `/app/${first}` : "/app", title: screens.get(first)! };

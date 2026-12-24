@@ -51,6 +51,8 @@ test("an app address keeps the kind of screen and loses what names the work", ()
     "/app": "/app",
     "/app/": "/app",
     "/app/settings": "/app/settings",
+    "/app/topics": "/app/topics",
+    "/app/topics/seo": "/app/topics/_",
     "/app/work/wrk_1": "/app/work/_",
     "/app/work/wrk_1?x=secret#secret": "/app/work/_",
     "/app/projects/secret-plan?tab=issues": "/app/projects/_",
@@ -77,6 +79,15 @@ test("a ticket opened directly is reported as a ticket, without its title, id or
   assert.equal(js[0], "js");
   assert.deepEqual(config, ["config", "G-TEST"]);
   assert.doesNotMatch(page.sent(), /wrk_1|secret/i);
+});
+
+test("a topic's name never reaches Google: the list is Topics and one of them is Topic", () => {
+  const page = open("/app/topics");
+  assert.deepEqual(page.commands()[0], ["set", { page_location: `${site}/app/topics`, page_title: "Topics" }]);
+  page.go("/app/topics/seo");
+  trackScreen();
+  assert.deepEqual(page.commands().at(-1), ["event", "page_view", { page_location: `${site}/app/topics/_`, page_title: "Topic", page_referrer: `${site}/app/topics` }]);
+  assert.doesNotMatch(page.sent(), /seo/i);
 });
 
 test("moving between screens sends a page view for each, with the last screen as its referrer", () => {

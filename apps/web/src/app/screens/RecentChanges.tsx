@@ -6,7 +6,7 @@ import type { Revision } from "../types";
 import { HistoryDialog } from "./HistoryDialog";
 
 const verbs = { create: "created", update: "changed", remove: "removed", restore: "restored" };
-const things = { note: "note", context: "context page", rule: "rule", project: "project" };
+const things = { note: "note", context: "context page", rule: "rule", project: "project", topic: "topic" };
 
 export function RecentChanges({ projectId, refresh, onChanged }: { projectId?: string; refresh?: number; onChanged?: () => void }) {
   const { data, error, reload } = useApi<Revision[]>(`changes${projectId ? `?projectId=${projectId}` : ""}`);

@@ -61,6 +61,12 @@ export function ago(time: number, now = Date.now()) {
   return `${Math.round(minutes / 60 / 24)}d ago`;
 }
 
+/** Who wrote a note or a topic, and who has changed it since when that is someone else. */
+export function noteByline(note: { agent: string | null; machine: string | null; updatedBy: string | null }) {
+  const writer = `${note.agent ?? note.updatedBy ?? "someone"}${note.machine ? ` on ${note.machine}` : ""}`;
+  return note.agent && note.updatedBy && note.updatedBy !== note.agent ? `${writer} · changed by ${note.updatedBy}` : writer;
+}
+
 export function mergeLabel({ mergedAt, mergedPr }: { mergedAt: number | null; mergedPr: number | null }) {
   if (mergedAt === null) return null;
   return mergedPr === null ? "On main" : `Merged · PR ${mergedPr}`;
