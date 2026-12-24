@@ -1,0 +1,27 @@
+{
+  "session_id": "000bc0ff-ee12-4456-8890-abcdef123456",
+  "transcript_path": "C:\\Users\\sam\\.claude\\projects\\C--Users-sam-code-demo\\000bc0ff-ee12-4456-8890-abcdef123456.jsonl",
+  "cwd": "C:\\Users\\sam\\code\\demo",
+  "prompt_id": "000cc0ff-ee12-4456-8890-abcdef123456",
+  "permission_mode": "default",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "pnpm test",
+    "description": "Run the tests",
+    "run_in_background": true
+  },
+  "tool_response": {
+    "stdout": "",
+    "stderr": "",
+    "interrupted": false,
+    "isImage": false,
+    "noOutputExpected": false,
+    "backgroundTaskId": "b00000017"
+  },
+  "tool_use_id": "toolu_010000000000000000000016",
+  "duration_ms": 650
+}

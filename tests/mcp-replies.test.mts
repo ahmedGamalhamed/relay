@@ -68,8 +68,9 @@ test("a long work list keeps the most recently updated items and counts the rest
 });
 
 test("starting work returns the task, handoff, rules and context once each", () => {
-  assert.deepEqual(startReply(item(), handoff, brief), {
+  assert.deepEqual(startReply(item(), handoff, brief, "ses_1"), {
     work: { id: "wrk_1", title: "Filter search", type: "task", body: "A long description" },
+    session: "ses_1",
     resume: {
       summary: "Search accepts an assignee",
       nextAction: "Add the menu",
@@ -88,7 +89,39 @@ test("starting work returns the task, handoff, rules and context once each", () 
 });
 
 test("starting work that has no handoff leaves resume out", () => {
-  assert.equal("resume" in startReply(item(), null, brief), false);
+  assert.equal("resume" in startReply(item(), null, brief, "ses_1"), false);
+});
+
+test("a handoff's facts are short, and leave out what is empty or already said", () => {
+  const facts = {
+    at: Date.UTC(2026, 11, 22, 14, 2, 30), branch: "feat/search", commit: "b".repeat(40), commits: [{ id: "b".repeat(40), subject: "Add the menu" }],
+    files: ["api.ts", "menu.tsx"], uncommitted: ["menu.tsx"], unpushed: 0, shared: false, stopped: null,
+    checks: [
+      { shown: "pnpm test", subdir: "", result: "passed" as const, full: true, ranOn: "older" as const, ranAt: 2 },
+      { shown: "pnpm lint", subdir: "web", result: "failed" as const, full: true, ranOn: "current" as const, ranAt: 1 },
+      { shown: "pnpm typecheck", subdir: "", result: "passed" as const, full: true, ranOn: "current" as const, ranAt: 1 },
+      { shown: "pnpm build", subdir: "", result: "passed" as const, full: true, ranOn: "unknown" as const, ranAt: 1 },
+      { shown: "pnpm e2e", subdir: "", result: "passed" as const, full: false, ranOn: "elsewhere" as const, ranAt: 1 },
+    ],
+  };
+  const reply = (over = {}) => startReply(item(), { ...handoff, facts: { ...facts, ...over } }, brief, "ses_1").resume!.facts;
+  assert.deepEqual(reply(), {
+    at: "2026-12-22T14:02Z",
+    commit: "bbbbbbb",
+    commits: ["bbbbbbb Add the menu"],
+    files: ["api.ts"],
+    uncommitted: ["menu.tsx"],
+    checks: [
+      "pnpm lint in web: failed",
+      "pnpm test: passed on older code",
+      "pnpm typecheck: passed",
+      "pnpm build: passed, but it isn't known on which code",
+      "pnpm e2e: passed in another folder, and only part of it ran",
+    ],
+  });
+  const many = reply({ uncommitted: Array.from({ length: 50 }, (_, i) => `f${i}`), unpushed: 2, shared: true, stopped: "limit" })!;
+  assert.deepEqual([many.uncommitted!.length, many.uncommitted!.at(-1)], [21, "and 30 more"]);
+  assert.deepEqual([many.unpushed, many.shared, many.stopped], [2, "May include another session's changes", "limit"]);
 });
 
 test("reading work returns the newest comments and counts the older ones", () => {

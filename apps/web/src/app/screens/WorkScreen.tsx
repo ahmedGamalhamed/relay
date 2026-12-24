@@ -15,6 +15,7 @@ import FormDialog from "../FormDialog";
 import { ago, asksAboutReleases, capitalize, mergeLabel, openTicketMerge, releaseNote, tooSoonAfterChange } from "../logic";
 import { HandoffCard, Missing, PageHead, Panel, passFocusTo, SavedText, Status } from "../parts";
 import type { Project, Session, WorkData, WorkItem } from "../types";
+import { ProofPanel } from "./ProofPanel";
 
 export default function WorkScreen() {
   const { id = "" } = useParams();
@@ -119,6 +120,7 @@ function WorkView({ id }: { id: string }) {
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6">
           {stillOpen && <p className="text-sm break-words text-muted">{stillOpen}</p>}
           <ReleaseQuestion item={item} project={project} />
+          <ProofPanel item={item} checks={data.checks} handoff={latestHandoff} />
           {latestHandoff && <HandoffCard handoff={latestHandoff} latest />}
           <SavedText name="body" label="Details" value={item.body} multiline placeholder="What needs to happen, and how you'll know it's done" save={saveBody} />
           {!!followUps.length && (

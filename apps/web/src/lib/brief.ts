@@ -3,40 +3,26 @@ import type { WorkspaceBrief } from "@relay/shared";
 import type { Db } from "../db";
 import { contextPages, projects, rules, workspaces } from "../db/schema";
 
-export async function getWorkspaceBrief(
-  db: Db,
-  workspaceId: string,
-  projectId?: string | null,
-): Promise<WorkspaceBrief> {
-  const workspace = await db.select().from(workspaces).where(eq(workspaces.id, workspaceId)).get();
+/** The reads a brief needs, to send in one batch with others. */
+export function briefReads(db: Db, workspaceId: string, projectId?: string | null) {
+  const project = projectId || ""; // No project has an empty id.
+  return [
+    db.select().from(workspaces).where(eq(workspaces.id, workspaceId)),
+    db.select().from(projects).where(eq(projects.id, project)),
+    db.select().from(contextPages).where(and(eq(contextPages.workspaceId, workspaceId), isNull(contextPages.projectId))),
+    db.select().from(contextPages).where(and(eq(contextPages.workspaceId, workspaceId), eq(contextPages.projectId, project))),
+    db.select().from(rules).where(and(eq(rules.workspaceId, workspaceId), isNull(rules.projectId))),
+    db.select().from(rules).where(and(eq(rules.workspaceId, workspaceId), eq(rules.projectId, project))),
+  ] as const;
+}
+type Results<Reads extends readonly unknown[]> = { [K in keyof Reads]: Awaited<Reads[K]> };
+
+export async function getWorkspaceBrief(db: Db, workspaceId: string, projectId?: string | null): Promise<WorkspaceBrief> {
+  return toBrief(await db.batch(briefReads(db, workspaceId, projectId)));
+}
+
+export function toBrief([[workspace], [project], workspaceContext, projectContext, workspaceRules, projectRules]: Results<ReturnType<typeof briefReads>>): WorkspaceBrief {
   if (!workspace) throw new Error("Workspace not found");
-
-  const project = projectId
-    ? await db.select().from(projects).where(eq(projects.id, projectId)).get()
-    : undefined;
-
-  const workspaceContext = await db
-    .select()
-    .from(contextPages)
-    .where(and(eq(contextPages.workspaceId, workspaceId), isNull(contextPages.projectId)));
-  const projectContext = projectId
-    ? await db
-        .select()
-        .from(contextPages)
-        .where(and(eq(contextPages.workspaceId, workspaceId), eq(contextPages.projectId, projectId)))
-    : [];
-
-  const workspaceRules = await db
-    .select()
-    .from(rules)
-    .where(and(eq(rules.workspaceId, workspaceId), isNull(rules.projectId)));
-  const projectRules = projectId
-    ? await db
-        .select()
-        .from(rules)
-        .where(and(eq(rules.workspaceId, workspaceId), eq(rules.projectId, projectId)))
-    : [];
-
   return {
     workspace: { id: workspace.id, name: workspace.name },
     project: project

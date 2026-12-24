@@ -1,14 +1,16 @@
-import { and, eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, type SQL } from "drizzle-orm";
 import { PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import type { Db } from "../db";
-import { members, projects, users, workItems } from "../db/schema";
+import { activity, members, projects, users, workItems } from "../db/schema";
 import { recordActivity } from "./activity";
+import { activityRow, insertIf } from "./handoff";
 import { id, now } from "./ids";
 import { notifyUser } from "./notify";
+import { firstVerdict, setStatus, type By } from "./work-status";
 
 export type WorkRow = typeof workItems.$inferSelect;
 type MergeFields = Pick<WorkRow, "mergedAt" | "mergedPr" | "mergedUrl" | "mergeActed" | "mergeBasis" | "mergeCheckedAt">;
-type Actor = { userId: string; name: string };
+type Actor = By & { userId: string };
 type Fields = {
   title?: string;
   body?: string;
@@ -20,28 +22,8 @@ type Fields = {
   assigneeId?: string | null;
 };
 
-/** The item is no longer as the caller read it, so nothing was written. */
-export class WorkChanged extends Error {}
-
 /** For the app: without what only the merge check needs, which would make every check look like a change. */
 export const publicWork = <T extends WorkRow>({ mergeActed, mergeBasis, mergeCheckedAt, ...item }: T) => item;
-
-/**
- * What to write when someone gives an item a status. Taking a merged item out of built or released is a decision that
- * its merge mustn't undo, so the merge counts as used, and the time tells the merge check which others came before it.
- * Worked out in the UPDATE, which sees a merge recorded just before. With no status given, the item keeps the one it has.
- */
-export function givenStatus(status: string | undefined) {
-  if (!status) return { updatedAt: now() };
-  const mergeActed = sql<string | null>`case
-    when ${workItems.mergedAt} is null or ${workItems.status} = ${status} or ${workItems.mergeActed} is 'released' then ${workItems.mergeActed}
-    when ${workItems.status} in ('built', 'released') then ${workItems.status}
-    else ${workItems.mergeActed} end`;
-  const mergeBasis = sql<string | null>`case
-    when ${workItems.mergedAt} is not null and ${workItems.status} in ('built', 'released') and ${workItems.status} <> ${status} then ${String(now())}
-    else ${workItems.mergeBasis} end`;
-  return { status, mergeActed, mergeBasis, updatedAt: now() };
-}
 
 export function assertAllowed(field: string, value: unknown, allowed: readonly string[]) {
   if (value === undefined || value === null || value === "") return;
@@ -97,6 +79,7 @@ export async function createWorkItem(
   if (input.parentId) await assertParent(db, workspaceId, input.parentId);
   await assertAssignee(db, workspaceId, input.assigneeId);
   const created = now();
+  const status = input.status || "inbox";
   const item: WorkRow = {
     id: id("wrk"),
     workspaceId,
@@ -105,7 +88,7 @@ export async function createWorkItem(
     type: input.type,
     title,
     body: input.body || "",
-    status: input.status || "inbox",
+    status,
     priority: input.priority || "medium",
     severity: input.severity || (input.type === "issue" ? "medium" : null),
     assigneeId: input.assigneeId || null,
@@ -119,6 +102,7 @@ export async function createWorkItem(
     mergeCheckedAt: null,
     createdAt: created,
     updatedAt: created,
+    ...firstVerdict(project, status, actor),
   };
   await db.insert(workItems).values(item);
   await recordActivity(db, {
@@ -139,7 +123,7 @@ export async function updateWorkItem(
   change: Fields,
   // Apart from change, which the app's request body fills: only a merge moves an item on a condition.
   merge?: { fields: MergeFields; onlyIf: SQL | undefined },
-): Promise<WorkRow> {
+): Promise<{ status: string; says?: string }> {
   const item = await db
     .select()
     .from(workItems)
@@ -153,7 +137,7 @@ export async function updateWorkItem(
   }
   await assertAssignee(db, workspaceId, change.assigneeId);
   // Undefined leaves a column out, so what someone else saved since the item was read stays.
-  const next = {
+  const fields = {
     title: change.title?.trim() || undefined,
     body: change.body ?? undefined,
     priority: change.priority || undefined,
@@ -161,25 +145,17 @@ export async function updateWorkItem(
     assigneeId: change.assigneeId,
     parentId: change.parentId === undefined ? undefined : change.parentId || null,
     type: change.type || undefined,
-    ...givenStatus(change.status),
     ...merge?.fields,
   };
-  const written = await db
-    .update(workItems)
-    .set(next)
-    .where(and(eq(workItems.id, item.id), merge?.onlyIf))
-    .returning()
-    .get();
-  if (!written) throw new WorkChanged("Work item changed");
-  if (change.status && change.status !== item.status) {
-    await recordActivity(db, {
-      workspaceId,
-      workItemId: item.id,
-      actorName: actor.name,
-      kind: "status",
-      body: `Moved to ${change.status}`,
-    });
-  }
+  const edited: { status: string; says?: string; was?: string } = change.status
+    ? await setStatus(db, item, change.status, actor, {
+        fields,
+        onlyIf: merge?.onlyIf,
+        also: (still, { status: from }) => ({
+          adds: change.status === from ? [] : [insertIf(db, activity, activityRow(item, actor.name, "status", `Moved to ${change.status}`), still)],
+        }),
+      })
+    : (await db.update(workItems).set({ ...fields, updatedAt: now() }).where(eq(workItems.id, item.id)).returning({ status: workItems.status }))[0];
   if (change.assigneeId !== undefined && change.assigneeId !== item.assigneeId) {
     const assignee = change.assigneeId
       ? await db.select().from(users).where(eq(users.id, change.assigneeId)).get()
@@ -199,7 +175,7 @@ export async function updateWorkItem(
       href: `/app/work/${item.id}`,
     });
   }
-  if (change.status === "blocked" && item.status !== "blocked") {
+  if (change.status === "blocked" && edited.was !== "blocked") {
     await notifyUser(db, {
       workspaceId,
       userId: item.assigneeId || actor.userId,
@@ -208,5 +184,5 @@ export async function updateWorkItem(
       href: `/app/work/${item.id}`,
     });
   }
-  return written;
+  return edited;
 }

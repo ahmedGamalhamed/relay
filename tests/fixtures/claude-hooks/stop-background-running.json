@@ -1,0 +1,30 @@
+{
+  "session_id": "000bc0ff-ee12-4456-8890-abcdef123456",
+  "transcript_path": "C:\\Users\\sam\\.claude\\projects\\C--Users-sam-code-demo\\000bc0ff-ee12-4456-8890-abcdef123456.jsonl",
+  "cwd": "C:\\Users\\sam\\code\\demo",
+  "prompt_id": "000cc0ff-ee12-4456-8890-abcdef123456",
+  "permission_mode": "default",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "last_assistant_message": "All finished.",
+  "background_tasks": [
+    {
+      "id": "b00000017",
+      "type": "shell",
+      "status": "running",
+      "description": "Run the tests",
+      "command": "pnpm test"
+    },
+    {
+      "id": "b00000019",
+      "type": "shell",
+      "status": "running",
+      "description": "Run the slow tests",
+      "command": "pnpm test:slow"
+    }
+  ],
+  "session_crons": []
+}

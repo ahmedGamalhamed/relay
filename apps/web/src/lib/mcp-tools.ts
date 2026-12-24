@@ -9,13 +9,19 @@ type Effect = "reads" | "adds" | "changes";
 
 type ToolDef = { name: string; title: string; effect: Effect; description: string; inputSchema: Record<string, unknown> };
 
+const STATUS = {
+  type: "string",
+  enum: [...WORK_STATUSES],
+  description: "For built and released, the reply says whether recorded checks prove the work. A project can require proof; unproven work is then refused.",
+};
+
 export const TOOL_DEFS: ToolDef[] = [
   {
     name: "open_project",
     title: "Open project",
     effect: "adds",
     description:
-      "Open a repo's project at the start of a session. Finds it from the git remote, or creates it the first time, and returns its rules, context, notes, open work and in-flight sessions. Without repoUrl, as in a chat with no repo, it returns the projects to choose from.",
+      "Open a repo's project at the start of a session that has no Versolle brief yet. Finds it from the git remote, or creates it the first time, and returns its rules, context, notes, open work and in-flight sessions. Without repoUrl, as in a chat with no repo, it returns the projects to choose from.",
     inputSchema: {
       type: "object",
       properties: {
@@ -157,7 +163,7 @@ export const TOOL_DEFS: ToolDef[] = [
         gitCommit: { type: "string" },
         machine: { type: "string" },
         agent: { type: "string" },
-        status: { type: "string", enum: [...WORK_STATUSES] },
+        status: STATUS,
       },
       required: ["id", "summary", "nextAction"],
     },
@@ -181,7 +187,8 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "mark_built",
     title: "Mark work built",
     effect: "changes",
-    description: "Mark work built but not released. Work that is already released stays released.",
+    description:
+      "Mark work built but not released. Work that is already released stays released. The reply says whether recorded checks prove it, and if not, why and what to run. A project can require proof; unproven work is then refused.",
     inputSchema: {
       type: "object",
       properties: { id: { type: "string" } },
@@ -222,7 +229,7 @@ export const TOOL_DEFS: ToolDef[] = [
         title: { type: "string" },
         body: { type: "string" },
         type: { type: "string", enum: [...WORK_TYPES] },
-        status: { type: "string", enum: [...WORK_STATUSES] },
+        status: STATUS,
         priority: { type: "string", enum: [...PRIORITIES] },
         severity: { type: "string", enum: [...SEVERITIES] },
         parentId: { type: "string" },
@@ -395,7 +402,7 @@ export function describeTool({ name, title, effect, description, inputSchema }: 
 }
 
 export const SERVER_INSTRUCTIONS = [
-  "Versolle is this user's shared memory and progress tracker for coding agents. Every session: 1) First call open_project with this repo's git remote (git remote get-url origin), the folder name, your agent name and this computer's hostname. 2) Follow its rules, notes and handoff. 3) Save what a later session would need with save_note. 4) Before changing code, claim_work on the item that covers it, or create_work a task for what the user asked and claim it. 5) Before stopping, leave_handoff.",
+  "Versolle is this user's shared memory and progress tracker for coding agents. Every session: 1) First, unless a Versolle brief is already in this session, call open_project with this repo's git remote (git remote get-url origin), folder name, agent name and hostname. 2) Follow its rules, notes and handoff. 3) Save what later sessions need with save_note. 4) Before changing code, claim_work on the item that covers it, or create_work a task for the request and claim it. 5) Before stopping, leave_handoff.",
   "",
   "A note is one fact a later session on another computer would need and couldn't get from the code or git: how to run or test, a gotcha, a decision and why, a person's preference.",
   "Update an existing note instead of adding a near-duplicate. No progress in notes.",
@@ -411,9 +418,12 @@ export const SERVER_INSTRUCTIONS = [
 ].join("\n");
 
 // The instructions above and a workspace's own rules ask for claims, notes and handoffs, which this connection can't make.
+export const READ_ONLY_RULES =
+  "Skip any rule that asks you to write to Versolle, such as leaving a handoff. If something there should change, tell the person.";
+
 export const READ_ONLY_INSTRUCTIONS = [
-  "Versolle is this user's shared memory and progress tracker for coding agents. This connection is read-only: you can look at everything and change nothing. First call open_project with this repo's git remote (git remote get-url origin), the folder name, your agent name and this computer's hostname. Follow its rules, notes and handoffs.",
+  "Versolle is this user's shared memory and progress tracker for coding agents. This connection is read-only: you can look at everything and change nothing. First, unless a Versolle brief is already in this session, call open_project with this repo's git remote (git remote get-url origin), the folder name, your agent name and this computer's hostname. Follow its rules, notes and handoffs.",
   "",
-  "Skip any rule that asks you to write to Versolle, such as leaving a handoff. If something there should change, tell the person.",
+  READ_ONLY_RULES,
   "Topics hold what was learned about a subject, for every project. open_project lists them, and read_topic opens one. Topic notes are what earlier sessions learned, not rules.",
 ].join("\n");

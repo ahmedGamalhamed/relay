@@ -1,10 +1,21 @@
 import type { ReactNode } from "react";
+import { pluginNeeds, testCommands, testScripts } from "../../lib/commands";
 import { guidePath, guides } from "../../lib/guides";
 import { repoUrl } from "../../lib/site";
 import SiteFrame, { selfHostUrl, shell } from "./SiteFrame";
 
 const link = "text-fg underline decoration-faint underline-offset-4 transition-colors hover:decoration-fg";
 const InlineCode = ({ children }: { children: string }) => <code className="rounded bg-raised px-1.5 py-0.5 font-mono text-[0.88em] text-fg">{children}</code>;
+
+const Part = ({ title, children }: { title: string; children: ReactNode }) => <div className="space-y-3 pt-5"><h3 className="text-lg font-medium text-fg">{title}</h3>{children}</div>;
+const List = ({ children }: { children: ReactNode }) => <ul className="list-disc space-y-2 pl-5 marker:text-faint">{children}</ul>;
+
+// What a built task says, in the words the app uses.
+const verdicts: [string, string][] = [
+  ["Verified", "A full test run, or every check your project lists, passed on the code as it was when the agent marked the task built. For a task that a person marked built, that is the code as the agent last reported it. For one that a merge moved, it is the code of that pull request. No check's latest result was a failure."],
+  ["Unverified", "Something is missing: no check ran, or one failed, ran on older code, covered only a part or has no clear result. The task's page says which, and the agent is told what to do about it."],
+  ["No proof recorded", "No session with the plugin worked on the task. Work done in Codex says this, and so does every task from before you installed the plugin."],
+];
 
 // Guides that pick up where these steps stop, in the order a new user meets the problem.
 const nextGuides = ["claude-code-and-codex", "claude-code-handoff", "claude-code-multiple-computers", "claude-code-usage-limit", "claude-code-multiple-agents", "recover-lost-claude-code-session"]
@@ -14,7 +25,7 @@ const recover = guides.find((guide) => guide.slug === "recover-lost-claude-code-
 
 // The MCP tools an agent calls in a normal session, in order. Names match src/lib/mcp-tools.ts.
 const routine: [string, string, string[]][] = [
-  ["When a session starts", "Opens the project that matches the repo's git remote, or creates it the first time, and reads its rules, notes, context, open work and latest handoff.", ["open_project"]],
+  ["When a session starts", "Opens the project that matches the repo's git remote, or creates it the first time, and reads its rules, notes, context, open work and latest handoff. With the Claude Code plugin, a session in a repo that already has a project starts with all of this, without a call. In a repo without a project, the plugin creates nothing. Claude adds the repo when you ask it to track work there.", ["open_project"]],
   ["Before it changes code", "Claims a task, or creates one for what you asked, so another session can't start the same work.", ["create_work", "claim_work"]],
   ["When it learns something", "Saves one fact a later session would need, corrects an old note, or searches the ones already there.", ["save_note", "search_notes", "write_context"]],
   ["When the lesson fits your other projects", "Files it under a topic such as SEO or performance, so agents on every project read it before they start similar work.", ["list_topics", "read_topic", "save_topic", "save_note"]],
@@ -28,17 +39,17 @@ const upkeep: [string, ReactNode][] = [
   ["Leftover work waits for your yes", "Your agent is asked to file real work it leaves undone, or finds along the way, as a new task linked to the one it came from. In your Inbox, press Accept to move it to Next, or Drop. Steps only a person can do stay in the handoff."],
   ["Merged work moves on", <>When a pull request from a task's branch merges into the default branch, the task shows <InlineCode>{"Merged\u00a0·\u00a0PR\u00a034"}</InlineCode>. A finished task, one whose last handoff lists nothing left, moves to Built, or to Released if merging to main releases the project. Work committed directly on main, without a pull request, is noticed for Built tasks, which show <InlineCode>On main</InlineCode>.</>],
   ["You decide what a merge releases", "Until you've answered, the page of a merged task in Built asks whether merging to main releases the project. Say yes, and merged tasks in Built move to Released, even if their last handoff still lists work. You can change the answer in the project's Edit dialog, under When a pull request is merged."],
-  ["What stays where it is", "An active task with work left or no handoff, a blocked task, or one an agent still holds. If you move a task back, the same merge doesn't move it again. When Versolle can't tell that a merge was this task's work, the task doesn't move."],
-  ["What merges need", <>Add the project's GitHub repo. A task also needs its branch or commit in its handoff, which the <a className={link} href="#git-hook">git hook</a> can fill in. For a private repo, someone in the workspace also has to sign in with GitHub with an account that can open it. When self-hosting, a <InlineCode>GITHUB_TOKEN</InlineCode> works too. Versolle looks for merges while someone has Home or the project open, at most every 2 minutes per project.</>],
+  ["What stays where it is", "An active task that has work left, or whose last session ended without a handoff from the agent. Also a blocked task, or one an agent still holds. If you move a task back, the same merge doesn't move it again. When Versolle can't tell that a merge was this task's work, the task doesn't move."],
+  ["What merges need", <>Add the project's GitHub repo. A task also needs its branch or commit in its handoff. The Claude Code plugin fills that in from commits made in the session's folder, never from ones it pulled or ones that belong to an earlier task. When two sessions work on different tasks in one folder, it can't tell whose a commit is, so their handoffs have to name the branch. For other agents, the <a className={link} href="#git-hook">git hook</a> can. For a private repo, someone in the workspace also has to sign in with GitHub with an account that can open it. When self-hosting, a <InlineCode>GITHUB_TOKEN</InlineCode> works too. Versolle looks for merges while someone has Home or the project open, at most every 2 minutes per project.</>],
 ];
 
-type Boxes = Record<"claude" | "codex" | "signInClaude" | "signInCodex" | "signInUrl" | "allow" | "bridge" | "hook", ReactNode>;
+type Boxes = Record<"claude" | "removeOld" | "claudeOnly" | "updatePlugin" | "turnOffHere" | "codex" | "signInClaude" | "signInCodex" | "signInUrl" | "allow" | "bridge" | "hook", ReactNode>;
 
 /** Each box is a command with its own copy script, passed in by the page. */
-export default function DocsPage({ claude, codex, signInClaude, signInCodex, signInUrl, allow, bridge, hook }: Partial<Boxes>) {
+export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, turnOffHere, codex, signInClaude, signInCodex, signInUrl, allow, bridge, hook }: Partial<Boxes>) {
   const signIn = (
     <div className="space-y-5 leading-relaxed text-muted">
-      <div><p className="mb-3"><span className="text-fg">Claude Code:</span> run this once on each computer, then type <InlineCode>/mcp</InlineCode> in Claude Code, pick relay and choose Authenticate.</p>{signInClaude}</div>
+      <div><p className="mb-3"><span className="text-fg">Claude Code:</span> run this once on each computer, then type <InlineCode>/mcp</InlineCode> in Claude Code, pick relay and choose Authenticate. This gives you the memory and tasks, without automatic handoffs or proof of passed checks. Those need <a className={link} href="#claude-code">the plugin</a>.</p>{signInClaude}</div>
       <div><p className="mb-3"><span className="text-fg">Codex:</span> paste this into <InlineCode>~/.codex/config.toml</InlineCode>, then run <InlineCode>codex mcp login relay</InlineCode>.</p>{signInCodex}</div>
       <div><p className="mb-3"><span className="text-fg">claude.ai and other apps that add a server by its address:</span> add this address and sign in when it asks.</p>{signInUrl}</div>
     </div>
@@ -48,13 +59,26 @@ export default function DocsPage({ claude, codex, signInClaude, signInCodex, sig
       <div>
         <p className="mb-3"><span className="text-fg">Claude Code:</span> put this in <InlineCode>~/.claude/settings.json</InlineCode> on each computer. On Windows that's <InlineCode>%USERPROFILE%\.claude\settings.json</InlineCode>.</p>
         {allow}
-        <p className="mt-3">If the file already has settings, add only the <InlineCode>permissions</InlineCode> part. If it already has an <InlineCode>allow</InlineCode> list, add <InlineCode>"mcp__relay__*"</InlineCode> to that list. The rule uses the name relay, which the commands above give the server.</p>
+        <p className="mt-3">If the file already has settings, add only the <InlineCode>permissions</InlineCode> part. If it already has an <InlineCode>allow</InlineCode> list, add <InlineCode>"mcp__plugin_versolle_relay__*"</InlineCode> and <InlineCode>"mcp__relay__*"</InlineCode> to that list. The first is for the plugin. The second is for Claude Code connected without it.</p>
       </div>
       <p><span className="text-fg">claude.ai and the Claude apps:</span> open <a className={link} href="https://claude.ai/customize/connectors/yours">your connectors</a>, choose Versolle and set Tool permissions to Always allow, for all its tools or one at a time.</p>
     </div>
   );
-  const sections: { id: string; title: string; text: ReactNode; box?: ReactNode }[] = [
-    { id: "claude-code", title: "Claude Code", text: "Run this in a terminal, with your token in place of rly_...", box: claude },
+  const sections: { id: string; title: string; text?: ReactNode; box?: ReactNode }[] = [
+    {
+      id: "claude-code",
+      title: "Claude Code: automatic handoffs and proof",
+      text: <>Install the plugin once on each computer. A new session then picks up where the last one stopped, even after a crash or a usage limit, and a finished task shows whether your checks passed. Run these in a terminal, with your token in place of rly_... The <a className={link} href="/app/connect">Connect page</a> has them with a token already filled in.</>,
+      box: (
+        <div className="space-y-5 leading-relaxed text-muted">
+          <div>{claude}</div>
+          <p>You need {pluginNeeds}.</p>
+          <div><p className="mb-3">If you connected Claude Code to Versolle before, remove the old server so that Claude Code uses the plugin's connection:</p>{removeOld}</div>
+          <p>The tools have new names. In your permission rules, change <InlineCode>mcp__relay</InlineCode> to <InlineCode>mcp__plugin_versolle_relay</InlineCode>.</p>
+          <div><p className="mb-3">No Node.js, or an older Claude Code? Run this instead. You get the memory and tasks, without automatic handoffs or proof:</p>{claudeOnly}</div>
+        </div>
+      ),
+    },
     { id: "codex", title: "Codex", text: <>Paste this into <InlineCode>~/.codex/config.toml</InlineCode>, with your token in place of rly_...</>, box: codex },
     {
       id: "sign-in",
@@ -84,6 +108,65 @@ export default function DocsPage({ claude, codex, signInClaude, signInCodex, sig
           ))}
         </dl>
       ),
+    },
+    {
+      id: "proof",
+      title: "Check that done means done",
+      text: "With the plugin, a task that's marked built says one of three things, on its page and on the board:",
+      box: (
+        <div className="space-y-5 leading-relaxed text-muted">
+          <dl className="divide-y divide-line border-y border-line">
+            {verdicts.map(([verdict, means]) => <div key={verdict} className="py-4"><dt className="font-medium text-fg">{verdict}</dt><dd className="mt-1">{means}</dd></div>)}
+          </dl>
+          <p>This catches checks that were skipped, failed or ran on older code. It can't tell you whether the tests are good, and it won't stop an agent that is set on cheating.</p>
+          <Part title="Choose which checks count">
+            <p>At first, a full test run counts if Versolle knows the command. That is the <InlineCode>test</InlineCode> script in {testScripts.slice(0, -1).join(", ")} or {testScripts.at(-1)}, or one of these, run directly:</p>
+            <p className="flex flex-wrap gap-1.5 text-sm">{testCommands.map((command) => <InlineCode key={command}>{command}</InlineCode>)}</p>
+            <p>If your project uses anything else, such as <InlineCode>bundle exec rspec</InlineCode> or <InlineCode>pnpm exec playwright test</InlineCode>, list it. Do the same for a monorepo, or if your test script runs only some of the tests, because Versolle takes the script at its word. Open the project, press Edit and fill in <span className="text-fg">Checks that prove a task</span>, one per line. All of them then have to pass.</p>
+            <List>
+              <li>Every listed check has to run from the repo's root. For a subfolder, list it with the move: <InlineCode>cd web && pnpm test</InlineCode>.</li>
+              <li>Put a chain such as <InlineCode>pnpm build && pnpm test</InlineCode> on one line. It counts only when the agent runs it as listed from the repo's root, with nothing added except a <InlineCode>cd</InlineCode> to that root before it or <InlineCode>{"2>&1"}</InlineCode> after it. If your tests need the build first, add a rule that says to run the whole chain.</li>
+              <li>Checks have to run without a pipe. After <InlineCode>pnpm test | tail</InlineCode>, nobody can tell whether the tests passed.</li>
+              <li>Turn on <span className="text-fg">Require proof before a task is built</span> to stop agents from marking a task built or released until it's Verified. Agents without the plugin, such as Codex, can't meet this. People always can in the app. A merged pull request also still <a className={link} href="#follow-ups-and-merges">moves finished work</a>, and the task's page then says whether it was proven.</li>
+            </List>
+          </Part>
+          <Part title="Get Verified in a git worktree">
+            <p>Start Claude Code in the worktree itself. If you start it in the main folder, a pass in another worktree or in an ignored folder doesn't count, because it says nothing about the code in the main folder.</p>
+          </Part>
+          <Part title="Mark a task built after the agent has finished its turn">
+            <p>If you mark it built while an agent is still working, Versolle judges what was last recorded. It can then say Verified although the code has changed since, or Unverified although the code is fine. Wait for the turn to end, set the task back to Active, then mark it built again.</p>
+          </Part>
+        </div>
+      ),
+    },
+    {
+      id: "plugin-privacy",
+      title: "Know what the plugin sends",
+      box: (
+        <div className="space-y-4 leading-relaxed text-muted">
+          <p>From a repo you haven't added, the plugin reports only that a session started: the repo's address, your computer's name and a few technical ids. Its branch, commits, file names and checks aren't sent. Check results wait on your computer for up to 30 days, in case you add it.</p>
+          <p>Once a session has a project, the plugin reports names and results: the branch, commit titles, which of those commits were made in that folder, when and on which branch, when they were first written, file names, and which checks passed or failed. That includes other repos the same session works in.</p>
+          <p>These automatic reports never contain your code, command output or conversations. Claude also uses the plugin's tools to write notes, tasks, comments and handoffs. Those hold whatever Claude writes in them. The <a className={link} href="/privacy#the-claude-code-plugin">privacy policy</a> lists every field.</p>
+        </div>
+      ),
+    },
+    {
+      id: "plugin-off",
+      title: "Keep a repo out of Versolle",
+      text: <>Claude can add a repo too, by opening it in Versolle. To keep Claude Code from doing that, turn the plugin off there, with its tools. Run this in the repo:</>,
+      box: (
+        <div className="space-y-5 leading-relaxed text-muted">
+          <div>{turnOffHere}</div>
+          <p>If you also connected Claude Code with <InlineCode>claude mcp add</InlineCode> or through claude.ai, that connection stays on. Run <InlineCode>claude</InlineCode> in a terminal in that repo, type <InlineCode>/mcp</InlineCode> and turn it off there too. In the Claude desktop app and in cloud sessions, this may not turn off a claude.ai connection. Disconnect Versolle in claude.ai's connector settings, or don't use those for this repo.</p>
+          <p>Codex and other agents you connected can still add the repo, so don't use them there while they're connected to Versolle.</p>
+        </div>
+      ),
+    },
+    {
+      id: "plugin-updates",
+      title: "Get fixes to the plugin without reinstalling",
+      text: <>Type <InlineCode>/plugin</InlineCode> in Claude Code, open Marketplaces, choose versolle and turn on auto-update. To update by hand, run these, then start a new session or type <InlineCode>/reload-plugins</InlineCode>:</>,
+      box: updatePlugin,
     },
     {
       id: "start-from-phone",
@@ -117,7 +200,20 @@ export default function DocsPage({ claude, codex, signInClaude, signInCodex, sig
       ),
     },
     { id: "local-clients", title: "Clients that only run local servers", text: <>Clone <a className={link} href={repoUrl}>the repository</a>, run <InlineCode>pnpm install</InlineCode> in it, then start the bridge there:</>, box: bridge },
-    { id: "git-hook", title: "Save commits automatically", text: <>Optional. If an agent stops without a handoff, the next one can take over from its last commit. In a cloned repo, install the git hook and Versolle records every commit against the open session without using tokens.{recover && <> When a session is lost anyway: <a className={link} href={guidePath(recover.slug)}>{recover.h1}</a>.</>}</>, box: hook },
+    { id: "git-hook", title: "Save commits automatically", text: <>Optional. If an agent stops without a handoff, the next one can take over from its last commit. In a cloned repo, install the git hook and Versolle records every commit against the open session without using tokens. The Claude Code plugin already does this, so the hook is for Codex and other agents.{recover && <> When a session is lost anyway: <a className={link} href={guidePath(recover.slug)}>{recover.h1}</a>.</>}</>, box: <>{hook}<p className="mt-5 leading-relaxed text-muted">Installed the hook before the Claude Code plugin came out in December 2026? Update your copy of the repository, then run the install command again in each repo. The older hook could send part of a password saved in the repo's address if the password had an @ in it, and on Windows it could run a program named git.exe from the repo itself.</p></> },
+    {
+      id: "plugin-limits",
+      title: "Before you rely on the plugin",
+      box: (
+        <div className="leading-relaxed text-muted">
+          <List>
+            <li>It works with Claude Code only. Codex comes later, and has the memory and tasks today.</li>
+            <li>It hasn't been tested on macOS or Linux yet, or with Node.js 18 and 20. If something goes wrong there, <a className={link} href="mailto:support@versolle.com">tell us</a>.</li>
+            <li>It doesn't use <InlineCode>HTTPS_PROXY</InlineCode>. On a network that needs a proxy it can't reach Versolle, so you get no automatic handoffs or proof.</li>
+          </List>
+        </div>
+      ),
+    },
     { id: "self-hosting", title: "Host it yourself", text: <>To keep everything in your own Cloudflare account, follow the <a className={link} href={selfHostUrl}>self-hosting guide</a>. <a className={link} href="/use-cases/self-hosted">What self-hosting includes</a> lists what you need first.</> },
     {
       id: "guides",
@@ -144,11 +240,11 @@ export default function DocsPage({ claude, codex, signInClaude, signInCodex, sig
         <div className="min-w-0">
           <h1 className="text-[36px] leading-[1.08] font-medium tracking-[-0.035em] text-balance sm:text-[48px]">Connect Claude Code, Codex or another agent</h1>
           <p className="mt-6 text-lg leading-relaxed text-muted">Every session starts with what the last one learned: the project's rules, notes, context, open work and latest handoff.</p>
-          <p className="mt-4 text-lg leading-relaxed text-muted">Connect once on each computer, and it covers every repo there. Either create a token in <a className={link} href="/app/settings">Settings</a> and run the command for your agent, or <a className={link} href="#sign-in">sign in from your agent</a> with no token at all.</p>
+          <p className="mt-4 text-lg leading-relaxed text-muted">Connect once on each computer, and it covers every repo there. Either create a token in <a className={link} href="/app/settings">Settings</a> and run the commands for your agent, or <a className={link} href="#sign-in">sign in from your agent</a> with no token at all.</p>
           {sections.map(({ id, title, text, box }) => (
             <section key={id} id={id} className="scroll-mt-24 pt-16">
               <h2 className="text-2xl font-medium tracking-[-0.025em]">{title}</h2>
-              <p className="mt-3 leading-relaxed text-muted">{text}</p>
+              {text && <p className="mt-3 leading-relaxed text-muted">{text}</p>}
               {box && <div className="mt-5">{box}</div>}
             </section>
           ))}

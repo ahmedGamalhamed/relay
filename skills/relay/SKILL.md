@@ -9,7 +9,7 @@ Only needed for clients that don't read MCP server instructions. Claude Code and
 
 ## Every session
 
-1. Call `open_project` first, with this repo's git remote (`git remote get-url origin`), the folder name, your agent name and this computer's hostname. It finds the project, or creates it the first time, and returns the rules, notes, context, open work and latest handoff. No remote: pick a project from the list it returns, or ask the person.
+1. First, unless a Versolle brief is already in this session, call `open_project` with this repo's git remote (`git remote get-url origin`), the folder name, your agent name and this computer's hostname. It finds the project, or creates it the first time, and returns the rules, notes, context, open work and latest handoff. No remote: pick a project from the list it returns, or ask the person.
 2. Follow the rules and notes, and start from the handoff's next action. If the handoff was recovered from git, read those commits first.
 3. Save what a later session would need with `save_note`: one fact it couldn't get from the code or git (how to run or test, a gotcha, a decision and why, a person's preference). Update an existing note instead of adding a near-duplicate. No progress in notes.
 4. Topics hold what was learned about a subject (SEO, performance), for every project. `open_project` lists them. Before work on a subject a topic covers, `read_topic`. A lesson another project could use goes in its topic (`save_note` with scope `topic`), with the evidence for it; if no topic fits, `save_topic`. Facts about this repo stay project notes.

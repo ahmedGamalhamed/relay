@@ -1,0 +1,13 @@
+{
+  "about": "What Claude Code gets from commands that never started a check. Recorded on Windows with pnpm 11.8, npm and Python 3.15; the folder had no such script or tool.",
+  "outputs": [
+    { "command": "python -m pytest", "shell": "Bash", "error": "Exit code 1\nC:\\Users\\sam\\AppData\\Local\\Python\\pythoncore-3.15-64\\python.exe: No module named pytest" },
+    { "command": "python -m pytest", "shell": "PowerShell", "error": "Exit code 1\nC:\\Users\\sam\\AppData\\Local\\Python\\pythoncore-3.15-64\\python.exe: No module named pytest" },
+    { "command": "npm run lint", "shell": "Bash", "error": "Exit code 1\nnpm warn Unknown project config \"auto-install-peers\". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.\nnpm error Missing script: \"lint\"\nnpm error\nnpm error Did you mean this?\nnpm error   npm link # Symlink a package folder\nnpm error\nnpm error To see a list of scripts, run:\nnpm error   npm run\nnpm error A complete log of this run can be found in: C:\\Users\\sam\\AppData\\Local\\npm-cache\\_logs\\2026-12-22T22_43_22_980Z-debug-0.log" },
+    { "command": "pnpm run lint", "shell": "Bash", "error": "Exit code 1\n[WARN] Unsupported engine: wanted: {\"node\":\"18\"} (current: {\"node\":\"v26.13.0\",\"pnpm\":\"11.8.0\"})\n[ERR_PNPM_NO_SCRIPT] Missing script: lint\n\nCommand \"lint\" not found." },
+    { "command": "pnpm typecheck", "shell": "Bash", "error": "Exit code 1\n[WARN] Unsupported engine: wanted: {\"node\":\"18\"} (current: {\"node\":\"v26.13.0\",\"pnpm\":\"11.8.0\"})\n'typecheck' is not recognized as an internal or external command,\noperable program or batch file.\n[WARN] Unsupported engine: wanted: {\"node\":\"18\"} (current: {\"node\":\"v26.13.0\",\"pnpm\":\"11.8.0\"})\nundefined\n[ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL] Command \"typecheck\" not found" },
+    { "command": "pnpm exec tsc", "shell": "Bash", "error": "Exit code 1\n'tsc' is not recognized as an internal or external command,\noperable program or batch file.\nundefined\n[ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL] Command \"tsc\" not found" },
+    { "command": "pnpm exec vitest run", "shell": "Bash", "error": "Exit code 1\n'vitest' is not recognized as an internal or external command,\noperable program or batch file.\nundefined\n[ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL] Command \"vitest\" not found" },
+    { "command": "pnpm exec tsc", "shell": "PowerShell", "error": "Exit code 1\nundefined\n[ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL] Command \"tsc\" not found\n'tsc' is not recognized as an internal or external command,\noperable program or batch file." }
+  ]
+}

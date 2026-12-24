@@ -52,7 +52,7 @@ Duplicate work happens when each agent decides what to do next without knowing w
 
 Two limits to know about. A claim covers a task, so two different tasks can still touch the same file: keep using worktrees. And agents follow the routine because the server asks them to, so an agent that never claims anything isn't stopped from editing.
 
-Using it alone is free, and [connecting an agent](/docs) takes one command. If you run agents with other people, see [Versolle for teams](/use-cases/teams).
+Using it alone is free, and you [connect an agent](/docs) once per computer. If you run agents with other people, see [Versolle for teams](/use-cases/teams).
 
 ## A setup that works for three agents
 

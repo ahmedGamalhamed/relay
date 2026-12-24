@@ -12,7 +12,11 @@ const signIn = signInCommands(mcpUrl);
 ---
 <Base {...publicPages.docs}>
   <DocsPage>
-    <CodeBox client:visible slot="claude" label="Terminal" code={commands.claude} />
+    <CodeBox client:visible slot="claude" label="Terminal" code={commands.claudePlugin} />
+    <CodeBox client:visible slot="removeOld" label="Terminal" code={commands.removeOld} />
+    <CodeBox client:visible slot="claudeOnly" label="Terminal" code={commands.claude} />
+    <CodeBox client:visible slot="updatePlugin" label="Terminal" code={commands.updatePlugin} />
+    <CodeBox client:visible slot="turnOffHere" label="Terminal, in the repo" code={commands.turnOffHere} />
     <CodeBox client:visible slot="codex" label="~/.codex/config.toml" code={commands.codex} />
     <CodeBox client:visible slot="signInClaude" label="Terminal" code={signIn.claude} />
     <CodeBox client:visible slot="signInCodex" label="~/.codex/config.toml" code={signIn.codex} />

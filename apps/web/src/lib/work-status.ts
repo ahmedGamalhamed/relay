@@ -1,0 +1,353 @@
+// The one place a task's status changes, and where a built task is judged as proven or not.
+import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
+import type { Db } from "../db";
+import { agentRuns, projects, runChecks, sessions, workItems } from "../db/schema";
+import { claimsOf, contentRead, firstClaim, knownCheck, knownContent, offsets, type Facts, type StoredState } from "./facts";
+import { givenStatus } from "./given-status";
+import { handoffWrites, type WrittenHandoff } from "./handoff";
+import { now } from "./ids";
+import { ownChecks, type ProjectRow } from "./projects";
+import { cut, decideLast, decideProof, fewChecks, isFailure, isNotHere, NOT_ARRIVED, placeOf, UNSURE, type Proof } from "./proof";
+import type { WorkRow } from "./work";
+
+/**
+ * Whoever is signed in with a token is an agent. Only the signed-in app is a person. A merge on GitHub is neither: it has
+ * the pull request, if there was one, and that one's last commit, if it is known.
+ */
+export type By = { type: "agent" | "human"; name: string } | { type: "merge"; name: string; pr: number | null; head?: string };
+type Change = Partial<Omit<typeof workItems.$inferInsert, "id" | "status" | "proof" | "builtBy">>;
+
+/** The item is no longer as the caller read it, so nothing was written. */
+export class WorkChanged extends Error {}
+
+export const DONE = ["built", "released"];
+const FRESH_FOR = 60_000;
+const NONE: Proof = { verdict: "none", reason: "No proof recorded.", rerun: null, checks: [] };
+
+/** All that a status change is decided from and that another call can change. It is written only while this is the same. */
+const asRead = (workItemId: string) => sql<string>`(
+  SELECT json_array(status, proof,
+    (SELECT id || ' ' || status FROM sessions WHERE workspace_id = work_items.workspace_id AND work_item_id = work_items.id
+      ORDER BY started_at DESC, rowid DESC LIMIT 1),
+    (SELECT max(status_check_at) FROM agent_runs WHERE work_item_id = work_items.id))
+  FROM work_items WHERE id = ${workItemId})`;
+
+/** What is known about a task: its runs, everything they checked, and who has claimed it, newest first. */
+async function readTask(db: Db, { id, projectId }: WorkRow) {
+  const [[current], [project], runs, checks, claims] = await db.batch([
+    db.select({ item: workItems, was: asRead(id).as("as_read") }).from(workItems).where(eq(workItems.id, id)),
+    db.select().from(projects).where(eq(projects.id, projectId)),
+    db
+      .select({ run: agentRuns, firstClaim })
+      .from(agentRuns)
+      .where(inArray(agentRuns.id, db.select({ id: sessions.runId }).from(sessions).where(eq(sessions.workItemId, id)))),
+    db.select().from(runChecks).where(eq(runChecks.workItemId, id)),
+    db.select().from(sessions).where(eq(sessions.workItemId, id)).orderBy(desc(sessions.startedAt), sql`rowid DESC`),
+  ]);
+  if (!current) throw new Error("Work item not found");
+  return { ...current, project, runs: runs.map(readRun), checks, claims };
+}
+
+/** A run with its computer's times made comparable with ours. */
+function readRun({ run, firstClaim }: { run: typeof agentRuns.$inferSelect; firstClaim: number | null }) {
+  const { latest, earliest } = offsets(run, firstClaim);
+  const state = run.state ? (JSON.parse(run.state) as StoredState) : null;
+  return {
+    ...run,
+    claims: claimsOf(run),
+    state,
+    read: state ? contentRead(run, state.idAt, firstClaim) : undefined,
+    onComputer: (at: number) => at - latest,
+    earliest: (at: number) => at + earliest,
+  };
+}
+type Task = Awaited<ReturnType<typeof readTask>>;
+type TaskRun = Task["runs"][number];
+
+const claimIn = (run: TaskRun, session: { id: string }) => run.claims.find((claim) => claim.session === session.id);
+
+/** Whether the run's state was read just now, for this status change, and nobody has claimed the task since. */
+function isFresh({ claims }: Task, run: TaskRun) {
+  const { statusCheckAt } = run;
+  if (statusCheckAt === null || now() - statusCheckAt > FRESH_FOR) return false;
+  const readAt = run.onComputer(statusCheckAt);
+  return claims.every((session) => {
+    const own = claimIn(run, session);
+    return own ? readAt >= own.at : run.earliest(readAt) > session.startedAt;
+  });
+}
+
+/** The run that made the task's last claim. */
+const lastRun = ({ runs, claims }: Task) => runs.find((run) => claimIn(run, claims[0]));
+
+/** The content the task was last seen with. Null when someone else may have changed it since. */
+function lastContent(task: Task, workItemId: string): string | null {
+  const run = lastRun(task);
+  if (!run?.state) return null;
+  const { contentId, idAt } = run.state;
+  // Once the run claimed another task, its folder is about that one.
+  const last = run.claims.findLastIndex((claim) => claim.work === workItemId);
+  if (idAt > (run.claims[last + 1]?.at ?? Infinity)) return null;
+  const others = task.claims.filter((session) => !claimIn(run, session));
+  return others.every(({ endedAt }) => endedAt !== null && endedAt <= run.earliest(idAt)) ? contentId : null;
+}
+
+/** Whether the run last saw exactly this commit in its folder. Its content id then says what the commit holds. */
+function sawOnly(run: TaskRun | undefined, commit: string | undefined) {
+  const { state } = run ?? {};
+  // Read apart, the commit and the content id can be of different code.
+  return Boolean(state && commit && state.commit === commit && !state.uncommitted.length && state.at === state.idAt);
+}
+
+/** The run an agent's call is judged on: the one on the task with the newest status check. */
+const judgedRun = ({ item, runs }: Task): TaskRun | undefined =>
+  runs
+    .filter((entry) => entry.workItemId === item.id)
+    .sort((a, b) => (b.statusCheckAt ?? 0) - (a.statusCheckAt ?? 0) || b.lastSeenAt - a.lastSeenAt)[0];
+
+function judge(task: Task, by: By): Proof {
+  const { item, project, runs } = task;
+  if (!runs.length) return NONE;
+  const checks = task.checks.map((check) => {
+    const run = runs.find((entry) => entry.id === check.runId);
+    return { ...check, earliest: run?.earliest(run.onComputer(check.ranAt)) };
+  });
+  const required = ownChecks(project);
+  if (by.type === "merge") {
+    // The pull request can hold commits that the run never had, and the folder changes that were never pushed.
+    const run = lastRun(task);
+    const contentId = sawOnly(run, by.head) ? lastContent(task, item.id) : null;
+    const proof = decideProof({ checks, contentId, read: run?.read, required, fresh: true });
+    if (proof.reason === UNSURE) return { ...proof, reason: "Couldn't confirm that the checks ran on the code that was merged." };
+    return proof.verdict === "verified" ? { ...proof, reason: `Checks passed on the code that PR ${by.pr} merged.` } : proof;
+  }
+  if (by.type === "human") {
+    const run = lastRun(task);
+    const contentId = run?.state && knownContent(run.state) !== null ? lastContent(task, item.id) : null;
+    return decideLast({ checks, contentId, read: run?.read, agentId: run?.agentId ?? "", required });
+  }
+  const run = judgedRun(task);
+  return decideProof({ checks, contentId: run?.state?.contentId ?? null, read: run?.read, required, fresh: run !== undefined && isFresh(task, run) });
+}
+
+/**
+ * The checks of a task that has no verdict yet, as they would be in the one it gets if a person marks it built now.
+ * `handedOver` are the facts of its last handoff that has any: where that verdict can't tell the code any more, what was
+ * older then still is.
+ */
+export async function checksSoFar(db: Db, item: WorkRow, handedOver: Facts | undefined): Promise<Proof["checks"]> {
+  const { checks } = judge(await readTask(db, item), { type: "human", name: "" });
+  const wasOlder = (check: Proof["checks"][number]) => handedOver && knownCheck(handedOver, check)?.ranOn === "older";
+  return fewChecks(checks.map((check) => (check.ranOn === "unknown" && wasOlder(check) ? { ...check, ranOn: "older" } : check)));
+}
+
+/** A proof as it is stored. It is read with every task, so only some checks stay. */
+const small = (proof: Proof): Proof => ({ ...proof, reason: cut(proof.reason, 400), checks: fewChecks(proof.checks) });
+
+/** Whether the task's last claim came from a session that reports to us. */
+const lastClaimReports = (task: Task) => lastRun(task) !== undefined;
+
+/** Whom to ask instead of trying again. An agent can't release what a person marked built without proof. */
+function askPerson(status: string, built = false): string {
+  if (built) return "Otherwise ask a person to release it.";
+  return `Otherwise ask a person to mark it built.${status === "released" ? " They also have to release it." : ""}`;
+}
+
+/** Why the plugin says nothing about the task. A claim's report can also be lost on its way. */
+const noReport = ({ runs }: Task) =>
+  runs.length
+    ? "The last claim on this task didn't come from a session with the Versolle plugin, or its report hasn't reached Versolle."
+    : "No claim on this task from a session with the Versolle plugin has reached Versolle.";
+
+/** What to do about it: this session may have the plugin and have forgotten to claim. */
+const claimFirst = (then: string) =>
+  `If this session started with a Versolle brief, claim the task with claim_work, run its checks${then.includes(" and ") ? "," : " and"} ${then}.`;
+
+/** What an agent can do to prove the task, ending with `then`. `kept` says the verdict is from earlier. */
+function howTo({ item, project, runs }: Task, proof: Proof, then: string, kept: boolean): string {
+  if (isNotHere(proof)) {
+    return `To prove it, start a session in that folder, if it is a worktree or repo of its own, claim the task there with claim_work and run its checks. Then ${then}.`;
+  }
+  if (!kept && proof.reason === NOT_ARRIVED) {
+    return runs.some((run) => run.workItemId === item.id)
+      ? `To prove it, ${then}. If this session hasn't claimed the task, claim it and run its checks first.`
+      : `To prove it, claim it with claim_work, run its checks, then ${then}.`;
+  }
+  const { rerun } = proof;
+  // A listed check is given as it is listed. Any other is also given in words, as Windows PowerShell has no "&&".
+  const place = rerun !== null && !ownChecks(project).includes(rerun) ? placeOf(rerun) : null;
+  const where = place ? `in the ${place.folder} folder (\`${rerun}\`), on its own and` : "in the repo's main folder, on its own and";
+  const run = rerun === null ? "run all the project's tests on their own, without a pipe" : `run \`${place?.command ?? rerun}\` ${where} without a pipe`;
+  const steps = isFailure(proof) ? `fix that, then ${run}, or run the same command again` : run;
+  return `To prove it, ${kept ? "claim it with claim_work if this session hasn't, " : ""}${steps}. Then ${then}.`;
+}
+
+const refusal = (status: string, ...why: string[]) =>
+  new Error([`Nothing was saved: this project requires proof before an agent sets a task to ${status}.`, ...why].filter(Boolean).join(" "));
+
+/** What to tell an agent about the verdict of a task that is now built or released. */
+function says(status: string, proof: Proof, how: string, kept: boolean): string {
+  if (proof.verdict === "none") return `${proof.reason} ${how}`;
+  if (proof.verdict === "verified") return kept ? "Verified when it was marked built." : `Verified. ${proof.reason}`;
+  return `${status === "built" ? "Built" : "Released"}, but Unverified. ${proof.reason} ${how}`;
+}
+
+/** Only a person's name is kept with a verdict. */
+const marker = (by: By) => (by.type === "human" ? by.name : null);
+
+/**
+ * What a status change does to the verdict, and what to tell an agent about it. `keep` leaves the stored one as it is.
+ * `refused` is for an agent that needs proof it doesn't have.
+ */
+function decide(task: Task, status: string, by: By, instead: string): { proof: Proof | null; keep: boolean; says?: string; refused?: Error } {
+  if (!DONE.includes(status)) return { proof: null, keep: false };
+  const { item } = task;
+  const before: Proof = item.proof ? JSON.parse(item.proof) : NONE;
+  // An agent may have proven a built task since, but Verified stays.
+  const kept = status === "built" ? item.status === "built" && (by.type !== "agent" || before.verdict === "verified") : DONE.includes(item.status);
+  if (by.type === "merge") return { proof: { ...(kept ? before : small(judge(task, by))), merge: { pr: by.pr, to: status } }, keep: kept };
+  if (kept && by.type === "human") return { proof: before, keep: true };
+
+  const proof = kept ? before : small(judge(task, by));
+  const nothingNew = proof.verdict === "none" || proof.reason === NOT_ARRIVED;
+  // Without a report for this verdict, it matters whether the last claim could bring one.
+  const unclaimed = (kept || nothingNew) && !lastClaimReports(task);
+  if (by.type === "agent" && task.project.requireProof && proof.verdict !== "verified" && !(kept && item.status === status)) {
+    const then = kept ? "mark it built again and release it" : "try again";
+    const why = unclaimed
+      ? [noReport(task), claimFirst(then), askPerson(status, kept)]
+      : [proof.reason, howTo(task, proof, then, kept), `If you can't, ask a person to ${status === "built" ? "mark it built" : "release it"}.`];
+    return { proof: before, keep: true, refused: refusal(status, ...why, instead) };
+  }
+  const again = status === "built" ? "mark it built again" : "mark it built again and release it";
+  const lead = proof.verdict === "none" ? "" : `${noReport(task)} `;
+  const stays = isNotHere(proof) ? " Otherwise it stays Unverified." : "";
+  // Without a new claim it is still released then, and mark_built leaves such a task alone.
+  const thenAgain = status === "built" ? again : "set it to built with update_work and release it again";
+  const how = unclaimed ? lead + claimFirst(again) : howTo(task, proof, thenAgain, kept) + stays;
+  // Marking a built task again without new facts says nothing against what was found before.
+  const keep = kept || (nothingNew && item.status === "built" && status === "built");
+  return { proof: keep ? before : proof, keep, says: says(status, proof, how, kept) };
+}
+
+/**
+ * A refusal uses up the status check that came with it, or another session could pass with it later. A newer one stays.
+ * They are told apart by the computer's own time, which stays the same when a report moves the check onto our clock.
+ */
+async function useUpCheck(db: Db, task: Task) {
+  const run = judgedRun(task);
+  if (!run || run.statusCheckAt === null) return;
+  await db
+    .update(agentRuns)
+    .set({ statusCheckAt: null })
+    .where(and(eq(agentRuns.id, run.id), sql`${agentRuns.statusCheckAt} - coalesce(${agentRuns.clockOffset}, 0) = ${run.onComputer(run.statusCheckAt)}`));
+}
+
+/** `adds` are inserts, held to the condition they are given. `ends` are written after them and need one of their own. */
+type Writes = { adds: BatchItem<"sqlite">[]; ends?: BatchItem<"sqlite">[] };
+type Options = {
+  fields?: Change; // other columns to change with it
+  onlyIf?: SQL; // one more condition on the item for writing it. When it doesn't hold, this throws WorkChanged.
+  stays?: string; // an item that has this status by then keeps it, and nothing is written
+  also?: (still: SQL, item: WorkRow) => Writes | Promise<Writes>; // what to save with it, prepared again on every try
+  instead?: string; // for a refusal: what the agent can still do
+};
+const TRIES = 5;
+
+/**
+ * Sets a task's status. Built and released come with a verdict: judged when the task gets there, and kept when a built
+ * one is released. Any other status clears it. Where the project requires proof, an agent without it is refused.
+ *
+ * Another call can change the task between the reading and the writing. So everything is written at once, and only if
+ * the task is still as it was read. If it isn't, it is read and judged again. `says` tells an agent about the verdict,
+ * and `was` is the status it had.
+ */
+export async function setStatus(
+  db: Db,
+  item: WorkRow,
+  status: string,
+  by: By,
+  { fields, onlyIf, stays, also, instead = "" }: Options = {},
+): Promise<{ status: string; proof: Proof | null; says?: string; was: string }> {
+  for (let tries = 0; tries < TRIES; tries++) {
+    const task = await readTask(db, item);
+    if (task.item.status === stays) {
+      await useUpCheck(db, task);
+      return { ...decide(task, stays, by, instead), status: stays, was: stays };
+    }
+    const { proof, keep, says, refused } = decide(task, status, by, instead);
+    if (refused) {
+      await useUpCheck(db, task);
+      throw refused;
+    }
+    const unchanged = sql`${asRead(item.id)} IS ${task.was}`;
+    const still = onlyIf ? sql`(${unchanged} AND EXISTS (SELECT 1 FROM work_items WHERE id = ${item.id} AND ${onlyIf}))` : unchanged;
+    const { adds, ends = [] }: Writes = (await also?.(still, task.item)) ?? { adds: [] };
+    const updatedAt = now();
+    // A merge that releases a built task leaves its verdict and only adds itself.
+    const verdict = {
+      ...((!keep || by.type === "merge") && { proof: proof && JSON.stringify(proof) }),
+      ...(!keep && { builtBy: proof && marker(by) }),
+    };
+    const update = db
+      .update(workItems)
+      .set({ ...givenStatus(status), ...fields, ...verdict, updatedAt })
+      .where(and(eq(workItems.id, item.id), still))
+      .returning({ id: workItems.id });
+    // A status check is good for one call. After the update, which no longer finds the task as it was read.
+    const useCheck = db
+      .update(agentRuns)
+      .set({ statusCheckAt: null })
+      .where(
+        and(
+          eq(agentRuns.workItemId, item.id),
+          sql`EXISTS (SELECT 1 FROM work_items WHERE id = ${item.id} AND status = ${status} AND updated_at = ${updatedAt})`,
+        ),
+      );
+    const writes = [...adds, update, useCheck, ...ends] as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]];
+    const written = (await db.batch(writes)) as unknown[][];
+    if (written[adds.length].length) return { status, proof, says, was: task.item.status };
+    if (onlyIf) throw new WorkChanged("Work item changed");
+  }
+  throw new Error("Nothing was saved: this task kept changing at the same moment. Look at it again, then try again.");
+}
+
+/** Saves a handoff, with the status it comes with if any. When the status is refused, the handoff isn't saved either. */
+export async function leaveHandoff(
+  db: Db,
+  item: WorkRow,
+  written: WrittenHandoff,
+  status: string | null,
+  by: By,
+): Promise<{ handoffId: string; status: string; says?: string }> {
+  let handoffId = "";
+  const prepare = async (still?: SQL) => {
+    const { id, ...writes } = await handoffWrites(db, item, written, still);
+    handoffId = id;
+    return writes;
+  };
+  if (!status) {
+    const { adds, ends } = await prepare();
+    const touch = db.update(workItems).set({ updatedAt: now() }).where(eq(workItems.id, item.id)).returning({ status: workItems.status });
+    const [[task]] = await db.batch([touch, ...adds, ...ends]);
+    return { handoffId, status: task.status };
+  }
+  const set = await setStatus(db, item, status, by, { also: prepare, instead: "To save the handoff now, leave out the status." });
+  return { handoffId, ...set };
+}
+
+/** The verdict a new task starts with. No run has worked on it, so a built one has no proof. */
+export function firstVerdict(project: ProjectRow, status: string, by: By) {
+  if (!DONE.includes(status)) return { proof: null, builtBy: null };
+  if (by.type === "agent" && project.requireProof) {
+    const then = `mark it built${status === "released" ? " and release it" : ""}`;
+    throw refusal(
+      status,
+      "A new task has no proof yet, so create it with another status.",
+      `Then, if this session started with a Versolle brief, claim it with claim_work, run its checks and ${then}.`,
+      askPerson(status),
+    );
+  }
+  return { proof: JSON.stringify(NONE), builtBy: marker(by) };
+}

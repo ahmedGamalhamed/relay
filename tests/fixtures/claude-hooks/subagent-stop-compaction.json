@@ -1,0 +1,18 @@
+{
+  "session_id": "0001c0ff-ee12-4456-8890-abcdef123456",
+  "transcript_path": "C:\\Users\\sam\\.claude\\projects\\C--Users-sam-code-demo\\0001c0ff-ee12-4456-8890-abcdef123456.jsonl",
+  "cwd": "C:\\Users\\sam\\code\\demo",
+  "prompt_id": "0004c0ff-ee12-4456-8890-abcdef123456",
+  "permission_mode": "default",
+  "agent_id": "a002dc0ffee123456",
+  "agent_type": "",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "SubagentStop",
+  "stop_hook_active": false,
+  "agent_transcript_path": "C:\\Users\\sam\\.claude\\projects\\C--Users-sam-code-demo\\0001c0ff-ee12-4456-8890-abcdef123456\\subagents\\agent-a002dc0ffee123456.jsonl",
+  "last_assistant_message": "All finished.",
+  "background_tasks": [],
+  "session_crons": []
+}

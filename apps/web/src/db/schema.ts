@@ -56,6 +56,8 @@ export const projects = sqliteTable("projects", {
   // Null, or "no_access" when GitHub won't show this repo's merges.
   mergesProblem: text("merges_problem"),
   createdAt: integer("created_at").notNull(),
+  requiredChecks: text("required_checks").notNull().default("[]"), // JSON array of commands
+  requireProof: integer("require_proof").notNull().default(0),
 });
 
 export const contextPages = sqliteTable("context_pages", {
@@ -103,6 +105,8 @@ export const workItems = sqliteTable("work_items", {
   mergeCheckedAt: integer("merge_checked_at"),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
+  proof: text("proof"), // JSON, the verdict from when the item was marked built. Null means none recorded.
+  builtBy: text("built_by"), // the person who marked it built, null when an agent did
 });
 
 export const comments = sqliteTable("comments", {
@@ -126,6 +130,7 @@ export const sessions = sqliteTable("sessions", {
   status: text("status").notNull().default("active"),
   startedAt: integer("started_at").notNull(),
   endedAt: integer("ended_at"),
+  runId: text("run_id"), // the plugin's run that made this claim, also after it moved on
 });
 
 // One row per session: what it has committed so far, sent by the git hook.
@@ -158,6 +163,8 @@ export const handoffs = sqliteTable("handoffs", {
   machine: text("machine"),
   agent: text("agent"),
   createdAt: integer("created_at").notNull(),
+  facts: text("facts"), // JSON, what was recorded rather than said by the agent
+  automatic: integer("automatic").notNull().default(0), // 1 when written from the facts alone
 });
 
 export const apiTokens = sqliteTable("api_tokens", {
@@ -286,4 +293,53 @@ export const activity = sqliteTable("activity", {
   kind: text("kind").notNull(),
   body: text("body").notNull(),
   createdAt: integer("created_at").notNull(),
+});
+
+// One row per agent session, and one per subagent that claims its own task.
+export const agentRuns = sqliteTable("agent_runs", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  projectId: text("project_id"), // null when no project matches the folder
+  agent: text("agent").notNull(),
+  agentSessionId: text("agent_session_id").notNull(), // the agent's own id for its session
+  agentId: text("agent_id").notNull().default(""), // empty for the main session
+  machine: text("machine"),
+  folderHash: text("folder_hash"),
+  workItemId: text("work_item_id"),
+  sessionId: text("session_id"), // the claim
+  claims: text("claims"), // JSON list of Claim in lib/facts.ts, oldest first
+  commitsSeen: text("commits_seen"), // JSON {commit id: when a state first had it, on the computer's clock}
+  state: text("state"), // JSON
+  stateAt: integer("state_at"),
+  clockOffset: integer("clock_offset"), // our clock minus the computer's, from the least delayed report
+  statusCheckAt: integer("status_check_at"),
+  stopped: text("stopped", { enum: ["limit", "error", "ended"] }),
+  endedAt: integer("ended_at"), // on the computer's clock
+  resumedAt: integer("resumed_at"), // when the session last started again, on the computer's clock
+  ends: text("ends"), // on the main run: JSON {agent id: its last end}, because a subagent's can arrive before its claim
+  scriptVersion: text("script_version").notNull(),
+  startedAt: integer("started_at").notNull(),
+  lastSeenAt: integer("last_seen_at").notNull(),
+});
+
+// One row per check a run reported. The fields after toolUseId are CheckRow in lib/proof.ts.
+export const runChecks = sqliteTable("run_checks", {
+  id: text("id").primaryKey(),
+  runId: text("run_id").notNull(),
+  agentId: text("agent_id").notNull().default(""), // who reported it, also when it counts for the main run
+  workspaceId: text("workspace_id").notNull(),
+  workItemId: text("work_item_id"),
+  toolUseId: text("tool_use_id").notNull(),
+  checkId: text("check_id").notNull(),
+  shown: text("shown").notNull(),
+  core: text("core").notNull(),
+  subdir: text("subdir").notNull(),
+  kind: text("kind").notNull(),
+  full: integer("full", { mode: "boolean" }).notNull(),
+  whole: integer("whole", { mode: "boolean" }).notNull(),
+  result: text("result", { enum: ["passed", "failed", "unknown"] }).notNull(),
+  why: text("why", { enum: ["piped", "hidden", "background", "changed", "elsewhere"] }),
+  contentId: text("content_id"),
+  listed: text("listed"),
+  ranAt: integer("ran_at").notNull(),
 });

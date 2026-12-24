@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { guideImage, guidePath, guides, guidesHub, relatedGuides } from "../apps/web/src/lib/guides.ts";
 import { httpsRedirect } from "../apps/web/src/lib/https.ts";
 import { pricingOnSale, publicPages, shareImage, siteUrl, teamPrice } from "../apps/web/src/lib/site.ts";
+import { SERVER_INSTRUCTIONS } from "../apps/web/src/lib/mcp-tools.ts";
+import { SENT } from "./support/sent-fields.mts";
 import { useCaseImage, useCasePath, useCases, useCasesHub } from "../apps/web/src/lib/use-cases.ts";
 
 const web = fileURLToPath(new URL("../apps/web", import.meta.url));
@@ -170,10 +172,14 @@ test("the privacy page says GitHub access is used to see merges, and that the wo
   assert.match(access, /(everyone|members)[^.]*workspace[^.]*\b(see|sees|share)\b|shared[^.]*(everyone|members)[^.]*workspace/i);
 });
 
-test("the always-allow rule names the server the connect commands add, and both pages show it", async () => {
+test("the always-allow rules cover the plugin and the server the connect commands add, and both pages show them", async () => {
   const { ALLOW_IN_CLAUDE_CODE, connectCommands, signInCommands } = await import("../apps/web/src/lib/commands.ts");
-  const [rule] = JSON.parse(ALLOW_IN_CLAUDE_CODE).permissions.allow;
-  const server = rule.match(/^mcp__(.+)__\*$/)?.[1];
+  const [plugin, server] = JSON.parse(ALLOW_IN_CLAUDE_CODE).permissions.allow.map((rule: string) => rule.match(/^mcp__(.+)__\*$/)?.[1]);
+  const [name] = connectCommands("https://x.test/mcp").claudePlugin.match(/\w+(?=@)/)!;
+  assert.equal(plugin, `plugin_${name}_${server}`);
+  for (const both of ["mcp__plugin_versolle_relay__*", "mcp__relay__*"]) {
+    assert.ok(readFileSync(join(web, "src/components/site/DocsPage.tsx"), "utf8").includes(`"${both}"`), both);
+  }
   for (const { claude } of [connectCommands("https://x.test/mcp"), signInCommands("https://x.test/mcp")]) {
     assert.ok(claude.includes(` ${server} https://x.test/mcp`), claude);
   }
@@ -204,6 +210,159 @@ test("Start and Claim ignore a click that comes right after a refresh moved them
 
 test("the privacy page lists every action the app records", () => {
   assert.match(readFileSync(join(web, "src/legal/privacy.md"), "utf8"), /starting a ticket in Claude/);
+});
+
+const repo = (path: string) => readFileSync(join(web, "../..", path), "utf8").replaceAll("\r\n", "\n");
+const section = (text: string, heading: string) => {
+  const from = text.indexOf(`\n## ${heading}\n`);
+  assert.ok(from >= 0, `no section "${heading}"`);
+  return text.slice(from + 1).split(/\n## /)[0];
+};
+
+/** The paragraph or list entry of a text that says something. */
+const saying = (text: string, words: RegExp) => text.split(/\n+/).find((line) => words.test(line)) ?? "";
+
+test("the privacy page names everything the Claude Code plugin sends, what its reports never hold, and how long it is kept", () => {
+  const privacy = repo("apps/web/src/legal/privacy.md");
+  const plugin = section(privacy, "The Claude Code plugin");
+  for (const [field, words] of Object.entries(SENT)) assert.match(plugin, words, `${field} isn't explained`);
+  const never = saying(plugin, /reports never/);
+  for (const kept of ["your code", "diffs", "command output", "conversations", "environment variables", "any other command"]) assert.ok(never.includes(kept), kept);
+  // The plugin's tools send what Claude writes, and that can hold any of these.
+  for (const written of ["notes", "tasks", "handoffs", "whatever Claude writes"]) assert.ok(never.includes(written), written);
+  assert.match(saying(plugin, /subject lines/), /other people's commits that you pull in\. For a commit that was made in the folder itself, it also sends when that was and on which branch/);
+  assert.match(repo("apps/web/src/components/site/DocsPage.tsx"), /which of those commits were made in that folder, when and on which branch/);
+  assert.match(plugin, /`pnpm test --token`/);
+  assert.match(section(privacy, "How long we keep it"), /once 30 days have passed since its last report/);
+  const rights = section(privacy, "Your choices and rights");
+  assert.match(rights, /including what the Claude Code plugin reported/);
+  assert.match(rights, /still use[^.]* stays, with your name on it\. That includes what the plugin reported/);
+  assert.match(saying(section(privacy, "Who in your workspace sees what"), /plugin/), /how and when a session stopped/);
+});
+
+test("the privacy page says what stays on the computer, and for how long", () => {
+  const plugin = section(repo("apps/web/src/legal/privacy.md"), "The Claude Code plugin");
+  assert.match(saying(plugin, /copies of changed files/), /stops the plugin halfway, they stay in your computer's temporary folder/);
+  assert.match(saying(plugin, /30 days/), /a week.*30 days after the session was last active.*next Claude Code session that starts with the plugin/);
+});
+
+test("every page that says what the plugin sends also says what it sends from a repo without a project, and that Claude can add one", () => {
+  const plugin = section(repo("apps/web/src/legal/privacy.md"), "The Claude Code plugin");
+  const start = saying(plugin, /Repositories you haven't added/);
+  // What a start holds. The script's test checks that nothing else goes out.
+  for (const words of ["the computer's name", "the agent's name", "the plugin's version", "id for the session", "how it started", "the time", "address of the git remote", "hash of the folder's path"]) {
+    assert.ok(start.includes(words), words);
+  }
+  assert.match(start, /branch, commits, file names and checks aren't sent/);
+  assert.match(plugin, /ids of the task and of the claim, and the subagent's id/);
+  assert.match(plugin, /any other repository that session works in/);
+  const pages = ["apps/web/src/components/site/DocsPage.tsx", "apps/web/src/components/site/HomePage.tsx", "apps/web/src/app/screens/ConnectScreen.tsx", "apps/web/src/use-cases/client-projects.md", "README.md", "docs/SELF_HOST.md"];
+  for (const file of pages) {
+    const words = saying(repo(file), /repo you haven't added/);
+    for (const fact of ["session started", "address", "your computer's name", "ids"]) assert.ok(words.includes(fact), `${file}: ${fact}`);
+    assert.doesNotMatch(repo(file), /every git repo/, file);
+  }
+  for (const text of [plugin, repo(pages[0]), repo(pages[3])]) {
+    assert.match(text, /Claude can add a repo(sitory)? too/);
+    // Turning the plugin off stops neither of these.
+    assert.match(text, /Codex[^.]* can still add (it|the repo)/);
+    assert.match(text, /connected (Claude Code|it) (without the plugin|with <InlineCode>claude mcp add)/);
+  }
+});
+
+test("the docs say how to turn off a connection without the plugin, and where that isn't enough", () => {
+  const off = saying(repo("apps/web/src/components/site/DocsPage.tsx"), /If you also connected Claude Code/);
+  for (const words of ["in a terminal in that repo", "/mcp", "In the Claude desktop app and in cloud sessions, this may not turn off a claude.ai connection", "claude.ai's connector settings"]) assert.ok(off.includes(words), words);
+  assert.match(repo("apps/web/src/use-cases/client-projects.md"), /\[turn that connection off there too\]\(\/docs#plugin-off\)/);
+});
+
+test("the docs name the test commands that the plugin recognizes, and no other", async () => {
+  const { parseChecks, TESTS } = await import("../packages/agent-plugin/src/checks.mjs");
+  const { testCommands, testScripts } = await import("../apps/web/src/lib/commands.ts");
+  const read = (command: string) => parseChecks(command, { cwd: "/r", root: "/r", exists: () => false }).map(({ kind, full }: { kind: string; full: boolean }) => [kind, full]);
+  for (const command of [...testCommands, ...testScripts.map((name) => `${name} test`)]) assert.deepEqual(read(command), [["test", true]], command);
+  const tools = (commands: string[]) => [...new Set(commands.map((command) => command.split(" ")[0]))].sort();
+  assert.deepEqual(tools([...testCommands, ...testScripts]), tools(TESTS));
+  const docs = repo("apps/web/src/components/site/DocsPage.tsx");
+  assert.ok(docs.includes("testCommands") && docs.includes("testScripts"));
+  for (const other of ["bundle exec rspec", "pnpm exec playwright test"]) {
+    assert.deepEqual(read(other), [], other);
+    assert.ok(docs.includes(other), other);
+  }
+});
+
+test("the trimming example on the privacy page is what the plugin does", async () => {
+  const { parseChecks } = await import("../packages/agent-plugin/src/checks.mjs");
+  const [, typed, shown] = repo("apps/web/src/legal/privacy.md").match(/`([^`]+)` is sent as `([^`]+)`/) ?? [];
+  assert.deepEqual(parseChecks(typed, { cwd: "/r", root: "/r", exists: () => false }).map((check: { shown: string }) => check.shown), [shown]);
+});
+
+test("the commands for the plugin are the same everywhere, and nothing shows the old one alone", async () => {
+  const { connectCommands, pluginNeeds } = await import("../apps/web/src/lib/commands.ts");
+  const { claudePlugin, updatePlugin, claude } = connectCommands("https://versolle.com/mcp");
+  const readme = repo("README.md");
+  for (const line of [...claudePlugin.split("\n"), ...updatePlugin.split("\n"), pluginNeeds]) assert.ok(readme.includes(line), line);
+  const own = connectCommands("https://your-host/mcp");
+  const selfHost = repo("docs/SELF_HOST.md");
+  for (const command of [own.claudePlugin, own.claude]) assert.ok(selfHost.includes(command.replaceAll("your-host", "<your-host>")), command);
+  assert.ok(!readme.includes(claude));
+  assert.match(repo("apps/web/src/components/site/AgentTabs.tsx"), /commands\.claudePlugin/);
+  const docs = repo("apps/web/src/pages/docs.astro");
+  for (const name of ["claudePlugin", "removeOld", "claude", "updatePlugin", "turnOffHere"]) assert.ok(docs.includes(`commands.${name}}`), name);
+  for (const guide of guides) assert.ok(!/(one|same) `claude mcp add` command/.test(guideBody(guide.slug)), guide.slug);
+});
+
+test("the docs say what the plugin's words mean, which checks count and what it can't do", () => {
+  const docs = repo("apps/web/src/components/site/DocsPage.tsx");
+  for (const id of ["claude-code", "proof", "plugin-updates", "plugin-privacy", "plugin-off", "plugin-limits"]) assert.ok(docs.includes(`id: "${id}"`), id);
+  for (const words of ["Verified", "Unverified", "No proof recorded", "Checks that prove a task", "Require proof before a task is built", "worktree", "mcp__plugin_versolle_relay", "HTTPS_PROXY", "/reload-plugins"]) {
+    assert.ok(docs.includes(words), words);
+  }
+  for (const id of ["plugin-privacy", "plugin-off"]) assert.ok(repo("apps/web/src/app/screens/ConnectScreen.tsx").includes(`href="/docs#${id}"`), `the Connect page links to ${id}`);
+  const project = repo("apps/web/src/app/screens/ProjectScreen.tsx");
+  for (const label of ["Checks that prove a task", "Require proof before a task is built"]) assert.ok(project.includes(label), label);
+});
+
+test("the pages say that the plugin creates no project by itself, and how to add a repo", () => {
+  const connect = repo("apps/web/src/app/screens/ConnectScreen.tsx");
+  assert.ok(connect.includes("In a repo that Versolle doesn't know yet, ask Claude to track the work there, and it creates the project."));
+  assert.ok(connect.includes("A new repo gets its project when you ask Claude to track work there."));
+  for (const file of ["README.md", "apps/web/src/components/site/DocsPage.tsx"]) {
+    assert.ok(repo(file).includes("In a repo without a project, the plugin creates nothing. Claude adds the repo when you ask it to track work there."), file);
+  }
+});
+
+test("no text says that a verdict is about the code as it is now", () => {
+  for (const file of ["README.md", ".claude-plugin/marketplace.json", "packages/agent-plugin/.claude-plugin/plugin.json", "apps/web/src/lib/commands.ts", "apps/web/src/app/screens/ConnectScreen.tsx", "apps/web/src/components/site/DocsPage.tsx"]) {
+    assert.doesNotMatch(repo(file), /passed on the current code/, file);
+  }
+});
+
+test("the docs say what may be added to a listed chain, as the plugin counts it", async () => {
+  const { parseChecks } = await import("../packages/agent-plugin/src/checks.mjs");
+  const chain = "pnpm build && pnpm test";
+  const words = saying(repo("apps/web/src/components/site/DocsPage.tsx"), /Put a chain such as/);
+  for (const part of [chain, "as listed from the repo's root", "with nothing added except", "cd</InlineCode> to that root before it", "2>&1", "after it"]) assert.ok(words.includes(part), part);
+  const isListed = (command: string) => parseChecks(command, { cwd: "/r", root: "/r", listed: [chain] }).some(({ kind }: { kind: string }) => kind === "listed");
+  for (const command of [chain, `cd /r && ${chain}`, `${chain} 2>&1`]) assert.ok(isListed(command), command);
+  assert.ok(!isListed(`${chain} && echo ok`));
+});
+
+test("the skill starts a session the way the server's instructions do", () => {
+  const unless = "unless a Versolle brief is already in this session";
+  assert.ok(SERVER_INSTRUCTIONS.includes(unless));
+  assert.ok(repo("skills/relay/SKILL.md").split("\n").find((line) => line.startsWith("1. "))!.includes(unless));
+});
+
+test("the steps to delete an account name every table that holds a workspace's data", () => {
+  const steps = section(repo("docs/DEPLOY.md"), "Delete an account");
+  const tables = [...repo("apps/web/src/db/schema.ts").matchAll(/sqliteTable\("(\w+)", \{([\s\S]*?)\n\}\)/g)];
+  const own = tables.filter(([, , columns]) => /"(workspace_id|work_item_id|user_id)"/.test(columns)).map(([, name]) => name);
+  assert.ok(own.includes("agent_runs") && own.includes("run_checks") && own.includes("comments"));
+  for (const name of [...own, "users", "workspaces"]) assert.ok(steps.includes(`\`${name}\``), name);
+  // A session that still runs could report in between, and nobody would clear that again.
+  const position = (name: string) => steps.indexOf(`\`${name}\``);
+  for (const name of own.filter((name) => !["api_tokens", "oauth_codes"].includes(name))) assert.ok(position("api_tokens") < position(name), name);
 });
 
 test("the app tells people their GitHub access is used to see merges", () => {

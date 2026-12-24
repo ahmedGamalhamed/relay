@@ -37,6 +37,9 @@ export async function recordRevision(
     reason?: string;
   },
 ): Promise<void> {
+  // A project's proof settings are rules, not content: they aren't kept here, and a restore leaves them alone. Its last
+  // merge check is bookkeeping, not part of the version.
+  const { requiredChecks: _, requireProof: __, mergesCheckedAt: ___, ...before } = input.before ?? {};
   await db.insert(revisions).values({
     id: id("rev"),
     workspaceId: input.workspaceId,
@@ -45,8 +48,7 @@ export async function recordRevision(
     entityId: input.entityId,
     action: input.action,
     title: input.title,
-    // A project's last merge check is bookkeeping, not part of the version.
-    snapshot: input.before ? JSON.stringify({ ...input.before, mergesCheckedAt: undefined }) : null,
+    snapshot: input.before ? JSON.stringify(before) : null,
     reason: input.reason ?? null,
     changedBy: input.who.name,
     machine: input.who.machine,

@@ -137,7 +137,7 @@ function Dashboard() {
       {data && !me.projects.length && (
         <Empty title="Your projects appear here">
           {me.agentConnected
-            ? <p>Start a session with your agent in any repo. It creates that repo's project, with its rules, context, notes and tasks, the first time it opens it.</p>
+            ? <p>Start a session in a repo. In a repo that Versolle doesn't know yet, ask your agent to track the work there, and it creates the project, with the rules, context, notes and tasks your agents share.</p>
             : <p>Connect your coding agent and it creates a project for each repo it works in, with the rules, context, notes and tasks your agents share.</p>}
           {!me.agentConnected && <Link to="/app/connect" className={`mt-5 ${buttonClass("main", "small")}`}>Connect your coding agent</Link>}
         </Empty>
