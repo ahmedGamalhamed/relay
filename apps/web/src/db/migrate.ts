@@ -216,6 +216,21 @@ CREATE TABLE IF NOT EXISTS notes (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   updated_by TEXT,
+  removed_at INTEGER,
+  topic_id TEXT
+);
+CREATE TABLE IF NOT EXISTS topics (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  guide TEXT NOT NULL,
+  created_by_user_id TEXT,
+  agent TEXT,
+  machine TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT,
   removed_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS revisions (
@@ -248,6 +263,7 @@ CREATE INDEX IF NOT EXISTS idx_paddle_subscriptions_workspace ON paddle_subscrip
 CREATE INDEX IF NOT EXISTS idx_notes_workspace ON notes(workspace_id, project_id);
 CREATE INDEX IF NOT EXISTS idx_revisions_entity ON revisions(entity_type, entity_id, changed_at);
 CREATE INDEX IF NOT EXISTS idx_revisions_workspace ON revisions(workspace_id, changed_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_topics_name ON topics(workspace_id, name);
 `;
 
 // Columns that databases created by an earlier version are missing, per table.
@@ -263,6 +279,7 @@ const ADDED_COLUMNS: Record<string, string[]> = {
   work_items: ["follows_id TEXT", "merged_at INTEGER", "merged_pr INTEGER", "merged_url TEXT", "merge_acted TEXT", "merge_basis TEXT", "merge_checked_at INTEGER"],
   api_tokens: ["client_name TEXT", "machine TEXT", "oauth_client_id TEXT", "refresh_hash TEXT", "expires_at INTEGER", "refresh_expires_at INTEGER", "access TEXT"],
   oauth_clients: ["registered_from TEXT", "last_token_at INTEGER"],
+  notes: ["topic_id TEXT"],
 };
 
 // Indexes on columns that an ALTER may add, so they run after the ALTER statements.
@@ -272,6 +289,7 @@ const AFTER_ALTER_SQL = [
   "CREATE INDEX IF NOT EXISTS idx_api_tokens_client ON api_tokens(oauth_client_id) WHERE oauth_client_id IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS idx_oauth_clients_from ON oauth_clients(registered_from, created_at) WHERE registered_from IS NOT NULL",
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_repo_key ON projects(workspace_id, repo_key) WHERE repo_key IS NOT NULL",
+  "CREATE INDEX IF NOT EXISTS idx_notes_topic ON notes(topic_id) WHERE topic_id IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS idx_work_follows ON work_items(follows_id) WHERE follows_id IS NOT NULL",
 ];
 

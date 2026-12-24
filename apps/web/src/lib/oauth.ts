@@ -477,7 +477,7 @@ function page(title: string, message: string, status: number) {
 }
 
 const ACCESS_CHOICE = `<fieldset><legend>What it can do</legend>
-<label class="choice"><input type="radio" name="access" value="full" checked><span><strong>Full access</strong>Read and change projects, rules, context pages, notes and work</span></label>
+<label class="choice"><input type="radio" name="access" value="full" checked><span><strong>Full access</strong>Read and change projects, rules, context pages, notes, topics and work</span></label>
 <label class="choice"><input type="radio" name="access" value="read"><span><strong>Read only</strong>Look at everything, change nothing</span></label></fieldset>`;
 
 function consentPage(

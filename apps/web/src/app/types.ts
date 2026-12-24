@@ -116,18 +116,37 @@ export type Me = {
 export type NoteRow = {
   id: string;
   projectId: string | null;
+  topicId: string | null;
   title: string;
   body: string;
   agent: string | null;
   machine: string | null;
   updatedBy: string | null;
+  /** The person who wrote it. Null when an agent did. */
+  createdBy: string | null;
+  updatedAt: number;
+  removedAt: number | null;
+};
+
+/** A subject every project shares. Its lessons are the notes that carry its id. */
+export type Topic = {
+  id: string;
+  name: string;
+  description: string;
+  guide: string;
+  notes: number;
+  agent: string | null;
+  machine: string | null;
+  updatedBy: string | null;
+  /** The person who wrote it. Null when an agent did. */
+  createdBy: string | null;
   updatedAt: number;
   removedAt: number | null;
 };
 
 export type Revision = {
   id: string;
-  entityType: "note" | "context" | "rule" | "project";
+  entityType: "note" | "context" | "rule" | "project" | "topic";
   entityId: string;
   action: "create" | "update" | "remove" | "restore";
   title: string | null;

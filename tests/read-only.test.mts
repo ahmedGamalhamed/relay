@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { MCP_TOOLS } from "../packages/shared/src/index.ts";
 import { startRelay } from "./support/relay.mts";
 
-const READERS = ["open_project", "get_workspace_brief", "get_now", "list_projects", "list_work", "get_work", "search_notes"];
+const READERS = ["open_project", "get_workspace_brief", "get_now", "list_projects", "list_work", "get_work", "search_notes", "list_topics", "read_topic"];
 const UNLISTED = ["create_issue", "create_task", "capture_idea", "resume_work", "update_progress"];
 const REFUSED = "This connection is read-only. Ask the person to connect with full access if you need to change something.";
 
@@ -21,6 +21,7 @@ async function setup() {
   const reader = (await relay.token("reader", "read")).token;
   const work = (await relay.call(full, "create_work", { project: "app", type: "task", title: "Search" })).data.id as string;
   await relay.call(full, "save_note", { title: "Tests", body: "pnpm test", scope: "project", project: "app" });
+  await relay.api("topics", { method: "POST", body: { name: "seo", description: "Search and AI answers" } });
   return { relay, full, reader, work };
 }
 
@@ -35,7 +36,7 @@ test("no tool changes anything through a read-only connection, listed or not", a
   const { relay, reader, work } = await setup();
   const args = {
     id: work, project: "app", scope: "project", type: "task", status: "next", title: "New", name: "New", body: "New", query: "",
-    summary: "Done", nextAction: "Ship", reason: "Stuck", agent: "codex", machine: "laptop",
+    summary: "Done", nextAction: "Ship", reason: "Stuck", agent: "codex", machine: "laptop", topic: "seo",
   };
   const before = contents(relay);
   for (const name of [...MCP_TOOLS, ...UNLISTED, "not_a_tool"]) {

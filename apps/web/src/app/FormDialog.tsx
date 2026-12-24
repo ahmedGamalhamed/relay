@@ -6,8 +6,8 @@ import { useAction } from "./api";
 
 type Props = {
   title: string;
-  /** The save button's words. */
-  action?: string;
+  /** The save button's words. With null there is none: the form has its own. */
+  action?: string | null;
   save: () => Promise<unknown>;
   onClose: () => void;
   /** Leaves closing to the caller, which has something to show next. */
@@ -42,7 +42,7 @@ export default function FormDialog({ title, action = "Save", save, onClose, stay
         <ErrorNote message={error} />
         <div className="flex justify-end gap-2">
           <Button kind="quiet" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button type="submit" disabled={busy}>{action}</Button>
+          {action !== null && <Button type="submit" disabled={busy}>{action}</Button>}
         </div>
       </form>
     </Dialog>

@@ -20,6 +20,7 @@ async function setup() {
   const reader = (await relay.token("reader", "read")).token;
   const work = (await relay.call(full, "create_work", { project: "app", type: "task", title: "Search" })).data.id as string;
   await relay.call(full, "save_note", { title: "Tests", body: "pnpm test", scope: "project", project: "app" });
+  await relay.api("topics", { method: "POST", body: { name: "seo", description: "Search and AI answers" } });
   const tools = async (token: string) => (await relay.mcp(token, "tools/list")).body.result.tools as Tool[];
   return { relay, full, reader, work, tools };
 }
@@ -41,7 +42,7 @@ const stillThere = (old: Row, after: Row[]) => after.some((row) => Object.entrie
 
 const args = (work: string) => ({
   id: work, project: "app", scope: "project", type: "task", status: "next", title: "New", name: "New", body: "New", query: "",
-  summary: "Done", nextAction: "Ship", reason: "Stuck", agent: "codex", machine: "laptop",
+  summary: "Done", nextAction: "Ship", reason: "Stuck", agent: "codex", machine: "laptop", topic: "seo",
 });
 
 test("every listed tool has its own title and says whether it reads or can change things", async () => {
@@ -59,7 +60,7 @@ test("every listed tool has its own title and says whether it reads or can chang
 test("a tool labelled read-only changes nothing, even with full access", async () => {
   const { relay, full, work, tools } = await setup();
   const readers = (await tools(full)).filter((tool) => tool.annotations?.readOnlyHint).map((tool) => tool.name);
-  assert.deepEqual(readers.sort(), ["get_now", "get_work", "get_workspace_brief", "list_projects", "list_work", "search_notes"]);
+  assert.deepEqual(readers.sort(), ["get_now", "get_work", "get_workspace_brief", "list_projects", "list_topics", "list_work", "read_topic", "search_notes"]);
   const before = rows(relay);
   for (const name of readers) {
     assert.equal((await relay.call(full, name, args(work))).error, undefined, name);
@@ -126,7 +127,7 @@ test("tool and field descriptions say what they do, without giving orders", asyn
 test("the server instructions carry the routine the descriptions leave out", async () => {
   const { relay, full } = await setup();
   const text = (await relay.mcp(full, "initialize", {})).body.result.instructions as string;
-  for (const part of [/First call open_project/, /list_work before create_work/, /Before stopping, leave_handoff/, /Handoffs are short/, /rules only when a person asked/, /instead of adding a near-duplicate/]) {
+  for (const part of [/First call open_project/, /list_work before create_work/, /Before stopping, leave_handoff/, /Handoffs are short/, /rules only when a person asked/, /instead of adding a near-duplicate/, /read_topic/, /save_note with scope topic/, /not rules/]) {
     assert.match(text, part);
   }
 });

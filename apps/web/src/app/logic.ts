@@ -40,6 +40,16 @@ export function changedFields(before: Record<string, string>, after: Record<stri
   return changes.some(Boolean) ? Object.assign({}, ...changes) : null;
 }
 
+/** Whether restoring a note's version would also move it: the snapshot holds the place the note was in then. */
+export function restoreMovesNote(
+  revision: { entityType: string; snapshot: Record<string, unknown> | null },
+  place: { projectId: string | null; topicId: string | null },
+) {
+  const { entityType, snapshot } = revision;
+  if (entityType !== "note" || !snapshot) return false;
+  return (snapshot.projectId ?? null) !== (place.projectId ?? null) || (snapshot.topicId ?? null) !== (place.topicId ?? null);
+}
+
 /** The message in a failed reply. */
 export function errorText(reply: string, status: number) {
   try {
@@ -59,6 +69,14 @@ export function ago(time: number, now = Date.now()) {
   if (minutes < 60) return `${minutes}m ago`;
   if (minutes < 60 * 24) return `${Math.round(minutes / 60)}h ago`;
   return `${Math.round(minutes / 60 / 24)}d ago`;
+}
+
+/** Who wrote a note or a topic, and who has changed it since when that is someone else. */
+export function noteByline(note: { agent: string | null; machine: string | null; updatedBy: string | null; createdBy?: string | null }) {
+  const name = note.agent ?? note.createdBy;
+  // A person has no computer to name. With neither name, the last to change it is all there is to show.
+  const writer = !note.agent && note.createdBy ? note.createdBy : `${note.agent ?? note.updatedBy ?? "someone"}${note.machine ? ` on ${note.machine}` : ""}`;
+  return name && note.updatedBy && note.updatedBy !== name ? `${writer} · changed by ${note.updatedBy}` : writer;
 }
 
 export function mergeLabel({ mergedAt, mergedPr }: { mergedAt: number | null; mergedPr: number | null }) {
