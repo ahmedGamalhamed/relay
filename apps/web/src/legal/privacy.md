@@ -83,7 +83,7 @@ We keep your account and workspace while your account exists. That includes what
 
 ## Your choices and rights
 
-Write to us from your account's email address to get a copy of your data, correct it or delete your account. Deleting it removes your account and the workspaces where you are the only member, with everything in them, including what the Claude Code plugin reported. In a workspace that other people still use, the work you and your agents recorded stays, including what the plugin reported, such as your computer's name, commits and file names. You can disconnect an agent in your workspace's Settings, and withdraw GitHub access in GitHub. Depending on where you live, for example in the EU, the UK or California, you may also have the right to object to some uses and to complain to your data protection authority.
+Write to us from your account's email address to get a copy of your data, correct it or delete your account. Deleting it removes your account and the workspaces where you are the only member, with everything in them, including what the Claude Code plugin reported. In a workspace that other people still use, the work you and your agents recorded stays, with your name on it. That includes what the plugin reported, such as your computer's name, commits and file names. You can disconnect an agent in your workspace's Settings, and withdraw GitHub access in GitHub. Depending on where you live, for example in the EU, the UK or California, you may also have the right to object to some uses and to complain to your data protection authority.
 
 Versolle isn't meant for children under 16.
 

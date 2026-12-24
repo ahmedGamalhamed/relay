@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { eq, lte, sql } from "drizzle-orm";
 import type { Db } from "../db";
-import { paddleEvents, paddleSubscriptions } from "../db/schema";
+import { paddleEvents, paddleSubscriptions, workspaces } from "../db/schema";
 import { now } from "./ids";
 import { verifyPaddleSignature } from "./paddle-signature";
 import { paddleTime } from "./paddle-time";
@@ -40,6 +40,9 @@ export async function handlePaddleWebhook(db: Db, request: Request) {
   const known = await db.select().from(paddleSubscriptions).where(eq(paddleSubscriptions.id, data.id)).get();
   const workspaceId = known?.workspaceId ?? (sellsHostedPlan(data.items) ? data.custom_data?.workspace_id : undefined);
   if (!workspaceId || typeof workspaceId !== "string") return new Response("ok");
+  // Its account was deleted, and a late cancellation must not bring the customer's id back.
+  const workspace = await db.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).get();
+  if (!workspace) return new Response("ok");
 
   const existing = await db.select().from(paddleEvents).where(eq(paddleEvents.eventId, event.event_id)).get();
   if (existing) return new Response("ok");

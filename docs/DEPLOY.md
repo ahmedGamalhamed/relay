@@ -135,7 +135,7 @@ Nobody can delete an account in the app: they ask by email, and you do it by han
 
 1. Delete the person's rows from `api_tokens` and `oauth_codes`, by `user_id`, first, so that no agent of theirs can write any more. Find the workspaces where they are the only member, and cancel the Paddle subscriptions of those. In each, delete the rows that belong to its tasks: `comments` and `handoffs`, by `work_item_id`.
 2. Then delete the rows with that `workspace_id` from `agent_runs`, `run_checks`, `checkpoints`, `sessions`, `activity`, `work_items`, `notes`, `topics`, `context_pages`, `rules`, `revisions`, `projects`, `notifications`, `invites`, `oauth_codes`, `api_tokens`, `paddle_subscriptions` and `members`, and the workspace itself from `workspaces`. `agent_runs` and `run_checks` hold what the Claude Code plugin reported.
-3. In workspaces that others still use, delete only the person's own rows, by `user_id`: `members` and `notifications`, and any `invites` sent to their address. Clear `assignee_id` in `work_items` where it is theirs. What they and their agents recorded there stays, including what the plugin reported. If they are the only owner, first agree with the others who becomes one.
+3. In workspaces that others still use, delete only the person's own rows, by `user_id`: `members` and `notifications`, and any `invites` sent to their address. Clear `assignee_id` in `work_items` where it is theirs. What they and their agents recorded there stays, with their name on it, including what the plugin reported. If they are the only owner, first agree with the others who becomes one.
 4. Delete the person from `users`, and from Firebase Authentication if they signed in with Google or email.
 
 ## The developer login

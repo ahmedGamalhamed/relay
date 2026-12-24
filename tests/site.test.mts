@@ -236,7 +236,7 @@ test("the privacy page names everything the Claude Code plugin sends, what its r
   assert.match(section(privacy, "How long we keep it"), /once 30 days have passed since its last report/);
   const rights = section(privacy, "Your choices and rights");
   assert.match(rights, /including what the Claude Code plugin reported/);
-  assert.match(rights, /still use[^.]* stays, including what the plugin reported/);
+  assert.match(rights, /still use[^.]* stays, with your name on it\. That includes what the plugin reported/);
   assert.match(saying(section(privacy, "Who in your workspace sees what"), /plugin/), /how and when a session stopped/);
 });
 
