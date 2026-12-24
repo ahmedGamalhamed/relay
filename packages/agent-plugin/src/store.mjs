@@ -282,6 +282,12 @@ function openSession(home, name, hash, others) {
       }
     },
     remove: (name) => remove(path(name)),
+    /** Notes the commit the session starts from, and when. The first one counts. */
+    begin(commit) {
+      if (!commit || session.get("since") !== null) return;
+      session.set("began", Date.now());
+      session.set("since", commit);
+    },
     /** What to add to the computer's clock, which was set back since the session began. */
     ahead() {
       const ahead = Number(session.get("ahead"));

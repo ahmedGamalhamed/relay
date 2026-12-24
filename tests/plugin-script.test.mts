@@ -467,7 +467,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
         v: VERSION, agent: "claude-code", session: "s1",
         state: {
           repo: "https://github.com/acme/app.git", branch: "main", commit: w.git("rev-parse", "HEAD"),
-          commits: [{ id: w.git("rev-parse", "HEAD"), subject: "Second", made: { at: Number(w.git("show", "-s", "--format=%ct")) * 1000, branch: "main" } }], files: ["a.ts"], uncommitted: [], unpushed: null,
+          commits: [{ id: w.git("rev-parse", "HEAD"), subject: "Second", made: { at: Number(w.git("show", "-s", "--format=%ct")) * 1000, branch: "main", wrote: Number(w.git("show", "-s", "--format=%at")) * 1000 } }], files: ["a.ts"], uncommitted: [], unpushed: null,
         },
       },
     );
@@ -1002,6 +1002,21 @@ describe("the script", { concurrency: TOGETHER }, () => {
     await open();
     assert.deepEqual(w.calls.map(kindOf), ["compact", "compact", "checks"]);
   });
+
+  for (const started of [true, false]) {
+    test(`a session ${started ? "" : "whose start was missed "}that began on an old branch reports what it commits on a new one`, async (t) => {
+      const w = await world(t);
+      w.git("checkout", "-qb", "old");
+      w.git("commit", "-q", "--allow-empty", "-m", "Old", "--date=2026-01-01T00:00:00Z");
+      if (started) await w.hook("session-start-startup");
+      await w.quietly("stop");
+      w.git("checkout", "-q", "-b", "new", "HEAD~1");
+      w.git("commit", "-q", "--allow-empty", "-m", "New");
+      await w.quietly("stop");
+      const { commits } = w.calls.filter((call) => call.body.state).at(-1)!.body.state;
+      assert.deepEqual(commits.map(({ subject, made }: Json) => [subject, made.branch]), [["New", "new"]]);
+    });
+  }
 
   test("a folder without a remote remembers the project made for it, if the server knows it", async (t) => {
     const w = await noProject(t);

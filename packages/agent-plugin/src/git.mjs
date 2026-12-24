@@ -222,8 +222,11 @@ export function contentId(cwd, timeoutMs = LIMIT_MS) {
  * decides whether a task is Verified. It gets three quarters of the time, so a huge repo still reports its branch. An
  * empty branch means git couldn't say, or not in time, and then the commit and the lists say nothing either. Null
  * outside a git repo, or when nothing could be read.
+ *
+ * `since` is the commit the session began at, and `from` when that was. On a branch that doesn't come from `since`, only
+ * what was made in this folder after `from` is the session's: the rest is news from elsewhere.
  */
-export function readState(cwd, since, timeoutMs = LIMIT_MS) {
+export function readState(cwd, since, timeoutMs = LIMIT_MS, from = null) {
   return within(timeoutMs, (job) => {
     const repo = locate(cwd);
     const git = (...args) => run(repo, job, args).toString();
@@ -235,8 +238,12 @@ export function readState(cwd, since, timeoutMs = LIMIT_MS) {
     const { branch, commit, unpushed, uncommitted } = status ?? { branch: "", commit: null, unpushed: null, uncommitted: [] };
     const address = attempt(() => publicAddress(git("remote", "get-url", "origin").trim()));
     const isNew = /^[0-9a-f]{40,64}$/.test(since ?? "") && commit && since !== commit;
-    const commits = isNew ? attempt(() => readCommits(git, since), []) : [];
-    const made = commits.length ? attempt(() => madeHere(repo, commits, commit, branch), new Map()) : new Map();
+    let commits = isNew ? attempt(() => readCommits(git, since, "--ancestry-path"), []) : [];
+    const elsewhere = isNew && !commits.length && from !== null;
+    if (elsewhere) commits = attempt(() => readCommits(git, since), []);
+    const made = commits.length ? attempt(() => madeHere(repo, git, commits, commit, branch), new Map()) : new Map();
+    // Git's log has whole seconds.
+    if (elsewhere) commits = commits.filter(({ id }) => made.has(id) && made.get(id).at >= Math.floor(from / 1000) * 1000);
     return {
       repo: address,
       root: repo.root,
@@ -357,36 +364,62 @@ function readStatus(text) {
 const MAKES = /^(?:(?:commit(?: \([\w-]+\))?|cherry-pick|revert|(?:rebase|pull).*? \((?:pick|reword|edit|squash|fixup|continue|merge)\)): (?!fast-forward$)|merge .*?: Merge made by )/;
 
 /**
- * Which of these commits were made in this folder, when, and on which branch, from the log git keeps of its HEAD. The
- * others came from elsewhere, for instance with a pull. A log that doesn't end at the latest commit says nothing.
+ * Which of these commits were made in this folder, when, on which branch, and when they were first written: a rebase or
+ * a cherry-pick makes a commit again. The others came from elsewhere, for instance with a pull. A merge is nobody's own
+ * work. All from the log git keeps of its HEAD. One that doesn't end at the latest commit says nothing.
  */
-function madeHere(repo, commits, latest, branch) {
+function madeHere(repo, git, commits, latest, branch) {
   const made = new Map();
-  const left = new Set(commits.map(({ id }) => id));
+  const left = new Map(commits.filter(({ parents }) => parents < 2).map((commit) => [commit.id, commit]));
   const lines = readFileSync(repo.log, "utf8").trimEnd().split("\n");
   if (lines.at(-1).split(" ")[1] !== latest) return made;
-  let on = branch;
+  const homeOf = homes(repo, git, branch);
+  // The branch HEAD was on, and after it those that were started from there without a new commit.
+  let on = [branch];
   for (let i = lines.length - 1; i >= 0 && left.size; i--) {
     const [, from, to, seconds, what] = /^(\w+) (\w+) .*? (\d+) [+-]\d+\t(.*)$/.exec(lines[i]) ?? [];
     if (left.has(to) && MAKES.test(what)) {
-      made.set(to, { at: seconds * 1000, branch: on });
+      made.set(to, { at: seconds * 1000, branch: homeOf(to, on), wrote: left.get(to).wrote });
       left.delete(to);
     }
-    // Before a switch it was the other branch. One that starts at the same commit takes the work along.
-    const before = from !== to && /^checkout: moving from (\S+) to /.exec(what)?.[1];
-    if (before) on = /^[0-9a-f]{40,64}$/.test(before) ? "detached HEAD" : before;
+    const before = /^checkout: moving from (\S+) to /.exec(what)?.[1];
+    if (before) on = [/^[0-9a-f]{40,64}$/.test(before) ? "detached HEAD" : before, ...(from === to ? on : [])];
   }
   return made;
 }
 
-/** The commits made on top of `since`, newest first. None if the branch no longer comes from it, as after a rebase. */
-function readCommits(git, since) {
+/**
+ * Says which of the branches a commit was on is its own. A new branch takes the work along, unless it was pushed on the
+ * one before. One that no longer has the commit gave it to the current branch, as when work is moved off main.
+ */
+function homes(repo, git, current) {
+  const main = attempt(() => /^ref: refs\/remotes\/origin\/(.+)$/.exec(readFileSync(join(repo.common, "refs/remotes/origin/HEAD"), "utf8").trim())[1]);
+  // Everybody's work ends up on main, so having a commit doesn't make it main's.
+  const isShared = (name) => name === "detached HEAD" || !name || (main ? name === main : /^(main|master)$/.test(name));
+  const missing = new Map(); // By branch: the current one's commits that it doesn't have. Null without such a branch.
+  const has = (ref, id) => {
+    if (!missing.has(ref)) missing.set(ref, attempt(() => new Set(git("rev-list", "HEAD", `^${ref}`, "--").split("\n"))));
+    return missing.get(ref) && !missing.get(ref).has(id);
+  };
+  // Once its branch is deleted on the server, only the settings still say that it was there.
+  const isPushed = (name, id) =>
+    has(`refs/remotes/origin/${name}`, id) ?? attempt(() => git("config", "--get", `branch.${name}.merge`).trim()) === `refs/heads/${name}`;
+  return (id, names) => {
+    const pushed = names.length > 1 && names.filter((name) => !isShared(name) && isPushed(name, id)).at(-1);
+    const home = pushed || names.at(-1);
+    const isGone = home !== current && !isShared(current) && has(`refs/heads/${home}`, id) === false;
+    return isGone ? current : home;
+  };
+}
+
+/** The commits that came since `since`, newest first. With "--ancestry-path" only those on top of it. */
+function readCommits(git, since, ...only) {
   const text = git(
-    "log", "--ancestry-path", `--max-count=${MOST}`, "-z", "--name-only", "--no-renames", "--no-show-signature", "--no-color",
-    "--encoding=UTF-8", "--format=%x01%H%x00%s", `${since}..HEAD`, "--",
+    "log", ...only, `--max-count=${MOST}`, "-z", "--name-only", "--no-renames", "--no-show-signature", "--no-color",
+    "--encoding=UTF-8", "--format=%x01%H%x00%P%x00%at%x00%s", `${since}..HEAD`, "--",
   );
   return text.split(/\x01(?=[0-9a-f]{40,64}\0)/).slice(1).map((entry) => {
-    const [id, subject, ...files] = entry.split("\0");
-    return { id, subject, files: files.map((file) => file.replace(/^\n/, "")).filter(Boolean) };
+    const [id, parents, wrote, subject, ...files] = entry.split("\0");
+    return { id, parents: parents.split(" ").length, wrote: wrote * 1000, subject, files: files.map((file) => file.replace(/^\n/, "")).filter(Boolean) };
   });
 }

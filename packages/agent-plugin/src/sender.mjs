@@ -362,12 +362,11 @@ function closeTurn(session, at) {
 export function gather(store, session, cwd, agentId, timeoutMs, stopped = null) {
   // Without git, which may not answer in time: a later state would take the session's own first commit for the one it
   // started from.
-  const start = session.get("since") === null && headCommit(cwd);
-  if (start) session.set("since", start);
-  const found = readState(cwd, session.get("since"), timeoutMs);
+  if (session.get("since") === null) session.begin(headCommit(cwd));
+  const found = readState(cwd, session.get("since"), timeoutMs, Number(session.get("began")) || null);
   if (!found) return { folder: store.hash(projectFolder(cwd)) };
   const { root, ...state } = found;
-  if (session.get("since") === null && state.commit) session.set("since", state.commit);
+  session.begin(state.commit);
   const folder = store.hash(root);
   const project = state.repo ? undefined : store.projectOf(folder);
   // A subagent without a task of its own reports on the main session's folder.

@@ -40,7 +40,7 @@ const send = (token: string, over: Record<string, unknown> = {}) => post(token, 
 const start = (token: string, over: Record<string, unknown> = {}) => post(token, "start", { source: "resume", repo: REPO, ...over });
 
 /** Marks commits as made in the folder just now, as the plugin does, unless they say otherwise. */
-const made = (commits: any[] = [], branch: unknown = "main", at = tick()) => commits.map((commit) => ({ made: { at, branch }, ...commit }));
+const made = (commits: any[] = [], branch: unknown = "main", at = tick()) => commits.map((commit) => ({ made: { at, branch, wrote: at }, ...commit }));
 const state = ({ commits, ...over }: Record<string, any> = {}) => ({
   repo: REPO, branch: "main", commit: A, files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
   commits: made(commits, over.branch),
@@ -215,7 +215,7 @@ test("leave_handoff keeps the agent's words and adds the facts, and a later chec
   const sentAt = tick();
   await send(token, {
     sentAt,
-    state: state({ branch: "feat", commit: B, commits: [{ id: B, subject: "Two", made: { at: sentAt, branch: "feat" } }], files: ["a.ts", "b.ts"], uncommitted: ["b.ts"], unpushed: 1 }),
+    state: state({ branch: "feat", commit: B, commits: [{ id: B, subject: "Two", made: { at: sentAt, branch: "feat", wrote: sentAt } }], files: ["a.ts", "b.ts"], uncommitted: ["b.ts"], unpushed: 1 }),
   });
   await relay.call(token, "leave_handoff", { id: work, summary: "Search works", nextAction: "Add the menu" });
   const [handoff] = handoffs(relay, work);
