@@ -120,12 +120,15 @@ test("a topic's first page has the guide, full notes up to the budget, then titl
 });
 
 test("paging a topic at its largest reaches every note once and no reply is heavy", () => {
-  const all = lessons(300, 8000, "t".repeat(160));
+  const all = lessons(300, 8000, "t".repeat(160)).map((note) => ({ ...note, id: `note_${crypto.randomUUID()}` }));
+  const largest = { name: "seo", description: "d".repeat(200), guide: "g".repeat(4000) };
   const seen: string[] = [];
   let offset = 0;
   for (;;) {
-    const reply = topicReply(topic, all, { offset }) as any;
-    assert.ok(JSON.stringify(reply).length < 30000, `${JSON.stringify(reply).length} characters at ${offset}`);
+    const reply = topicReply(largest, all, { offset }) as any;
+    // What the budgets add up to, not one of its own: 8,000 of bodies, 100 titles of up to 160 characters with
+    // their ids, and a 4,000-character guide.
+    assert.ok(JSON.stringify(reply).length < 36000, `${JSON.stringify(reply).length} characters at ${offset}`);
     assert.equal("guide" in reply, offset === 0);
     const got = [...reply.notes, ...reply.titles].map((note: any) => note.id);
     assert.ok(got.length, `nothing at ${offset}`);
