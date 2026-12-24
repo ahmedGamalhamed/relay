@@ -37,14 +37,17 @@ const ELSEWHERE = [
   "GIT_NAMESPACE", "GIT_PREFIX",
 ];
 
-/** Runs git and gives its output as bytes. Throws when it fails or the time is up. */
+/**
+ * Runs git and gives its output as bytes. Throws when it fails or the time is up. Git starts in the temporary folder and
+ * goes to the repo by itself: Windows looks for a program in the folder it starts in, and not every Node prevents that.
+ */
 function run(repo, { temp, deadline }, args, { settings = [], env = {}, input } = {}) {
   const left = Math.ceil(deadline - performance.now());
   if (left <= 0) throw new Error("No time left");
   const base = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" };
   for (const name of ELSEWHERE) delete base[name];
-  const result = spawnSync("git", [...[...quiet(repo, temp), ...settings].flatMap((setting) => ["-c", setting]), ...args], {
-    cwd: repo.root,
+  const result = spawnSync("git", ["-C", repo.root, ...[...quiet(repo, temp), ...settings].flatMap((setting) => ["-c", setting]), ...args], {
+    cwd: temp,
     env: { ...base, ...env },
     input,
     stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
@@ -329,10 +332,13 @@ export function readPlace(cwd, timeoutMs = LIMIT_MS) {
   });
 }
 
-/** A remote's address without a login, or a query in a URL. Null when part of a secret could be left. */
+// A web or ssh address. Any other is a path on the computer or its network, or a command. "C:" is a drive.
+const PUBLIC = /^(?:(?:https?|ssh|git):\/\/[^/\\?#]|(?!file:)(?:git@[^/\\@:\s~]+|[^/\\@:\s~]{2,}):(?!:|\/\/))/i;
+
+/** A remote's address without a login, or a query in a URL. Null when part of a secret could be left, or if it isn't public. */
 export function publicAddress(address) {
   const clean = address.replace(/^([^/\\@]*:\/\/)[^/]*@/, "$1").replace(/^[^/\\]*@([^/\\@:]+:)/, "git@$1");
-  if (clean.replace(/^git@/, "").includes("@")) return null;
+  if (clean.replace(/^git@/, "").includes("@") || !PUBLIC.test(clean)) return null;
   return clean.replace(/^([^/\\]*:\/\/[^?#]*).*$/s, "$1") || null;
 }
 

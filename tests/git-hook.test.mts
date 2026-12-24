@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -92,6 +92,52 @@ test("a git.exe in the repo isn't run", { skip: process.platform !== "win32" }, 
   commit("a.ts", "One");
   await hookFinished();
   assert.equal(calls[0]?.body.subject, "One");
+});
+
+test("a git.exe in the repo isn't run by a version of Node that ignores the guard either", { skip: process.platform !== "win32" }, async () => {
+  const older = join(repo, ".git", "older-node.cjs");
+  writeFileSync(older, `const child = require("node:child_process");
+const { execFileSync } = child;
+child.execFileSync = (...args) => {
+  delete process.env.NoDefaultCurrentDirectoryInExePath;
+  return execFileSync(...args);
+};
+require("node:module").syncBuiltinESMExports();
+`);
+  copyFileSync(join(process.env.SystemRoot!, "System32", "whoami.exe"), join(repo, "git.exe"));
+  env.NODE_OPTIONS = `--require "${older.replaceAll("\\", "/")}"`;
+  try {
+    relay("install");
+    commit("a.ts", "One");
+    await hookFinished();
+  } finally {
+    delete env.NODE_OPTIONS;
+  }
+  assert.equal(calls[0]?.body.subject, "One");
+});
+
+test("the hook works from a linked worktree and a subfolder, with spaces and other letters in the path", async () => {
+  relay("install");
+  commit("a.ts", "One");
+  await hookFinished();
+  const main = repo;
+  const tree = join(main, "arbre été & co");
+  git("worktree", "add", "-q", "-b", "side", tree);
+  try {
+    repo = join(tree, "sub folder");
+    mkdirSync(repo);
+    relay("install");
+    calls = [];
+    commit("b.ts", "Two");
+    for (let i = 0; i < 100 && !calls.length; i++) await new Promise((done) => setTimeout(done, 100));
+    const log = join(main, ".git/worktrees", readdirSync(join(main, ".git/worktrees"))[0], "relay-hook.log");
+    for (let i = 0; i < 100 && !existsSync(log); i++) await new Promise((done) => setTimeout(done, 100));
+    assert.deepEqual([calls[0].body.subject, calls[0].body.branch, calls[0].body.files], ["Two", "side", ["sub folder/b.ts"]]);
+    assert.match(readFileSync(log, "utf8"), /Saved/);
+    assert.deepEqual(readdirSync(repo), ["b.ts"]);
+  } finally {
+    repo = main;
+  }
 });
 
 test("a work item named in git config is sent along", async () => {

@@ -882,6 +882,26 @@ test("without HEAD's log, or with one that has fallen behind, no commit has a ma
   assert.deepEqual(makers(mine, start), { Quiet: null, Own: null });
 });
 
+test("no program that lies in the repo is run as git", () => {
+  const repo = copyOf(one, "planted été & co");
+  const guard = process.env.NoDefaultCurrentDirectoryInExePath;
+  const before = { id: known(repo.path), ...state(repo.path) };
+  // On its own this guard isn't enough: older versions of Node don't look at it.
+  delete process.env.NoDefaultCurrentDirectoryInExePath;
+  try {
+    const marker = join(folder, "planted-ran");
+    writeFileSync(join(repo.path, ".git/info/exclude"), "git\ngit.*\n");
+    writeFileSync(join(repo.path, "git"), `#!/bin/sh\necho ran > "${marker.replaceAll("\\", "/")}"\n`, { mode: 0o755 });
+    writeFileSync(join(repo.path, "git.cmd"), `@echo ran > "${marker}"\r\n`);
+    if (process.platform === "win32") copyFileSync(join(process.env.SystemRoot!, "System32", "whoami.exe"), join(repo.path, "git.exe"));
+    assert.deepEqual({ id: known(repo.path), ...state(repo.path) }, before);
+    assert.equal(readPlace(repo.path, LIMIT)?.commit, repo.head());
+    assert.equal(existsSync(marker), false);
+  } finally {
+    if (guard !== undefined) process.env.NoDefaultCurrentDirectoryInExePath = guard;
+  }
+});
+
 test("an address is sent without its login, or not at all", () => {
   const rows: [string, string | null][] = [
     ["https://github.com/Acme/App.git", "https://github.com/Acme/App.git"],
@@ -895,11 +915,29 @@ test("an address is sent without its login, or not at all", () => {
     ["ahmed@example.com:app.git", "git@example.com:app.git"],
     ["user:secret@example.com:app.git", "git@example.com:app.git"],
     ["user:se@cret@example.com:app.git", "git@example.com:app.git"],
-    ["/srv/git/app.git", "/srv/git/app.git"],
-    ["C:\\git\\app.git", "C:\\git\\app.git"],
+    ["git://example.com/app.git", "git://example.com/app.git"],
+    ["HTTPS://GitHub.com/Acme/App.git", "HTTPS://GitHub.com/Acme/App.git"],
+    ["github.com:Acme/App.git", "github.com:Acme/App.git"],
+    ["work:Acme/App.git", "work:Acme/App.git"],
+    ["git@h:Acme/App.git", "git@h:Acme/App.git"],
     // Only a URL has a part after ? or #. Elsewhere it's in a name.
-    ["D:\\C#\\app", "D:\\C#\\app"],
     ["git@example.com:c#/app.git", "git@example.com:c#/app.git"],
+    // Paths on this computer or its network, and commands.
+    ["/home/sam/app.git", null],
+    ["../app.git", null],
+    ["./a:b/app.git", null],
+    ["~/app.git", null],
+    ["C:\\Users\\sam\\app.git", null],
+    ["C:/Users/sam/app.git", null],
+    ["c:app.git", null],
+    ["\\\\server\\share\\app.git", null],
+    ["//server/share/app.git", null],
+    ["file:///home/sam/app.git", null],
+    ["file:/home/sam/app.git", null],
+    ["FILE:///C:/Users/sam/app.git", null],
+    ["ext::sh -c 'cat /home/sam/key' %S", null],
+    ["git::https://example.com/app.git", null],
+    ["https:///home/sam/app.git", null],
     ["", null],
     // What is left could still hold a secret.
     ["https://u:p/w@h/x.git", null],
