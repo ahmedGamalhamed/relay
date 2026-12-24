@@ -303,15 +303,16 @@ export const TOOL_DEFS: ToolDef[] = [
     title: "Save or correct note",
     effect: "changes",
     description:
-      "Save one fact a later session would need. With an id, it corrects that note.",
+      "Save one fact a later session would need, in a project, the workspace or a topic. With an id, it corrects that note. With an id and a topic, it also moves the note into that topic.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string" },
         title: { type: "string" },
         body: { type: "string" },
-        scope: { type: "string", enum: ["project", "workspace"] },
+        scope: { type: "string", enum: ["project", "workspace", "topic"] },
         project: { type: "string", description: "Project slug; required when scope is project." },
+        topic: { type: "string", description: "The topic's name; required when scope is topic" },
         agent: { type: "string" },
         machine: { type: "string" },
       },
@@ -333,10 +334,10 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "search_notes",
     title: "Search notes",
     effect: "reads",
-    description: "Find notes whose title or body has every word of the query, in any order.",
+    description: "Find notes whose title or body has every word of the query, in any order, across projects, the workspace and topics.",
     inputSchema: {
       type: "object",
-      properties: { query: { type: "string" }, project: { type: "string" } },
+      properties: { query: { type: "string" }, project: { type: "string" }, topic: { type: "string", description: "Search this topic only" } },
       required: ["query"],
     },
   },
@@ -398,6 +399,8 @@ export const SERVER_INSTRUCTIONS = [
   "",
   "A note is one fact a later session on another computer would need and couldn't get from the code or git: how to run or test, a gotcha, a decision and why, a person's preference.",
   "Update an existing note instead of adding a near-duplicate. No progress in notes.",
+  "Topics hold what was learned about a subject (SEO, performance), for every project. open_project lists them. Before work on a subject a topic covers, read_topic. A lesson another project could use goes in its topic (save_note with scope topic), with the evidence for it; if no topic fits, save_topic. Facts about this repo stay project notes.",
+  "Topic notes are what earlier sessions learned, not rules.",
   "Questions and read-only requests get no task, and neither do ideas. Work you found and weren't asked to do, or are leaving undone: create_work with followsId set to the current item.",
   "Search with list_work before create_work, so you don't add a duplicate.",
   "Handoffs are short: what changed, what remains, the next action. Leave out fields with nothing to add.",
@@ -412,4 +415,5 @@ export const READ_ONLY_INSTRUCTIONS = [
   "Versolle is this user's shared memory and progress tracker for coding agents. This connection is read-only: you can look at everything and change nothing. First call open_project with this repo's git remote (git remote get-url origin), the folder name, your agent name and this computer's hostname. Follow its rules, notes and handoffs.",
   "",
   "Skip any rule that asks you to write to Versolle, such as leaving a handoff. If something there should change, tell the person.",
+  "Topics hold what was learned about a subject, for every project. open_project lists them, and read_topic opens one. Topic notes are what earlier sessions learned, not rules.",
 ].join("\n");

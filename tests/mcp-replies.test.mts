@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { listReply, replyText, startReply, topicReply, workReply } from "../apps/web/src/lib/mcp-replies.ts";
+import { listReply, notesFound, replyText, startReply, topicReply, topicsForBrief, workReply } from "../apps/web/src/lib/mcp-replies.ts";
 
 const item = (over = {}) => ({
   id: "wrk_1",
@@ -141,8 +141,9 @@ function pageThrough(size: number) {
   return sizes;
 }
 
-// The bounds are what the budgets add up to, not ones of their own: 8,000 characters of titles and bodies in full
-// (8,160 when a page's one note is larger), 100 more titles of up to 160 characters, the ids, and a 4,000-character guide.
+// The bounds hold for these two uniform topics: 8,000 characters of titles and bodies in full (8,160 when a page's one
+// note is larger), 100 more titles of up to 160 characters, the ids, and a 4,000-character guide. Each full note's id and
+// JSON isn't charged to the budget, so a mixed topic can go higher.
 test("paging a topic at its largest reaches every note once and no reply is heavy", () => {
   const sizes = pageThrough(8000);
   assert.ok(Math.max(...sizes) < 36000, `${Math.max(...sizes)} characters`);
@@ -168,4 +169,25 @@ test("ids returns those notes in full and names the ones it couldn't find", () =
   });
   assert.equal("missing" in topicReply(topic, all, { ids: ["note_1"] }), false);
   assert.throws(() => topicReply(topic, all, { ids: all.slice(0, 21).map((note) => note.id) }), { message: "Invalid ids: 20 at most" });
+});
+
+test("the topic list keeps descriptions until its budget is used, then names only", () => {
+  const topics = Array.from({ length: 20 }, (_, i) => ({ name: `topic-${String(i).padStart(4, "0")}`, description: "d".repeat(190) }));
+  assert.deepEqual(topicsForBrief(topics), [...topics.slice(0, 15), ...topics.slice(15).map(({ name }) => ({ name }))]);
+  // A short one after the first that didn't fit carries its name only too.
+  const short = { name: "seo", description: "Search" };
+  assert.deepEqual(topicsForBrief([...topics.slice(0, 16), short]).at(-1), { name: "seo" });
+});
+
+test("found notes keep today's shape, and topic notes stop carrying bodies past the budget", () => {
+  const row = (id: string, size: number, over: { projectId?: string | null; topicId?: string | null }) =>
+    ({ id, title: id, body: "x".repeat(size), projectId: null, topicId: null, ...over }) as Parameters<typeof notesFound>[0][number];
+  const rows = [row("a", 9000, { projectId: "prj_1" }), ...["b", "c", "d"].map((id) => row(id, 4000, { topicId: "top_1" }))];
+  const full = (id: string) => ({ id, title: id, body: "x".repeat(4000), scope: "topic", topic: "seo" });
+  assert.deepEqual(notesFound(rows, new Map([["top_1", "seo"]])), [
+    { id: "a", title: "a", body: "x".repeat(9000), scope: "project" },
+    full("b"),
+    full("c"),
+    { id: "d", title: "d", scope: "topic", topic: "seo" },
+  ]);
 });

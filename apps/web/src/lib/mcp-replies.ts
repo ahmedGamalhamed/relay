@@ -10,6 +10,8 @@ const CLOSED = ["released", "dropped"];
 export const TOPIC_BUDGET = 8000;
 export const TOPIC_TITLES = 100;
 const TOPIC_IDS = 20;
+// Every session reads the topic list, so long descriptions must not fill it.
+export const TOPICS_BRIEF_BUDGET = 3000;
 
 type Item = {
   id: string;
@@ -114,24 +116,46 @@ export function openReply(input: {
   created: boolean;
   brief: WorkspaceBrief;
   notes: unknown;
+  topics: Array<{ name: string; description?: string }>;
   work: Item[];
   inbox: number;
   inFlight: Array<{ workItemId: string | null; actorName: string; machine: string | null }>;
   handoffs: Record<string, Handoff>;
 }) {
-  const { project, created, brief, notes, work, inbox, inFlight, handoffs } = input;
+  const { project, created, brief, notes, topics, work, inbox, inFlight, handoffs } = input;
   const resumes = Object.fromEntries(Object.entries(handoffs).map(([itemId, handoff]) => [itemId, resume(handoff)]));
   return {
     project: { slug: project.slug, name: project.name, repoUrl: project.repoUrl },
     created,
     ...briefReply(brief, true),
     notes,
+    topics,
     ...listReply(work, []),
     ...(inbox ? { inbox } : {}),
     ...(inFlight.length ? { inFlight } : {}),
     ...(Object.keys(resumes).length ? { handoffs: resumes } : {}),
     ...(created ? { next: `New project: replace its context page (write_context id=${brief.context.find((page) => page.scope === "project")?.id ?? "<ctx id>"}) with what you learn from the README and the stack.` } : {}),
   };
+}
+
+/** Every topic's name, in the order given, with descriptions until the budget is used. */
+export function topicsForBrief(topics: Array<{ name: string; description: string }>, budget = TOPICS_BRIEF_BUDGET) {
+  let used = 0;
+  return topics.map(({ name, description }): { name: string; description?: string } =>
+    (used += name.length + description.length) <= budget ? { name, description } : { name },
+  );
+}
+
+type FoundNote = { id: string; title: string; body: string; projectId: string | null; topicId: string | null };
+
+/** A search's notes. Topic notes are long and shared by every project, so only the first ones bring their text. */
+export function notesFound(rows: FoundNote[], topicNames: Map<string, string>, budget = TOPIC_BUDGET): object[] {
+  let used = 0;
+  return rows.map(({ id, title, body, projectId, topicId }) => {
+    if (!topicId) return { id, title, body, scope: projectId ? "project" : "workspace" };
+    const fits = (used += body.length) <= budget;
+    return { id, title, ...(fits ? { body } : {}), scope: "topic", topic: topicNames.get(topicId) };
+  });
 }
 
 type TopicNote = { id: string; title: string; body: string };
