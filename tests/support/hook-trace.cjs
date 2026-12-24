@@ -54,11 +54,21 @@ fs.realpathSync.native = (path) => {
   note("read", path);
   return native(path);
 };
-// The tests' servers are on this computer and speak plain HTTP. Nothing may reach a real one, whatever the script does.
-require("node:https").request = (url) => {
-  note("outside", String(url));
-  throw Object.assign(new Error("not in a test"), { code: "OUTSIDE" });
-};
+// The tests' servers are on this computer. Nothing may reach another one, whatever the script does.
+const LOCAL = ["127.0.0.1", "localhost"];
+const hostOf = (to) => (typeof to === "string" || to instanceof URL ? new URL(to).hostname : (to?.hostname ?? to?.host));
+for (const web of [require("node:http"), require("node:https")]) {
+  for (const name of ["request", "get"]) {
+    const real = web[name];
+    web[name] = (to, options, ...rest) => {
+      // The options can name another host than the address does.
+      const hosts = [hostOf(to), typeof options === "object" ? hostOf(options) : undefined].filter((host) => host !== undefined);
+      if (hosts.length && hosts.every((host) => LOCAL.includes(host))) return real(to, options, ...rest);
+      note("outside", hosts.join(" "));
+      throw Object.assign(new Error("not in a test"), { code: "OUTSIDE" });
+    };
+  }
+}
 // A full disk: files can be made, but nothing fits in them.
 if (process.env.DISK_FULL) {
   const refuse = (path, data, options) => {

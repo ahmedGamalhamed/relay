@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -75,4 +77,29 @@ test("this repo offers the plugin to Claude Code", () => {
   const market = JSON.parse(readFileSync(join(root, ".claude-plugin/marketplace.json"), "utf8"));
   assert.equal(market.name, "versolle");
   assert.deepEqual(market.plugins.map(({ name, source }: any) => ({ name, source })), [{ name: "versolle", source: "./packages/agent-plugin" }]);
+});
+
+test("the script's tests can't reach another computer, over http or https", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "versolle-trace-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  // Asks for each address the way the script does. Nothing may even look up an outside name.
+  const code = `
+    import dns from "node:dns";
+    import { request as plain, get } from "node:http";
+    import { request as secure } from "node:https";
+    const result = [];
+    dns.lookup = (name, options, done) => { result.push("lookup " + name); done(Object.assign(new Error("no"), { code: "ENOTFOUND" })); };
+    const ask = (request, url) => new Promise((done) => {
+      try { request(new URL(url), { agent: false }, () => done("answered")).on("error", (error) => done(error.code)).end(); } catch (error) { done(error.code); }
+    });
+    result.push(await ask(plain, "http://versolle.invalid/"), await ask(get, "http://versolle.invalid/"), await ask(plain, "http://192.0.2.1/"), await ask(secure, "https://versolle.invalid/"));
+    result.push(await ask(plain, "http://127.0.0.1:9/"));
+    console.log(JSON.stringify(result));`;
+  const trace = join(folder, "trace");
+  const { stdout, stderr } = spawnSync(process.execPath, ["--require", join(root, "tests/support/hook-trace.cjs"), "--input-type=module", "-e", code], {
+    encoding: "utf8", timeout: 60_000, env: { ...process.env, TRACE: trace },
+  });
+  assert.deepEqual(JSON.parse(stdout || "null"), ["OUTSIDE", "OUTSIDE", "OUTSIDE", "OUTSIDE", "ECONNREFUSED"], stderr);
+  const noted = readFileSync(trace, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((entry) => entry.what === "outside");
+  assert.equal(noted.length, 4);
 });
