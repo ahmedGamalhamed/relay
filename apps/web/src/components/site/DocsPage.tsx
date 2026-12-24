@@ -17,6 +17,7 @@ const routine: [string, string, string[]][] = [
   ["When a session starts", "Opens the project that matches the repo's git remote, or creates it the first time, and reads its rules, notes, context, open work and latest handoff.", ["open_project"]],
   ["Before it changes code", "Claims a task, or creates one for what you asked, so another session can't start the same work.", ["create_work", "claim_work"]],
   ["When it learns something", "Saves one fact a later session would need, corrects an old note, or searches the ones already there.", ["save_note", "search_notes", "write_context"]],
+  ["When the lesson fits your other projects", "Files it under a topic such as SEO or performance, so agents on every project read it before they start similar work.", ["list_topics", "read_topic", "save_topic", "save_note"]],
   ["When it needs you", "Marks the task blocked and says what it's waiting for.", ["block_work"]],
   ["When it leaves work undone", "Files each piece of real work, left over or found along the way, as its own task in your Inbox.", ["create_work"]],
   ["Before it stops", "Leaves what changed, what remains and the next action, then marks the task built if it's finished.", ["leave_handoff", "mark_built"]],
