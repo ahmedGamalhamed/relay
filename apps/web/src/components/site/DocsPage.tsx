@@ -12,7 +12,7 @@ const List = ({ children }: { children: ReactNode }) => <ul className="list-disc
 
 // What a built task says, in the words the app uses.
 const verdicts: [string, string][] = [
-  ["Verified", "A full test run, or every check your project lists, passed on the code as it was when the task was marked built, or on the code of the pull request whose merge moved it. No check's latest result was a failure."],
+  ["Verified", "A full test run, or every check your project lists, passed on the code as it was when the agent marked the task built. For a task that a person marked built, that is the code as the agent last reported it. For one that a merge moved, it is the code of that pull request. No check's latest result was a failure."],
   ["Unverified", "Something is missing: no check ran, or one failed, ran on older code, covered only a part or has no clear result. The task's page says which, and the agent is told what to do about it."],
   ["No proof recorded", "No session with the plugin worked on the task. Work done in Codex says this, and so does every task from before you installed the plugin."],
 ];
@@ -25,7 +25,7 @@ const recover = guides.find((guide) => guide.slug === "recover-lost-claude-code-
 
 // The MCP tools an agent calls in a normal session, in order. Names match src/lib/mcp-tools.ts.
 const routine: [string, string, string[]][] = [
-  ["When a session starts", "Opens the project that matches the repo's git remote, or creates it the first time, and reads its rules, notes, context, open work and latest handoff. With the Claude Code plugin, a session in a repo that already has a project starts with all of this, without a call.", ["open_project"]],
+  ["When a session starts", "Opens the project that matches the repo's git remote, or creates it the first time, and reads its rules, notes, context, open work and latest handoff. With the Claude Code plugin, a session in a repo that already has a project starts with all of this, without a call. In a repo without a project, the plugin creates nothing. Claude adds the repo when you ask it to track work there.", ["open_project"]],
   ["Before it changes code", "Claims a task, or creates one for what you asked, so another session can't start the same work.", ["create_work", "claim_work"]],
   ["When it learns something", "Saves one fact a later session would need, corrects an old note, or searches the ones already there.", ["save_note", "search_notes", "write_context"]],
   ["When it needs you", "Marks the task blocked and says what it's waiting for.", ["block_work"]],
@@ -72,7 +72,7 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
         <div className="space-y-5 leading-relaxed text-muted">
           <div>{claude}</div>
           <p>You need {pluginNeeds}.</p>
-          <div><p className="mb-3">If you connected Claude Code to Versolle before, remove the old server so that every tool isn't there twice:</p>{removeOld}</div>
+          <div><p className="mb-3">If you connected Claude Code to Versolle before, remove the old server so that Claude Code uses the plugin's connection:</p>{removeOld}</div>
           <p>The tools have new names. In your permission rules, change <InlineCode>mcp__relay</InlineCode> to <InlineCode>mcp__plugin_versolle_relay</InlineCode>.</p>
           <div><p className="mb-3">No Node.js, or an older Claude Code? Run this instead. You get the memory and tasks, without automatic handoffs or proof:</p>{claudeOnly}</div>
         </div>
@@ -121,10 +121,10 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
           <Part title="Choose which checks count">
             <p>At first, a full test run counts if Versolle knows the command. That is the <InlineCode>test</InlineCode> script in {testScripts.slice(0, -1).join(", ")} or {testScripts.at(-1)}, or one of these, run directly:</p>
             <p className="flex flex-wrap gap-1.5 text-sm">{testCommands.map((command) => <InlineCode key={command}>{command}</InlineCode>)}</p>
-            <p>If your project uses anything else, such as <InlineCode>bundle exec rspec</InlineCode> or <InlineCode>npx playwright test</InlineCode>, list it. Do the same for a monorepo, or if your test script runs only some of the tests, because Versolle takes the script at its word. Open the project, press Edit and fill in <span className="text-fg">Checks that prove a task</span>, one per line. All of them then have to pass.</p>
+            <p>If your project uses anything else, such as <InlineCode>bundle exec rspec</InlineCode> or <InlineCode>pnpm exec playwright test</InlineCode>, list it. Do the same for a monorepo, or if your test script runs only some of the tests, because Versolle takes the script at its word. Open the project, press Edit and fill in <span className="text-fg">Checks that prove a task</span>, one per line. All of them then have to pass.</p>
             <List>
               <li>Every listed check has to run from the repo's root. For a subfolder, list it with the move: <InlineCode>cd web && pnpm test</InlineCode>.</li>
-              <li>Put a chain such as <InlineCode>pnpm build && pnpm test</InlineCode> on one line. It counts only when the agent runs it exactly as listed. If your tests need the build first, add a rule that says to run the whole chain.</li>
+              <li>Put a chain such as <InlineCode>pnpm build && pnpm test</InlineCode> on one line. It counts only when the agent runs it as listed from the repo's root, with nothing added except a <InlineCode>cd</InlineCode> to that root before it or <InlineCode>{"2>&1"}</InlineCode> after it. If your tests need the build first, add a rule that says to run the whole chain.</li>
               <li>Checks have to run without a pipe. After <InlineCode>pnpm test | tail</InlineCode>, nobody can tell whether the tests passed.</li>
               <li>Turn on <span className="text-fg">Require proof before a task is built</span> to stop agents from marking a task built or released until it's Verified. Agents without the plugin, such as Codex, can't meet this. People always can in the app. A merged pull request also still <a className={link} href="#follow-ups-and-merges">moves finished work</a>, and the task's page then says whether it was proven.</li>
             </List>
@@ -199,7 +199,7 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
       ),
     },
     { id: "local-clients", title: "Clients that only run local servers", text: <>Clone <a className={link} href={repoUrl}>the repository</a>, run <InlineCode>pnpm install</InlineCode> in it, then start the bridge there:</>, box: bridge },
-    { id: "git-hook", title: "Save commits automatically", text: <>Optional. If an agent stops without a handoff, the next one can take over from its last commit. In a cloned repo, install the git hook and Versolle records every commit against the open session without using tokens. The Claude Code plugin already does this, so the hook is for Codex and other agents.{recover && <> When a session is lost anyway: <a className={link} href={guidePath(recover.slug)}>{recover.h1}</a>.</>}</>, box: <>{hook}<p className="mt-5 leading-relaxed text-muted">Installed the hook before the Claude Code plugin came out in December 2026? Update your copy of the repository, then run the install command again in each repo. The older hook could send part of a password that was saved in the repo's address, and on Windows it could run a program named git.exe from the repo itself.</p></> },
+    { id: "git-hook", title: "Save commits automatically", text: <>Optional. If an agent stops without a handoff, the next one can take over from its last commit. In a cloned repo, install the git hook and Versolle records every commit against the open session without using tokens. The Claude Code plugin already does this, so the hook is for Codex and other agents.{recover && <> When a session is lost anyway: <a className={link} href={guidePath(recover.slug)}>{recover.h1}</a>.</>}</>, box: <>{hook}<p className="mt-5 leading-relaxed text-muted">Installed the hook before the Claude Code plugin came out in December 2026? Update your copy of the repository, then run the install command again in each repo. The older hook could send part of a password saved in the repo's address if the password had an @ in it, and on Windows it could run a program named git.exe from the repo itself.</p></> },
     {
       id: "plugin-limits",
       title: "Before you rely on the plugin",

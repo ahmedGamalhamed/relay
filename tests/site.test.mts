@@ -285,7 +285,7 @@ test("the docs name the test commands that the plugin recognizes, and no other",
   assert.deepEqual(tools([...testCommands, ...testScripts]), tools(TESTS));
   const docs = repo("apps/web/src/components/site/DocsPage.tsx");
   assert.ok(docs.includes("testCommands") && docs.includes("testScripts"));
-  for (const other of ["bundle exec rspec", "npx playwright test"]) {
+  for (const other of ["bundle exec rspec", "pnpm exec playwright test"]) {
     assert.deepEqual(read(other), [], other);
     assert.ok(docs.includes(other), other);
   }
@@ -321,6 +321,31 @@ test("the docs say what the plugin's words mean, which checks count and what it 
   for (const id of ["plugin-privacy", "plugin-off"]) assert.ok(repo("apps/web/src/app/screens/ConnectScreen.tsx").includes(`href="/docs#${id}"`), `the Connect page links to ${id}`);
   const project = repo("apps/web/src/app/screens/ProjectScreen.tsx");
   for (const label of ["Checks that prove a task", "Require proof before a task is built"]) assert.ok(project.includes(label), label);
+});
+
+test("the pages say that the plugin creates no project by itself, and how to add a repo", () => {
+  const connect = repo("apps/web/src/app/screens/ConnectScreen.tsx");
+  assert.ok(connect.includes("In a repo that Versolle doesn't know yet, ask Claude to track the work there, and it creates the project."));
+  assert.ok(connect.includes("A new repo gets its project when you ask Claude to track work there."));
+  for (const file of ["README.md", "apps/web/src/components/site/DocsPage.tsx"]) {
+    assert.ok(repo(file).includes("In a repo without a project, the plugin creates nothing. Claude adds the repo when you ask it to track work there."), file);
+  }
+});
+
+test("no text says that a verdict is about the code as it is now", () => {
+  for (const file of ["README.md", ".claude-plugin/marketplace.json", "packages/agent-plugin/.claude-plugin/plugin.json", "apps/web/src/lib/commands.ts", "apps/web/src/app/screens/ConnectScreen.tsx", "apps/web/src/components/site/DocsPage.tsx"]) {
+    assert.doesNotMatch(repo(file), /passed on the current code/, file);
+  }
+});
+
+test("the docs say what may be added to a listed chain, as the plugin counts it", async () => {
+  const { parseChecks } = await import("../packages/agent-plugin/src/checks.mjs");
+  const chain = "pnpm build && pnpm test";
+  const words = saying(repo("apps/web/src/components/site/DocsPage.tsx"), /Put a chain such as/);
+  for (const part of [chain, "as listed from the repo's root", "with nothing added except", "cd</InlineCode> to that root before it", "2>&1", "after it"]) assert.ok(words.includes(part), part);
+  const isListed = (command: string) => parseChecks(command, { cwd: "/r", root: "/r", listed: [chain] }).some(({ kind }: { kind: string }) => kind === "listed");
+  for (const command of [chain, `cd /r && ${chain}`, `${chain} 2>&1`]) assert.ok(isListed(command), command);
+  assert.ok(!isListed(`${chain} && echo ok`));
 });
 
 test("the skill starts a session the way the server's instructions do", () => {

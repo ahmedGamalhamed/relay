@@ -75,12 +75,12 @@ export function connectPrompts(mcpUrl: string, token: string) {
       `Then tell me the project's name. ${closing}`,
     ].join("\n");
   const plugin = [
-    `Use the Versolle plugin for Claude Code. With it, my next session, on any computer, picks up where this one stopped, even after a crash or a usage limit, and finished work shows whether my checks passed on the current code.`,
+    `Use the Versolle plugin for Claude Code. With it, my next session, on any computer, picks up where this one stopped, even after a crash or a usage limit, and finished work shows whether my checks passed on the code as it was when it was marked built.`,
     `a. Run: node --version and claude --version`,
     `The plugin needs ${pluginNeeds}. If either is missing or older, go to e.`,
     `b. Run these two commands, one after the other:`,
     commands.claudePlugin,
-    `c. Only if both commands worked, remove the server I may have added before, so that every tool isn't there twice:`,
+    `c. Only if both commands worked, remove the server I may have added before, so that Claude Code uses the plugin's connection:`,
     commands.removeOld,
     `If it says there is no such server, that's fine.`,
     `d. Also only if both worked: look in ~/.claude/settings.json, .claude/settings.json and .claude/settings.local.json for permission rules that start with mcp__relay. The tools have new names, so those rules no longer match. Don't edit them. Tell me each rule, its file, and what to change it to: mcp__plugin_versolle_relay in place of mcp__relay (mcp__relay__get_work becomes mcp__plugin_versolle_relay__get_work). Then go to step 2.`,
@@ -92,7 +92,7 @@ export function connectPrompts(mcpUrl: string, token: string) {
     claude: prompt(
       "Claude Code",
       plugin,
-      `Only if b or e worked, also tell me that from the next session on, every repo on this computer uses Versolle on its own. Only if b worked, also tell me how to get fixes and improvements without reinstalling: type /plugin in Claude Code, open the Marketplaces tab, choose versolle and turn on auto-update.`,
+      `Only if b or e worked, also tell me that from the next session on, every repo that has a project in Versolle starts with its brief, and that I can ask you to add any other repo. Only if b worked, also tell me how to get fixes and improvements without reinstalling: type /plugin in Claude Code, open the Marketplaces tab, choose versolle and turn on auto-update.`,
     ),
     codex: prompt("Codex", `Add this block to ~/.codex/config.toml (create the file if it doesn't exist, and replace any [mcp_servers.relay] block already there):\n${commands.codex}`),
   };

@@ -124,7 +124,10 @@ test("the Claude Code prompt installs the plugin, and keeps the old server until
   assert.ok(at("claude plugin list shows versolle@versolle") < at(commands.claude));
   at("If that command fails too, tell me that this computer isn't connected, and why.");
   assert.ok(!claude.includes("\nThen tell me the project's name. From the next session on"), "claims no more than what worked");
-  at("Only if b or e worked, also tell me that from the next session on");
+  at("Only if b or e worked, also tell me that from the next session on, every repo that has a project in Versolle starts with its brief, and that I can ask you to add any other repo.");
+  // The plugin creates nothing by itself, and a verdict stays as it was when the task was marked built.
+  assert.ok(!claude.includes("uses Versolle on its own"));
+  at("finished work shows whether my checks passed on the code as it was when it was marked built");
   at("Only if b worked, also tell me how to get fixes and improvements without reinstalling");
   at("turn on auto-update");
   assert.match(claude, /no such server, that's fine/);

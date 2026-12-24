@@ -128,7 +128,7 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
           by: `Or run these in a terminal yourself. The plugin needs ${pluginNeeds}.`,
           more: (
             <>
-              <p className="mt-4">Once both commands worked, if you added Versolle before, remove the old server so that every tool isn't there twice:</p>
+              <p className="mt-4">Once both commands worked, if you added Versolle before, remove the old server so that Claude Code uses the plugin's connection:</p>
               <Command text={commands.removeOld} />
               <p className="mt-2">Permission rules for <InlineCode>mcp__relay</InlineCode> no longer match: rename them to <InlineCode>mcp__plugin_versolle_relay</InlineCode>.</p>
               <p className="mt-4">To get fixes and improvements without reinstalling, type <InlineCode>/plugin</InlineCode> in Claude Code, open Marketplaces, choose versolle and turn on auto-update.</p>
@@ -136,7 +136,9 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
               <Command key={commands.claude} text={commands.claude} />
             </>
           ),
-          gets: "With the plugin, a new session on any computer also picks up where the last one stopped, even after a crash or a usage limit, and finished work shows whether your checks passed on the current code.",
+          start: "Then start a session in a repo. In a repo that Versolle doesn't know yet, ask Claude to track the work there, and it creates the project.",
+          after: "After this, a session in a repo that has a project starts with what earlier sessions learned and records its progress. A new repo gets its project when you ask Claude to track work there.",
+          gets: "With the plugin, a new session on any computer also picks up where the last one stopped, even after a crash or a usage limit, and finished work shows whether your checks passed on the code as it was when it was marked built.",
           sends: <>From a repo you haven't added, the plugin reports only that a session started: the repo's address, your computer's name and a few technical ids. Once a session has a project, it also reports the branch, commits, file names and checks. These reports never contain code or command output. <a className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg" href="/docs#plugin-privacy">What it sends</a>. <a className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg" href="/docs#plugin-off">Turn it off in one repo</a>.</>,
           signIn: {
             by: "Run this in a terminal once on each computer:",
@@ -151,6 +153,8 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
           command: commands.codex,
           by: "Or paste this into ~/.codex/config.toml yourself:",
           more: null,
+          start: "Then start a session in any repo. Your agent creates its project the first time.",
+          after: "After this, every session in every repo finds its project, reads what earlier sessions learned and records its progress. You don't set anything up.",
           gets: null,
           sends: null,
           signIn: {
@@ -188,7 +192,7 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
             <p className="mt-3">{agent.by}</p>
             <Command key={agent.command} text={agent.command} />
             {agent.more}
-            <p className="mt-4">Then start a session in any repo. Your agent creates its project the first time.</p>
+            <p className="mt-4">{agent.start}</p>
           </details>
           <details className="border-t border-line px-5 py-3 text-sm text-muted">
             <summary className="cursor-pointer hover:text-fg">Sign in instead, with no token to copy or keep safe</summary>
@@ -211,7 +215,7 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
           <p className="mt-2"><a href="/docs#always-allow" className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg">See what this allows</a></p>
         </section>
       )}
-      <p className="mt-4 text-sm leading-relaxed text-muted">After this, every session in every repo finds its project, reads what earlier sessions learned and records its progress. You don't set anything up. {agent?.gets}</p>
+      {agent && <p className="mt-4 text-sm leading-relaxed text-muted">{agent.after} {agent.gets}</p>}
       {agent?.sends && <p className="mt-3 text-sm leading-relaxed text-muted">{agent.sends}</p>}
       {token && (
         <p role="status" className={`mt-6 flex items-center gap-2.5 text-sm ${connected ? "text-fg" : "text-muted"}`}>

@@ -1,6 +1,6 @@
 {
   "name": "versolle",
-  "description": "The next session, on any computer, picks up where this one stopped, also after a crash or a usage limit. Finished work shows whether your checks passed on the current code.",
+  "description": "The next session, on any computer, picks up where this one stopped, also after a crash or a usage limit. Finished work shows whether your checks passed on the code as it was when it was marked built.",
   "author": { "name": "Versolle", "url": "https://versolle.com" },
   "homepage": "https://versolle.com",
   "repository": "https://github.com/ahmedGamalhamed/relay",

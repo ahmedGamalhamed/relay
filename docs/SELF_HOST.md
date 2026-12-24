@@ -21,7 +21,7 @@ Update your copy of Versolle before you install the plugin, because it needs the
 
 What the plugin adds to your copy:
 
-- **Tables:** `agent_runs` (one row per session) and `run_checks` (one per check), and columns on `projects`, `work_items` and `handoffs`. Versolle adds them by itself on the first request after you deploy. The same changes are in `apps/web/drizzle/0010_agent_runs.sql`.
+- **Tables:** `agent_runs` (one row per session) and `run_checks` (one per check), and columns on `projects`, `work_items`, `sessions` and `handoffs`. Versolle adds them by itself on the first request after you deploy. The same changes are in `apps/web/drizzle/0010_agent_runs.sql`.
 - **Clean-up:** a session that never had a task is deleted once 30 days have passed since its last report. Each session that starts with the plugin, in any workspace of your copy, deletes up to 50 of them, so there's no scheduled job to set up. If nobody uses the plugin any more, the rest stay. Sessions that had a task are kept.
 - **What it sends:** from a repo you haven't added, the plugin reports only that a session started: the repo's address, your computer's name and a few technical ids. For sessions with a project, see [every field](https://versolle.com/privacy#the-claude-code-plugin). All of it goes only to the address you gave.
 
