@@ -64,10 +64,8 @@ async function main() {
   if (event === "UserPromptSubmit") return prompted(input);
   if (event === "PreToolUse") return beforeTool(input, job);
   if (event === "PostToolUse" || event === "PostToolUseFailure") return afterTool(input, job);
-  if (event === "Stop" || event === "Interrupt") return startSender({ ...job, does: "state", closes: job.at });
-  if (event === "StopFailure") {
-    return startSender({ ...job, does: "state", closes: job.at, stopped: input.error === "rate_limit" ? "limit" : "error" });
-  }
+  if (event === "Stop" || event === "Interrupt") return turnEnded(job);
+  if (event === "StopFailure") return turnEnded({ ...job, stopped: input.error === "rate_limit" ? "limit" : "error" });
   if (event === "PreCompact") return startSender({ ...job, does: "state" });
   if (event === "SubagentStop") return subagentStopped(input, job);
 }
@@ -88,7 +86,7 @@ const realFolder = (path) => {
 
 async function sessionStarted(input, job) {
   const { findPlace, openSender, PLACE_WITHIN } = await import("./sender.mjs");
-  const { store, start, drain, inTurn, waitingFor, say } = openSender(env);
+  const { store, start, drain, inTurn, untilClosed, waitingFor, say } = openSender(env);
   const session = store?.session(input.session_id);
   session?.expire();
   const at = session?.tick(job.at) ?? job.at;
@@ -104,6 +102,7 @@ async function sessionStarted(input, job) {
   if (store) {
     const until = performance.now() + left() / 2;
     for (const other of waitingFor(place.body.folder, ["ended"], until) ?? []) {
+      await untilClosed(other, until);
       await inTurn(other, until, () => drain(other, { until, kinds: ["ended"], oldStarts: false }));
     }
   }
@@ -118,6 +117,18 @@ async function sessionStarted(input, job) {
   if (store) startSender({ ...job, does: "start" });
   else say("The data folder can't be used, so nothing is recorded.");
   if (reply) await print("SessionStart", reply.text.slice(0, 9_500));
+}
+
+/** Sends the state that the turn leaves. A note says so first, as the session can end before the sender has started. */
+async function turnEnded(job) {
+  let closing;
+  try {
+    const { openStore } = await import("./store.mjs");
+    const session = openStore(env)?.session(job.session);
+    if (session && session.get("quiet") === null && session.hasProject() !== false) closing = session.startClosing(job.at);
+  } finally {
+    startSender({ ...job, does: "state", closes: job.at, closing });
+  }
 }
 
 /** Leaves a note that the session ended, which stays until the server knows. */

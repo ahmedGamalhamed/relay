@@ -224,6 +224,20 @@ export function openSender(env) {
   };
 
   /**
+   * What is unsent, without the end of a session whose last turn's state is still being read. Once it is there, it goes
+   * before the end. The note is read first: if it is gone, that state is among the items.
+   */
+  const unsent = (session) => {
+    const isClosing = session.isClosing();
+    return session.items().filter((item) => !(isClosing && item.kind === "ended" && item.agent === "main"));
+  };
+
+  /** Waits until a session's end can go. */
+  const untilClosed = async (session, until) => {
+    while (session.isClosing() && performance.now() < until) await new Promise((done) => setTimeout(done, 50));
+  };
+
+  /**
    * Sends what is unsent, oldest duties first, until all of `kinds` has arrived. The caller holds the lock. False means
    * that something didn't arrive, and then nothing after it was sent either. Without a project only starts and claims
    * are ever sent, as their answer can name one. If neither is there and nobody knows, that is asked first.
@@ -244,7 +258,7 @@ export function openSender(env) {
       if (session.get("quiet") !== null) return false;
       const hasProject = session.hasProject();
       if (hasProject === false) forgetRest(session);
-      const all = inOrder(session.items(), hasFailed);
+      const all = inOrder(unsent(session), hasFailed);
       const items = hasProject ? all : all.filter((item) => ["start", "claimed"].includes(item.kind));
       if (!(hasProject === false ? items : all).some((item) => kinds.includes(item.kind))) return true;
       if (left() <= 0) return false;
@@ -309,7 +323,7 @@ export function openSender(env) {
   /** Sends all of a session's items, unless another sender is at it. That one looks again before it stops. */
   const flush = async (session, until, options = {}) => {
     const isWaiting = () => {
-      const items = session.items();
+      const items = unsent(session);
       return items.some((item) => item.kind !== "check") || (items.length > 0 && session.hasProject() !== false);
     };
     while (isWaiting() && performance.now() < until) {
@@ -341,7 +355,7 @@ export function openSender(env) {
     return found;
   };
 
-  return { store, say, start, report, ask, learn, drain, inTurn, flush, waitingFor };
+  return { store, say, start, report, ask, learn, drain, inTurn, flush, untilClosed, waitingFor };
 }
 
 /** Where a session is, as its start says it. Null outside a repo, unless the folder was opened with a project. */
@@ -379,7 +393,7 @@ export function gather(store, session, cwd, agentId, timeoutMs, stopped = null) 
 export async function runSender(env, job) {
   setTimeout(() => process.exit(0), LIVES).unref();
   const until = LIVES - 2_000;
-  const { store, say, ask, inTurn, flush, report } = openSender(env);
+  const { store, say, ask, inTurn, flush, report, untilClosed } = openSender(env);
   const { session: id, agentId, cwd } = job;
   if (!store) {
     if (job.does === "end") say("Nothing sent: the data folder can't be used.");
@@ -399,7 +413,7 @@ export async function runSender(env, job) {
   if (job.does === "state" && session.hasProject() === false) {
     if (closes) closeTurn(session, closes);
   } else if (job.does === "state") {
-    const at = session.tick();
+    const at = job.closing ?? session.tick();
     const facts = gather(store, session, cwd, agentId, 8_000, job.stopped);
     const [sent, sentAt] = (session.get(`sent-${facts.stateKey}`) ?? "").split(" ");
     // To the server a check after the last state means that the code may have changed, also once an edit is undone. So
@@ -413,6 +427,7 @@ export async function runSender(env, job) {
     }
     else session.put("state", at, agentId, { session: id, agentId, ...facts, stopped: job.stopped, closes: facts.state && closes });
   }
+  if (job.closing) session.endClosing(job.closing);
   if (job.does === "end" && !agentId && session.hasProject() === false) {
     // The session may be back already.
     if (!(Number(session.get("started")) > job.at + session.ahead())) session.keepChecks(Date.now());
@@ -429,6 +444,7 @@ export async function runSender(env, job) {
       // Claude Code can say more than once that a subagent stopped.
       if (agentId) session.set(`over-${session.agentKey(agentId)}`, "");
     }
+    if (!agentId) await untilClosed(session, until);
   }
   await flush(session, until, { placeOf: () => findPlace(store, id, cwd, PLACE_WITHIN)?.body });
   if (job.does === "start") {

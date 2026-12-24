@@ -113,7 +113,7 @@ Tasks built without the plugin, including every task built before it, show **No 
 | A turn ends on an API error (`StopFailure`) | Sends the state and the error type | No |
 | A subagent with its own task finishes (`SubagentStop`) | Ends that subagent's run | No |
 | The person sends a message (`UserPromptSubmit`) | Shows a waiting "someone took over" message, read from this computer | Yes, no request made |
-| Session ends (`SessionEnd`) | Sends "ended" only. These hooks share 1.5 s, and the state was sent at the last turn | Best effort |
+| Session ends (`SessionEnd`) | Sends "ended" only, in the background, once the last turn's state has gone or 15 s have passed since that turn. These hooks share 1.5 s | Best effort |
 
 The 15 s are for a busy computer, a very large repo or a server that doesn't answer. They were 5 s until the trial of
 2026-12-23, where other programs kept the computer busy: a session got no brief, and a task whose test had passed was
@@ -262,7 +262,9 @@ folder later. Moving the task to any other status clears it.
 session ran on other code, the verdict is Verified only if that code passed its checks too. That includes a helper's check
 in a worktree of its own, so such a task can be Unverified until the turn ends and the session's own state arrives. If the
 session ended in the middle of a turn, nobody knows what the code is. So its tasks, also those its subagents hold, are
-Unverified until a state read after that end arrives. The facts of a handoff go by the same rule.
+Unverified until a state read after that end arrives. The facts of a handoff go by the same rule. A session can also end
+right after its last turn, while that turn's state is still being read. The plugin then holds the end back until the state
+has gone, for at most 15 s after the turn, so that it doesn't look like an end in the middle of one.
 
 **The folder must hold still while a check runs.** The content id is taken before and after. If they differ, because
 another session edited a file or the check rewrote one (`lint --fix`), the result doesn't count and the check has to

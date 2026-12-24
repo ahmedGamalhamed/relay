@@ -16,6 +16,7 @@ const later = globalThis.setTimeout;
 // How long git took on the script's clock, with GIT_TAKES set to the milliseconds for each call. Nobody waits for it.
 let passed = 0;
 const gitTakes = Number(process.env.GIT_TAKES ?? 0);
+let gitWaits = Number(process.env.GIT_WAITS ?? 0);
 if (slow > 1) {
   performance.now = () => now() / slow + passed;
   globalThis.setTimeout = (work, ms, ...args) => later(work, ms > 1000 ? ms * slow : ms, ...args);
@@ -35,6 +36,9 @@ childProcess.spawnSync = (command, args, options) => {
   note("spawnSync", { command });
   // Claude Code stops a hook halfway, while git works.
   if (process.env.STOP_AT_GIT) process.exit(0);
+  // A git that really keeps the script waiting, once.
+  if (gitWaits) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, gitWaits);
+  gitWaits = 0;
   passed += Math.min(gitTakes, options.timeout ?? gitTakes);
   if (gitTakes > options.timeout) return { error: Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" }), status: null };
   return spawnSync(command, args, { ...options, timeout: options.timeout && options.timeout * slow });
