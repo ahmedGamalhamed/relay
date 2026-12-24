@@ -11,7 +11,7 @@ export type CheckRow = {
   // Why the result is unknown. "elsewhere" is for a pass in a folder that no content id of this one covers.
   result: "passed" | "failed" | "unknown"; why: "piped" | "hidden" | "background" | "changed" | "elsewhere" | null;
   contentId: string | null; listed: string | null; ranAt: number;
-  runId?: string; earliest?: number;
+  runId?: string; agentId?: string; earliest?: number;
 };
 /**
  * On which code a check ran. "current" and "older" need both content ids, and "older" also that the check surely ran
@@ -227,4 +227,29 @@ export function decideProof(input: { checks: CheckRow[]; contentId: string | nul
   }
   if (passes.some((row) => row.kind === "test" && row.full)) return verified;
   return last ?? unverified(testReason(lastTest, contentId), allTests(rows));
+}
+
+/**
+ * The proof by the code as it was last known: as the run read it, or as its checks since then showed it. `until` ends the
+ * time those checks count for. They can only take Verified away: nobody knows of an edit after such a check until the
+ * turn ends. A handoff's facts and the task page both go by this, so that they say the same of each check.
+ */
+export function decideLast(input: { checks: CheckRow[]; contentId: string | null; read?: Read; agentId: string; required: string[]; until?: number }): Proof {
+  const { checks, contentId, read, agentId, required, until = Infinity } = input;
+  const proof = decideProof({ checks, contentId, read, required, fresh: true });
+  if (contentId === null || !read) return proof;
+  // They show it by their content id, or by a change while one ran.
+  const newer = checks
+    .filter((check) => check.runId === read.runId && check.ranAt > read.at && check.ranAt < until && (check.contentId !== null || check.why === "changed"))
+    .sort((a, b) => b.ranAt - a.ranAt);
+  const judgeAt = (check: CheckRow) => {
+    const { runId, at, earliest } = read;
+    return decideProof({ checks, contentId: check.contentId, read: { runId, at: check.ranAt, earliest: earliest + check.ranAt - at }, required, fresh: true });
+  };
+  const own = newer.find((check) => check.agentId === agentId);
+  const last = own ? judgeAt(own) : proof;
+  // A helper may work in the same folder or in one of its own, so each of its checks since then counts against the task.
+  const shown = own ? own.contentId : contentId;
+  const helpers = newer.filter((check) => check.agentId !== agentId && check.ranAt > (own?.ranAt ?? read.at) && check.contentId !== shown).map(judgeAt);
+  return [last, proof, ...helpers].find(({ verdict }) => verdict !== "verified") ?? last;
 }

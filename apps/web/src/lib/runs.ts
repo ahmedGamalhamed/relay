@@ -244,6 +244,13 @@ const cannotTell = (db: Db, runId: string, at: number) =>
     })
     .where(eq(agentRuns.id, runId));
 
+/** Notes on the state that the session ended in the middle of a turn. A state read after that says again what the code is. */
+const endedOpen = (db: Db, runId: string, at: number) =>
+  db
+    .update(agentRuns)
+    .set({ state: sql`json_set(${agentRuns.state}, '$.open', max(${at}, coalesce(json_extract(${agentRuns.state}, '$.open'), 0)))` })
+    .where(eq(agentRuns.id, runId));
+
 /** Points the run at the newest of its claims. */
 function followNewest(db: Db, runId: string) {
   const newest = (field: SQL) => sql`(SELECT json_extract(value, ${field}) FROM json_each(${agentRuns.claims}) ORDER BY ${claimAt} DESC LIMIT 1)`;
@@ -621,11 +628,12 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   const { latest, ifLatest, known } = newestWins(sentAt);
   const factsAt = sql`coalesce(json_extract(${agentRuns.state}, '$.at'), 0)`;
   const idAt = sql`coalesce(json_extract(${agentRuns.state}, '$.idAt'), 0)`;
-  const stored = state && JSON.stringify({ ...state, at: partial ? 0 : sentAt, idAt: sentAt });
+  const asSent = state && JSON.stringify({ ...state, at: partial ? 0 : sentAt, idAt: sentAt });
+  const stored = sql`json_patch(${asSent}, json_object('open', json_extract(${agentRuns.state}, '$.open')))`;
   const newState =
     state &&
     (partial
-      ? sql`CASE WHEN ${agentRuns.state} IS NULL THEN ${stored} WHEN ${idAt} <= ${sentAt}
+      ? sql`CASE WHEN ${agentRuns.state} IS NULL THEN ${asSent} WHEN ${idAt} <= ${sentAt}
           THEN json_set(${agentRuns.state}, '$.contentId', ${state.contentId}, '$.idAt', ${sentAt}) ELSE ${agentRuns.state} END`
       : sql`CASE WHEN ${factsAt} > ${sentAt} THEN ${agentRuns.state} WHEN ${idAt} > ${sentAt}
           THEN json_set(${stored}, '$.contentId', json_extract(${agentRuns.state}, '$.contentId'), '$.idAt', ${idAt})
@@ -697,7 +705,8 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
       .returning({ runId: runChecks.runId });
   });
   // The helper's folder may hold work of this claim, and so may a last turn nobody heard about.
-  const unsure = elsewhere || (ended && !borrowed && report.open);
+  const isOpenEnd = Boolean(ended && !borrowed && report.open);
+  const unsure = elsewhere || isOpenEnd;
   const wasSure = claims.filter((known) => known.at <= sentAt).at(-1)?.was;
   // The claim can be older than checks that got here first.
   const link = claimed && [
@@ -709,7 +718,7 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
       .set({ workItemId: taskAt(run.id, sql`(${runChecks.ranAt} - agent_runs.clock_offset)`) })
       .where(eq(runChecks.runId, run.id)),
   ];
-  const before = [moveChecks(db, run.id, offset), update, ...(link ?? []), ...(unsure ? [cannotTell(db, run.id, sentAt)] : [])] as const;
+  const before = [moveChecks(db, run.id, offset), update, ...(link ?? []), ...(unsure ? [cannotTell(db, run.id, sentAt)] : []), ...(isOpenEnd ? [endedOpen(db, run.id, sentAt)] : [])] as const;
   const results: unknown[] = await db.batch([
     ...before,
     ...inserts,

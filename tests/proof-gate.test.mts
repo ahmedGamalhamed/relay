@@ -483,6 +483,65 @@ test("a person's click isn't Verified once a helper's check showed other code", 
   assert.deepEqual(await click(work), edited);
 });
 
+test("after a session ended in the middle of a turn, a person's click isn't Verified until the code is read again", async () => {
+  const UNSURE = "Couldn't confirm what the code looks like now.";
+  const cases: Array<[string, (token: string, turn: number) => Promise<void>, string, string]> = [
+    ["nothing since", async () => {}, "unverified", UNSURE],
+    ["a state read after the end", (token) => send(token, { state: state() }), "verified", "Checks passed on the current code."],
+    ["only its content id", (token) => send(token, { state: { ...state(), branch: "", commit: null } }), "verified", "Checks passed on the current code."],
+    ["that state shows an edit", (token) => send(token, { state: state("content-2") }), "unverified", "Code changed after the last passing check."],
+    ["a state from before the end arrives late", (token, turn) => send(token, { sentAt: turn, state: state() }), "unverified", UNSURE],
+    ["the session is resumed", (token) => send(token, { source: "resume", repo: REPO }, "agent/start"), "unverified", UNSURE],
+    ["a finished end", (token) => send(token, { stopped: "ended" }), "unverified", UNSURE],
+  ];
+  for (const [name, then, verdict, reason] of cases) {
+    const { relay, token } = await setup();
+    const work = await claim(relay, token);
+    await send(token, { checks: [check()], state: state() });
+    const turn = tick();
+    await send(token, { stopped: "ended", open: true });
+    const [handoff] = all(relay, "SELECT facts FROM handoffs WHERE work_item_id = ?", work);
+    assert.deepEqual(JSON.parse(handoff.facts).checks.map((row: Row) => row.ranOn), ["unknown"], `${name}: the handoff`);
+    await then(token, turn);
+    await patch(relay, `work/${work}`, { status: "built" });
+    const { proof } = stored(relay, work);
+    assert.deepEqual([proof.verdict, proof.reason], [verdict, reason], name);
+  }
+  // A helper's end, or one with its turn over, leaves nothing open.
+  for (const over of [{ stopped: "ended" }, { stopped: "ended", open: true, agentId: "helper" }]) {
+    const { relay, token } = await setup();
+    const work = await claim(relay, token);
+    await send(token, { checks: [check()], state: state() });
+    await send(token, over);
+    await patch(relay, `work/${work}`, { status: "built" });
+    assert.equal(stored(relay, work).proof.verdict, "verified", JSON.stringify(over));
+  }
+});
+
+test("a handoff's facts and the task page say the same of a check once a newer one showed other code", async () => {
+  const lint = (contentId: string) => check({ core: "pnpm lint", kind: "lint", contentId, listed: "pnpm lint" });
+  const cases: Array<[string, Record<string, unknown>, string, Record<string, string>, string[]?]> = [
+    ["the session's own", {}, "content-2", { "pnpm test": "older", "pnpm lint": "current" }],
+    ["the same code", {}, "content-1", { "pnpm test": "current", "pnpm lint": "current" }],
+    ["a helper's", { agentId: "helper" }, "content-2", { "pnpm test": "older", "pnpm lint": "current" }],
+    ["the project lists only the lint", {}, "content-2", { "pnpm test": "current", "pnpm lint": "unknown" }, ["pnpm lint"]],
+    ["a helper's on the same code", { agentId: "helper" }, "content-1", { "pnpm test": "current", "pnpm lint": "current" }],
+  ];
+  for (const [name, who, content, expected, required] of cases) {
+    const { relay, token } = await setup();
+    if (required) await patch(relay, "projects/app", { requiredChecks: required });
+    const work = await claim(relay, token);
+    await send(token, { checks: [check()], state: state() });
+    await send(token, { ...who, checks: [lint(content)] });
+    const ranOn = (checks: Row[]) => Object.fromEntries(checks.map((row) => [row.shown, row.ranOn]));
+    const page = (await (await relay.api(`work/${work}`)).json()) as any;
+    assert.deepEqual(ranOn(page.checks), expected, `${name}: the page`);
+    await handOff(relay, token, work);
+    const [handoff] = all(relay, "SELECT facts FROM handoffs WHERE work_item_id = ?", work);
+    assert.deepEqual(ranOn(JSON.parse(handoff.facts).checks), expected, `${name}: the handoff`);
+  }
+});
+
 test("a token can't use the app's routes, so it can't pass for a person", async () => {
   const { relay, token } = await setup();
   await requireProof(relay);

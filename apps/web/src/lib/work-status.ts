@@ -3,13 +3,12 @@ import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
 import { agentRuns, projects, runChecks, sessions, workItems } from "../db/schema";
-import { claimsOf, contentRead, firstClaim, knownCheck, offsets, type Facts } from "./facts";
+import { claimsOf, contentRead, firstClaim, knownCheck, knownContent, offsets, type Facts, type StoredState } from "./facts";
 import { givenStatus } from "./given-status";
 import { handoffWrites, type WrittenHandoff } from "./handoff";
 import { now } from "./ids";
 import { ownChecks, type ProjectRow } from "./projects";
-import { cut, decideProof, fewChecks, isFailure, isNotHere, NOT_ARRIVED, placeOf, UNSURE, type CheckRow, type Proof, type Read } from "./proof";
-import type { State } from "./runs";
+import { cut, decideLast, decideProof, fewChecks, isFailure, isNotHere, NOT_ARRIVED, placeOf, UNSURE, type Proof } from "./proof";
 import type { WorkRow } from "./work";
 
 /**
@@ -53,7 +52,7 @@ async function readTask(db: Db, { id, projectId }: WorkRow) {
 /** A run with its computer's times made comparable with ours. */
 function readRun({ run, firstClaim }: { run: typeof agentRuns.$inferSelect; firstClaim: number | null }) {
   const { latest, earliest } = offsets(run, firstClaim);
-  const state = run.state ? (JSON.parse(run.state) as State & { at: number; idAt: number }) : null;
+  const state = run.state ? (JSON.parse(run.state) as StoredState) : null;
   return {
     ...run,
     claims: claimsOf(run),
@@ -107,12 +106,6 @@ const judgedRun = ({ item, runs }: Task): TaskRun | undefined =>
     .filter((entry) => entry.workItemId === item.id)
     .sort((a, b) => (b.statusCheckAt ?? 0) - (a.statusCheckAt ?? 0) || b.lastSeenAt - a.lastSeenAt)[0];
 
-/** The checks that say what the code was like after the run read it, newest first: by content id, or by a change while one ran. */
-const newerChecks = <T extends CheckRow>(checks: T[], read: Read) =>
-  checks
-    .filter((check) => check.runId === read.runId && check.ranAt > read.at && (check.contentId !== null || check.why === "changed"))
-    .sort((a, b) => b.ranAt - a.ranAt);
-
 function judge(task: Task, by: By): Proof {
   const { item, project, runs } = task;
   if (!runs.length) return NONE;
@@ -130,22 +123,9 @@ function judge(task: Task, by: By): Proof {
     return proof.verdict === "verified" ? { ...proof, reason: `Checks passed on the code that PR ${by.pr} merged.` } : proof;
   }
   if (by.type === "human") {
-    const contentId = lastContent(task, item.id);
     const run = lastRun(task);
-    const read = run?.read;
-    const proof = decideProof({ checks, contentId, read, required, fresh: true });
-    if (contentId === null || !run || !read) return proof;
-    const newer = newerChecks(checks, read);
-    const judgeAt = (check: (typeof newer)[number]) =>
-      decideProof({ checks, contentId: check.contentId, read: { ...read, at: check.ranAt, earliest: check.earliest ?? read.earliest }, required, fresh: true });
-    // These can only take Verified away: nobody knows of an edit after such a check until the turn ends.
-    const own = newer.find((check) => check.agentId === run.agentId);
-    const last = own ? judgeAt(own) : proof;
-    if (last.verdict !== "verified" || proof.verdict !== "verified") return last.verdict === "verified" ? proof : last;
-    // A helper may work in the same folder or in one of its own, so each of its checks since then counts against the task.
-    const shown = own ? own.contentId : contentId;
-    const helpers = newer.filter((check) => check.agentId !== run.agentId && check.ranAt > (own?.ranAt ?? read.at) && check.contentId !== shown);
-    return helpers.map(judgeAt).find(({ verdict }) => verdict !== "verified") ?? last;
+    const contentId = run?.state && knownContent(run.state) !== null ? lastContent(task, item.id) : null;
+    return decideLast({ checks, contentId, read: run?.read, agentId: run?.agentId ?? "", required });
   }
   const run = judgedRun(task);
   return decideProof({ checks, contentId: run?.state?.contentId ?? null, read: run?.read, required, fresh: run !== undefined && isFresh(task, run) });

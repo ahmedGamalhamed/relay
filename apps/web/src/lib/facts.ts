@@ -4,7 +4,8 @@ import type { Db } from "../db";
 import { agentRuns, runChecks } from "../db/schema";
 import { QUIET_AFTER } from "./checkpoint";
 import { sha256 } from "./crypto";
-import { decideProof, fewChecks, type Proof, type RanOn, type Read } from "./proof";
+import { ownChecks } from "./projects";
+import { decideLast, decideProof, fewChecks, type Proof, type RanOn, type Read } from "./proof";
 import type { SeenCommit, State } from "./runs";
 
 export type Run = typeof agentRuns.$inferSelect;
@@ -14,6 +15,11 @@ export type Run = typeof agentRuns.$inferSelect;
  */
 export type Claim = { work: string; session: string; at: number; was?: string | null };
 type Check = typeof runChecks.$inferSelect;
+/**
+ * A run's state as it is stored. `at` is when git was read, and `idAt` when the content id was. `open` is when the
+ * session last ended in the middle of a turn, which may have changed the code since.
+ */
+export type StoredState = State & { at: number; idAt: number; open?: number };
 export type OwnCommit = Omit<SeenCommit, "made"> & { made?: { at: number; branch: string } };
 export type Facts = {
   at: number; // when git was read
@@ -48,6 +54,9 @@ export function contentRead(run: Pick<Run, "id" | "claims" | "clockOffset">, idA
   const { latest, earliest } = offsets(run, firstClaim);
   return { runId: run.id, at: idAt + latest, earliest: idAt + earliest };
 }
+
+/** The content id, unless the session ended in the middle of a turn after it was read. */
+export const knownContent = ({ contentId, idAt, open = 0 }: StoredState) => (open > idAt ? null : contentId);
 
 // Another run in the folder, seen within 10 minutes of this one's last report.
 const shared = sql<number>`EXISTS (SELECT 1 FROM agent_runs other
@@ -107,11 +116,14 @@ export function isOwn(made: SeenCommit["made"], claim: Claim, offset: number, st
   return (made.wrote > claim.at || stints.some(isBefore)) && !stints.some(isUnclear);
 }
 
+// The checks that the project of the run's task lists.
+const required = sql<string | null>`(SELECT required_checks FROM projects
+  WHERE id = coalesce((SELECT project_id FROM work_items WHERE id = agent_runs.work_item_id), agent_runs.project_id))`.as("required");
 const stints = stintsOf(sql`(SELECT json_extract(value, '$.work') FROM json_each(agent_runs.claims))`).as("stints");
 
 const findRuns = (db: Db, which: SQL | undefined, most = 1) =>
   db
-    .select({ run: agentRuns, shared, seenByOthers, stints, stoppedNow: stoppedNow.as("stopped_now"), firstClaim })
+    .select({ run: agentRuns, shared, seenByOthers, stints, required, stoppedNow: stoppedNow.as("stopped_now"), firstClaim })
     .from(agentRuns)
     .where(which)
     .orderBy(desc(agentRuns.lastSeenAt))
@@ -146,7 +158,7 @@ export function tasklessReads(db: Db, workspaceId: string, projectId: string, ex
   return [findRuns(db, eq(agentRuns.id, last)), db.select().from(runChecks).where(eq(runChecks.runId, last))] as const;
 }
 
-export type FoundRun = { run: Run; shared: number; seenByOthers: string; stints: string; stoppedNow: Run["stopped"]; firstClaim: number | null };
+export type FoundRun = { run: Run; shared: number; seenByOthers: string; stints: string; required: string | null; stoppedNow: Run["stopped"]; firstClaim: number | null };
 
 /**
  * One claim of a run, with how long it was held on the computer's clock and the commits first seen in that time. For a
@@ -165,7 +177,7 @@ function held({ run, seenByOthers }: FoundRun, sessionId: string | null) {
 /** Says whether two states of a folder are the same. Null when that can't be told. */
 export async function fingerprint(stored: string | null | undefined): Promise<string | null> {
   if (!stored) return null;
-  const { at, idAt: _, ...state } = JSON.parse(stored);
+  const { at, idAt: _, open: __, ...state } = JSON.parse(stored);
   return at && state.contentId !== null ? sha256(JSON.stringify(state)) : null;
 }
 
@@ -188,7 +200,7 @@ export function readFacts(
   checks: Check[],
   sessionId = found?.run.sessionId ?? null,
 ): Facts | null {
-  const state: (State & { at: number; idAt: number }) | null = found?.run.state ? JSON.parse(found.run.state) : null;
+  const state: StoredState | null = found?.run.state ? JSON.parse(found.run.state) : null;
   if (!found || !state?.at) return null;
   const { run } = found;
   const { claim, commits: mine, to } = held(found, sessionId);
@@ -209,12 +221,13 @@ export function readFacts(
     uncommitted: state.uncommitted,
     unpushed: state.unpushed,
     // Read after the next claim, the content is that task's.
-    checks: decideProof({
+    checks: decideLast({
       checks,
-      contentId: state.idAt <= to ? state.contentId : null,
+      contentId: state.idAt <= to ? knownContent(state) : null,
       read: contentRead(run, state.idAt, found.firstClaim),
-      required: [],
-      fresh: true,
+      agentId: run.agentId,
+      required: ownChecks({ requiredChecks: found.required ?? "[]" }),
+      until: to + offset,
     }).checks,
     shared: Boolean(found.shared),
     stopped: found.stoppedNow,
