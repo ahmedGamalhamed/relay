@@ -170,6 +170,15 @@ export async function getTopicByName(db: Db, workspaceId: string, name: string):
   return topic?.removedAt ? undefined : topic;
 }
 
+/** The live topics, most recently changed first, without counting their notes. */
+export async function listTopicNames(db: Db, workspaceId: string): Promise<Array<{ id: string; name: string; description: string }>> {
+  return db
+    .select({ id: topics.id, name: topics.name, description: topics.description })
+    .from(topics)
+    .where(and(eq(topics.workspaceId, workspaceId), isNull(topics.removedAt)))
+    .orderBy(desc(topics.updatedAt));
+}
+
 export async function listTopics(
   db: Db,
   workspaceId: string,

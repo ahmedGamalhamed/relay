@@ -72,6 +72,22 @@ test("a database from the previous version gains the new columns and tables", as
         started_at INTEGER NOT NULL,
         ended_at INTEGER
       );
+      CREATE TABLE notes (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_by_user_id TEXT,
+        agent TEXT,
+        machine TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT,
+        removed_at INTEGER
+      );
+      INSERT INTO notes (id, workspace_id, title, body, created_at, updated_at)
+        VALUES ('note_old', 'w1', 'Run the tests', 'pnpm test', 1, 1);
     `);
   });
   await relay.devSignIn();
@@ -85,6 +101,11 @@ test("a database from the previous version gains the new columns and tables", as
   for (const column of ["merge_releases", "merges_checked_at", "merges_problem"]) assert.ok(columns(relay.sqlite, "projects").includes(column), column);
   const tables = objects(relay.sqlite, "table");
   assert.ok(tables.includes("notes"));
+  // A row from before topics is in no topic.
+  assert.deepEqual(
+    { ...(relay.sqlite.prepare("SELECT title, body, topic_id FROM notes WHERE id = 'note_old'").get() as object) },
+    { title: "Run the tests", body: "pnpm test", topic_id: null },
+  );
   assert.ok(tables.includes("topics"));
   assert.ok(columns(relay.sqlite, "notes").includes("topic_id"));
   assert.ok(tables.includes("revisions"));
@@ -92,6 +113,12 @@ test("a database from the previous version gains the new columns and tables", as
   assert.ok(tables.includes("oauth_codes"));
   assert.ok(tables.includes("paddle_subscriptions"));
   for (const index of ["idx_projects_repo_key", "idx_api_tokens_client", "idx_oauth_clients_from", "idx_work_follows", "idx_sessions_work", "idx_comments_work", "idx_topics_name", "idx_notes_topic"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
+  // Its workspace is older than the sign-in above, so hand it to that person's to read it through the app.
+  relay.sqlite.exec("UPDATE notes SET workspace_id = (SELECT id FROM workspaces)");
+  const read = (await (await relay.api("notes")).json()) as any[];
+  assert.deepEqual(read.map(({ id, title, body, topicId }) => ({ id, title, body, topicId })), [
+    { id: "note_old", title: "Run the tests", body: "pnpm test", topicId: null },
+  ]);
 });
 
 test("two projects can't share a repo key in one workspace", async () => {

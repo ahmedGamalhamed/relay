@@ -10,6 +10,9 @@ const CLOSED = ["released", "dropped"];
 export const TOPIC_BUDGET = 8000;
 export const TOPIC_TITLES = 100;
 const TOPIC_IDS = 20;
+const TOPIC_IDS_BUDGET = 24000;
+// Stands for the id and JSON around a note that is sent in full.
+const NOTE_WRAPPER = 70;
 // Every session reads the topic list, so long descriptions must not fill it.
 export const TOPICS_BRIEF_BUDGET = 3000;
 
@@ -160,27 +163,40 @@ export function notesFound(rows: FoundNote[], topicNames: Map<string, string>, b
 
 type TopicNote = { id: string; title: string; body: string };
 
-/** One topic's notes, newest first: the leading ones in full, the next by title. With ids, those notes in full. */
+// How many of the leading notes go in full. Titles count too, or a topic of short notes would go out whole. The first
+// one goes in full even when it alone passes the budget, so paging always moves on.
+function inFull(notes: TopicNote[], budget: number) {
+  let size = 0;
+  const over = notes.findIndex((note, i) => (size += note.title.length + note.body.length + NOTE_WRAPPER) > budget && i > 0);
+  return over < 0 ? notes.length : over;
+}
+
+/** One topic's notes, newest first: the leading ones in full, the next by title. With ids, those notes, in full while they fit. */
 export function topicReply(
   topic: { name: string; description: string; guide: string },
   notes: TopicNote[],
   opts: { ids?: string[]; offset?: number },
 ): object {
   const full = ({ id, title, body }: TopicNote) => ({ id, title, body });
+  const brief = ({ id, title }: TopicNote) => ({ id, title });
   if (opts.ids) {
     if (opts.ids.length > TOPIC_IDS) throw new Error(`Invalid ids: ${TOPIC_IDS} at most`);
-    const found = opts.ids.map((id) => notes.find((note) => note.id === id));
-    const missing = opts.ids.filter((_, i) => !found[i]);
-    return { notes: found.flatMap((note) => (note ? [full(note)] : [])), ...(missing.length ? { missing } : {}) };
+    const ids = [...new Set(opts.ids)];
+    const found = ids.map((id) => notes.find((note) => note.id === id));
+    const missing = ids.filter((_, i) => !found[i]);
+    const asked = found.flatMap((note) => (note ? [note] : []));
+    const whole = inFull(asked, TOPIC_IDS_BUDGET);
+    const titles = asked.slice(whole).map(brief);
+    return {
+      notes: asked.slice(0, whole).map(full),
+      ...(titles.length ? { titles } : {}),
+      ...(missing.length ? { missing } : {}),
+    };
   }
   const offset = opts.offset ?? 0;
   const rest = notes.slice(offset);
-  let size = 0;
-  // Titles count too, or a topic of short notes would go out whole. The first note of a page goes in full even when it
-  // alone passes the budget, so paging always moves on.
-  const over = rest.findIndex((note, i) => (size += note.title.length + note.body.length) > TOPIC_BUDGET && i > 0);
-  const whole = over < 0 ? rest.length : over;
-  const titles = rest.slice(whole, whole + TOPIC_TITLES).map(({ id, title }) => ({ id, title }));
+  const whole = inFull(rest, TOPIC_BUDGET);
+  const titles = rest.slice(whole, whole + TOPIC_TITLES).map(brief);
   const more = rest.length - whole - titles.length;
   // Later pages go to an agent that has read what the topic is for.
   const { name, description, guide } = topic;

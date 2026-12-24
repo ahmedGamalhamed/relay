@@ -303,7 +303,7 @@ export const TOOL_DEFS: ToolDef[] = [
     title: "Save or correct note",
     effect: "changes",
     description:
-      "Save one fact a later session would need, in a project, the workspace or a topic. With an id, it corrects that note. With an id and a topic, it also moves the note into that topic.",
+      "Save one fact a later session would need, in a project, the workspace or a topic. With an id, it corrects that note. With an id and scope topic, it also moves the note into that topic.",
     inputSchema: {
       type: "object",
       properties: {
@@ -354,7 +354,7 @@ export const TOOL_DEFS: ToolDef[] = [
     title: "Read topic",
     effect: "reads",
     description:
-      "Read a topic: its description, its guide and its notes, newest first. A long topic comes as full notes followed by titles. With ids, it returns those notes in full.",
+      "Read a topic: its description, its guide and its notes, newest first. A long topic comes as full notes followed by titles. With ids, it returns those notes in full, up to 24,000 characters; the rest come back as titles.",
     inputSchema: {
       type: "object",
       properties: {

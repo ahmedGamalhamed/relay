@@ -32,7 +32,7 @@ import {
 } from "./mcp-replies";
 import { parseEdits, writeContext, writeRule } from "./pages";
 import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
-import { getTopicByName, listTopics, liveTopic, saveTopic } from "./topics";
+import { getTopicByName, listTopicNames, listTopics, liveTopic, saveTopic } from "./topics";
 import { assertAllowed, createWorkItem, givenStatus, updateWorkItem } from "./work";
 import { siteName } from "./site";
 import { resourceMetadataUrl } from "./oauth";
@@ -87,7 +87,7 @@ async function findProject(db: Db, workspaceId: string, key: string) {
 async function findTopic(db: Db, workspaceId: string, name: string, readOnly: boolean) {
   const topic = await getTopicByName(db, workspaceId, name);
   if (topic) return topic;
-  const names = (await listTopics(db, workspaceId)).map((row) => row.name);
+  const names = (await listTopicNames(db, workspaceId)).map((row) => row.name);
   const none = `no topics yet.${readOnly ? "" : " save_topic creates one."}`;
   throw new Error(`Topic not found. This workspace has${names.length ? `: ${names.join(", ")}` : ` ${none}`}`);
 }
@@ -177,7 +177,7 @@ async function callTool(
       created,
       brief: await getWorkspaceBrief(db, workspaceId, project.id),
       notes: notesForBrief(await listNotes(db, workspaceId, project.id)),
-      topics: topicsForBrief(await listTopics(db, workspaceId)),
+      topics: topicsForBrief(await listTopicNames(db, workspaceId)),
       work: open,
       inbox: items.filter((item) => item.status === "inbox").length,
       inFlight: activeSessions.map(({ workItemId, actorName, machine }) => ({ workItemId, actorName, machine })),
@@ -247,7 +247,7 @@ async function callTool(
     if (args.project && !project) throw new Error("Project not found");
     const topic = args.topic ? await findTopic(db, workspaceId, String(args.topic), isReadOnly(token)) : null;
     const found = await searchNotes(db, workspaceId, project?.id ?? null, String(args.query || ""), topic?.id);
-    const topics = await listTopics(db, workspaceId);
+    const topics = found.some((note) => note.topicId) ? await listTopicNames(db, workspaceId) : [];
     return notesFound(found, new Map(topics.map((row) => [row.id, row.name])));
   }
   if (name === "list_topics") {

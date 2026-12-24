@@ -13,9 +13,9 @@ async function setup() {
   const read = (args: Record<string, unknown>, as = token) => relay.call(as, "read_topic", args);
   const seo = () => save({ name: "seo", description: "Search and AI answers", guide: "One lesson a note", agent: "codex", machine: "laptop" });
   // Lessons go into a topic through the app until agents can save them.
-  const addNote = async (topicName: string, title: string) => {
+  const addNote = async (topicName: string, title: string, body = `${title} in full`) => {
     const { id } = relay.sqlite.prepare("SELECT id FROM topics WHERE name = ?").get(topicName) as { id: string };
-    const res = await relay.api("notes", { method: "POST", body: { topicId: id, title, body: `${title} in full` } });
+    const res = await relay.api("notes", { method: "POST", body: { topicId: id, title, body } });
     return ((await res.json()) as any).id as string;
   };
   return { relay, token, reader, save, read, seo, addNote };
@@ -48,6 +48,16 @@ test("a topic's notes are read newest first, and by id", async () => {
     notes: [{ id: old, title: "Old", body: "Old in full" }],
     missing: ["note_gone"],
   });
+});
+
+test("read_topic with ids sends long notes in full only up to its budget", async () => {
+  const { read, seo, addNote } = await setup();
+  await seo();
+  const ids: string[] = [];
+  for (const title of ["One", "Two", "Three"]) ids.push(await addNote("seo", title, "x".repeat(8000)));
+  const { data } = await read({ topic: "seo", ids: [...ids, ids[0]] });
+  assert.deepEqual(data.notes.map((note: any) => note.id), ids.slice(0, 2));
+  assert.deepEqual(data.titles, [{ id: ids[2], title: "Three" }]);
 });
 
 test("save_topic changes only the fields it was sent", async () => {
