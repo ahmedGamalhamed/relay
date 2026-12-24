@@ -45,6 +45,7 @@ export async function saveNote(
     id: id("note"),
     workspaceId,
     projectId: input.projectId,
+    topicId: null,
     title: input.title,
     body: input.body,
     createdByUserId: userId,

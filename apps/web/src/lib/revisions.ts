@@ -1,12 +1,13 @@
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Db } from "../db";
-import { contextPages, notes, projects, revisions, rules } from "../db/schema";
+import { contextPages, notes, projects, revisions, rules, topics } from "../db/schema";
 import { canonicalRepoUrl, repoKey } from "./github-url";
 import { isRepoConflict } from "./repo-conflict";
 import { id, now } from "./ids";
+import { assertNameFree } from "./topics";
 
 export type Who = { name: string; machine: string | null };
-export type EntityType = "note" | "context" | "rule" | "project";
+export type EntityType = "note" | "context" | "rule" | "project" | "topic";
 export type Revision = Omit<typeof revisions.$inferSelect, "snapshot"> & { snapshot: Record<string, any> | null };
 
 /** For a project whose repo changed: the last merge check was about another one. */
@@ -151,6 +152,20 @@ export async function restoreRevision(
       .where(eq(notes.id, entityId));
     title = snapshot.title;
     projectId = current.projectId;
+  } else if (entityType === "topic") {
+    current = await db
+      .select()
+      .from(topics)
+      .where(and(eq(topics.id, entityId), eq(topics.workspaceId, workspaceId)))
+      .get();
+    if (!current) throw new Error("Topic not found");
+    await assertNameFree(db, workspaceId, snapshot.name, entityId);
+    await db
+      .update(topics)
+      .set({ name: snapshot.name, description: snapshot.description, guide: snapshot.guide, removedAt: snapshot.removedAt ?? null, updatedAt: stamp, updatedBy: who.name })
+      .where(eq(topics.id, entityId));
+    title = snapshot.name;
+    projectId = null;
   } else {
     current = await db
       .select()

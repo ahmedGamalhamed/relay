@@ -71,6 +71,7 @@ import {
 import { siteName } from "./site";
 import { getNote, listNotes, removeNote, saveNote } from "./notes";
 import { writeContext, writeRule } from "./pages";
+import { listTopics, removeTopic, saveTopic, TOPIC_REMOVED, TOPICS_FULL, updateTopic } from "./topics";
 import { listRevisions, recentChanges, restoreRevision, type EntityType, type Who } from "./revisions";
 
 type WorkRow = typeof workItems.$inferSelect;
@@ -134,7 +135,7 @@ async function writeAs(run: () => Promise<Response>): Promise<Response> {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Request failed";
     if (message.endsWith("not found")) return json({ error: message }, 404);
-    if (message.startsWith("Invalid ")) return json({ error: message }, 400);
+    if (message.startsWith("Invalid ") || message === TOPICS_FULL || message === TOPIC_REMOVED) return json({ error: message }, 400);
     if (message === "Another project already uses this repo") return json({ error: message }, 409);
     if (message === "Nothing to restore" || message === "Title is required") return json({ error: message }, 400);
     throw error;
@@ -714,6 +715,40 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const body = await readJson<{ reason?: string }>(request).catch(() => ({}) as { reason?: string });
     return writeAs(async () => {
       await removeNote(db, user.workspaceId, noteMatch[1], who(user), body.reason?.trim() || "Removed in the app");
+      return json({ ok: true });
+    });
+  }
+
+  if (route === "topics" && method === "GET") {
+    const removed = url.searchParams.get("removed") === "1";
+    return json(await listTopics(db, user.workspaceId, { removed }));
+  }
+
+  if (route === "topics" && method === "POST") {
+    const body = await readJson<{ name: string; description: string; guide?: string }>(request);
+    return writeAs(async () => {
+      const { topic } = await saveTopic(db, user.workspaceId, user.id, who(user), {
+        name: String(body.name || ""),
+        description: String(body.description ?? ""),
+        guide: String(body.guide ?? ""),
+        createOnly: true,
+      });
+      return json(topic, 201);
+    });
+  }
+
+  const topicMatch = route.match(/^topics\/([^/]+)$/);
+  if (topicMatch && method === "PATCH") {
+    const body = await readJson<{ name?: string; description?: string; guide?: string }>(request);
+    return writeAs(async () => {
+      await updateTopic(db, user.workspaceId, topicMatch[1], who(user), body);
+      return json({ ok: true });
+    });
+  }
+  if (topicMatch && method === "DELETE") {
+    const body = await readJson<{ reason?: string }>(request).catch(() => ({}) as { reason?: string });
+    return writeAs(async () => {
+      await removeTopic(db, user.workspaceId, topicMatch[1], who(user), body.reason?.trim() || "Removed in the app");
       return json({ ok: true });
     });
   }
