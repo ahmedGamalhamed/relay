@@ -518,6 +518,50 @@ test("after a session ended in the middle of a turn, a person's click isn't Veri
   }
 });
 
+test("that end counts for a task a helper holds too, also when the helper's reports arrive after it", async () => {
+  const UNSURE = ["unverified", "Couldn't confirm what the code looks like now."];
+  const helper = { agentId: "helper" };
+  const click = async (relay: Relay, work: string) => {
+    await patch(relay, `work/${work}`, { status: "built" });
+    const { proof } = stored(relay, work);
+    return [proof.verdict, proof.reason];
+  };
+  {
+    const { relay, token } = await setup();
+    const work = await claim(relay, token, helper);
+    await send(token, { ...helper, checks: [check()], state: state() });
+    // Another session's task keeps its verdict.
+    const other = await claim(relay, token, { session: "s2" });
+    await send(token, { session: "s2", checks: [check()], state: state() });
+    await send(token, { stopped: "ended", open: true });
+    const [handoff] = all(relay, "SELECT facts FROM handoffs WHERE work_item_id = ?", work);
+    assert.deepEqual(JSON.parse(handoff.facts).checks.map((row: Row) => row.ranOn), ["unknown"]);
+    assert.deepEqual(await click(relay, work), UNSURE);
+    assert.equal((await click(relay, other))[0], "verified");
+  }
+  {
+    // Read after the end, the helper's own state says again what the code is.
+    const { relay, token } = await setup();
+    const work = await claim(relay, token, helper);
+    await send(token, { ...helper, checks: [check()], state: state() });
+    await send(token, { stopped: "ended", open: true });
+    await send(token, { ...helper, state: state() });
+    assert.equal((await click(relay, work))[0], "verified");
+  }
+  {
+    const { relay, token } = await setup();
+    await send(token, { state: state() });
+    const work = (await relay.call(token, "create_work", { project: "app", type: "task", title: "Search" })).data.id as string;
+    const { session } = (await relay.call(token, "claim_work", { id: work, agent: "Claude Code" })).data;
+    const claimed = { ...helper, claimed: { work, session }, state: state(), sentAt: tick() };
+    const tested = { ...helper, checks: [check()], sentAt: tick() };
+    await send(token, { stopped: "ended", open: true });
+    await send(token, claimed);
+    await send(token, tested);
+    assert.deepEqual((await click(relay, work))[0], "unverified");
+  }
+});
+
 test("a handoff's facts and the task page say the same of a check once a newer one showed other code", async () => {
   const lint = (contentId: string) => check({ core: "pnpm lint", kind: "lint", contentId, listed: "pnpm lint" });
   const cases: Array<[string, Record<string, unknown>, string, Record<string, string>, string[]?]> = [

@@ -261,8 +261,8 @@ folder later. Moving the task to any other status clears it.
 **When a person marks it built,** the verdict is about the code as the agent last reported it. If a newer check of the same
 session ran on other code, the verdict is Verified only if that code passed its checks too. That includes a helper's check
 in a worktree of its own, so such a task can be Unverified until the turn ends and the session's own state arrives. If the
-session ended in the middle of a turn, nobody knows what the code is, so the task is Unverified until a state read after
-that end arrives. The facts of a handoff go by the same rule.
+session ended in the middle of a turn, nobody knows what the code is. So its tasks, also those its subagents hold, are
+Unverified until a state read after that end arrives. The facts of a handoff go by the same rule.
 
 **The folder must hold still while a check runs.** The content id is taken before and after. If they differ, because
 another session edited a file or the check rewrote one (`lint --fix`), the result doesn't count and the check has to

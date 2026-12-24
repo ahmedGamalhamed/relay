@@ -244,12 +244,15 @@ const cannotTell = (db: Db, runId: string, at: number) =>
     })
     .where(eq(agentRuns.id, runId));
 
-/** Notes on the state that the session ended in the middle of a turn. A state read after that says again what the code is. */
-const endedOpen = (db: Db, runId: string, at: number) =>
+/**
+ * Notes on the state of every run of the session that it ended in the middle of a turn, as a subagent's task ends with it.
+ * A state read after that says again what the code is.
+ */
+const endedOpen = (db: Db, { workspaceId, agentSessionId }: Agent, at: number) =>
   db
     .update(agentRuns)
     .set({ state: sql`json_set(${agentRuns.state}, '$.open', max(${at}, coalesce(json_extract(${agentRuns.state}, '$.open'), 0)))` })
-    .where(eq(agentRuns.id, runId));
+    .where(and(eq(agentRuns.workspaceId, workspaceId), eq(agentRuns.agentSessionId, agentSessionId)));
 
 /** Points the run at the newest of its claims. */
 function followNewest(db: Db, runId: string) {
@@ -300,7 +303,10 @@ function writeEnd(db: Db, agent: Agent, at: number) {
   return [remember, markEnded(db, agent.agentId ? runOf(agent, agent.agentId) : everyRun, at)] as const;
 }
 
-/** What arrived before a subagent's claim, and so was kept on the main run: its checks since then, and an end. */
+/**
+ * What arrived before a subagent's claim, and so was kept on the main run: its checks since then, an end, and whether
+ * that was in the middle of a turn.
+ */
 function takeFromMain(db: Db, run: Run, main: Run) {
   const offset = (runId: string) => sql`(SELECT clock_offset FROM agent_runs WHERE id = ${runId})`;
   const firstClaim = sql`(SELECT json_extract(claims, '$[0].at') FROM agent_runs WHERE id = ${run.id})`;
@@ -321,6 +327,13 @@ function takeFromMain(db: Db, run: Run, main: Run) {
       sql`(SELECT coalesce(max(ended.value), 0) FROM agent_runs main, json_each(main.ends) ended
         WHERE main.id = ${main.id} AND ended.key IN ('', ${run.agentId}))`,
     ),
+    db
+      .update(agentRuns)
+      .set({
+        state: sql`json_patch(${agentRuns.state}, json_object('open', coalesce(
+          (SELECT json_extract(main.state, '$.open') FROM agent_runs main WHERE main.id = ${main.id}), json_extract(${agentRuns.state}, '$.open'))))`,
+      })
+      .where(eq(agentRuns.id, run.id)),
   ] as const;
 }
 
@@ -718,7 +731,7 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
       .set({ workItemId: taskAt(run.id, sql`(${runChecks.ranAt} - agent_runs.clock_offset)`) })
       .where(eq(runChecks.runId, run.id)),
   ];
-  const before = [moveChecks(db, run.id, offset), update, ...(link ?? []), ...(unsure ? [cannotTell(db, run.id, sentAt)] : []), ...(isOpenEnd ? [endedOpen(db, run.id, sentAt)] : [])] as const;
+  const before = [moveChecks(db, run.id, offset), update, ...(link ?? []), ...(unsure ? [cannotTell(db, run.id, sentAt)] : []), ...(isOpenEnd ? [endedOpen(db, run, sentAt)] : [])] as const;
   const results: unknown[] = await db.batch([
     ...before,
     ...inserts,
