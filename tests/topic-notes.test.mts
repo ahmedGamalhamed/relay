@@ -202,6 +202,62 @@ test("a move into a full topic is refused and the note stays put", async () => {
   assert.equal((await history(saved.id)).length, 1);
 });
 
+test("a move from one topic into a full one is refused and the note stays in its topic", async () => {
+  const { topic, newTopic, add, history, row, move, fill } = await setup();
+  const note = await add({ topicId: topic.id });
+  const full = await newTopic("performance");
+  fill(full.id, 300);
+  await assert.rejects(move(note.id, full.id), /300 notes/);
+  assert.equal(row(note.id).topic_id, topic.id);
+  assert.equal((await history(note.id)).length, 1);
+});
+
+test("a move into a removed topic is refused and the note stays put", async () => {
+  const { relay, project, topic, history, row, move, saveProjectNote } = await setup();
+  const saved = await saveProjectNote();
+  assert.equal((await relay.api(`topics/${topic.id}`, { method: "DELETE", body: {} })).status, 200);
+  await assert.rejects(move(saved.id, topic.id), { message: "Topic not found" });
+  assert.equal(row(saved.id).project_id, project.id);
+  assert.equal(row(saved.id).topic_id, null);
+  assert.equal((await history(saved.id)).length, 1);
+});
+
+test("restoring a removed note into a full topic is refused and it stays removed", async () => {
+  const { topic, add, del, history, restore, row, fill } = await setup();
+  const note = await add({ topicId: topic.id });
+  assert.equal((await del(note.id)).status, 200);
+  fill(topic.id, 300);
+  const [removal] = await history(note.id);
+  await refused(restore(removal.id), /^This topic has 300 notes, the most it can hold\./);
+  assert.ok(row(note.id).removed_at);
+  assert.equal((await history(note.id)).length, 2);
+});
+
+test("restoring a version that moves a note back into a topic that has filled is refused", async () => {
+  const { topic, newTopic, add, history, restore, row, move, fill } = await setup();
+  const note = await add({ topicId: topic.id });
+  const other = await newTopic("performance");
+  await move(note.id, other.id);
+  fill(topic.id, 300);
+  const [moved] = await history(note.id);
+  await refused(restore(moved.id), /300 notes/);
+  assert.equal(row(note.id).topic_id, other.id);
+});
+
+test("restoring never moves a note into a removed topic; only the text comes back", async () => {
+  const { relay, topic, newTopic, add, history, restore, row, move, patch } = await setup();
+  const note = await add({ topicId: topic.id, body: "first" });
+  const other = await newTopic("performance");
+  await move(note.id, other.id);
+  assert.equal((await patch(note.id, { body: "second" })).status, 200);
+  assert.equal((await relay.api(`topics/${topic.id}`, { method: "DELETE", body: {} })).status, 200);
+  // The version from before the move, which was in the removed topic.
+  const beforeMove = (await history(note.id)).find((r: any) => r.snapshot?.topicId === topic.id);
+  assert.equal((await restore(beforeMove.id)).status, 200);
+  assert.equal(row(note.id).topic_id, other.id);
+  assert.equal(row(note.id).body, "first");
+});
+
 test("a move can't take a note past a topic note's size", async () => {
   const { project, topic, row, move, saveProjectNote } = await setup();
   const saved = await saveProjectNote({ body: "x".repeat(8001) });
