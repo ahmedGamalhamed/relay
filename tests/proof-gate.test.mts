@@ -442,6 +442,47 @@ test("a person's click isn't Verified when someone else had the task since, or i
   assert.equal(stored(relay, work).proof.reason, "Code changed after the last passing check.");
 });
 
+test("a person's click isn't Verified once a helper's check showed other code", async () => {
+  const { relay, token } = await setup();
+  const lint = (over: Record<string, unknown> = {}) => check({ core: "pnpm lint", kind: "lint", ...over });
+  const click = async (work: string) => {
+    await patch(relay, `work/${work}`, { status: "built" });
+    const { verdict, reason } = stored(relay, work).proof;
+    return [verdict, reason];
+  };
+  const passed = ["verified", "Checks passed on the current code."];
+  const edited = ["unverified", "Code changed after the last passing check."];
+  let sessions = 0;
+  /** The main session's tests passed on content-1. Then these came in before its turn ended: a lint on that content, or a report. */
+  const after = async (...reports: { on?: string; make?: () => Record<string, unknown>; [field: string]: unknown }[]) => {
+    const session = `main-${++sessions}`;
+    const work = await claim(relay, token, { session });
+    await send(token, { session, checks: [check()], state: state() });
+    // Checks are made here, as each has the time it ran at.
+    for (const { on, make = () => ({ checks: [lint({ contentId: on })] }), ...over } of reports) await send(token, { session, ...make(), ...over });
+    return click(work);
+  };
+  const helper = { agentId: "helper" };
+  const elsewhere = { agentId: "other", folder: "f2" };
+  assert.deepEqual(await after({ ...helper, on: "content-1" }), passed, "the same code");
+  assert.deepEqual(await after({ ...helper, on: "content-2" }), edited, "a helper edited");
+  assert.deepEqual(await after({ ...helper, make: () => ({ checks: [lint({ result: "unknown", why: "changed", contentId: null })] }) }), ["unverified", "Couldn't confirm what the code looks like now."], "code changed while it ran");
+  // A second helper, in a worktree of its own, says nothing about the main folder.
+  assert.deepEqual(await after({ ...helper, on: "content-2" }, { ...elsewhere, on: "content-1" }), edited, "another helper on the old code");
+  assert.deepEqual(await after({ ...helper, on: "content-2" }, { ...elsewhere, make: () => ({ checks: [check({ contentId: "content-3" })] }) }), edited, "another helper's tests passed");
+  assert.deepEqual(await after({ on: "content-2" }, { ...elsewhere, on: "content-1" }), edited, "the main session edited");
+  // The main session's own check is about the main folder.
+  assert.deepEqual(await after({ ...helper, on: "content-2" }, { on: "content-1" }), passed, "undone");
+  assert.deepEqual(await after({ ...helper, on: "content-2" }, { make: () => ({ state: state() }) }), passed, "the turn ended on the tested code");
+
+  // A helper that claimed the task itself.
+  const own = { session: "s-own", agentId: "helper" };
+  const work = await claim(relay, token, own);
+  await send(token, { ...own, checks: [check()], state: state() });
+  await send(token, { ...own, checks: [lint({ contentId: "content-2" })] });
+  assert.deepEqual(await click(work), edited);
+});
+
 test("a token can't use the app's routes, so it can't pass for a person", async () => {
   const { relay, token } = await setup();
   await requireProof(relay);

@@ -107,15 +107,11 @@ const judgedRun = ({ item, runs }: Task): TaskRun | undefined =>
     .filter((entry) => entry.workItemId === item.id)
     .sort((a, b) => (b.statusCheckAt ?? 0) - (a.statusCheckAt ?? 0) || b.lastSeenAt - a.lastSeenAt)[0];
 
-/**
- * The last check that says what the code was like after the run read it: by its content id, or by a change while it ran.
- * A helper's says nothing, as it may have a folder of its own.
- */
-const newerCheck = <T extends CheckRow & { agentId: string }>(checks: T[], read: Read) =>
+/** The checks that say what the code was like after the run read it, newest first: by content id, or by a change while one ran. */
+const newerChecks = <T extends CheckRow>(checks: T[], read: Read) =>
   checks
-    .filter((check) => check.runId === read.runId && !check.agentId && check.ranAt > read.at && (check.contentId !== null || check.why === "changed"))
-    .sort((a, b) => a.ranAt - b.ranAt)
-    .at(-1);
+    .filter((check) => check.runId === read.runId && check.ranAt > read.at && (check.contentId !== null || check.why === "changed"))
+    .sort((a, b) => b.ranAt - a.ranAt);
 
 function judge(task: Task, by: By): Proof {
   const { item, project, runs } = task;
@@ -135,14 +131,21 @@ function judge(task: Task, by: By): Proof {
   }
   if (by.type === "human") {
     const contentId = lastContent(task, item.id);
-    const read = lastRun(task)?.read;
+    const run = lastRun(task);
+    const read = run?.read;
     const proof = decideProof({ checks, contentId, read, required, fresh: true });
-    const newer = contentId !== null && read ? newerCheck(checks, read) : undefined;
-    if (!newer) return proof;
-    const since = { ...read!, at: newer.ranAt, earliest: newer.earliest ?? read!.earliest };
-    const later = decideProof({ checks, contentId: newer.contentId, read: since, required, fresh: true });
-    // It can only take Verified away: nobody knows of an edit after that check until the turn ends.
-    return later.verdict === "verified" && proof.verdict !== "verified" ? proof : later;
+    if (contentId === null || !run || !read) return proof;
+    const newer = newerChecks(checks, read);
+    const judgeAt = (check: (typeof newer)[number]) =>
+      decideProof({ checks, contentId: check.contentId, read: { ...read, at: check.ranAt, earliest: check.earliest ?? read.earliest }, required, fresh: true });
+    // These can only take Verified away: nobody knows of an edit after such a check until the turn ends.
+    const own = newer.find((check) => check.agentId === run.agentId);
+    const last = own ? judgeAt(own) : proof;
+    if (last.verdict !== "verified" || proof.verdict !== "verified") return last.verdict === "verified" ? proof : last;
+    // A helper may work in the same folder or in one of its own, so each of its checks since then counts against the task.
+    const shown = own ? own.contentId : contentId;
+    const helpers = newer.filter((check) => check.agentId !== run.agentId && check.ranAt > (own?.ranAt ?? read.at) && check.contentId !== shown);
+    return helpers.map(judgeAt).find(({ verdict }) => verdict !== "verified") ?? last;
   }
   const run = judgedRun(task);
   return decideProof({ checks, contentId: run?.state?.contentId ?? null, read: run?.read, required, fresh: run !== undefined && isFresh(task, run) });
@@ -192,7 +195,7 @@ function howTo({ item, project, runs }: Task, proof: Proof, then: string, kept: 
       : `To prove it, claim it with claim_work, run its checks, then ${then}.`;
   }
   const { rerun } = proof;
-  // A listed check counts only as it is listed. Any other is also given in words, as Windows PowerShell has no "&&".
+  // A listed check is given as it is listed. Any other is also given in words, as Windows PowerShell has no "&&".
   const place = rerun !== null && !ownChecks(project).includes(rerun) ? placeOf(rerun) : null;
   const where = place ? `in the ${place.folder} folder (\`${rerun}\`), on its own and` : "in the repo's main folder, on its own and";
   const run = rerun === null ? "run all the project's tests on their own, without a pipe" : `run \`${place?.command ?? rerun}\` ${where} without a pipe`;

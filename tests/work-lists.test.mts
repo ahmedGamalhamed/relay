@@ -317,8 +317,8 @@ test("the checks so far never claim more than the verdict that a person's click 
         return work;
       },
     },
-    "tested, then a helper linted in a worktree of its own": {
-      words: `${NOT_KNOWN},passed`, reason: "Checks passed on the current code.",
+    "tested, then a helper linted in a worktree of its own, before the turn ends": {
+      words: "passed,passed on older code", reason: "Code changed after the last passing check.",
       make: async (session) => {
         const work = await claim("Search", session);
         await passed(session);
