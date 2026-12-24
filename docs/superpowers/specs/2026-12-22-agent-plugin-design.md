@@ -206,7 +206,7 @@ An automatic handoff has no next action of its own, because no one stated one. I
 A new endpoint returns the brief as text, built from the same data as `open_project`.
 
 - **At most 8,000 characters.** Claude Code cuts hook text at 10,000. Order: rules, the latest handoff and its recorded
-  facts, open work, notes, context. Whatever doesn't fit is listed by title with the tool that reads it.
+  facts, open work, notes, the topics' names and descriptions, context. Whatever doesn't fit is listed by title with the tool that reads it.
 - It opens by saying that `open_project` has already run. The server instructions change from "call `open_project`
   first" to "call it first unless the brief is already here".
 - **After a compaction:** rules, the claimed task and its facts only, not the whole brief.

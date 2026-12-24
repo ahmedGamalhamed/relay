@@ -16,6 +16,7 @@ import { listNotes, notesForBrief } from "./notes";
 import { clip, hasBreaks, LONGEST_TITLE, oneLine, person, quote, shortTitle } from "./plain-text";
 import { ownChecks, pickProject, projectsByAge, type ProjectRow } from "./projects";
 import { startRun, startWrites, type Start } from "./runs";
+import { listTopicNames } from "./topics";
 
 const LONGEST = 8000; // Claude Code cuts what a hook returns at 10,000.
 const LIST_ROOM = 500; // For the titles of what a section leaves out, until it is clear how much room is left.
@@ -211,9 +212,10 @@ async function shortBrief(db: Db, workspaceId: string, project: ProjectRow, run:
 async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: Run | undefined, writes: BatchItem<"sqlite">[]) {
   // Read again, because the session may just have claimed its task.
   const ownSession = sql`(SELECT session_id FROM agent_runs WHERE id = ${run?.id ?? ""})`;
-  const [r1, r2, r3, r4, r5, r6, notes, open, claims, [latest], runs, checks, [own], [inbox]] = await db.batch([
+  const [r1, r2, r3, r4, r5, r6, notes, topics, open, claims, [latest], runs, checks, [own], [inbox]] = await db.batch([
     ...briefReads(db, workspaceId, project.id),
     listNotes(db, workspaceId, project.id),
+    listTopicNames(db, workspaceId),
     db
       .select({ id: workItems.id, title: workItems.title, status: workItems.status })
       .from(workItems)
@@ -275,6 +277,15 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
     if (parts.length) sections.push({ heading, parts, gap: "\n\n", what, where });
   };
   pages("## Notes", "note", `search_notes (project: "${slug}") finds them.`, notesForBrief(notes, Infinity).full);
+  if (topics.length) {
+    sections.push({
+      heading: "## Topics\nWhat earlier sessions learned about a subject, on any project. Before work on one of these, call read_topic.",
+      parts: topics.map(({ name, description }) => ({ title: name, text: `### ${name}\n${quoted(description)}`.trim() })),
+      gap: "\n",
+      what: "topic",
+      where: "list_topics has them all.",
+    });
+  }
   pages("## Context", "page", `get_workspace_brief (project: "${slug}") has the text.`, brief.context);
   return { sections, held: held[0] };
 }

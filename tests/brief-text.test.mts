@@ -145,6 +145,27 @@ test("rules come first, then the latest handoff with its facts, open work, notes
   assert.doesNotMatch(text, /Not shown|utomatic/);
 });
 
+test("the brief lists the topics, since the agent doesn't call open_project, and never another workspace's or a removed one", async () => {
+  const { relay, token } = await setup();
+  await must(relay, token, "save_topic", { name: "seo", description: "Titles and links.\nRead it before page work." });
+  await must(relay, token, "save_note", { scope: "topic", topic: "seo", title: "Short titles", body: "They are cut at 60." });
+  await must(relay, token, "save_topic", { name: "gone", description: "Old" });
+  relay.sqlite.exec("UPDATE topics SET removed_at = 1 WHERE name = 'gone'");
+  await page(relay, token, "Stack", "Astro on Workers.");
+  const { text } = await start(token);
+  inOrder(text, ["## Topics", "read_topic", "### seo\n> Titles and links.\n> Read it before page work.", "## Context"]);
+  assert.doesNotMatch(text, /gone|Short titles|cut at 60/);
+  assert.match((await start((await relay.token("reader", "read")).token)).text, /### seo/);
+
+  // Long notes don't push the topic out.
+  for (let i = 0; i < 12; i += 1) await note(relay, token, `Note ${i}`, "Long words. ".repeat(80));
+  assert.match((await start(token, { session: "s2" })).text, /## Topics[^]*\bseo\b/);
+
+  await relay.devSignIn("other@example.com", "Other");
+  await relay.addProject();
+  assert.doesNotMatch((await start((await relay.token()).token)).text, /Topics|seo/);
+});
+
 test("the brief says how many tasks wait in Inbox, and gives none of them as open work", async () => {
   const { relay, token } = await setup();
   const brief = async () => (await start(token, { session: "s9" })).text;
