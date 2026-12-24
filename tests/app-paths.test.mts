@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterSignIn, asksAboutReleases, changedField, changedFields, errorText, mergeLabel, noteByline, opensCapture, openTicketMerge, projectsKey, releaseNote, signInPath, tooSoonAfterChange } from "../apps/web/src/app/logic.ts";
+import { afterSignIn, asksAboutReleases, changedField, changedFields, errorText, mergeLabel, noteByline, opensCapture, openTicketMerge, projectsKey, releaseNote, restoreMovesNote, signInPath, tooSoonAfterChange } from "../apps/web/src/app/logic.ts";
 
 test("signing in again returns to the same screen", () => {
   const path = signInPath({ pathname: "/app/work/1", search: "?a=1" });
@@ -105,4 +105,19 @@ test("a note a person wrote keeps their name after someone else changes it", () 
   assert.equal(noteByline({ agent: null, machine: null, updatedBy: "claude-code", createdBy: "Ahmed" }), "Ahmed · changed by claude-code");
   assert.equal(noteByline({ agent: null, machine: null, updatedBy: "Ahmed", createdBy: "Ahmed" }), "Ahmed");
   assert.equal(noteByline({ agent: "codex", machine: "laptop", updatedBy: "Ahmed", createdBy: null }), "codex on laptop · changed by Ahmed");
+});
+
+test("a note's history says when restoring a version would also move the note", () => {
+  const inProject = { projectId: "p1", topicId: null };
+  const inTopic = { projectId: null, topicId: "t1" };
+  const version = (snapshot: Record<string, unknown> | null, entityType = "note") => ({ entityType, snapshot });
+  assert.equal(restoreMovesNote(version({ title: "A", ...inProject }), inProject), false);
+  assert.equal(restoreMovesNote(version({ projectId: null, topicId: null }), inTopic), true);
+  assert.equal(restoreMovesNote(version({ projectId: null, topicId: "t2" }), inTopic), true);
+  assert.equal(restoreMovesNote(version(inProject), { projectId: "p2", topicId: null }), true);
+  assert.equal(restoreMovesNote(version(null), inTopic), false);
+  assert.equal(restoreMovesNote(version({ name: "seo" }, "topic"), inTopic), false);
+  // A version from before notes had topics has no topicId.
+  assert.equal(restoreMovesNote(version({ projectId: "p1" }), inProject), false);
+  assert.equal(restoreMovesNote(version({ projectId: null }), { projectId: null, topicId: null }), false);
 });

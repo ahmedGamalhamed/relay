@@ -40,6 +40,16 @@ export function changedFields(before: Record<string, string>, after: Record<stri
   return changes.some(Boolean) ? Object.assign({}, ...changes) : null;
 }
 
+/** Whether restoring a note's version would also move it: the snapshot holds the place the note was in then. */
+export function restoreMovesNote(
+  revision: { entityType: string; snapshot: Record<string, unknown> | null },
+  place: { projectId: string | null; topicId: string | null },
+) {
+  const { entityType, snapshot } = revision;
+  if (entityType !== "note" || !snapshot) return false;
+  return (snapshot.projectId ?? null) !== (place.projectId ?? null) || (snapshot.topicId ?? null) !== (place.topicId ?? null);
+}
+
 /** The message in a failed reply. */
 export function errorText(reply: string, status: number) {
   try {

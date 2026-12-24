@@ -29,6 +29,7 @@ export function NotesPanel({ projectId, topicId, refresh, onChanged }: { project
   const save = async (change: Record<string, string>) => {
     if (editing === "new") await api("notes", { method: "POST", body: topicId ? { ...change, topicId } : { ...change, projectId: projectId || null } });
     else if (editing) await api(`notes/${editing.id}`, { method: "PATCH", body: change });
+    setSearch(""); // The saved note may not match what was searched for, and hiding it would read as a failed save.
     if (showRemoved) setShowRemoved(false); // A new note wouldn't show among the removed ones. This loads the list too.
     else await list.reload();
     onChanged?.();
@@ -75,7 +76,7 @@ export function NotesPanel({ projectId, topicId, refresh, onChanged }: { project
         ))}
       </div>
       {editing && <EntryDialog title={editing === "new" ? "Add note" : "Edit note"} label="The fact a later session would need" entry={editing === "new" ? undefined : editing} save={save} onClose={() => setEditing(null)} />}
-      {history && <HistoryDialog entityType="note" entityId={history} onClose={() => setHistory(null)} onRestored={() => void reloadAll()} />}
+      {history && <HistoryDialog entityType="note" entityId={history} place={list.data?.find((note) => note.id === history)} onClose={() => setHistory(null)} onRestored={() => void reloadAll()} />}
     </section>
   );
 }
