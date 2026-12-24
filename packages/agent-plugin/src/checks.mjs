@@ -186,9 +186,9 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     movedAgain ||= ranMoved;
     moves++;
   };
-  const addListed = (text, unsure, places, words = []) => {
+  const addListed = (text, unsure, places, words = [], at = folder) => {
     const check = { kind: "listed", core: text, shown: text, exact: text, full: true, whole: true, listed: text };
-    add(check, folder, unsure, places, existing(folder, words.map((word) => word.value)));
+    add(check, at, unsure, places, existing(at, words.map((word) => word.value)));
   };
   /** What those words name on the disk. A path that starts with two slashes may be on another computer. */
   const existing = (from, words) =>
@@ -290,9 +290,27 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
   };
 
   // A listed chain is written from the repo root. From anywhere else it couldn't be run again as listed.
-  const atRoot = folders.start !== null && folders.inRepo(folders.start) === "";
-  const isListed = own.has(all) && (!chain || atRoot);
-  if (isListed && chain) addListed(all);
+  const isRoot = (path) => path !== null && folders.inRepo(path) === "";
+  /** The listed chain that this command is, also with a cd to the repo root before it or 2>&1 after it. */
+  const findChain = () => {
+    if (!chain) return null;
+    if (own.has(all)) return isRoot(folders.start) ? all : null;
+    const typed = hidden || piped ? null : plainChain(command, segments);
+    if (!typed) return null;
+    const [[cd, ...targets], ...rest] = typed.words;
+    const target = cd === "cd" && targets.length === 1 ? folders.cd(folders.start, segments[0]) : null;
+    const parts = isRoot(target) && !missing(target) ? rest : isRoot(folders.start) ? typed.words : null;
+    if (!parts) return null;
+    const isSame = (text) => {
+      const parsed = split(text, powershell, isSetup);
+      const entry = parsed.segments.length > 1 && !parsed.hidden && !parsed.piped ? plainChain(text, parsed.segments) : null;
+      return entry && JSON.stringify(entry.words) === JSON.stringify(parts) && (entry.redirect === "" || entry.redirect === typed.redirect);
+    };
+    return [...own].find(isSame) ?? null;
+  };
+  const listedChain = findChain();
+  const isListed = listedChain !== null || (!chain && own.has(all));
+  if (listedChain !== null) addListed(listedChain, false, undefined, [], folders.top);
   // A listed chain also gives the checks inside it, so that its pass clears their failures.
   for (const segment of segments) {
     const from = folder;
@@ -301,16 +319,16 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     ranMoved ||= moves > 0 && moves === before;
     touched ||= Boolean(segment.writes); // also what a check writes, for those after it
     visited.push(from);
-    mentioned.push(...existing(from, segment.map((word) => word.value)));
+    if (listedChain !== null) mentioned.push(...existing(from, segment.map((word) => word.value)));
   }
-  if (isListed && chain) {
+  if (listedChain !== null) {
     const [own, ...inside] = found;
     own.places = [...visited, ...inside.flatMap((check) => check.places)];
     own.named = [...mentioned, ...inside.flatMap((check) => check.named)];
     own.swapped = movedAgain;
     // The project vouches for its chain, not for a check inside it that may have run on other files. A failure of that
     // one belongs to the chain, so that the chain's pass clears it.
-    for (const check of inside) if (check.swapped) check.listed ??= all;
+    for (const check of inside) if (check.swapped) check.listed ??= listedChain;
   }
 
   return found.map(({ doubtful, touched, ...check }, index) => {
@@ -319,6 +337,19 @@ export function parseChecks(command, { shell = "bash", cwd, root, listed = [], e
     const why = hides || doubtful ? "hidden" : piped ? "piped" : null;
     return { ...check, certain: why === null && !check.swapped, why };
   });
+}
+
+/**
+ * The words of each command in a chain, as typed, and the 2>&1 after the last one, if any. Null if there is anything
+ * else, such as a redirect into a file, or if "&&" isn't all that joins them.
+ */
+function plainChain(text, segments) {
+  const words = segments.flat();
+  const starts = new Set(segments.map(([first]) => first));
+  const isPlain = words.every((word, i) => text.slice(words[i - 1]?.end ?? 0, word.start).trim() === (i > 0 && starts.has(word) ? "&&" : ""));
+  const redirect = text.slice(words.at(-1).end).trim();
+  if (!isPlain || !["", "2>&1"].includes(redirect)) return null;
+  return { words: segments.map((segment) => segment.map((word) => word.raw)), redirect };
 }
 
 /** A check's arguments, each marked if it leaves what is checked unchanged. */
@@ -628,6 +659,7 @@ function folderRules(root, cwd) {
   const top = join(null, clean(root));
   const fold = (path) => (windows ? path.toLowerCase() : path);
   return {
+    top,
     start: cwd ? join(top, cwd) : top,
     join,
     cd(from, [name, ...args]) {

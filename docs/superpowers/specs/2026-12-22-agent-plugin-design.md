@@ -204,6 +204,10 @@ A new endpoint returns the brief as text, built from the same data as `open_proj
 **Recognised checks:** the common test, type-check, lint and build commands of the main ecosystems (pnpm, npm, yarn,
 bun, pytest, go, cargo, dotnet and similar). A project can list its own instead, in its settings.
 
+**A listed chain,** such as `pnpm lint && pnpm test`, counts when it runs from the repo root with the same commands,
+joined by `&&`. Only two things may be added: one plain `cd` to the repo root before it, and `2>&1` after it. With a
+pipe, a redirect into a file, another command or a changed word, it isn't the listed check.
+
 **A result counts only when it is certain:**
 
 | Command | Counts? |

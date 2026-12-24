@@ -848,6 +848,105 @@ test("a listed chain is the project's own check only from the repo root", () => 
   one("./ci.sh", { kind: "listed", subdir: "web" }, { root: "/repo", cwd: "/repo/web", listed: ["./ci.sh"] });
 });
 
+test("a listed chain still counts with a cd to the repo root before it or 2>&1 after it, and with nothing else", () => {
+  const chain = "pnpm lint && cd web && pnpm test";
+  const folders = ["/repo", "/repo/web", "d:/my repo", "d:/my repo/web"];
+  // Windows ignores letter case.
+  const exists = (path: string) => folders.includes(path.replace(/^D:/, "d:"));
+  const read = (command: string, { listed = [chain], ...options }: Options = {}) => parseChecks(command, { root: "/repo", cwd: "/repo", exists, listed, ...options });
+  // The id is made from the first three.
+  const own = (command: string, options?: Options) =>
+    read(command, options).filter((check) => check.kind === "listed").map(({ subdir, exact, trimmed, listed, certain, swapped }) => [subdir, exact, trimmed, listed, certain, swapped]);
+  const counts = [["", chain, false, chain, true, false]];
+  assert.deepEqual(own(chain), counts);
+  const web = { cwd: "/repo/web" };
+  const windows = { root: "D:\\my repo", cwd: "D:\\my repo" };
+  const powershell = { ...windows, shell: "powershell" };
+  const allowed: [string, Options?][] = [
+    [`cd /repo && ${chain}`],
+    [`cd "/repo" && ${chain} 2>&1`],
+    [`cd . && ${chain}`],
+    [`${chain} 2>&1`],
+    [` pnpm  lint  &&\n cd web&&pnpm test  2>&1 `],
+    [`cd /repo && ${chain}`, web],
+    [`cd .. && ${chain}`, web],
+    [`cd "D:\\my repo" && ${chain} 2>&1`, windows],
+    [`cd '/d/my repo' && ${chain}`, windows],
+    [`cd "D:\\my repo" && ${chain}`, powershell],
+    [`cd 'd:\\my repo' && ${chain} 2>&1`, powershell],
+    [`${chain} 2>&1`, powershell],
+  ];
+  for (const [command, options] of allowed) assert.deepEqual(own(command, options), counts, command);
+  // The checks inside are where the cd leads.
+  assert.deepEqual(read(`cd .. && ${chain}`, web).slice(1).map(({ core, subdir }) => [core, subdir]), [["pnpm lint", ""], ["pnpm test", "web"]]);
+
+  const refused: [string, Options?][] = [
+    [`cd web && ${chain}`],
+    [`cd $ROOT && ${chain}`],
+    [`cd "$ROOT" && ${chain}`],
+    [`cd && ${chain}`],
+    [`cd - && ${chain}`],
+    [`cd ~ && ${chain}`],
+    [`cd /gone && ${chain}`],
+    [`cd /repo; ${chain}`],
+    [`cd /repo\n${chain}`],
+    [`cd /repo || ${chain}`],
+    [`cd /repo && cd /repo && ${chain}`],
+    [`cd -P /repo && ${chain}`],
+    [`CI=1 cd /repo && ${chain}`],
+    [`cd /repo > out.txt && ${chain}`],
+    [`pushd /repo && ${chain}`],
+    [`(cd /repo && ${chain})`],
+    ["pnpm lint; cd web && pnpm test"],
+    ["pnpm lint && cd web; pnpm test"],
+    [`${chain} || true`],
+    [`${chain} | tail`],
+    [`${chain} 2>&1 | tail`],
+    [`${chain} > out.txt`],
+    [`${chain} > out.txt 2>&1`],
+    [`${chain} 2>&1 > out.txt`],
+    [`${chain} 2>/dev/null`],
+    [`${chain} < in.txt`],
+    [`${chain} &`],
+    [`${chain} && echo ok`],
+    [`echo ok && ${chain}`],
+    [`${chain} --silent`],
+    [`! ${chain}`],
+    [`CI=1 ${chain}`],
+    ["pnpm lint 2>&1 && cd web && pnpm test"],
+    ["pnpm lint && cd web && pnpm > out.txt test"],
+    ["pnpm lint && cd web && pnpm 'test'"],
+    ["pnpm lint && cd web"],
+    [`${chain} 2>&1`, web],
+    [`cd "D:\\my repo"; ${chain}`, powershell],
+    [`cd $ROOT && ${chain}`, powershell],
+    [`cd web && ${chain}`, powershell],
+    [`${chain}; echo ok`, powershell],
+    [`${chain} | Out-Null`, powershell],
+    [`${chain} > out.txt`, powershell],
+    [`${chain} *>&1`, powershell],
+    [`${chain} && echo ok`, powershell],
+  ];
+  for (const [command, options] of refused) assert.deepEqual(own(command, options), [], command);
+
+  // A redirect that is listed belongs to the check.
+  const both = `${chain} 2>&1`;
+  assert.deepEqual(own(chain, { listed: [both] }), []);
+  assert.deepEqual(own(`cd /repo && ${both}`, { listed: [both] }).map(([, exact]) => exact), [both]);
+  const file = `${chain} > out.txt`;
+  assert.deepEqual(own(`cd /repo && ${file}`, { listed: [file] }), []);
+  // A chain that hides a result, or that git may have changed the code for, is no better with a cd before it.
+  assert.deepEqual(own("cd /repo && pnpm lint | tail && pnpm test", { listed: ["pnpm lint | tail && pnpm test"] }), []);
+  const git = "git stash && pnpm test && git stash pop";
+  assert.deepEqual(read(`cd /repo && ${git}`, { listed: [git] }).map(({ listed, certain, swapped }) => [listed, certain, swapped]), [[git, false, true], [git, false, true]]);
+});
+
+test("without a listed chain, the words of other commands aren't looked up on the disk", () => {
+  const asked: string[] = [];
+  parseChecks("git add a.ts b.ts && pnpm test", { root: "/repo", exists: (path: string) => (asked.push(path), true) });
+  assert.deepEqual(asked, []);
+});
+
 test("a listed command that is a check anyway stays that check", () => {
   for (const command of ["pnpm test", "pnpm test:unit", "pnpm test --filter=a", "ONLY=a pnpm test", "timeout 60 pnpm test", "pnpm test 2>&1", "cargo test --all"]) {
     const [natural] = parseChecks(command);
