@@ -90,12 +90,11 @@ test("removing a member also ends their tokens", async () => {
   assert.equal((await relay.mcp(token, "tools/list", {})).status, 401);
 });
 
-test("Claude Code installs the plugin, and names an address only when the site's own is another", async () => {
+test("Claude Code installs the plugin, and always names the address", async () => {
   const { connectCommands } = await import("../apps/web/src/lib/commands.ts");
-  const { DEFAULT_URL } = await import("../packages/agent-plugin/src/store.mjs");
   assert.equal(
-    connectCommands(`${DEFAULT_URL}/mcp`, "rly_abc").claudePlugin,
-    "claude plugin marketplace add ahmedGamalhamed/relay\nclaude plugin install versolle@versolle --config token=rly_abc",
+    connectCommands("https://versolle.com/mcp", "rly_abc").claudePlugin,
+    "claude plugin marketplace add ahmedGamalhamed/relay\nclaude plugin install versolle@versolle --config url=https://versolle.com --config token=rly_abc",
   );
   assert.equal(
     connectCommands("http://localhost:4321/mcp", "rly_abc").claudePlugin,

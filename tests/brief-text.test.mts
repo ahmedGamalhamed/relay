@@ -752,7 +752,7 @@ test("both instruction texts skip open_project when the brief is already there",
   }
 });
 
-test("a start takes few round trips, because the hook gives up after 5 seconds", async () => {
+test("a start takes few round trips, because the hook gives up after 15 seconds", async () => {
   const { relay, token } = await setup();
   const { work } = await claim(relay, token, "Search", { state: state() });
   await send(token, { stopped: "ended" });

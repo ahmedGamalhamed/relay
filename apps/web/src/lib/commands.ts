@@ -1,5 +1,3 @@
-/** The plugin's address when it isn't given one, the same as in packages/agent-plugin. */
-const PLUGIN_ADDRESS = "https://versolle.com";
 /** What a computer needs for the plugin. */
 export const pluginNeeds = "Node.js 18 or later and Claude Code 2.1.139 or later";
 
@@ -10,10 +8,10 @@ export const testCommands = ["vitest", "jest", "pytest", "rspec", "phpunit", "go
 /** The commands people run to connect an agent, for the site's own address. */
 export function connectCommands(mcpUrl: string, token = "rly_...") {
   const { origin } = new URL(mcpUrl);
-  const address = origin === PLUGIN_ADDRESS ? "" : `--config url=${origin} `;
   return {
-    // The Claude Code plugin, from this repo's marketplace file. `claude` is the connection without it.
-    claudePlugin: `claude plugin marketplace add ahmedGamalhamed/relay\nclaude plugin install versolle@versolle ${address}--config token=${token}`,
+    // The Claude Code plugin, from this repo's marketplace file. `claude` is the connection without it. The plugin has no
+    // address of its own, so that a token never goes to another Versolle than the one that made it.
+    claudePlugin: `claude plugin marketplace add ahmedGamalhamed/relay\nclaude plugin install versolle@versolle --config url=${origin} --config token=${token}`,
     updatePlugin: "claude plugin marketplace update versolle\nclaude plugin update versolle@versolle",
     // Turns the plugin off in the repo it is run in, for this person only.
     turnOffHere: "claude plugin disable versolle@versolle --scope local",

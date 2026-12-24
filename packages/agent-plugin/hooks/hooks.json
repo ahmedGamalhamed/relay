@@ -10,7 +10,7 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/src/versolle.mjs"
             ],
-            "timeout": 5
+            "timeout": 15
           }
         ]
       }
@@ -39,7 +39,7 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/src/versolle.mjs"
             ],
-            "timeout": 5
+            "timeout": 15
           }
         ]
       }
@@ -54,7 +54,7 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/src/versolle.mjs"
             ],
-            "timeout": 5
+            "timeout": 15
           }
         ]
       }
@@ -69,7 +69,7 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/src/versolle.mjs"
             ],
-            "timeout": 5
+            "timeout": 15
           }
         ]
       }

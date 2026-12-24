@@ -9,7 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
-const LIMIT_MS = 4_000; // The hooks that wait have 5 s, which also has to start Node and send a request.
+const LIMIT_MS = 4_000; // For who gives no limit.
 const MOST = 50;
 const PREFIX = "versolle-git-";
 const EMPTY = "empty ";
@@ -75,7 +75,7 @@ function locate(cwd) {
     const path = value.trim().replace(/^"(.*)"$/, "$1").replaceAll("\\\\", "\\");
     if (realpathSync.native(resolve(dir, path)) !== root) throw new Error("The content is in another folder");
   }
-  return { root, common, index: join(dir, "index"), log: join(dir, "logs", "HEAD"), objects: join(common, "objects"), usesLfs };
+  return { root, dir, common, index: join(dir, "index"), log: join(dir, "logs", "HEAD"), objects: join(common, "objects"), usesLfs };
 }
 
 /** In a linked worktree or a submodule .git is a file that names the real folder. */
@@ -289,6 +289,26 @@ function ignoredIn(repo, job, names) {
   }
 }
 
+/**
+ * The commit that HEAD is at, read from the repo's files, so that it is known however slow git is. Null before the first
+ * commit, outside a git repo, and in a repo that keeps its branches in another way (reftable).
+ */
+export const headCommit = (cwd) => attempt(() => readHead(locate(cwd)));
+
+function readHead({ dir, common }) {
+  const isCommit = (text) => /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(text);
+  const head = readFileSync(join(dir, "HEAD"), "utf8").trim();
+  if (isCommit(head)) return head;
+  const [, branch] = /^ref: (refs\/heads\/.+)$/.exec(head) ?? [];
+  if (!branch || branch.split("/").includes("..")) return null;
+  // A branch that moved after it was packed has a file of its own again, and that one counts.
+  const own = attempt(() => readFileSync(join(common, branch), "utf8").trim());
+  if (own !== null) return isCommit(own) ? own : null;
+  const line = readFileSync(join(common, "packed-refs"), "utf8").split("\n").find((line) => line.trimEnd().endsWith(` ${branch}`));
+  const packed = line?.split(" ")[0] ?? "";
+  return isCommit(packed) ? packed : null;
+}
+
 /** Which repo a folder belongs to and its latest commit, without working out its content. Null outside a git repo. */
 export function readPlace(cwd, timeoutMs = LIMIT_MS) {
   return within(timeoutMs, (job) => {
@@ -297,7 +317,7 @@ export function readPlace(cwd, timeoutMs = LIMIT_MS) {
     return {
       root: repo.root,
       repo: attempt(() => publicAddress(git("remote", "get-url", "origin"))),
-      commit: attempt(() => git("rev-parse", "--verify", "--quiet", "HEAD")),
+      commit: attempt(() => readHead(repo)) ?? attempt(() => git("rev-parse", "--verify", "--quiet", "HEAD")),
     };
   });
 }

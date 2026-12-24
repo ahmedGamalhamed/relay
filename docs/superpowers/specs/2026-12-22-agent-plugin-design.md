@@ -85,8 +85,10 @@ Tasks built without the plugin, including every task built before it, show **No 
 
 - Lives in `packages/agent-plugin`, with a marketplace file in this repo so it installs from GitHub.
 - Contains the MCP connection, `hooks/hooks.json`, and one Node script with no dependencies.
-- Has two settings: `url` (default `https://versolle.com`) and `token` (marked sensitive, so Claude Code keeps it in
-  its credential store). The MCP connection and the script both use them.
+- Has two settings: `url` and `token` (marked sensitive, so Claude Code keeps it in its credential store). The MCP
+  connection and the script both use them. Neither has a default, and the install command always names both. Claude Code
+  keeps them in different places, so the token can arrive without the address. Nothing is sent then: with a default, the
+  token of someone's own Versolle would go to versolle.com.
 - The plugin is called `versolle` and its MCP server `relay` *(my call)*. Claude Code then names the tools
   `mcp__plugin_versolle_relay__…` instead of `mcp__relay__…`, so permission rules people wrote for the old names stop
   matching. The Connect prompt tells the person which rules to change; it doesn't edit their permissions.
@@ -100,17 +102,21 @@ Tasks built without the plugin, including every task built before it, show **No 
 
 | When (hook) | What the script does | Waits? |
 |---|---|---|
-| Session starts, resumes, or is compacted (`SessionStart`) | Registers the session, gets the brief, adds it to the context | Yes, up to 5 s |
-| A recognised check is about to run (`PreToolUse`) | Notes the folder's content id | Yes, up to 5 s |
-| That check finishes (`PostToolUse`, `PostToolUseFailure`) | Records the result and the content id again, on this computer, then sends it in the background | Yes for recording, up to 5 s; no for sending |
+| Session starts, resumes, or is compacted (`SessionStart`) | Registers the session, gets the brief, adds it to the context | Yes, up to 15 s |
+| A recognised check is about to run (`PreToolUse`) | Notes the folder's content id | Yes, up to 15 s |
+| That check finishes (`PostToolUse`, `PostToolUseFailure`) | Records the result and the content id again, on this computer, then sends it in the background | Yes for recording, up to 15 s; no for sending |
 | A task is claimed (`PostToolUse` on our claim tools) | Links this session to that task | Yes, up to 3 s |
-| Just before a tool call that can mark a task built (`PreToolUse`) | Sends the current state, so the server judges fresh facts | Yes, up to 5 s |
+| Just before a tool call that can mark a task built (`PreToolUse`) | Sends the current state, so the server judges fresh facts | Yes, up to 15 s |
 | A commit is made (`PostToolUse`) | Sends the current state | No |
 | Each turn ends (`Stop`) or is interrupted (`Interrupt`, Claude Code 2.1.335 and later), and before compaction (`PreCompact`) | Sends the current state, if it changed. The end of a turn also sends an unchanged one if a check ran since the last, so that an undone edit is noticed | No |
 | A turn ends on an API error (`StopFailure`) | Sends the state and the error type | No |
 | A subagent with its own task finishes (`SubagentStop`) | Ends that subagent's run | No |
 | The person sends a message (`UserPromptSubmit`) | Shows a waiting "someone took over" message, read from this computer | Yes, no request made |
 | Session ends (`SessionEnd`) | Sends "ended" only. These hooks share 1.5 s, and the state was sent at the last turn | Best effort |
+
+The 15 s are for a busy computer, a very large repo or a server that doesn't answer. They were 5 s until the trial of
+2026-12-23, where other programs kept the computer busy: a session got no brief, and a task whose test had passed was
+Unverified.
 
 **State** means: branch, latest commit, commits since the session started, changed and uncommitted files, number of
 unpushed commits, and the folder's content id.

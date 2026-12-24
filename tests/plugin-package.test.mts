@@ -3,7 +3,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_URL } from "../packages/agent-plugin/src/store.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const plugin = join(root, "packages/agent-plugin");
@@ -27,7 +26,7 @@ test("the plugin runs its script with node at every event, and waits for each", 
       assert.equal("matcher" in group, MATCHED.includes(event), `${event} matcher`);
       assert.ok(group.hooks.length, `${event} has no hook`);
       for (const hook of group.hooks) {
-        assert.deepEqual(hook, { type: "command", command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/src/versolle.mjs"], timeout: WAITING.includes(event) ? 5 : 3 }, event);
+        assert.deepEqual(hook, { type: "command", command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/src/versolle.mjs"], timeout: WAITING.includes(event) ? 15 : 3 }, event);
       }
     }
   }
@@ -58,8 +57,9 @@ test("the plugin asks for an address and a token, and has no version of its own"
   assert.equal(manifest.version, undefined);
   const { url, token } = manifest.userConfig;
   assert.deepEqual(Object.keys(manifest.userConfig), ["url", "token"]);
-  assert.equal(url.default, DEFAULT_URL);
-  assert.equal(DEFAULT_URL, "https://versolle.com");
+  // With a default, a lost setting would send the token of someone's own Versolle to versolle.com.
+  assert.deepEqual([url.required, url.default], [true, undefined]);
+  assert.match(url.description, /https:\/\/versolle\.com/);
   assert.match(url.description, /without \/mcp/);
   assert.equal(token.sensitive, true);
   assert.equal(token.default, undefined);

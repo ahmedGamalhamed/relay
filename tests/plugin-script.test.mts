@@ -10,7 +10,7 @@ import { basename, dirname, join } from "node:path";
 import { after, before, describe, test, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { outcomeOf } from "../packages/agent-plugin/src/outcome.mjs";
-import { DEFAULT_URL, openStore, settings } from "../packages/agent-plugin/src/store.mjs";
+import { openStore, settings } from "../packages/agent-plugin/src/store.mjs";
 import { VERSION } from "../packages/agent-plugin/src/sender.mjs";
 import { startRelay } from "./support/relay.mts";
 import { fieldsOf, SENT } from "./support/sent-fields.mts";
@@ -199,6 +199,7 @@ const contextOf = (out: string) => JSON.parse(out).hookSpecificOutput;
 /** What open_project answers. The test with the real API checks that this is right. */
 const opened = (slug: string) => [{ type: "text", text: JSON.stringify({ project: { slug, name: "My app", repoUrl: null }, created: false, rules: [], context: [], notes: [], work: [] }) }];
 const REFUSED: Reply = { status: 400, body: { error: "Invalid report" } };
+const NO_GIT = { GIT_TAKES: "60000" };
 const DOWN: Reply = { status: 500, body: { error: "Down" } };
 
 /** Nothing that must stay on the computer is in a request, in a stored file or in a process's arguments. */
@@ -858,6 +859,55 @@ describe("the script", { concurrency: TOGETHER }, () => {
     assert.match(w.log(), /ECONNREFUSED|no answer/);
     assertPrivate(w);
   });
+
+  test("without the address nothing is sent anywhere, and the log says why", async (t) => {
+    const w = await world(t);
+    for (const url of ["", " "]) {
+      const lost = { CLAUDE_PLUGIN_OPTION_URL: url };
+      await w.quietly("session-start-startup", {}, lost);
+      await w.command("bash-pass", { extra: lost });
+      await w.claim({}, undefined, lost);
+      await w.markBuilt({}, lost);
+      await w.quietly("stop", {}, lost);
+      await w.quietly("session-end-exit", {}, lost);
+    }
+    assert.deepEqual(w.traced().filter((entry) => ["spawn", "spawnSync", "outside"].includes(entry.what)), [], "no sender, no git and no request");
+    assert.equal(w.log().match(/address/g)?.length, 2, "once for each start");
+  });
+
+  test("a check counts, and a task can be Verified, when git is slow", async (t) => {
+    const w = await world(t);
+    await w.command("bash-pass", { extra: { GIT_TAKES: "2000" } });
+    const [check] = w.checks();
+    assert.deepEqual([check.result, check.why], ["passed", null]);
+    assert.match(String(check.contentId), /^[0-9a-f]{64}$/);
+    await w.markBuilt({}, { GIT_TAKES: "1000" });
+    const report = w.reports().find(({ before }) => before);
+    assert.equal(report?.state?.contentId, check.contentId);
+    assert.equal(report?.state?.repo, "https://github.com/acme/app.git");
+  });
+
+  test("the repo's address is found at the start when git is slow", async (t) => {
+    const w = await world(t);
+    await w.hook("session-start-startup", {}, { GIT_TAKES: "2000" });
+    assert.equal(w.calls[0].body.repo, "https://github.com/acme/app.git");
+  });
+
+  for (const [when, first] of [
+    ["at the start", (w: World) => w.hook("session-start-startup", {}, NO_GIT)],
+    ["at the claim, after a start that was cut off", (w: World) => w.claim({}, undefined, NO_GIT)],
+  ] as const) {
+    test(`the first commit is the session's own when git didn't answer ${when}`, async (t) => {
+      const w = await world(t);
+      await first(w);
+      await w.settled();
+      w.write("a.ts", "mine\n");
+      w.git("commit", "-qam", "Mine");
+      await w.quietly("stop");
+      const { state } = w.reports().filter((report) => report.state).at(-1)!;
+      assert.deepEqual(state.commits.map(({ id, subject, made }: Json) => [id, subject, Boolean(made)]), [[w.git("rev-parse", "HEAD"), "Mine", true]]);
+    });
+  }
 
   test("a read-only token: the brief, then quiet for the session", async (t) => {
     const w = await world(t, { answer: ({ path }) => (path.endsWith("report") ? { status: 403, body: { error: "This connection is read-only. Ask the person." } } : undefined) });
@@ -1531,7 +1581,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
       const session = openStore(process.env).session("s1");
       if (await session.lock(0)) process.exit(0);
       process.exit(1);`;
-    execFileSync(process.execPath, ["--input-type=module", "-e", code], { env: { ...env, CLAUDE_PLUGIN_DATA: w.data, CLAUDE_PLUGIN_OPTION_TOKEN: TOKEN } as NodeJS.ProcessEnv });
+    execFileSync(process.execPath, ["--input-type=module", "-e", code], { env: { ...env, CLAUDE_PLUGIN_DATA: w.data, CLAUDE_PLUGIN_OPTION_URL: w.url, CLAUDE_PLUGIN_OPTION_TOKEN: TOKEN } as NodeJS.ProcessEnv });
     assert.deepEqual(w.files().filter((file) => basename(file) === "lock"), []);
   });
 
@@ -1584,11 +1634,11 @@ describe("time limits", { concurrency: false }, () => {
       assert.equal(run.out, "");
       assert.ok(run.ms < ms, `${fix} took ${Math.round(run.ms)} ms`);
     };
-    await within(5_000, "session-start-startup");
-    await within(5_000, "bash-pass-before", { tool_use_id: "t1" });
-    await within(5_000, "bash-pass", { tool_use_id: "t1" });
+    await within(15_000, "session-start-startup");
+    await within(15_000, "bash-pass-before", { tool_use_id: "t1" });
+    await within(15_000, "bash-pass", { tool_use_id: "t1" });
     await within(3_000, "mcp-claim", { tool_response: [{ type: "text", text: JSON.stringify({ work: { id: WORK }, session: CLAIM }) }] });
-    await within(5_000, "mcp-claim-before", { tool_name: "mcp__relay__mark_built", tool_input: { id: WORK } });
+    await within(15_000, "mcp-claim-before", { tool_name: "mcp__relay__mark_built", tool_input: { id: WORK } });
     await within(1_500, "session-end-exit");
     for (let i = 0; i < 5; i++) await within(2_000, "stop");
     await w.settled();
@@ -1600,6 +1650,11 @@ describe("time limits", { concurrency: false }, () => {
     await w.quietly("stop");
     const sent = w.calls.slice(from).map(({ body }) => (body.source ? "start" : body.claimed ? "claimed" : body.checks ? "checks" : (body.stopped ?? "state")));
     assert.deepEqual(sent, ["start", "claimed", "checks", "state", "ended"], `${w.files().join("\n")}\n${w.log()}`);
+  });
+
+  test("a server that takes 6 seconds still gives the brief", async (t) => {
+    const w = await world(t, { answer: () => ({ wait: 6_000 }) });
+    assert.match((await w.hook("session-start-startup", {}, { SLOW: "1" })).out, /THE BRIEF/);
   });
 
   test("many waiting sessions and a slow disk don't hold a status change up", async (t) => {
@@ -1614,7 +1669,7 @@ describe("time limits", { concurrency: false }, () => {
     }
     w.self.answer = () => undefined;
     const run = await w.hook("mcp-claim-before", { session_id: "s2", tool_name: "mcp__relay__mark_built", tool_input: { id: WORK } }, { SLOW: "1", READ_TAKES: "60" });
-    assert.ok(run.ms < 5_000, `took ${Math.round(run.ms)} ms`);
+    assert.ok(run.ms < 15_000, `took ${Math.round(run.ms)} ms`);
     assert.ok(!w.reports().some((report) => report.before));
   });
 
@@ -1630,9 +1685,8 @@ describe("time limits", { concurrency: false }, () => {
   });
 });
 
-test("with only the token set, requests go to versolle.com", () => {
-  assert.equal(DEFAULT_URL, "https://versolle.com");
-  assert.equal(settings({ CLAUDE_PLUGIN_OPTION_TOKEN: "t" }).address, DEFAULT_URL);
+test("the address is the one that was set, and nothing else", () => {
+  assert.equal(settings({ CLAUDE_PLUGIN_OPTION_TOKEN: "t" }).address, "");
   assert.equal(settings({ CLAUDE_PLUGIN_OPTION_URL: "https://my.example/mcp/" }).address, "https://my.example");
   assert.equal(VERSION, JSON.parse(readFileSync(join(here, "../packages/agent-plugin/package.json"), "utf8")).version);
 });

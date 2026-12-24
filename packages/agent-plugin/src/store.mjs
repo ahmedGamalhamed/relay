@@ -24,14 +24,12 @@ const LOST = { [NONE]: "lost", [UNSURE]: "lost-any" }; // the files that say so 
 const FILE = { mode: 0o600 };
 const FOLDER = { recursive: true, mode: 0o700 };
 
-// The same as in plugin.json. Claude Code only passes on a setting that the person set.
-export const DEFAULT_URL = "https://versolle.com";
-
 export const settings = (env) => ({
   data: env.CLAUDE_PLUGIN_DATA,
   token: env.CLAUDE_PLUGIN_OPTION_TOKEN,
-  // People paste the address of the MCP server too.
-  address: (env.CLAUDE_PLUGIN_OPTION_URL?.trim() || DEFAULT_URL).replace(/\/+$/, "").replace(/\/mcp$/, ""),
+  // Empty if it isn't known. It is never guessed: the token of someone's own Versolle mustn't go to versolle.com. People
+  // paste the address of the MCP server too.
+  address: (env.CLAUDE_PLUGIN_OPTION_URL ?? "").trim().replace(/\/+$/, "").replace(/\/mcp$/, ""),
 });
 
 function attempt(work, otherwise = null) {

@@ -9,9 +9,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Claude Code stops a hook after its time and shows that to the person, so this stops a little earlier by itself. Times
-// are on performance.now(), which counts from the start of the process.
-const LIMITS = { SessionStart: 4_500, PreToolUse: 4_500, PostToolUse: 4_500, PostToolUseFailure: 4_500, SessionEnd: 1_200 };
+// Claude Code stops a hook after its time (see hooks.json) and shows that to the person, so this stops earlier by itself.
+// Times are on performance.now(), which leaves out what the computer needs to start the process. On a busy one that can be
+// a second.
+const LONG = 13_500;
+const LIMITS = { SessionStart: LONG, PreToolUse: LONG, PostToolUse: LONG, PostToolUseFailure: LONG, SessionEnd: 1_200 };
 const OTHERWISE = 2_000;
 const CLAIM_LIMIT = 2_700;
 let limit = LIMITS.PreToolUse;
@@ -46,6 +48,11 @@ async function main() {
   const event = input?.hook_event_name;
   if (typeof input?.session_id !== "string" || !input.session_id || typeof input.cwd !== "string") return;
   setLimit(LIMITS[event] ?? OTHERWISE);
+  // Claude Code can pass on the token without the address. Said once for each start, and SessionEnd has no time for it.
+  if (!env.CLAUDE_PLUGIN_OPTION_URL?.trim()) {
+    if (event === "SessionStart") (await import("./store.mjs")).log(env, "Nothing is sent: the plugin's address isn't set.");
+    return;
+  }
   const job = { session: input.session_id, cwd: input.cwd, at: Date.now() };
 
   if (event === "SessionEnd") {
@@ -80,12 +87,12 @@ const realFolder = (path) => {
 };
 
 async function sessionStarted(input, job) {
-  const { findPlace, openSender } = await import("./sender.mjs");
+  const { findPlace, openSender, PLACE_WITHIN } = await import("./sender.mjs");
   const { store, start, drain, inTurn, waitingFor, say } = openSender(env);
   const session = store?.session(input.session_id);
   session?.expire();
   const at = session?.tick(job.at) ?? job.at;
-  const place = findPlace(store, input.session_id, input.cwd, Math.min(1_500, left()));
+  const place = findPlace(store, input.session_id, input.cwd, Math.min(PLACE_WITHIN, left()));
   // Every start also sends what other sessions left, and cleans up.
   if (!place) return store && startSender({ ...job, does: "start" });
 
@@ -234,7 +241,7 @@ async function readFirst(store, session, input) {
 async function findApart(root, places) {
   const { leavesOut, repoRoot } = await import("./git.mjs");
   const known = places.flatMap(({ places }) => places).filter((place) => place !== null);
-  const isLeftOut = leavesOut(root, known, Math.min(1_500, left() - 500));
+  const isLeftOut = leavesOut(root, known, Math.min(4_000, left() - 1_000));
   const isElsewhere = (path) => {
     const top = repoRoot(statSync(path).isDirectory() ? path : dirname(path));
     return top && top !== root;
@@ -254,7 +261,7 @@ async function beforeCommand(input) {
   if (!checks.length || typeof input.tool_use_id !== "string") return;
   const { contentId } = await import("./git.mjs");
   const apart = await findApart(root, places);
-  const id = !apart.includes(false) ? null : contentId(root, Math.min(4_000, left() - 200));
+  const id = !apart.includes(false) ? null : contentId(root, left() - 1_000);
   session.set(session.noteName(input.tool_use_id), JSON.stringify({ checks, command, folder, from, apart, contentId: id }));
 }
 
@@ -344,7 +351,7 @@ async function afterCommand(input, job) {
     const isKept = isFailed && save();
     const { contentId } = await import("./git.mjs");
     const isSure = rows().some((row) => row.result !== "unknown");
-    const after = isSure && isAsNoted && note?.contentId ? contentId(root, Math.min(4_000, left() - 300)) : null;
+    const after = isSure && isAsNoted && note?.contentId ? contentId(root, left() - 1_000) : null;
     const same = after !== null && after === note.contentId;
     if (!save(same ? after : null, after !== null && !same) && !isKept) {
       log(env, "A check couldn't be saved.");
@@ -421,7 +428,7 @@ async function beforeStatus(input, work) {
   if (session.hasProject() === false) return say("No status check sent: the session has no project.");
   const { session_id: id, agent_id: agentId } = input;
   const at = session.tick();
-  const facts = gather(store, session, input.cwd, agentId, Math.min(3_000, left() - 1_000));
+  const facts = gather(store, session, input.cwd, agentId, Math.min(8_000, left() - 3_000));
   const until = performance.now() + left() - 100;
   const kinds = ["claimed", "check"];
   const others = waitingFor(facts.folder, kinds, until, work, id);

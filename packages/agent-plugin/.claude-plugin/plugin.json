@@ -9,8 +9,8 @@
     "url": {
       "type": "string",
       "title": "Versolle address",
-      "description": "Where your agent's memory and tasks are kept. Leave it as it is unless you run Versolle yourself. Use the site's address without /mcp.",
-      "default": "https://versolle.com"
+      "description": "Where your agent's memory and tasks are kept. Enter https://versolle.com, or your own address if you run Versolle yourself, without /mcp.",
+      "required": true
     },
     "token": {
       "type": "string",

@@ -16,7 +16,7 @@
 - Never show a false Verified. When a result is uncertain, it doesn't count.
 - Never send code, diffs, command output, conversations, environment values, or commands that aren't recognised checks.
 - Every hook fails silently: exit 0, nothing on stderr, one line in the local log.
-- Waiting hooks give up after: `SessionStart` 5 s, before and after a check 5 s, claim 3 s, before a status change 5 s.
+- Waiting hooks give up after: `SessionStart` 15 s, before and after a check 15 s, claim 3 s, before a status change 15 s. (5 s until the trial of 2026-12-23.)
 - The brief is at most 8,000 characters.
 - Runs with no task are deleted 30 days after their last report.
 - The script works on Windows, macOS and Linux, and with spaces and non-English letters in paths.
@@ -36,7 +36,7 @@
 
 **Changes after Task 1** (evidence in `2026-12-22-agent-plugin-findings.md`):
 
-- The script repeats the default `url`, because Claude Code only gives it a setting the person set. Never write `${user_config.…}` in a hook's `args`: it stops every hook.
+- `url` has no default, in `plugin.json` or in the script, and without it nothing is sent (changed after the trial of 2026-12-23: a default took the token of someone's own Versolle to versolle.com). Tasks 10 and 11 below still describe the default. Never write `${user_config.…}` in a hook's `args`: it stops every hook.
 - Any reply with `backgroundTaskId` has no result, even in `PostToolUse`. That is also how a timed-out command arrives.
 - A check's folder is the `cwd` from `PreToolUse` plus any `cd` in the command. Never use `cwd` from `PostToolUse`: it is sometimes the folder after the `cd` and sometimes not. Whether a `cd` carries over to the next call varies too.
 - `SubagentStop` ends a run only if that `agent_id` has one. Claude Code sends it for its own helpers too.

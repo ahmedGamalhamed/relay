@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { request as plainRequest } from "node:http";
 import { request as secureRequest } from "node:https";
 import { hostname } from "node:os";
-import { projectFolder, readPlace, readState } from "./git.mjs";
+import { headCommit, projectFolder, readPlace, readState } from "./git.mjs";
 import { couldHideFailure, log, openStore, settings } from "./store.mjs";
 
 export const VERSION = "0.1.0";
@@ -13,6 +13,7 @@ const LONGEST_REPLY = 1_000_000;
 const PATHS = { start: "/api/agent/start", report: "/api/agent/report" };
 const LIVES = 40_000; // How long a background sender may take in all.
 const ASK_FOR = 10_000;
+export const PLACE_WITHIN = 5_000; // Without the repo's address the server can't find the project.
 const WEEK = 7 * 86_400_000;
 
 /** Sends one request. Gives null when no answer came in time. */
@@ -359,6 +360,10 @@ function closeTurn(session, at) {
 
 /** The folder's facts as a report has them, with the folder itself as a hash. */
 export function gather(store, session, cwd, agentId, timeoutMs, stopped = null) {
+  // Without git, which may not answer in time: a later state would take the session's own first commit for the one it
+  // started from.
+  const start = session.get("since") === null && headCommit(cwd);
+  if (start) session.set("since", start);
   const found = readState(cwd, session.get("since"), timeoutMs);
   if (!found) return { folder: store.hash(projectFolder(cwd)) };
   const { root, ...state } = found;
@@ -386,7 +391,7 @@ export async function runSender(env, job) {
   if (session.get("quiet") !== null && job.does !== "start") return;
 
   if (job.does === "ask") {
-    const found = findPlace(store, id, cwd, 1_500)?.body ?? { session: id, folder: store.hash(projectFolder(cwd)) };
+    const found = findPlace(store, id, cwd, PLACE_WITHIN)?.body ?? { session: id, folder: store.hash(projectFolder(cwd)) };
     // A repo's address says enough. A project's name goes along only where there is none, as the server prefers it.
     const place = found.repo ? found : { ...found, project: job.project };
     if (!found.repo || !session.hasProject()) await inTurn(session, until, () => ask(session, place, until, true));
@@ -423,7 +428,7 @@ export async function runSender(env, job) {
       if (agentId) session.set(`over-${session.agentKey(agentId)}`, "");
     }
   }
-  await flush(session, until, { placeOf: () => findPlace(store, id, cwd, 1_500)?.body });
+  await flush(session, until, { placeOf: () => findPlace(store, id, cwd, PLACE_WITHIN)?.body });
   if (job.does === "start") {
     for (const other of store.sessions()) if ((await flush(other, until, { oldStarts: false })) === false) break;
     store.sweep();

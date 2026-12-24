@@ -15,7 +15,7 @@ claude plugin marketplace add ahmedGamalhamed/relay
 claude plugin install versolle@versolle --config url=https://<your-host> --config token=rly_...
 ```
 
-Give the address without `/mcp`. Without `--config url`, the plugin reports to versolle.com. The Connect page of your copy shows the commands with your address and a token filled in. [The docs](https://versolle.com/docs#proof) explain Verified, updates and limits.
+Give the address without `/mcp`. Without `--config url`, the plugin sends nothing and doesn't connect. The Connect page of your copy shows the commands with your address and a token filled in. [The docs](https://versolle.com/docs#proof) explain Verified, updates and limits.
 
 Update your copy of Versolle before you install the plugin, because it needs the tables below. To install the plugin from your fork, name your fork in the first command.
 

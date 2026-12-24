@@ -44,10 +44,10 @@ It needs Node.js 18 or later and Claude Code 2.1.139 or later. Create a token in
 
 ```bash
 claude plugin marketplace add ahmedGamalhamed/relay
-claude plugin install versolle@versolle --config token=rly_...
+claude plugin install versolle@versolle --config url=https://versolle.com --config token=rly_...
 ```
 
-For your own copy of Versolle, or a local one, add `--config url=https://<your-host>` (without `/mcp`) to the second command.
+For your own copy of Versolle, or a local one, put its address in place of `https://versolle.com`, without `/mcp`.
 
 - **Connected before?** Remove the old server with `claude mcp remove --scope user relay`, and change `mcp__relay` to `mcp__plugin_versolle_relay` in your permission rules.
 - **Updates:** in Claude Code, type `/plugin`, open Marketplaces, choose versolle and turn on auto-update. To update by hand, run these, then start a new session or type `/reload-plugins`:

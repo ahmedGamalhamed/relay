@@ -13,8 +13,11 @@ const note = (what, detail) => writeSync(trace, `${JSON.stringify({ pid: process
 const slow = Number(SLOW);
 const now = performance.now.bind(performance);
 const later = globalThis.setTimeout;
+// How long git took on the script's clock, with GIT_TAKES set to the milliseconds for each call. Nobody waits for it.
+let passed = 0;
+const gitTakes = Number(process.env.GIT_TAKES ?? 0);
 if (slow > 1) {
-  performance.now = () => now() / slow;
+  performance.now = () => now() / slow + passed;
   globalThis.setTimeout = (work, ms, ...args) => later(work, ms > 1000 ? ms * slow : ms, ...args);
 }
 
@@ -32,6 +35,8 @@ childProcess.spawnSync = (command, args, options) => {
   note("spawnSync", { command });
   // Claude Code stops a hook halfway, while git works.
   if (process.env.STOP_AT_GIT) process.exit(0);
+  passed += Math.min(gitTakes, options.timeout ?? gitTakes);
+  if (gitTakes > options.timeout) return { error: Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" }), status: null };
   return spawnSync(command, args, { ...options, timeout: options.timeout && options.timeout * slow });
 };
 for (const name of ["readFileSync", "readdirSync", "statSync", "lstatSync", "existsSync"]) {
@@ -48,6 +53,11 @@ const { native } = fs.realpathSync;
 fs.realpathSync.native = (path) => {
   note("read", path);
   return native(path);
+};
+// The tests' servers are on this computer and speak plain HTTP. Nothing may reach a real one, whatever the script does.
+require("node:https").request = (url) => {
+  note("outside", String(url));
+  throw Object.assign(new Error("not in a test"), { code: "OUTSIDE" });
 };
 // A full disk: files can be made, but nothing fits in them.
 if (process.env.DISK_FULL) {

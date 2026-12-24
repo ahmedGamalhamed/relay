@@ -7,7 +7,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
-import { contentId, leavesOut, publicAddress, readState } from "../packages/agent-plugin/src/git.mjs";
+import { contentId, headCommit, leavesOut, publicAddress, readPlace, readState } from "../packages/agent-plugin/src/git.mjs";
 
 // Starting git takes most of the time here, up to a second each on a busy Windows computer. So repos are built once and
 // copied, and settings are written straight to the file.
@@ -524,6 +524,36 @@ test("a worktree of the same repo inside the folder counts for nothing", () => {
   assert.notEqual(known(repo.path), edited);
   foreign.write("a.ts", "edited");
   assert.equal(id(repo.path), null);
+});
+
+test("the latest commit is read from the repo's files, wherever git keeps it", () => {
+  const repo = copyOf(one, "head");
+  const check = (what: string, cwd = repo.path, git = repo.git) => {
+    const latest = git("rev-parse", "HEAD");
+    assert.equal(headCommit(cwd), latest, what);
+    assert.equal(readPlace(cwd, LIMIT)?.commit, latest, what);
+  };
+  repo.write("web/b.ts", "two");
+  repo.commit("Second");
+  check("a branch", join(repo.path, "web"));
+  repo.git("checkout", "-q", "-b", "feature/one");
+  repo.git("pack-refs", "--all");
+  assert.ok(!existsSync(join(repo.path, ".git/refs/heads/feature/one")));
+  check("a packed branch");
+  repo.write("b.ts", "three");
+  repo.commit("Third");
+  check("a packed branch that has moved on");
+  repo.git("checkout", "-q", "--detach", "HEAD~1");
+  check("no branch");
+  const linked = join(folder, "head-linked");
+  repo.git("worktree", "add", "-q", "-b", "linked", linked, "main");
+  check("a linked worktree", linked, repoAt(linked).git);
+
+  assert.equal(headCommit(blank.path), null, "before the first commit");
+  assert.equal(readPlace(blank.path, LIMIT)?.commit, null);
+  assert.equal(headCommit(folder), null, "outside a repo");
+  writeFileSync(join(repo.path, ".git/HEAD"), "ref: ../../outside\n");
+  assert.equal(headCommit(repo.path), null, "a name that leads elsewhere");
 });
 
 test("the state works out the id first, and gives it even when git can't say the rest", () => {
