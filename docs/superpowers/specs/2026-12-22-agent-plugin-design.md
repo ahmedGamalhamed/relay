@@ -107,6 +107,7 @@ Tasks built without the plugin, including every task built before it, show **No 
 | That check finishes (`PostToolUse`, `PostToolUseFailure`) | Records the result and the content id again, on this computer, then sends it in the background | Yes for recording, up to 15 s; no for sending |
 | A task is claimed (`PostToolUse` on our claim tools) | Links this session to that task | Yes, up to 3 s |
 | Just before a tool call that can mark a task built (`PreToolUse`) | Sends the current state, so the server judges fresh facts | Yes, up to 15 s |
+| Just before any other handoff (`PreToolUse`) | Sends the claims, checks and current state, so the handoff's facts are up to date. What doesn't arrive in time goes later | Yes, up to 15 s |
 | A commit is made (`PostToolUse`) | Sends the current state | No |
 | Each turn ends (`Stop`) or is interrupted (`Interrupt`, Claude Code 2.1.335 and later), and before compaction (`PreCompact`) | Sends the current state, if it changed. The end of a turn also sends an unchanged one if a check ran since the last, so that an undone edit is noticed | No |
 | A turn ends on an API error (`StopFailure`) | Sends the state and the error type | No |
@@ -259,7 +260,9 @@ folder later. Moving the task to any other status clears it.
 
 **When a person marks it built,** the verdict is about the code as the agent last reported it. If a newer check of the same
 session ran on other code, the verdict is Verified only if that code passed its checks too. That includes a helper's check
-in a worktree of its own, so such a task can be Unverified until the turn ends and the session's own state arrives.
+in a worktree of its own, so such a task can be Unverified until the turn ends and the session's own state arrives. If the
+session ended in the middle of a turn, nobody knows what the code is, so the task is Unverified until a state read after
+that end arrives. The facts of a handoff go by the same rule.
 
 **The folder must hold still while a check runs.** The content id is taken before and after. If they differ, because
 another session edited a file or the check rewrote one (`lint --fix`), the result doesn't count and the check has to
@@ -287,7 +290,8 @@ say "may include another session's changes". A verdict still holds, because the 
 - **Session:** computer name, agent name, plugin version, Claude Code's ids for the session, its subagents and each check,
   how the session started, the time of each report, how it stopped (limit, error or ended) and whether its last turn was open.
 - **Folder:** repo address without a login, a hash of the folder path, and for a folder without a remote the slug of the
-  project it used last.
+  project it used last. A remote that isn't a web or ssh address, such as a path on the computer, isn't sent, and the
+  folder counts as one without a remote.
 - **State:** branch, latest commit, ids and subjects of up to 50 commits, for those made in the folder also when, on
   which branch and when first written, names of up to 50 files and which of them are not committed, the number of unpushed commits, and the content
   id from section 3.

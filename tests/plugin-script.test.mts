@@ -567,6 +567,48 @@ describe("the script", { concurrency: TOGETHER }, () => {
     assert.ok(other.reports().every((report) => report.claimed));
   });
 
+  test("before a plain handoff the claim, the checks and a fresh state arrive too, and vouch for nothing", async (t) => {
+    const w = await world(t);
+    const handOff = (over: Json = {}) => w.hook("mcp-claim-before", { tool_name: "mcp__relay__leave_handoff", tool_input: { id: WORK, summary: "SECRET" }, ...over });
+    w.self.answer = () => DOWN;
+    await w.claim();
+    await w.command("bash-pass");
+    w.self.answer = () => undefined;
+    await w.quietly("user-prompt");
+    w.write("a.ts", "two\n");
+    const from = w.calls.length;
+    await handOff();
+    const sent = w.reports().slice(from);
+    assert.deepEqual(sent.map((report) => (report.claimed ? "claimed" : report.checks ? "checks" : "state")), ["claimed", "checks", "state"]);
+    assert.deepEqual([sent[2].state.uncommitted, sent.some((report) => report.before)], [["a.ts"], false]);
+    await w.settled();
+    // The turn goes on after it.
+    await w.quietly("session-end-exit");
+    assert.equal(w.reports().at(-1)!.open, true);
+
+    // A state must not get there without the check that came before it.
+    w.self.answer = ({ body }) => (body.checks ? DOWN : undefined);
+    await w.command("bash-fail", { over: { session_id: "s2" } });
+    const states = () => w.reports().filter((report) => report.session === "s2" && report.state).length;
+    await handOff({ session_id: "s2" });
+    await w.settled();
+    assert.equal(states(), 0);
+    // It goes out later, as it is no status check.
+    w.self.answer = () => undefined;
+    await w.quietly("stop", { session_id: "s2" });
+    assert.ok(states() > 0);
+    assertPrivate(w);
+  });
+
+  test("a handoff in a repo without a project sends nothing", async (t) => {
+    const w = await world(t, { started: false, answer: (call) => (call.path === "/api/agent/start" ? { body: { text: "", project: null, checks: [] } } : undefined) });
+    await w.hook("session-start-startup");
+    await w.settled();
+    const from = w.calls.length;
+    await w.quietly("mcp-claim-before", { tool_name: "mcp__other__leave_handoff", tool_input: { id: "7" } });
+    assert.equal(w.calls.length, from);
+  });
+
   test("a status check that got no answer is never sent again", async (t) => {
     const w = await world(t);
     w.self.answer = () => DOWN;
@@ -601,6 +643,22 @@ describe("the script", { concurrency: TOGETHER }, () => {
     await w.markBuilt({ tool_input: { id: work }, ...over }, extra);
     return w.reports().slice(from).some((report) => report.before === work);
   };
+
+  test("a failure without its note that isn't kept as one holds the task back", async (t) => {
+    for (const [fix, text] of [["powershell-subfolder-fail", "cd web; pnpm test"], ["bash-subfolder-fail", "cd web && pnpm test"]]) {
+      const w = await world(t);
+      await w.claim();
+      // The folder is the one after the command, so the check may have run anywhere.
+      await w.quietly(fix, { cwd: join(w.repo, "web"), tool_input: { command: text } });
+      const isKept = w.checks().some((check) => check.result === "failed");
+      assert.equal(await vouches(w), isKept, text);
+      // With its note the same failure is one, and says where.
+      const known = await world(t);
+      await known.claim();
+      await known.command(fix, { command: text, over: { cwd: known.repo } });
+      assert.deepEqual([results(known), await vouches(known)], [[["pnpm test", "web", "failed", null]], true], text);
+    }
+  });
 
   test("a pass that is lost holds nothing back", async (t) => {
     const w = await world(t);
@@ -1293,6 +1351,20 @@ describe("the script", { concurrency: TOGETHER }, () => {
     assert.equal(w.calls.length, 0);
   });
 
+  test("a remote that is a path on this computer, or a command, is never sent", async (t) => {
+    const w = await world(t);
+    for (const [i, address] of ["C:\\Users\\sam\\PRIVATE.git", "/home/sam/PRIVATE.git", "ext::sh -c PRIVATE"].entries()) {
+      w.git("remote", "set-url", "origin", address);
+      const from = w.calls.length;
+      await w.hook("session-start-startup", { session_id: `r${i}` });
+      await w.settled();
+      await w.quietly("stop", { session_id: `r${i}` });
+      const [start, report] = w.calls.slice(from).map((call) => call.body);
+      assert.deepEqual([start.source, start.repo, report.state.repo], ["startup", undefined, null], address);
+    }
+    assertPrivate(w, "PRIVATE");
+  });
+
   test("a folder without a remote uses the project it was opened with", async (t) => {
     const w = await world(t);
     w.git("remote", "remove", "origin");
@@ -1409,6 +1481,23 @@ describe("the script", { concurrency: TOGETHER }, () => {
     await w.quietly("stop", { session_id: "s4" });
     await w.quietly("session-end-exit", { session_id: "s4" });
     assert.deepEqual(w.reports().filter((report) => report.stopped).map((report) => [report.session, report.open]), [["s1", true], ["s2", undefined], ["s3", undefined], ["s4", true]]);
+  });
+
+  test("a compaction or a commit that changed nothing leaves the turn open", async (t) => {
+    const w = await world(t);
+    const cases: Array<[string, (over: Json) => Promise<unknown>]> = [
+      ["s1", (over) => w.quietly("pre-compact", over)],
+      ["s2", (over) => w.command("bash-fail", { command: "git commit -m wip", over: { ...over, error: "Exit code 1\nnothing to commit, working tree clean" } })],
+    ];
+    for (const [session_id, nothing] of cases) {
+      await w.quietly("user-prompt", { session_id });
+      await w.quietly("stop", { session_id });
+      await w.quietly("user-prompt", { session_id });
+      await nothing({ session_id });
+      w.write("a.ts", `${session_id}\n`);
+      await w.quietly("session-end-exit", { session_id });
+      assert.deepEqual([w.reports().at(-1)!.stopped, w.reports().at(-1)!.open], ["ended", true], session_id);
+    }
   });
 
   test("a start first sends the unconfirmed end of the same folder only", async (t) => {
@@ -1641,21 +1730,41 @@ describe("the script", { concurrency: TOGETHER }, () => {
 
 // These measure the script's own time, so they run with its real clock and not next to the others.
 describe("time limits", { concurrency: false }, () => {
+  // The script's clock starts once Node runs. What the computer needs to start Node comes on top, up to a second.
+  const NODE_START = 1_000;
+  const SOURCE = readFileSync(SCRIPT, "utf8");
+  const HOOKS: Record<string, [{ hooks: [{ timeout: number }] }]> = JSON.parse(readFileSync(join(here, "../packages/agent-plugin/hooks/hooks.json"), "utf8")).hooks;
+  /** The most time a hook may take by the script's clock. */
+  const mostFor = (event: string) => HOOKS[event][0].hooks[0].timeout * 1000 - NODE_START;
+
+  test("every hook's own limit leaves Node time to start", () => {
+    const [, limits] = /const LIMITS = \{(.+)\};/.exec(SOURCE)!;
+    const constant = (name: string) => Number(new RegExp(`const ${name} = ([\\d_]+);`).exec(SOURCE)![1].replaceAll("_", ""));
+    const own = new Map([...limits.matchAll(/(\w+): ([\w]+)/g)].map(([, event, value]) => [event, /^\d/.test(value) ? Number(value.replaceAll("_", "")) : constant(value)]));
+    assert.deepEqual([...own.keys()].sort(), ["PostToolUse", "PostToolUseFailure", "PreToolUse", "SessionEnd", "SessionStart"]);
+    for (const event of Object.keys(HOOKS)) assert.ok((own.get(event) ?? constant("OTHERWISE")) <= mostFor(event), event);
+    // A claim has less time than its hook: 3 s.
+    assert.ok(constant("CLAIM_LIMIT") < 3_000);
+  });
+
   test("a hanging server holds nobody up, and senders don't pile up", async (t) => {
     const w = await world(t, { answer: () => ({ hang: true }) });
     const real = { SLOW: "1" };
-    const within = async (ms: number, fix: string, over: Json = {}) => {
+    const within = async (ms: number | null, fix: string, over: Json = {}) => {
+      const most = ms ?? mostFor(fixture(fix).hook_event_name);
       const run = await w.hook(fix, over, real);
       assert.equal(run.out, "");
-      assert.ok(run.ms < ms, `${fix} took ${Math.round(run.ms)} ms`);
+      assert.ok(run.ms < most, `${fix} took ${Math.round(run.ms)} ms`);
     };
-    await within(15_000, "session-start-startup");
-    await within(15_000, "bash-pass-before", { tool_use_id: "t1" });
-    await within(15_000, "bash-pass", { tool_use_id: "t1" });
+    await within(null, "session-start-startup");
+    await within(null, "bash-pass-before", { tool_use_id: "t1" });
+    await within(null, "bash-pass", { tool_use_id: "t1" });
+    await within(null, "bash-fail", { tool_use_id: "t2" });
     await within(3_000, "mcp-claim", { tool_response: [{ type: "text", text: JSON.stringify({ work: { id: WORK }, session: CLAIM }) }] });
-    await within(15_000, "mcp-claim-before", { tool_name: "mcp__relay__mark_built", tool_input: { id: WORK } });
+    await within(null, "mcp-claim-before", { tool_name: "mcp__relay__mark_built", tool_input: { id: WORK } });
+    await within(null, "mcp-claim-before", { tool_name: "mcp__relay__leave_handoff", tool_input: { id: WORK } });
     await within(1_500, "session-end-exit");
-    for (let i = 0; i < 5; i++) await within(2_000, "stop");
+    for (let i = 0; i < 5; i++) await within(null, "stop");
     await w.settled();
     // One at a time for the session, each with one request, and the hooks' own.
     assert.ok(w.calls.length <= 12, `${w.calls.length} requests`);
@@ -1684,7 +1793,7 @@ describe("time limits", { concurrency: false }, () => {
     }
     w.self.answer = () => undefined;
     const run = await w.hook("mcp-claim-before", { session_id: "s2", tool_name: "mcp__relay__mark_built", tool_input: { id: WORK } }, { SLOW: "1", READ_TAKES: "60" });
-    assert.ok(run.ms < 15_000, `took ${Math.round(run.ms)} ms`);
+    assert.ok(run.ms < mostFor("PreToolUse"), `took ${Math.round(run.ms)} ms`);
     assert.ok(!w.reports().some((report) => report.before));
   });
 

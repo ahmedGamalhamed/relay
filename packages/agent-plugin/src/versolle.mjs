@@ -62,7 +62,7 @@ async function main() {
   }
   if (event === "SessionStart") return sessionStarted(input, job);
   if (event === "UserPromptSubmit") return prompted(input);
-  if (event === "PreToolUse") return beforeTool(input);
+  if (event === "PreToolUse") return beforeTool(input, job);
   if (event === "PostToolUse" || event === "PostToolUseFailure") return afterTool(input, job);
   if (event === "Stop" || event === "Interrupt") return startSender({ ...job, does: "state", closes: job.at });
   if (event === "StopFailure") {
@@ -161,12 +161,13 @@ const workId = (value) => {
   return WORK.test(id) ? id : undefined;
 };
 
-async function beforeTool(input) {
+async function beforeTool(input, job) {
   if (isShell(input.tool_name)) return beforeCommand(input);
   const name = toolName(input.tool_name);
   const args = input.tool_input ?? {};
   const isDone = name === "mark_built" || (["update_work", "leave_handoff"].includes(name) && DONE.includes(args.status?.trim?.()));
   if (isDone && workId(args.id)) return beforeStatus(input, workId(args.id));
+  if (name === "leave_handoff") return beforeHandoff(input, job);
 }
 
 async function afterTool(input, job) {
@@ -349,6 +350,8 @@ async function afterCommand(input, job) {
       session.put("check", at, agentId, { session: id, agentId, folder: first.folder, checks: rows(contentId, changed) }, session.noteName(toolUseId).slice(7), task);
     // A failure is kept at once, in case this is stopped while git works.
     const isKept = isFailed && save();
+    // Without its note nobody knows where the command began, so which check failed can be lost too.
+    if (!note && isFailed && rows().some((row) => row.result !== "failed")) session.markLost(task);
     const { contentId } = await import("./git.mjs");
     const isSure = rows().some((row) => row.result !== "unknown");
     const after = isSure && isAsNoted && note?.contentId ? contentId(root, left() - 1_000) : null;
@@ -450,6 +453,22 @@ async function beforeStatus(input, work) {
     return true;
   });
   if (!sent) say("No status check sent: an earlier report hasn't arrived or was lost, or there is no project.");
+}
+
+/** A handoff holds the facts as the server has them, so they go there first. What doesn't arrive in time goes later. */
+async function beforeHandoff(input, job) {
+  const { gather, openSender } = await import("./sender.mjs");
+  const { store, drain, inTurn } = openSender(env);
+  const session = store?.session(input.session_id);
+  if (!session || session.get("quiet") !== null || session.hasProject() === false) return;
+  const { session_id: id, agent_id: agentId } = input;
+  const at = session.tick();
+  const facts = gather(store, session, input.cwd, agentId, Math.min(8_000, left() - 3_000));
+  if (facts.state) session.put("state", at, agentId, { session: id, agentId, ...facts });
+  const until = performance.now() + left() - 100;
+  const placeOf = () => ({ session: id, folder: facts.folder, repo: facts.state?.repo ?? undefined, project: facts.project });
+  await inTurn(session, until, () => drain(session, { until, kinds: ["claimed", "check", "state"], placeOf }));
+  if (session.items().length) startSender({ ...job, does: "send" });
 }
 
 let timer;

@@ -407,7 +407,10 @@ export async function runSender(env, job) {
     const isOlder = closes && Number(session.get("checked")) > Number(sentAt);
     const known = !session.items().some((item) => item.kind === "state") && sent === facts.fingerprint && !isOlder;
     if (!facts.state && !(job.stopped && session.isKnown())) say("No state sent: git didn't answer, or this isn't a git repo.");
-    else if (known) closeTurn(session, closes);
+    else if (known) {
+      // A compaction or a commit in the middle of a turn ends nothing.
+      if (closes) closeTurn(session, closes);
+    }
     else session.put("state", at, agentId, { session: id, agentId, ...facts, stopped: job.stopped, closes: facts.state && closes });
   }
   if (job.does === "end" && !agentId && session.hasProject() === false) {
