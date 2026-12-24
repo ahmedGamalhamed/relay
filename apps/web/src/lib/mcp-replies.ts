@@ -152,7 +152,9 @@ export function topicReply(
   const offset = opts.offset ?? 0;
   const rest = notes.slice(offset);
   let size = 0;
-  const over = rest.findIndex((note) => (size += note.body.length) > TOPIC_BUDGET);
+  // Titles count too, or a topic of short notes would go out whole. The first note of a page goes in full even when it
+  // alone passes the budget, so paging always moves on.
+  const over = rest.findIndex((note, i) => (size += note.title.length + note.body.length) > TOPIC_BUDGET && i > 0);
   const whole = over < 0 ? rest.length : over;
   const titles = rest.slice(whole, whole + TOPIC_TITLES).map(({ id, title }) => ({ id, title }));
   const more = rest.length - whole - titles.length;

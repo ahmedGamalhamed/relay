@@ -233,15 +233,24 @@ async function callTool(
   if (name === "read_topic") {
     const topic = await findTopic(db, workspaceId, String(args.topic || ""), isReadOnly(token));
     const notes = await listNotes(db, workspaceId, null, { topicId: topic.id });
-    const ids = Array.isArray(args.ids) ? args.ids.map(String) : undefined;
+    const ids = args.ids;
+    // Ignoring a wrong one would answer with the first page, which reads as the notes that were asked for.
+    if (ids !== undefined && !(Array.isArray(ids) && ids.every((id) => typeof id === "string"))) {
+      throw new Error("Invalid ids: send a list of note ids");
+    }
     return topicReply(topic, notes, { ids, offset: count(args.offset) });
   }
   if (name === "save_topic") {
-    const text = (value: unknown) => (typeof value === "string" ? value : undefined);
+    // Dropping a wrong one would answer as if it had been saved.
+    const text = (field: "description" | "guide") => {
+      const value = args[field];
+      if (value !== undefined && typeof value !== "string") throw new Error(`Invalid ${field}: send it as text`);
+      return value;
+    };
     const { topic, created } = await saveTopic(db, workspaceId, userId, whoFor(token, args), {
       name: String(args.name || ""),
-      description: text(args.description),
-      guide: text(args.guide),
+      description: text("description"),
+      guide: text("guide"),
       byAgent: true,
     });
     return { name: topic.name, description: topic.description, created };

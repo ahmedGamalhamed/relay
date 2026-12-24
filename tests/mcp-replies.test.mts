@@ -119,16 +119,16 @@ test("a topic's first page has the guide, full notes up to the budget, then titl
   assert.equal(reply.more, undefined);
 });
 
-test("paging a topic at its largest reaches every note once and no reply is heavy", () => {
-  const all = lessons(300, 8000, "t".repeat(160)).map((note) => ({ ...note, id: `note_${crypto.randomUUID()}` }));
+// Pages through a topic with the longest guide and description and ids like the real ones, and returns the reply sizes.
+function pageThrough(size: number) {
+  const all = lessons(300, size, "t".repeat(160)).map((note) => ({ ...note, id: `note_${crypto.randomUUID()}` }));
   const largest = { name: "seo", description: "d".repeat(200), guide: "g".repeat(4000) };
+  const sizes: number[] = [];
   const seen: string[] = [];
   let offset = 0;
   for (;;) {
     const reply = topicReply(largest, all, { offset }) as any;
-    // What the budgets add up to, not one of its own: 8,000 of bodies, 100 titles of up to 160 characters with
-    // their ids, and a 4,000-character guide.
-    assert.ok(JSON.stringify(reply).length < 36000, `${JSON.stringify(reply).length} characters at ${offset}`);
+    sizes.push(JSON.stringify(reply).length);
     assert.equal("guide" in reply, offset === 0);
     const got = [...reply.notes, ...reply.titles].map((note: any) => note.id);
     assert.ok(got.length, `nothing at ${offset}`);
@@ -138,11 +138,25 @@ test("paging a topic at its largest reaches every note once and no reply is heav
     assert.equal(reply.more, all.length - offset);
   }
   assert.deepEqual(seen, all.map((note) => note.id));
+  return sizes;
+}
+
+// The bounds are what the budgets add up to, not ones of their own: 8,000 characters of titles and bodies in full
+// (8,160 when a page's one note is larger), 100 more titles of up to 160 characters, the ids, and a 4,000-character guide.
+test("paging a topic at its largest reaches every note once and no reply is heavy", () => {
+  const sizes = pageThrough(8000);
+  assert.ok(Math.max(...sizes) < 36000, `${Math.max(...sizes)} characters`);
 });
 
-test("a note that doesn't fit what is left of the budget is sent by title, and an offset past the end is empty", () => {
-  const over = topicReply(topic, lessons(2, 8001), {}) as any;
-  assert.deepEqual([over.notes.length, over.titles.length], [0, 2]);
+test("short notes with long titles are held to the budget too", () => {
+  const sizes = pageThrough(20);
+  // Higher than above: about 44 notes fit in full, and each brings its id and the JSON around it.
+  assert.ok(Math.max(...sizes) < 39000, `${Math.max(...sizes)} characters`);
+});
+
+test("a page's first note is sent in full even past the budget, and an offset past the end is empty", () => {
+  const over = topicReply(topic, lessons(2, 8000, "t".repeat(160)), {}) as any;
+  assert.deepEqual([over.notes.length, over.titles.length], [1, 1]);
   assert.deepEqual(topicReply(topic, lessons(2, 1), { offset: 5 }), { notes: [], titles: [] });
 });
 

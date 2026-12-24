@@ -59,11 +59,26 @@ test("save_topic changes only the fields it was sent", async () => {
 });
 
 test("save_topic can't bring back a topic a person removed", async () => {
-  const { relay, save, seo } = await setup();
+  const { relay, token, save, read, seo } = await setup();
   await seo();
   const { id } = relay.sqlite.prepare("SELECT id FROM topics").get() as { id: string };
   assert.equal((await relay.api(`topics/${id}`, { method: "DELETE", body: {} })).status, 200);
   assert.match((await save({ name: "seo", description: "x" })).error!, /A person removed this topic/);
+  const { error } = await read({ topic: "seo" });
+  assert.match(error!, /^Topic not found\./);
+  assert.doesNotMatch(error!, /seo/);
+  assert.deepEqual((await relay.call(token, "list_topics")).data, []);
+});
+
+test("an argument of the wrong type is refused, not ignored", async () => {
+  const { save, read, seo } = await setup();
+  await seo();
+  for (const ids of ["note_x", [1]]) {
+    assert.equal((await read({ topic: "seo", ids })).error, "Invalid ids: send a list of note ids");
+  }
+  assert.equal((await save({ name: "seo", description: 5 })).error, "Invalid description: send it as text");
+  assert.equal((await save({ name: "seo", guide: ["New guide"] })).error, "Invalid guide: send it as text");
+  assert.deepEqual((await read({ topic: "seo", ids: [] })).data, { notes: [] });
 });
 
 test("a wrong topic name lists the ones that exist", async () => {
