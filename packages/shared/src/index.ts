@@ -85,4 +85,7 @@ export const MCP_TOOLS = [
   "save_note",
   "remove_note",
   "search_notes",
+  "list_topics",
+  "read_topic",
+  "save_topic",
 ] as const;

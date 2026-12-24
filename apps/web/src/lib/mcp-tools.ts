@@ -340,6 +340,48 @@ export const TOOL_DEFS: ToolDef[] = [
       required: ["query"],
     },
   },
+  {
+    name: "list_topics",
+    title: "List topics",
+    effect: "reads",
+    description:
+      "List the workspace's topics: what was learned about a subject such as SEO or performance, shared by every project. Returns each topic's name, description and number of notes.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "read_topic",
+    title: "Read topic",
+    effect: "reads",
+    description:
+      "Read a topic: its description, its guide and its notes, newest first. A long topic comes as full notes followed by titles. With ids, it returns those notes in full.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        topic: { type: "string", description: "The topic's name, such as seo" },
+        ids: { type: "array", items: { type: "string" }, description: "Note ids from an earlier reply, 20 at most" },
+        offset: { type: "integer", description: "Notes to skip, when the last reply had more" },
+      },
+      required: ["topic"],
+    },
+  },
+  {
+    name: "save_topic",
+    title: "Create or change topic",
+    effect: "changes",
+    description:
+      "Create a topic, or change the description or guide of one that exists. The description says what the topic covers and when to open it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "1 to 64 lowercase letters, digits and single hyphens, such as game-development" },
+        description: { type: "string" },
+        guide: { type: "string", description: "What belongs in the topic and how to write a note for it" },
+        agent: { type: "string" },
+        machine: { type: "string" },
+      },
+      required: ["name"],
+    },
+  },
 ];
 
 /**

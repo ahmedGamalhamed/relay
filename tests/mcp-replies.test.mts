@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { listReply, replyText, startReply, workReply } from "../apps/web/src/lib/mcp-replies.ts";
+import { listReply, replyText, startReply, topicReply, workReply } from "../apps/web/src/lib/mcp-replies.ts";
 
 const item = (over = {}) => ({
   id: "wrk_1",
@@ -105,4 +105,50 @@ test("reading work says who holds it while a session is active", () => {
 
 test("replies are sent without indentation", () => {
   assert.equal(replyText({ ok: true, list: [1] }), '{"ok":true,"list":[1]}');
+});
+
+const topic = { name: "seo", description: "Search and AI answers", guide: "One lesson a note" };
+const lessons = (count: number, size: number, title = "Lesson") =>
+  Array.from({ length: count }, (_, i) => ({ id: `note_${i}`, title, body: "x".repeat(size), topicId: "top_1" }));
+
+test("a topic's first page has the guide, full notes up to the budget, then titles", () => {
+  const reply = topicReply(topic, lessons(5, 3000), {}) as any;
+  assert.equal(reply.guide, "One lesson a note");
+  assert.deepEqual(reply.notes, [0, 1].map((i) => ({ id: `note_${i}`, title: "Lesson", body: "x".repeat(3000) })));
+  assert.deepEqual(reply.titles, [2, 3, 4].map((i) => ({ id: `note_${i}`, title: "Lesson" })));
+  assert.equal(reply.more, undefined);
+});
+
+test("paging a topic at its largest reaches every note once and no reply is heavy", () => {
+  const all = lessons(300, 8000, "t".repeat(160));
+  const seen: string[] = [];
+  let offset = 0;
+  for (;;) {
+    const reply = topicReply(topic, all, { offset }) as any;
+    assert.ok(JSON.stringify(reply).length < 30000, `${JSON.stringify(reply).length} characters at ${offset}`);
+    assert.equal("guide" in reply, offset === 0);
+    const got = [...reply.notes, ...reply.titles].map((note: any) => note.id);
+    assert.ok(got.length, `nothing at ${offset}`);
+    seen.push(...got);
+    offset += got.length;
+    if (reply.more === undefined) break;
+    assert.equal(reply.more, all.length - offset);
+  }
+  assert.deepEqual(seen, all.map((note) => note.id));
+});
+
+test("a note that doesn't fit what is left of the budget is sent by title, and an offset past the end is empty", () => {
+  const over = topicReply(topic, lessons(2, 8001), {}) as any;
+  assert.deepEqual([over.notes.length, over.titles.length], [0, 2]);
+  assert.deepEqual(topicReply(topic, lessons(2, 1), { offset: 5 }), { notes: [], titles: [] });
+});
+
+test("ids returns those notes in full and names the ones it couldn't find", () => {
+  const all = lessons(30, 8000);
+  assert.deepEqual(topicReply(topic, all, { ids: ["note_3", "note_1", "note_99"] }), {
+    notes: [3, 1].map((i) => ({ id: `note_${i}`, title: "Lesson", body: "x".repeat(8000) })),
+    missing: ["note_99"],
+  });
+  assert.equal("missing" in topicReply(topic, all, { ids: ["note_1"] }), false);
+  assert.throws(() => topicReply(topic, all, { ids: all.slice(0, 21).map((note) => note.id) }), { message: "Invalid ids: 20 at most" });
 });

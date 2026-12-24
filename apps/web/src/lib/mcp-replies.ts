@@ -6,6 +6,10 @@ import { matchesWords } from "./text-match.ts";
 const LIST_LIMIT = 30;
 const COMMENT_LIMIT = 5;
 const CLOSED = ["released", "dropped"];
+// A topic holds up to 300 notes of 8,000 characters, so a reply carries only some of them in full.
+export const TOPIC_BUDGET = 8000;
+export const TOPIC_TITLES = 100;
+const TOPIC_IDS = 20;
 
 type Item = {
   id: string;
@@ -127,5 +131,37 @@ export function openReply(input: {
     ...(inFlight.length ? { inFlight } : {}),
     ...(Object.keys(resumes).length ? { handoffs: resumes } : {}),
     ...(created ? { next: `New project: replace its context page (write_context id=${brief.context.find((page) => page.scope === "project")?.id ?? "<ctx id>"}) with what you learn from the README and the stack.` } : {}),
+  };
+}
+
+type TopicNote = { id: string; title: string; body: string };
+
+/** One topic's notes, newest first: the leading ones in full, the next by title. With ids, those notes in full. */
+export function topicReply(
+  topic: { name: string; description: string; guide: string },
+  notes: TopicNote[],
+  opts: { ids?: string[]; offset?: number },
+): object {
+  const full = ({ id, title, body }: TopicNote) => ({ id, title, body });
+  if (opts.ids) {
+    if (opts.ids.length > TOPIC_IDS) throw new Error(`Invalid ids: ${TOPIC_IDS} at most`);
+    const found = opts.ids.map((id) => notes.find((note) => note.id === id));
+    const missing = opts.ids.filter((_, i) => !found[i]);
+    return { notes: found.flatMap((note) => (note ? [full(note)] : [])), ...(missing.length ? { missing } : {}) };
+  }
+  const offset = opts.offset ?? 0;
+  const rest = notes.slice(offset);
+  let size = 0;
+  const over = rest.findIndex((note) => (size += note.body.length) > TOPIC_BUDGET);
+  const whole = over < 0 ? rest.length : over;
+  const titles = rest.slice(whole, whole + TOPIC_TITLES).map(({ id, title }) => ({ id, title }));
+  const more = rest.length - whole - titles.length;
+  // Later pages go to an agent that has read what the topic is for.
+  const { name, description, guide } = topic;
+  return {
+    ...(offset ? {} : { name, description, guide }),
+    notes: rest.slice(0, whole).map(full),
+    titles,
+    ...(more ? { more } : {}),
   };
 }
