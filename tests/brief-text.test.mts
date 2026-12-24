@@ -51,7 +51,7 @@ async function send(token: string, over: Record<string, unknown> = {}) {
 }
 
 /** Marks commits as made in the folder just now, as the plugin does, unless they say otherwise. */
-const made = (commits: any[] = [], branch: unknown = "main", at = tick()) => commits.map((commit) => ({ made: { at, branch }, ...commit }));
+const made = (commits: any[] = [], branch: unknown = "main", at = tick()) => commits.map((commit) => ({ made: { at, branch, wrote: at }, ...commit }));
 const state = ({ commits, ...over }: Record<string, any> = {}) => ({
   repo: REPO, branch: "main", commit: A, files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
   commits: made(commits, over.branch),

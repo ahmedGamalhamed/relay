@@ -71,7 +71,7 @@ async function reporting() {
     full: true, whole: true, result: "passed", why: null, contentId: "content-1", listed: null, ranAt: tick(), ...over,
   });
   /** Marks commits as made in the folder just now, as the plugin does, unless they say otherwise. */
-  const made = (commits: any[] = [], branch: unknown = "main", at = tick()) => commits.map((commit) => ({ made: { at, branch }, ...commit }));
+  const made = (commits: any[] = [], branch: unknown = "main", at = tick()) => commits.map((commit) => ({ made: { at, branch, wrote: at }, ...commit }));
   const state = ({ commits, ...over }: Record<string, any> = {}) => ({
     repo: REPO, branch: "main", commit: "a".repeat(40), files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
     commits: made(commits, over.branch),

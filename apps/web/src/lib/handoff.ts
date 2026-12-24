@@ -1,4 +1,4 @@
-import { and, desc, eq, getTableColumns, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import type { Db } from "../db";
@@ -8,6 +8,7 @@ import { broughtNothing, factReads, readFacts, stoppedNow, withLate, type Facts 
 import { repoKey } from "./github-url";
 import { id, now, parseJsonArray } from "./ids";
 import { givenStatus } from "./given-status";
+import type { SeenCommit, State } from "./runs";
 
 type SessionRow = typeof sessions.$inferSelect;
 
@@ -321,14 +322,14 @@ export async function recordCommit(db: Db, workspaceId: string, repo: string | n
 /**
  * Adds commits, oldest first, to a session's checkpoint and its task's activity. The git hook and the plugin can both
  * report a commit, even at the same moment, so the activity's id comes from the commit and a second one is left out.
- * `seen` says when the session first saw a commit: one made before that doesn't take its place as the latest.
+ * `madeAt` says when a commit was made, or at least first seen: one made before that doesn't take its place as the latest.
  */
 export async function addCommits(
   db: Db,
   workspaceId: string,
   session: { id: string; workItemId: string; actorName: string },
   commits: Commit[],
-  seen: Record<string, number> = {},
+  madeAt: Record<string, number> = {},
 ) {
   const entries = commits.map((commit) => ({ commit, id: `act_${session.workItemId}_${commit.commit.slice(0, 7).toLowerCase()}` }));
   // The checkpoint is read first. Two writers at the same moment can still overwrite each other's, which can lose a
@@ -340,7 +341,7 @@ export async function addCommits(
   if (!fresh.length) return;
   const next = fresh.reduce<Checkpoint | null>((point, { commit }) => {
     const added = addCommit(point, commit);
-    if (!point || commit.madeAt === undefined || commit.madeAt >= (seen[point.gitCommit] ?? 0)) return added;
+    if (!point || commit.madeAt === undefined || commit.madeAt >= (madeAt[point.gitCommit] ?? 0)) return added;
     return { ...added, gitBranch: point.gitBranch, gitCommit: point.gitCommit, subject: point.subject };
   }, previous)!;
   const row = { ...next, filesTouched: JSON.stringify(next.filesTouched), updatedAt: now() };
@@ -365,6 +366,37 @@ export async function addCommits(
         .onConflictDoNothing(),
     ),
   ]);
+}
+
+/** Commits that turn out to be on another branch than was reported, as when work is moved off main. */
+export async function moveCommits(db: Db, sessionId: string, commits: SeenCommit[]) {
+  const [first, ...rest] = commits.map(({ id, made }) =>
+    db
+      .update(checkpoints)
+      .set({ gitBranch: made!.branch || "detached HEAD" })
+      .where(and(eq(checkpoints.sessionId, sessionId), eq(checkpoints.gitCommit, id))),
+  );
+  if (first) await db.batch([first, ...rest]);
+}
+
+/**
+ * Gives a handoff that names no branch and no commit those of the task's own commits that came after it. The session can
+ * be on something else by then. So a commit made since only counts if it took files that the handoff had as uncommitted,
+ * and all of them have to be on one branch. Its words and facts stay.
+ */
+export async function nameCommits(db: Db, sessionId: string, commits: SeenCommit[], { files, uncommitted }: State, offset: number) {
+  const nameless = and(eq(handoffs.automatic, 0), isNull(handoffs.gitBranch), isNull(handoffs.gitCommit));
+  const row = await db.select().from(handoffs).where(and(eq(handoffs.sessionId, sessionId), nameless)).get();
+  if (!row) return;
+  const left: string[] = row.facts ? (JSON.parse(row.facts) as Facts).uncommitted : [];
+  const isTaken = left.some((file) => files.includes(file) && !uncommitted.includes(file));
+  // Git's log has whole seconds.
+  const own = commits.filter(({ made }) => isTaken || made!.at + 999 + offset < row.createdAt).sort((a, b) => b.made!.at - a.made!.at);
+  if (new Set(own.map(({ made }) => made!.branch)).size !== 1) return;
+  await db
+    .update(handoffs)
+    .set({ gitBranch: own[0].made!.branch || "detached HEAD", gitCommit: own[0].id })
+    .where(and(eq(handoffs.id, row.id), nameless));
 }
 
 export async function assertHandoffExists(db: Db, workItemId: string) {

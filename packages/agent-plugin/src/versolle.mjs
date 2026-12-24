@@ -98,7 +98,7 @@ async function sessionStarted(input, job) {
 
   session?.remove("quiet");
   session?.set("started", at);
-  if (session && session.get("since") === null && place.commit) session.set("since", place.commit);
+  session?.begin(place.commit);
 
   // After /clear the old session's end may still be on its way, and until it is there the task looks taken.
   if (store) {

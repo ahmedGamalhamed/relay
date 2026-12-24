@@ -1,11 +1,10 @@
 // Git checkpoints: what a session has committed, sent by the git hook so it costs no model tokens.
 // They fill in a handoff's git details, and stand in for the handoff when a session dies without one.
 
-import type { Facts } from "./facts";
-import type { SeenCommit } from "./runs";
+import type { Facts, OwnCommit } from "./facts";
 
 export const FILE_LIMIT = 50;
-const QUIET_AFTER = 2 * 60 * 60_000;
+export const QUIET_AFTER = 2 * 60 * 60_000;
 
 /** `madeAt` is only known from the plugin. It is on the computer's clock. */
 export type Commit = { branch: string; commit: string; subject: string; files: string[]; machine: string | null; workId?: string; madeAt?: number };
@@ -72,8 +71,8 @@ export function gitDetails(
  * checkpoints, so its last commits are only in the facts.
  */
 export function latestGit(saved: SavedCheckpoint | null, facts: Facts | null) {
-  const madeAt = (commit?: SeenCommit) => commit?.made?.at ?? 0;
-  const own = facts?.commits.reduce<SeenCommit | undefined>((newest, commit) => (madeAt(commit) > madeAt(newest) ? commit : newest), undefined);
+  const madeAt = (commit?: OwnCommit) => commit?.made?.at ?? 0;
+  const own = facts?.commits.reduce<OwnCommit | undefined>((newest, commit) => (madeAt(commit) > madeAt(newest) ? commit : newest), undefined);
   const last = facts?.commits.find((commit) => commit.id === saved?.gitCommit);
   // A pull can bring back an older one of its own, from another branch.
   if (!facts || !own?.made || own.made.at < (madeAt(last) || (saved?.updatedAt ?? 0))) return gitDetails({}, saved);

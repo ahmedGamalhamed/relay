@@ -2,6 +2,7 @@
 import { and, desc, eq, gt, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import type { Db } from "../db";
 import { agentRuns, runChecks } from "../db/schema";
+import { QUIET_AFTER } from "./checkpoint";
 import { sha256 } from "./crypto";
 import { decideProof, fewChecks, type Proof, type RanOn, type Read } from "./proof";
 import type { SeenCommit, State } from "./runs";
@@ -13,11 +14,12 @@ export type Run = typeof agentRuns.$inferSelect;
  */
 export type Claim = { work: string; session: string; at: number; was?: string | null };
 type Check = typeof runChecks.$inferSelect;
+export type OwnCommit = Omit<SeenCommit, "made"> & { made?: { at: number; branch: string } };
 export type Facts = {
   at: number; // when git was read
   branch: string;
   commit: string | null;
-  commits: SeenCommit[]; // "made" is only on the task's own work, and its time is on our clock
+  commits: OwnCommit[]; // "made" is only on the task's own work, and its time is on our clock
   files: string[];
   uncommitted: string[];
   unpushed: number | null;
@@ -71,15 +73,45 @@ const seenByOthers = sql<string>`(SELECT json_group_object(id, at) FROM (
 export const sawFirst = (agentId: string, at: number, others: number | undefined) =>
   others === undefined || at < others || (at === others && !agentId);
 
+/** A time in which a session held a task, on our clock. `beside` says that it was another one, in the run's folder. */
+type Stint = { session: string; work: string; beside: 0 | 1; from: number; to: number | null };
+
 /**
- * Whether a commit was made in the folder after a claim. A pull brings back commits of earlier tasks too, which this
- * run may never have seen.
+ * When the tasks in `works` were held, and when the folder's other sessions held any. One that left without an end
+ * counts for as long as it doesn't look stalled.
  */
-export const madeSince = (made: SeenCommit["made"], claimedAt: number) => made !== undefined && made.at > claimedAt;
+export const stintsOf = (works: SQL, folder: SQL = sql`agent_runs.folder_hash`, machine: SQL = sql`agent_runs.machine`) => sql<string>`(
+  SELECT json_group_array(json(stint)) FROM (
+    SELECT json_object('session', id, 'work', work_item_id, 'beside', 0, 'from', started_at, 'to', ended_at) AS stint
+    FROM sessions WHERE work_item_id IN ${works}
+    UNION ALL
+    SELECT json_object('session', held.id, 'work', held.work_item_id, 'beside', 1, 'from', held.started_at,
+      'to', min(coalesce(held.ended_at, other.last_seen_at + ${sql.raw(String(QUIET_AFTER))}), other.last_seen_at + ${sql.raw(String(QUIET_AFTER))}))
+    FROM agent_runs other, json_each(other.claims) claim JOIN sessions held ON held.id = json_extract(claim.value, '$.session')
+    WHERE other.workspace_id = agent_runs.workspace_id AND other.agent_session_id <> agent_runs.agent_session_id
+      AND other.folder_hash = ${folder} AND other.machine IS ${machine}
+      AND other.last_seen_at > agent_runs.started_at - ${sql.raw(String(QUIET_AFTER))}))`;
+
+/**
+ * Whether a commit is a claim's own work: made in the folder since, and first written since too, or while the same task
+ * was held before. A rebase makes the commits of earlier tasks again. When another session in the folder held another
+ * task, nobody can tell whose it is.
+ */
+export function isOwn(made: SeenCommit["made"], claim: Claim, offset: number, stints: Stint[]): boolean {
+  if (!made || made.at <= claim.at) return false;
+  const [at, wrote] = [made.at + offset, made.wrote + offset];
+  const isBefore = ({ session, work, beside, from, to }: Stint) =>
+    !beside && work === claim.work && session !== claim.session && from <= wrote && wrote <= (to ?? Infinity);
+  // Git's log has whole seconds.
+  const isUnclear = ({ work, beside, from, to }: Stint) => beside && work !== claim.work && from <= at + 999 && at <= to!;
+  return (made.wrote > claim.at || stints.some(isBefore)) && !stints.some(isUnclear);
+}
+
+const stints = stintsOf(sql`(SELECT json_extract(value, '$.work') FROM json_each(agent_runs.claims))`).as("stints");
 
 const findRuns = (db: Db, which: SQL | undefined, most = 1) =>
   db
-    .select({ run: agentRuns, shared, seenByOthers, stoppedNow: stoppedNow.as("stopped_now"), firstClaim })
+    .select({ run: agentRuns, shared, seenByOthers, stints, stoppedNow: stoppedNow.as("stopped_now"), firstClaim })
     .from(agentRuns)
     .where(which)
     .orderBy(desc(agentRuns.lastSeenAt))
@@ -114,7 +146,7 @@ export function tasklessReads(db: Db, workspaceId: string, projectId: string, ex
   return [findRuns(db, eq(agentRuns.id, last)), db.select().from(runChecks).where(eq(runChecks.runId, last))] as const;
 }
 
-export type FoundRun = { run: Run; shared: number; seenByOthers: string; stoppedNow: Run["stopped"]; firstClaim: number | null };
+export type FoundRun = { run: Run; shared: number; seenByOthers: string; stints: string; stoppedNow: Run["stopped"]; firstClaim: number | null };
 
 /**
  * One claim of a run, with how long it was held on the computer's clock and the commits first seen in that time. For a
@@ -159,11 +191,14 @@ export function readFacts(
   const state: (State & { at: number; idAt: number }) | null = found?.run.state ? JSON.parse(found.run.state) : null;
   if (!found || !state?.at) return null;
   const { run } = found;
-  const { commits: mine, from, to } = held(found, sessionId);
+  const { claim, commits: mine, to } = held(found, sessionId);
   const offset = run.clockOffset ?? 0;
+  const stints: Stint[] = JSON.parse(found.stints);
   const commits = state.commits
     .filter((commit) => mine.has(commit.id))
-    .map(({ made, ...commit }) => (madeSince(made, from) ? { ...commit, made: { ...made!, at: made!.at + offset } } : commit));
+    .map(({ made, ...commit }) =>
+      made && (!claim || isOwn(made, claim, offset, stints)) ? { ...commit, made: { at: made.at + offset, branch: made.branch } } : commit,
+    );
   return {
     at: state.at + offset,
     branch: state.branch,

@@ -38,7 +38,7 @@ let last = 0;
 const tick = () => (last = Math.max(Date.now(), last + 1));
 const report = (over: Record<string, unknown> = {}) => ({ v: "1.0.0", agent: "claude-code", session: "s1", sentAt: tick(), ...over });
 /** Marks commits as made in the folder just now, as the plugin does, unless they say otherwise. */
-const made = (commits: any[] = [], branch: unknown = "main", at = tick()) => commits.map((commit) => ({ made: { at, branch }, ...commit }));
+const made = (commits: any[] = [], branch: unknown = "main", at = tick()) => commits.map((commit) => ({ made: { at, branch, wrote: at }, ...commit }));
 const state = ({ commits, ...over }: Record<string, any> = {}) => ({
   repo: REPO, branch: "main", commit: A, files: [], uncommitted: [], unpushed: 0, contentId: "content-1", ...over,
   commits: made(commits, over.branch),
@@ -210,7 +210,7 @@ test("a bad report gives 400 and stores nothing", async () => {
     report({ state: state({ commits: [{ id: "x", subject: "y" }] }) }), report({ state: state({ files: [1] }) }),
     report({ state: state({ uncommitted: "a.ts" }) }), report({ state: state({ unpushed: "2" }) }),
     report({ state: state({ contentId: 5 }) }),
-    ...["feat", { at: "now", branch: "feat" }, { at: 1 }].map((made) => report({ state: state({ commits: [{ id: A, subject: "One", made }] }) })),
+    ...["feat", { at: "now", branch: "feat", wrote: 1 }, { at: 1, wrote: 1 }, { at: 1, branch: "feat" }].map((made) => report({ state: state({ commits: [{ id: A, subject: "One", made }] }) })),
     report({ checks: {} }), report({ checks: [null] }),
     ...[
       { toolUseId: "" }, { checkId: 1 }, { shown: undefined }, { core: "" }, { subdir: null }, { kind: 2 }, { full: "yes" },

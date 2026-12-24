@@ -4,9 +4,9 @@ import { and, eq, inArray, isNull, lt, sql, type SQL, type SQLWrapper } from "dr
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
 import { agentRuns, apiTokens, projects, runChecks, sessions, workItems } from "../db/schema";
-import { claimsOf, fingerprint, madeSince, sawFirst, type Claim, type Run } from "./facts";
+import { claimsOf, fingerprint, isOwn, sawFirst, stintsOf, type Claim, type Run } from "./facts";
 import { canonicalRepoUrl } from "./github-url";
-import { addCommits, openSession, recoverClaim } from "./handoff";
+import { addCommits, moveCommits, nameCommits, openSession, recoverClaim } from "./handoff";
 import { id, now } from "./ids";
 import { person, shortTitle } from "./plain-text";
 import { matchProject, projectsByAge, type ProjectRow } from "./projects";
@@ -14,9 +14,10 @@ import type { CheckRow } from "./proof";
 
 /**
  * `made` is only on a commit that was made in the session's folder: when, on the computer's clock, and on which branch.
- * One without it was pulled in, or nobody can tell.
+ * One without it was pulled in, or is a merge, or nobody can tell. `wrote` is when it was first written: a rebase and a
+ * cherry-pick make a commit again.
  */
-export type SeenCommit = { id: string; subject: string; made?: { at: number; branch: string } };
+export type SeenCommit = { id: string; subject: string; made?: { at: number; branch: string; wrote: number } };
 /** A folder's git facts, as packages/agent-plugin/src/git.mjs reads them, without the folder's path. */
 export type State = {
   repo: string | null; branch: string; commit: string | null; commits: SeenCommit[];
@@ -83,8 +84,8 @@ function parseState(value: unknown): State {
     commits: list(state.commits ?? [], "commits").map((entry) => {
       const commit = object(entry, "commits");
       const made = optional(commit.made, (value) => {
-        const { at, branch } = object(value, "commits");
-        return { at: number(at, "commits"), branch: text(branch, 200, "commits") };
+        const { at, branch, wrote } = object(value, "commits");
+        return { at: number(at, "commits"), branch: text(branch, 200, "commits"), wrote: number(wrote, "commits") };
       });
       return { id: commitId(commit.id, "commits"), subject: text(commit.subject, 200, "commits"), ...(made && { made }) };
     }),
@@ -565,22 +566,41 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   const holds = claims.sort((a, b) => a.at - b.at).at(-1);
   if (holds && facts) {
     const seen: Record<string, number> = JSON.parse(run.commitsSeen ?? "{}");
-    const known = new Set(claimed ? [] : previous?.commits.filter((commit) => commit.made).map((commit) => commit.id));
+    const before = new Map((previous?.commits ?? []).flatMap(({ id, made }) => (made ? [[id, made.branch] as const] : [])));
+    const isKnown = ({ id }: SeenCommit) => !claimed && before.has(id);
     const others = runs.filter((other) => other.id !== run.id).map((other): typeof seen => JSON.parse(other.commitsSeen ?? "{}"));
-    // Only what was made in this folder after the claim, and this run was the first to see, is this task's.
-    const isMine = ({ id, made }: SeenCommit) => {
+    // Only what this run was the first to see, after the claim, can be this task's.
+    const mine = facts.commits.filter(({ id, made }) => {
       const at = seen[id] ?? sentAt;
-      return madeSince(made, holds.at) && at > holds.at && others.every((other) => sawFirst(run.agentId, at, other[id]));
-    };
-    const fresh = facts.commits.filter((commit) => !known.has(commit.id) && isMine(commit)).reverse();
-    const session = fresh.length
-      ? await db
-          .select()
-          .from(sessions)
-          .where(and(eq(sessions.id, holds.session), eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active")))
-          .get()
-      : undefined;
-    if (session) {
+      return made && at > holds.at && others.every((other) => sawFirst(run.agentId, at, other[id]));
+    });
+    const moved = facts.commits.filter(({ id, made }) => made && before.has(id) && before.get(id) !== made.branch);
+    const [[session], [found]] =
+      moved.length || !mine.every(isKnown)
+        ? await db.batch([
+            db
+              .select()
+              .from(sessions)
+              .where(and(eq(sessions.id, holds.session), eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active"))),
+            // The run itself doesn't have this report's folder and claim yet.
+            db
+              .select({
+                stints: stintsOf(
+                  sql`(${holds.work})`,
+                  sql`coalesce(agent_runs.folder_hash, ${report.folder ?? null})`,
+                  sql`coalesce(agent_runs.machine, ${report.machine ?? null})`,
+                ),
+              })
+              .from(agentRuns)
+              .where(eq(agentRuns.id, run.id)),
+          ])
+        : [[], []];
+    const earliest = Math.min(run.clockOffset ?? offset, offset);
+    const own = found ? mine.filter(({ made }) => isOwn(made, holds, earliest, JSON.parse(found.stints))) : [];
+    const fresh = own.filter((commit) => !isKnown(commit)).reverse();
+    if (session) await moveCommits(db, session.id, moved);
+    else if (fresh.length) await nameCommits(db, holds.session, own, facts, earliest);
+    if (session && fresh.length) {
       await addCommits(
         db,
         workspaceId,
@@ -593,7 +613,7 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
           machine: report.machine || run.machine,
           madeAt: commit.made!.at,
         })),
-        seen,
+        { ...seen, ...Object.fromEntries([...(previous?.commits ?? []), ...facts.commits].flatMap(({ id, made }) => (made ? [[id, made.at]] : []))) },
       );
     }
   }
