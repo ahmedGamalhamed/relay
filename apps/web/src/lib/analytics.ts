@@ -29,6 +29,7 @@ const screens = new Map([
   ["in-flight", "In flight"],
   ["context", "Context and rules"],
   ["topics", "Topics"],
+  ["requests", "Requests"],
   ["notifications", "Notifications"],
   ["connect", "Connect"],
   ["settings", "Settings"],

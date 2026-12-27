@@ -27,7 +27,7 @@ export default function SettingsScreen() {
         <Button kind="quiet" disabled={busy} onClick={signOut}>Sign out</Button>
       </PageHead>
       <ErrorNote message={error} className="mb-6" />
-      <div className="grid gap-6"><Tokens /><Team /><Billing /></div>
+      <div className="grid gap-6"><Tokens /><Team /><Requests /><Billing /></div>
     </div>
   );
 }
@@ -199,6 +199,30 @@ function Team() {
           </div>
         </Dialog>
       )}
+    </Panel>
+  );
+}
+
+/** The switch for what agents may send. Only with a requests board. */
+function Requests() {
+  const { me, refresh } = useWorkspace();
+  const { run, busy, error } = useAction();
+  if (!me.requests) return null;
+  const owner = me.user.role === "owner";
+  const set = (agentsMaySend: boolean) =>
+    run(async () => {
+      await api("requests/settings", { method: "PATCH", body: { agentsMaySend } });
+      await refresh();
+    });
+  return (
+    <Panel title="Requests to Versolle">
+      <label className="flex min-h-11 items-center gap-2.5 text-sm">
+        {/* Not disabled while it saves, which would drop focus. */}
+        <input type="checkbox" className="size-4 shrink-0 accent-fg" disabled={!owner} checked={me.requests.agentsMaySend} onChange={(event) => !busy && void set(event.target.checked)} />
+        Agents can send requests to Versolle
+      </label>
+      {!owner && <p className="text-[13px] text-faint">Only owners can change this.</p>}
+      <ErrorNote message={error} className="mt-4" />
     </Panel>
   );
 }

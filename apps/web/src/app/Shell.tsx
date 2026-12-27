@@ -1,4 +1,4 @@
-import { Bell, BookOpen, CircleAlert, FileText, House, Inbox, Menu, Plug, Plus, Radio, Search, Settings } from "lucide-react";
+import { Bell, BookOpen, CircleAlert, FileText, House, Inbox, Lightbulb, Menu, Plug, Plus, Radio, Search, Settings } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
 import Dialog from "../components/ui/Dialog";
@@ -11,6 +11,7 @@ import { api, useAction, WorkspaceContext, type ApiError } from "./api";
 import { opensCapture } from "./logic";
 import { MergeNotice } from "./MergeNotice";
 import { CaptureDialog, SearchDialog } from "./Overlays";
+import { RequestsNotice } from "./RequestsNotice";
 import type { Me } from "./types";
 
 const screens = [
@@ -20,6 +21,7 @@ const screens = [
   { to: "/app/in-flight", label: "In flight", icon: Radio },
   { to: "/app/context", label: "Context and rules", icon: FileText },
   { to: "/app/topics", label: "Topics", icon: BookOpen },
+  { to: "/app/requests", label: "Requests", icon: Lightbulb },
   { to: "/app/notifications", label: "Notifications", icon: Bell },
 ];
 const row = "flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm transition-colors lg:min-h-8";
@@ -48,7 +50,7 @@ function Sidebar({ me, onSearch, onCapture }: { me: Me; onSearch: () => void; on
         <button type="button" className={`${row} ${quiet} cursor-pointer`} onClick={onCapture}><Plus aria-hidden className="size-4" />Capture<kbd className="ml-auto hidden lg:block font-sans text-xs text-faint">C</kbd></button>
       </div>
       <nav aria-label="Workspace" className="grid gap-0.5">
-        {screens.map(({ to, label, icon: Icon }) => (
+        {screens.filter(({ to }) => to !== "/app/requests" || me.requests).map(({ to, label, icon: Icon }) => (
           <NavLink key={to} to={to} end={to === "/app"} className={linkClass}>
             <Icon aria-hidden className="size-4" />{label}
             {to === "/app/notifications" && !!me.unreadNotifications && (
@@ -157,6 +159,7 @@ export default function Shell() {
         </header>
         <main ref={main} tabIndex={-1} className="min-w-0 px-5 py-7 outline-none lg:px-9 lg:py-8">
           <MergeNotice user={me.user} onClose={() => main.current?.focus({ preventScroll: true })} />
+          {me.requests?.notice && <RequestsNotice refresh={refresh} onClose={() => main.current?.focus({ preventScroll: true })} />}
           <Outlet />
         </main>
       </div>

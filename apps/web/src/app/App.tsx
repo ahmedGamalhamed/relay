@@ -5,6 +5,7 @@ import ContextScreen from "./screens/ContextScreen";
 import { InviteScreen, SignInScreen } from "./screens/entry";
 import { HomeScreen, InboxScreen, InFlightScreen, NeedsYouScreen, NotificationsScreen } from "./screens/lists";
 import ProjectScreen from "./screens/ProjectScreen";
+import RequestsScreen from "./screens/RequestsScreen";
 import SettingsScreen from "./screens/SettingsScreen";
 import TopicScreen from "./screens/TopicScreen";
 import TopicsScreen from "./screens/TopicsScreen";
@@ -26,6 +27,7 @@ export default function App() {
           <Route path="context" element={<ContextScreen />} />
           <Route path="topics" element={<TopicsScreen />} />
           <Route path="topics/:name" element={<TopicScreen />} />
+          <Route path="requests" element={<RequestsScreen />} />
           <Route path="notifications" element={<NotificationsScreen />} />
           <Route path="connect" element={<ConnectScreen />} />
           <Route path="settings" element={<SettingsScreen />} />
