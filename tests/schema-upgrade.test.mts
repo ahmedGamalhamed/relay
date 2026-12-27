@@ -10,6 +10,16 @@ const objects = (sqlite: any, type: string) =>
 test("a database from the previous version gains the new columns and tables", async () => {
   const relay = startRelay((sqlite) => {
     sqlite.exec(`
+      CREATE TABLE workspaces (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        plan TEXT NOT NULL DEFAULT 'free',
+        subscription_status TEXT NOT NULL DEFAULT 'inactive',
+        paddle_customer_id TEXT,
+        paddle_subscription_id TEXT,
+        created_at INTEGER NOT NULL
+      );
       CREATE TABLE projects (
         id TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL,
@@ -113,6 +123,13 @@ test("a database from the previous version gains the new columns and tables", as
   assert.ok(tables.includes("oauth_codes"));
   assert.ok(tables.includes("paddle_subscriptions"));
   for (const index of ["idx_projects_repo_key", "idx_api_tokens_client", "idx_oauth_clients_from", "idx_work_follows", "idx_sessions_work", "idx_comments_work", "idx_topics_name", "idx_notes_topic"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
+  for (const column of ["requests_off_at", "requests_notice_closed_at"]) assert.ok(columns(relay.sqlite, "workspaces").includes(column), column);
+  for (const table of ["requests", "request_reports", "request_answers", "request_board"]) assert.ok(tables.includes(table), table);
+  for (const index of ["idx_requests_state", "idx_requests_workspace", "idx_request_reports_day", "idx_request_reports_workspace", "idx_request_answers_ticket"]) assert.ok(objects(relay.sqlite, "index").includes(index), index);
+  const unique = (table: string) =>
+    (relay.sqlite.prepare(`PRAGMA index_list(${table})`).all() as Array<{ name: string; unique: number }>).filter((i) => i.unique).map((i) => i.name);
+  assert.ok(unique("request_reports").includes("idx_request_reports_day"));
+  assert.ok(unique("request_answers").includes("idx_request_answers_ticket"));
   // Its workspace is older than the sign-in above, so hand it to that person's to read it through the app.
   relay.sqlite.exec("UPDATE notes SET workspace_id = (SELECT id FROM workspaces)");
   const read = (await (await relay.api("notes")).json()) as any[];

@@ -56,6 +56,7 @@ import { json, jsonWithTag, readJson, redirect } from "./http";
 import { id, inBatches, now, slugify } from "./ids";
 import { checkMerges } from "./merges";
 import { createProject, publicProject, updateProject } from "./projects";
+import { agentAccess, boardWorkspaceId, closeNotice, isReviewer, setAgentsMaySend } from "./request-board";
 import { createWorkItem, givenStatus, publicWork, updateWorkItem } from "./work";
 import { sendEmail } from "./email";
 import { getGithubOverview } from "./github";
@@ -474,9 +475,21 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       .from(apiTokens)
       .where(and(eq(apiTokens.workspaceId, user.workspaceId), eq(apiTokens.userId, user.id), isNotNull(apiTokens.lastUsedAt)))
       .get();
+    // This also records the board's first use, which starts the 14 days of its notice.
+    const access = workspace ? await agentAccess(db, workspace) : "none";
+    // The switch and the notice reach the app as `requests` below, so the workspace goes without their columns.
+    const { requestsOffAt, requestsNoticeClosedAt, ...shownWorkspace } = workspace ?? {};
     return json({
       user,
-      workspace,
+      workspace: workspace && shownWorkspace,
+      requests:
+        access === "none"
+          ? null
+          : {
+              reviewer: isReviewer(user),
+              agentsMaySend: !requestsOffAt,
+              notice: user.role === "owner" && !requestsNoticeClosedAt,
+            },
       agentConnected: Boolean(connectedToken),
       workspaces: workspaceRows.map((row) => ({
         id: row.id,
@@ -501,6 +514,15 @@ export async function handleApi(request: Request, path: string): Promise<Respons
           .where(and(eq(notifications.workspaceId, user.workspaceId), eq(notifications.userId, user.id)))
       ).filter((row) => !row.readAt).length,
     });
+  }
+
+  if (route === "requests/settings" && method === "PATCH") {
+    if (!boardWorkspaceId()) return json({ error: "Requests not found" }, 404);
+    if (user.role !== "owner") return json({ error: "Only owners can change this" }, 403);
+    const body = await readJson<{ agentsMaySend?: boolean; closeNotice?: true }>(request);
+    if (typeof body.agentsMaySend === "boolean") await setAgentsMaySend(db, user.workspaceId, body.agentsMaySend);
+    if (body.closeNotice === true) await closeNotice(db, user.workspaceId);
+    return json({ ok: true });
   }
 
   if (route === "billing/portal" && method === "POST") {
