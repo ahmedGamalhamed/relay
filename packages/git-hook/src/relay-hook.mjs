@@ -3,10 +3,13 @@
 // Install it in a repo:  node relay-hook.mjs install
 // It sends the repo address, branch, commit hash, message and file names. It never sends file contents.
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { hostname } from "node:os";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// Without this, Windows would run a git.exe that lies in the repo itself.
+if (process.platform === "win32") process.env.NoDefaultCurrentDirectoryInExePath = "1";
 
 const START = "# relay:start";
 const END = "# relay:end";
@@ -15,8 +18,18 @@ const COMMAND = `if command -v node >/dev/null 2>&1 && [ ! -d "$(git rev-parse -
 fi`;
 const BLOCK = `${START}\n${COMMAND}\n${END}\n`;
 
+// Not every Node goes by that, and Windows looks in the folder a program starts in. So git starts in an empty one and goes
+// to the repo by itself.
+const here = process.cwd();
+const empty = mkdtempSync(join(tmpdir(), "relay-hook-"));
+process.on("exit", () => {
+  try {
+    rmSync(empty, { recursive: true, force: true });
+  } catch {}
+});
+
 function git(...args) {
-  return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  return execFileSync("git", ["-C", here, ...args], { cwd: empty, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 }
 
 function tryGit(...args) {
@@ -28,11 +41,11 @@ function tryGit(...args) {
 }
 
 function withoutPassword(address) {
-  return address.replace(/^([a-z+]+:\/\/)[^/@]*@/i, "$1");
+  return address.replace(/^([a-z+]+:\/\/)[^/]*@/i, "$1");
 }
 
 function paths() {
-  const hooks = join(resolve(git("rev-parse", "--git-common-dir")), "hooks");
+  const hooks = join(resolve(here, git("rev-parse", "--git-common-dir")), "hooks");
   return { hooks, hook: join(hooks, "post-commit"), script: join(hooks, "relay-hook.mjs") };
 }
 
@@ -84,7 +97,7 @@ function address() {
 }
 
 async function send(commit) {
-  const log = (line) => writeFileSync(join(git("rev-parse", "--git-dir"), "relay-hook.log"), `${new Date().toISOString()} ${line}\n`);
+  const log = (line) => writeFileSync(join(resolve(here, git("rev-parse", "--git-dir")), "relay-hook.log"), `${new Date().toISOString()} ${line}\n`);
   const token = setting("RELAY_TOKEN", "relay.token");
   const url = address();
   if (!token || !url) return log("Not sent: set relay.token and relay.url with git config.");

@@ -18,7 +18,7 @@ const ticket = (values: Partial<Candidate> = {}): Candidate => ({
 const pull = (values: Partial<FakeGithub["pulls"][number]> = {}): FakeGithub["pulls"][number] => ({
   number: 5, branch: "feature", base: "main", mergedAt: day(12), commits: [sha("a")], ...values,
 });
-const merged: Merge = { at: at(12), pr: 5, url: "https://github.com/acme/app/pull/5" };
+const merged: Merge = { at: at(12), pr: 5, url: "https://github.com/acme/app/pull/5", head: sha("a") };
 
 async function ask(candidates: Candidate[], github: Partial<Pick<FakeGithub, "pulls" | "commits" | "refs" | "defaultBranch">> = {}, left = 40) {
   const relay = startRelay();
@@ -139,7 +139,7 @@ test("a commit missing from a full list of pull request commits is no merge, and
   await expectMerges({}, [ticket({ shared: true, commit: sha("b") })], { pulls });
   await expectMerges({}, [ticket({ handoffAt: at(14), commit: sha("b") })], { pulls });
   // On main is certain, whatever the list left out.
-  await expectMerges({ a: merged }, [ticket({ handoffAt: at(14), commit: sha("b") })], {
+  await expectMerges({ a: { ...merged, head: pulls[0].commits.at(-1) } }, [ticket({ handoffAt: at(14), commit: sha("b") })], {
     pulls,
     commits: { [sha("b")]: { date: day(13), onMain: true } },
   });

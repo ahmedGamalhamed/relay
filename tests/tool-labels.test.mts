@@ -127,7 +127,7 @@ test("tool and field descriptions say what they do, without giving orders", asyn
 test("the server instructions carry the routine the descriptions leave out", async () => {
   const { relay, full } = await setup();
   const text = (await relay.mcp(full, "initialize", {})).body.result.instructions as string;
-  for (const part of [/First call open_project/, /list_work before create_work/, /Before stopping, leave_handoff/, /Handoffs are short/, /rules only when a person asked/, /instead of adding a near-duplicate/, /read_topic/, /save_note with scope topic/, /not rules/]) {
+  for (const part of [/First, unless a Versolle brief is already in this session, call open_project/, /list_work before create_work/, /Before stopping, leave_handoff/, /Handoffs are short/, /rules only when a person asked/, /instead of adding a near-duplicate/, /read_topic/, /save_note with scope topic/, /not rules/]) {
     assert.match(text, part);
   }
 });

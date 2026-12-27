@@ -57,7 +57,7 @@ Strong when you want the agent to decide what's worth remembering. Less suited t
 - **Context**: a page describing the project, its stack and goals;
 - **Tasks and handoffs**: a board of issues, tasks, ideas and features, where a session claims a task and leaves a handoff (done, remaining, next action) before it stops.
 
-Each session's first call, `open_project`, returns all of it. Only one session can hold a task, and the optional git hook records commits so a session that dies without a handoff can be taken over. Notes, rules and context are versioned and restorable. Connect Claude Code with one command and Codex with one `config.toml` block, once per computer ([docs](/docs)). It's free to use alone on our hosted workspace and free to self-host on Cloudflare (AGPL-3.0); teams pay $19 a month or $199 a year per workspace ([pricing](/pricing)).
+Each session's first call, `open_project`, returns all of it. Only one session can hold a task, and the optional git hook records commits so a session that dies without a handoff can be taken over. Notes, rules and context are versioned and restorable. Connect Claude Code with its plugin and Codex with one `config.toml` block, once per computer ([docs](/docs)). It's free to use alone on our hosted workspace and free to self-host on Cloudflare (AGPL-3.0); teams pay $19 a month or $199 a year per workspace ([pricing](/pricing)).
 
 What it doesn't do: semantic search over past conversations, or memory for chat assistants outside coding. Notes are short facts the agent saves on purpose.
 

@@ -129,6 +129,15 @@ Add `PUBLIC_GA_ID`, your GA4 measurement id (`G-...`), the same way: in Cloudfla
 
 Besides page views, the app sends `sign_up` and `login` (with `method`: `github`, `google` or `email`), `agent_connected` (with `agent`), `begin_checkout` and `purchase` (with the plan, price and Paddle's transaction id). Mark `sign_up` and `purchase` as key events in GA.
 
+## Delete an account
+
+Nobody can delete an account in the app: they ask by email, and you do it by hand in the database. Check that the request comes from the account's own address.
+
+1. Delete the person's rows from `api_tokens` and `oauth_codes`, by `user_id`, first, so that no agent of theirs can write any more. Find the workspaces where they are the only member, and cancel the Paddle subscriptions of those. In each, delete the rows that belong to its tasks: `comments` and `handoffs`, by `work_item_id`.
+2. Then delete the rows with that `workspace_id` from `agent_runs`, `run_checks`, `checkpoints`, `sessions`, `activity`, `work_items`, `notes`, `topics`, `context_pages`, `rules`, `revisions`, `projects`, `notifications`, `invites`, `oauth_codes`, `api_tokens`, `paddle_subscriptions` and `members`, and the workspace itself from `workspaces`. `agent_runs` and `run_checks` hold what the Claude Code plugin reported.
+3. In workspaces that others still use, delete only the person's own rows, by `user_id`: `members` and `notifications`, and any `invites` sent to their address. Clear `assignee_id` in `work_items` where it is theirs. What they and their agents recorded there stays, with their name on it, including what the plugin reported. If they are the only owner, first agree with the others who becomes one.
+4. Delete the person from `users`, and from Firebase Authentication if they signed in with Google or email.
+
 ## The developer login
 
 Local development has a login that accepts any email without a password. It's off unless `RELAY_DEV_LOGIN=true` is in `apps/web/.dev.vars` on your computer. A deploy never includes it. Never add it as a Worker secret in the Cloudflare dashboard: the deployed site would then let anyone sign in as anyone.

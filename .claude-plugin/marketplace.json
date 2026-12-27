@@ -1,0 +1,12 @@
+{
+  "name": "versolle",
+  "description": "Versolle for coding agents: the next session picks up where the last one stopped",
+  "owner": { "name": "Versolle", "url": "https://versolle.com" },
+  "plugins": [
+    {
+      "name": "versolle",
+      "source": "./packages/agent-plugin",
+      "description": "The next session, on any computer, picks up where this one stopped, and finished work shows whether your checks passed on the code as it was when it was marked built"
+    }
+  ]
+}

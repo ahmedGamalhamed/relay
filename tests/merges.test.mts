@@ -317,7 +317,7 @@ test("mark_built leaves a ticket that was just released where it is", async () =
   await relay.call(token, "leave_handoff", { id, summary: "Merged it", nextAction: "None", gitBranch: "feature", gitCommit: sha("a") });
   await open();
   assert.equal(row(id).status, "released");
-  assert.deepEqual((await relay.call(token, "mark_built", { id })).data, { ok: true, status: "released" });
+  assert.equal((await relay.call(token, "mark_built", { id })).data.status, "released");
   await openLater();
   assert.deepEqual([row(id).status, row(id).merge_acted], ["released", "released"]);
   assert.deepEqual(moves(id), ["Merge of PR 34: Moved to released"]);
@@ -1298,8 +1298,11 @@ test("what an open page repeats every 15 seconds never reads a whole table", asy
     const values = Array.from(sql.matchAll(/\?/g), () => "x");
     return { sql, plan: all(`EXPLAIN QUERY PLAN ${sql}`, ...values).map((step) => step.detail as string) };
   });
-  for (const table of ["sessions", "comments", "handoffs", "checkpoints", "work_items", "projects", "activity"]) {
+  for (const table of ["sessions", "comments", "handoffs", "checkpoints", "work_items", "projects", "activity", "agent_runs", "run_checks"]) {
     assert.ok(plans.some(({ plan }) => plan.some((step) => step.startsWith(`SEARCH ${table}`))), table);
   }
-  assert.deepEqual(plans.filter(({ plan }) => plan.some((step) => /^SCAN (?!CONSTANT)/.test(step))), []);
+  // A JSON column's entries and a subquery's rows aren't tables.
+  assert.deepEqual(plans.filter(({ plan }) => plan.some((step) => /^SCAN (?!CONSTANT|\(subquery)(?!.*VIRTUAL TABLE)/.test(step))), []);
+  // Runs pile up faster than tasks, so every run of a workspace is too many as well.
+  assert.deepEqual(plans.filter(({ plan }) => plan.some((step) => /^SEARCH .*idx_agent_runs_\w+ \(workspace_id=\?\)/.test(step))), []);
 });

@@ -3,6 +3,7 @@ packages:
   - packages/shared
   - packages/mcp-stdio
   - packages/git-hook
+  - packages/agent-plugin
 
 # Dependencies allowed to run install scripts.
 allowBuilds:

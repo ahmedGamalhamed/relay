@@ -118,7 +118,7 @@ export const guides: Guide[] = [
     summary: "Switch with /login, keep both signed in with separate config folders, and see which account or API key is in use.",
     kind: "continue",
     published: "2026-12-21",
-    checked: "2026-12-21",
+    checked: "2026-12-23",
   },
   {
     slug: "resume-codex-session",
@@ -186,7 +186,7 @@ export const guides: Guide[] = [
     kind: "control",
     featured: true,
     published: "2026-12-22",
-    checked: "2026-12-22",
+    checked: "2026-12-23",
   },
   {
     slug: "claude-code-multiple-agents",
@@ -198,7 +198,7 @@ export const guides: Guide[] = [
     kind: "control",
     featured: true,
     published: "2026-12-22",
-    checked: "2026-12-22",
+    checked: "2026-12-23",
   },
   {
     slug: "claude-code-memory",

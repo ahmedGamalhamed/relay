@@ -47,7 +47,9 @@ CREATE TABLE IF NOT EXISTS projects (
   merge_releases TEXT,
   merges_checked_at INTEGER,
   merges_problem TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  required_checks TEXT NOT NULL DEFAULT '[]',
+  require_proof INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS context_pages (
   id TEXT PRIMARY KEY,
@@ -87,7 +89,9 @@ CREATE TABLE IF NOT EXISTS work_items (
   merge_basis TEXT,
   merge_checked_at INTEGER,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  proof TEXT,
+  built_by TEXT
 );
 CREATE TABLE IF NOT EXISTS comments (
   id TEXT PRIMARY KEY,
@@ -108,7 +112,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   account_hint TEXT,
   status TEXT NOT NULL DEFAULT 'active',
   started_at INTEGER NOT NULL,
-  ended_at INTEGER
+  ended_at INTEGER,
+  run_id TEXT
 );
 CREATE TABLE IF NOT EXISTS handoffs (
   id TEXT PRIMARY KEY,
@@ -126,7 +131,9 @@ CREATE TABLE IF NOT EXISTS handoffs (
   git_commit TEXT,
   machine TEXT,
   agent TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  facts TEXT,
+  automatic INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS api_tokens (
   id TEXT PRIMARY KEY,
@@ -247,6 +254,51 @@ CREATE TABLE IF NOT EXISTS revisions (
   machine TEXT,
   changed_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS agent_runs (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  project_id TEXT,
+  agent TEXT NOT NULL,
+  agent_session_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL DEFAULT '',
+  machine TEXT,
+  folder_hash TEXT,
+  work_item_id TEXT,
+  session_id TEXT,
+  claims TEXT,
+  commits_seen TEXT,
+  state TEXT,
+  state_at INTEGER,
+  clock_offset INTEGER,
+  status_check_at INTEGER,
+  stopped TEXT,
+  ended_at INTEGER,
+  resumed_at INTEGER,
+  ends TEXT,
+  script_version TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS run_checks (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL DEFAULT '',
+  workspace_id TEXT NOT NULL,
+  work_item_id TEXT,
+  tool_use_id TEXT NOT NULL,
+  check_id TEXT NOT NULL,
+  shown TEXT NOT NULL,
+  core TEXT NOT NULL,
+  subdir TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  full INTEGER NOT NULL,
+  whole INTEGER NOT NULL,
+  result TEXT NOT NULL,
+  why TEXT,
+  content_id TEXT,
+  listed TEXT,
+  ran_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_members_workspace ON members(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_projects_workspace ON projects(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_work_project ON work_items(project_id);
@@ -263,6 +315,13 @@ CREATE INDEX IF NOT EXISTS idx_paddle_subscriptions_workspace ON paddle_subscrip
 CREATE INDEX IF NOT EXISTS idx_notes_workspace ON notes(workspace_id, project_id);
 CREATE INDEX IF NOT EXISTS idx_revisions_entity ON revisions(entity_type, entity_id, changed_at);
 CREATE INDEX IF NOT EXISTS idx_revisions_workspace ON revisions(workspace_id, changed_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_session ON agent_runs(workspace_id, agent_session_id, agent_id);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_project ON agent_runs(workspace_id, project_id, last_seen_at);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_folder ON agent_runs(workspace_id, folder_hash, last_seen_at);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_work ON agent_runs(work_item_id);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_taskless ON agent_runs(work_item_id, last_seen_at, id) WHERE work_item_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_run_checks_once ON run_checks(run_id, tool_use_id, check_id);
+CREATE INDEX IF NOT EXISTS idx_run_checks_work ON run_checks(work_item_id, ran_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_topics_name ON topics(workspace_id, name);
 `;
 
@@ -275,8 +334,10 @@ const ADDED_COLUMNS: Record<string, string[]> = {
     "github_refresh_token_expires_at INTEGER",
     "github_refresh_lock_until INTEGER",
   ],
-  projects: ["repo_key TEXT", "merge_releases TEXT", "merges_checked_at INTEGER", "merges_problem TEXT"],
-  work_items: ["follows_id TEXT", "merged_at INTEGER", "merged_pr INTEGER", "merged_url TEXT", "merge_acted TEXT", "merge_basis TEXT", "merge_checked_at INTEGER"],
+  projects: ["repo_key TEXT", "merge_releases TEXT", "merges_checked_at INTEGER", "merges_problem TEXT", "required_checks TEXT NOT NULL DEFAULT '[]'", "require_proof INTEGER NOT NULL DEFAULT 0"],
+  work_items: ["follows_id TEXT", "merged_at INTEGER", "merged_pr INTEGER", "merged_url TEXT", "merge_acted TEXT", "merge_basis TEXT", "merge_checked_at INTEGER", "proof TEXT", "built_by TEXT"],
+  sessions: ["run_id TEXT"],
+  handoffs: ["facts TEXT", "automatic INTEGER NOT NULL DEFAULT 0"],
   api_tokens: ["client_name TEXT", "machine TEXT", "oauth_client_id TEXT", "refresh_hash TEXT", "expires_at INTEGER", "refresh_expires_at INTEGER", "access TEXT"],
   oauth_clients: ["registered_from TEXT", "last_token_at INTEGER"],
   notes: ["topic_id TEXT"],
@@ -297,12 +358,13 @@ export async function ensureSchema(db: D1Database) {
   const statements = INIT_SQL.split(";")
     .map((part) => part.trim())
     .filter(Boolean);
-  for (const statement of statements) {
-    await db.prepare(statement).run();
-  }
-  // Read first, so databases that are up to date skip the ALTER statements.
   const tables = Object.keys(ADDED_COLUMNS);
-  const reads = await db.batch<{ name: string }>(tables.map((table) => db.prepare(`PRAGMA table_info(${table})`)));
+  // Every Worker's first request waits for this, and the plugin's hooks give up after a few seconds, so it is all sent at
+  // once. The columns are read too, so databases that are up to date skip the ALTER statements.
+  const results = await db.batch<{ name: string }>(
+    [...statements, ...tables.map((table) => `PRAGMA table_info(${table})`)].map((statement) => db.prepare(statement)),
+  );
+  const reads = results.slice(statements.length);
   const existing = new Set(reads.flatMap((read, i) => read.results.map((row) => `${tables[i]}.${row.name}`)));
   for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
     for (const column of columns) {
@@ -315,5 +377,5 @@ export async function ensureSchema(db: D1Database) {
       }
     }
   }
-  for (const statement of AFTER_ALTER_SQL) await db.prepare(statement).run();
+  await db.batch(AFTER_ALTER_SQL.map((statement) => db.prepare(statement)));
 }

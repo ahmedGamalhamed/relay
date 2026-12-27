@@ -1,0 +1,12 @@
+{
+  "session_id": "002ec0ff-ee12-4456-8890-abcdef123456",
+  "transcript_path": "C:\\Users\\sam\\.claude\\projects\\C--Users-sam-code-demo\\002ec0ff-ee12-4456-8890-abcdef123456.jsonl",
+  "cwd": "C:\\Users\\sam\\code\\demo",
+  "prompt_id": "002fc0ff-ee12-4456-8890-abcdef123456",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "StopFailure",
+  "error": "rate_limit",
+  "last_assistant_message": "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later."
+}

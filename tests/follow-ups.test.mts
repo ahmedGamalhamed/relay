@@ -161,7 +161,7 @@ test("a leftover already filed isn't asked for again", async () => {
   await follow(" fix the TYPECHECK");
   assert.deepEqual((await call("mark_built")).data.leftovers.left, ["Check on a real phone"]);
   await follow("Check on a real phone");
-  assert.deepEqual((await call("mark_built")).data, { ok: true, status: "built" });
+  assert.equal("leftovers" in (await call("mark_built")).data, false);
 });
 
 test("leave_handoff asks only when it finishes the ticket", async () => {

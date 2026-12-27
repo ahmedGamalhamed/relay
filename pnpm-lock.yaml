@@ -69,6 +69,8 @@ importers:
         specifier: ^5.9.0
         version: 5.9.3
 
+  packages/agent-plugin: {}
+
   packages/git-hook: {}
 
   packages/mcp-stdio: {}

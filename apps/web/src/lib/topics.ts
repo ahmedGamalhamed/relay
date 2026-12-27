@@ -170,8 +170,11 @@ export async function getTopicByName(db: Db, workspaceId: string, name: string):
   return topic?.removedAt ? undefined : topic;
 }
 
-/** The live topics, most recently changed first, without counting their notes. */
-export async function listTopicNames(db: Db, workspaceId: string): Promise<Array<{ id: string; name: string; description: string }>> {
+/**
+ * The live topics, most recently changed first, without counting their notes. Not sent until it is awaited, so it can
+ * also go in a batch.
+ */
+export function listTopicNames(db: Db, workspaceId: string) {
   return db
     .select({ id: topics.id, name: topics.name, description: topics.description })
     .from(topics)

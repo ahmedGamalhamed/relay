@@ -11,7 +11,8 @@ import { parseGithubRepo } from "./github-url";
 import { inBatches, now, parseJsonArray } from "./ids";
 import { hostedBillingEnabled } from "./paddle";
 import type { ProjectRow } from "./projects";
-import { WorkChanged, updateWorkItem, type WorkRow } from "./work";
+import { updateWorkItem, type WorkRow } from "./work";
+import { WorkChanged, type By } from "./work-status";
 
 const TURN = 2 * 60_000;
 // For one page view, all projects together. Free Workers allow 50, and renewing access tokens takes some too.
@@ -29,7 +30,7 @@ const RATE_LIMITED = 429;
 type Move = "built" | "released";
 type Ticket = Candidate & {
   row: WorkRow;
-  /** Null when no handoff was ever left. */
+  /** Null when nobody has said what is left: there is no handoff, or the latest was written without an agent's words. */
   remaining: string[] | null;
   // What tells that someone touched the ticket while GitHub was being asked.
   holder: string | null;
@@ -103,6 +104,7 @@ async function readTickets(db: Db, workspaceId: string, projectIds: string[]): P
           branch: handoffs.gitBranch,
           commit: handoffs.gitCommit,
           remaining: handoffs.remaining,
+          automatic: handoffs.automatic,
           at: handoffs.createdAt,
         })
         .from(handoffs)
@@ -133,6 +135,8 @@ async function readTickets(db: Db, workspaceId: string, projectIds: string[]): P
 
   // Oldest first, so the latest one of each ticket stays.
   const latestHandoffs = new Map(handoffRows.map((one) => [one.workItemId, one]));
+  // A session with no commit of its own doesn't change which work the ticket is about, whoever wrote its handoff.
+  const latestGit = new Map(handoffRows.filter((one) => one.branch || one.commit).map((one) => [one.workItemId, one]));
   const latestCheckpoints = new Map(checkpointRows.map((one) => [one.workItemId, one]));
   const holders = new Map(sessionRows.map((one) => [one.workItemId, one.id]));
   const work = [...handoffRows, ...checkpointRows];
@@ -142,7 +146,8 @@ async function readTickets(db: Db, workspaceId: string, projectIds: string[]): P
       const handoff = latestHandoffs.get(row.id);
       const checkpoint = latestCheckpoints.get(row.id);
       // Commits after the handoff are later work, and an older merge mustn't cover them.
-      const latest = checkpoint && checkpoint.at > (handoff?.at ?? 0) ? checkpoint : handoff;
+      const named = latestGit.get(row.id);
+      const latest = checkpoint && checkpoint.at > (named?.at ?? 0) ? checkpoint : named;
       const branch = latest?.branch || null;
       return {
         id: row.id,
@@ -150,10 +155,11 @@ async function readTickets(db: Db, workspaceId: string, projectIds: string[]): P
         branch,
         commit: latest?.commit || null,
         createdAt: row.createdAt,
-        handoffAt: latest?.at ?? null,
+        // A merge from before the last words about the ticket needs proof that it was of this work.
+        handoffAt: latest ? Math.max(latest.at, handoff && !handoff.automatic ? handoff.at : 0) : null,
         shared: work.some((one) => one.branch === branch && one.projectId === row.projectId && one.workItemId !== row.id),
         row,
-        remaining: handoff ? parseJsonArray(handoff.remaining) : null,
+        remaining: handoff && !handoff.automatic ? parseJsonArray(handoff.remaining) : null,
         holder: holders.get(row.id) ?? null,
         handoffId: handoff?.id ?? null,
         checkpoint: checkpoint ?? null,
@@ -298,7 +304,7 @@ async function save(db: Db, project: ProjectRow, tickets: Ticket[], merges: Map<
       staying.push(db.update(workItems).set(fields).where(and(eq(workItems.id, ticket.id), onlyIf)));
       continue;
     }
-    const actor = { userId, name: merge.pr ? `Merge of PR ${merge.pr}` : "Merge to main" };
+    const actor: By & { userId: string } = { type: "merge", userId, name: merge.pr ? `Merge of PR ${merge.pr}` : "Merge to main", pr: merge.pr, head: merge.head };
     try {
       await updateWorkItem(db, project.workspaceId, ticket.id, actor, { status: to }, { fields: { ...fields, mergeActed: to }, onlyIf });
     } catch (error) {

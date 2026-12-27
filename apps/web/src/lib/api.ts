@@ -1,5 +1,5 @@
 import { env, waitUntil } from "cloudflare:workers";
-import { and, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, inArray, isNotNull, isNull } from "drizzle-orm";
 import {
   MEMBER_ROLES,
   WORK_STATUSES,
@@ -35,16 +35,16 @@ import {
   safeNextPath,
   type SessionUser,
 } from "./auth";
-import { isReadOnly } from "./access";
+import { isReadOnly, READ_ONLY_REFUSAL } from "./access";
 import { recordActivity } from "./activity";
 import { notifyUser } from "./notify";
 import { getWorkspaceBrief } from "./brief";
 import {
+  getHandoff,
   getLastSession,
   getLatestHandoff,
   recordCommit,
   resumePacket,
-  saveHandoff,
   serializeHandoff,
   startSession,
 } from "./handoff";
@@ -52,11 +52,16 @@ import { randomToken, sha256 } from "./crypto";
 import { googleKeys, verifyFirebaseToken } from "./firebase-token";
 import { followUpsOf } from "./follow-ups";
 import { parseGithubRepo, repoKey } from "./github-url";
-import { json, jsonWithTag, readJson, redirect } from "./http";
+import { json, jsonWithTag, readJson, readText, redirect } from "./http";
 import { id, inBatches, now, slugify } from "./ids";
 import { checkMerges } from "./merges";
-import { createProject, publicProject, updateProject } from "./projects";
-import { createWorkItem, givenStatus, publicWork, updateWorkItem } from "./work";
+import { createProject, publicProject, updateProject, type ProjectChange } from "./projects";
+import { createWorkItem, publicWork, updateWorkItem } from "./work";
+import { checksSoFar, DONE, leaveHandoff, type By } from "./work-status";
+import { sessionBrief } from "./brief-text";
+import { FORGET_AFTER, parseReport, parseStart, reportRun } from "./runs";
+import { untrackedRuns } from "./facts";
+import { readProof } from "./proof";
 import { sendEmail } from "./email";
 import { getGithubOverview } from "./github";
 import { githubTokenColumns, requestGithubToken, withGithubToken } from "./github-token";
@@ -76,6 +81,12 @@ import { listRevisions, recentChanges, restoreRevision, type EntityType, type Wh
 
 type WorkRow = typeof workItems.$inferSelect;
 
+/** A task in a list, with only the verdict of its proof. The checks behind it are on the task's own page. */
+function listed<T extends { proof: string | null }>(item: T) {
+  const verdict = readProof(item.proof)?.verdict;
+  return { ...item, proof: verdict ? JSON.stringify({ verdict }) : null };
+}
+
 // Looked up apart from the items: an origin can be dropped, released or in another project.
 async function withFollows(db: Awaited<ReturnType<typeof getDb>>, workspaceId: string, items: WorkRow[]) {
   const ids = [...new Set(items.flatMap((item) => item.followsId || []))];
@@ -90,6 +101,9 @@ async function withFollows(db: Awaited<ReturnType<typeof getDb>>, workspaceId: s
   return items.map((item) => ({ ...publicWork(item), follows: origins.get(item.followsId || "") || null }));
 }
 
+// Lists don't show what was recorded for a handoff, and it can be long.
+const { facts: _, ...listedHandoff } = getTableColumns(handoffs);
+
 async function withDetails(
   db: Awaited<ReturnType<typeof getDb>>,
   workspaceId: string,
@@ -98,12 +112,14 @@ async function withDetails(
   const batches = inBatches(items.map((item) => item.id));
   const rows = (
     await Promise.all(
-      batches.map((ids) => db.select().from(handoffs).where(inArray(handoffs.workItemId, ids)).orderBy(desc(handoffs.createdAt))),
+      batches.map((ids) => db.select(listedHandoff).from(handoffs).where(inArray(handoffs.workItemId, ids)).orderBy(desc(handoffs.createdAt))),
     )
   ).flat();
-  const latest = new Map<string, ReturnType<typeof serializeHandoff>>();
+  const latest = new Map<string, Omit<ReturnType<typeof serializeHandoff>, "facts">>();
   for (const row of rows) {
-    if (!latest.has(row.workItemId)) latest.set(row.workItemId, serializeHandoff(row));
+    if (latest.has(row.workItemId)) continue;
+    const { facts: _, ...handoff } = serializeHandoff({ ...row, facts: null });
+    latest.set(row.workItemId, handoff);
   }
   const sessionRows = (
     await Promise.all(
@@ -115,7 +131,7 @@ async function withDetails(
     if (row.workItemId && !lastSessions.has(row.workItemId)) lastSessions.set(row.workItemId, row);
   }
   return (await withFollows(db, workspaceId, items)).map((item) => ({
-    ...item,
+    ...listed(item),
     latestHandoff: latest.get(item.id) || null,
     lastSession: lastSessions.get(item.id) || null,
   }));
@@ -127,6 +143,8 @@ function matchesQuery(item: WorkRow, query: string) {
 }
 
 const who = (user: { name: string }): Who => ({ name: user.name, machine: null });
+// Work and project routes take the app's own sign-in and no token, so whoever uses them is a person.
+const person = (user: { name: string }): By => ({ type: "human", name: user.name });
 
 // The app's cards name the person who wrote a row. An agent's row carries the agent's name already.
 async function withCreators<T extends { agent: string | null; createdByUserId: string | null }>(db: Awaited<ReturnType<typeof getDb>>, rows: T[]) {
@@ -147,6 +165,7 @@ async function writeAs(run: () => Promise<Response>): Promise<Response> {
     if (message.endsWith("not found")) return json({ error: message }, 404);
     if (message.startsWith("Invalid ") || [TOPICS_FULL, TOPIC_REMOVED, TOPIC_FULL].includes(message)) return json({ error: message }, 400);
     if (message === "Another project already uses this repo") return json({ error: message }, 409);
+    if (message.startsWith("Nothing was saved: ")) return json({ error: message }, 409);
     if (message === "Nothing to restore" || message === "Title is required") return json({ error: message }, 400);
     throw error;
   }
@@ -245,6 +264,23 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       workId: text(body.work, 100) || undefined,
     });
     return json(result);
+  }
+
+  if (route === "agent/report" && method === "POST") {
+    const auth = await getTokenWorkspace(db, request);
+    if (!auth) return json({ error: "Unauthorized" }, 401);
+    if (isReadOnly(auth.token)) return json({ error: READ_ONLY_REFUSAL }, 403);
+    const body = await readText(request, 64 * 1024);
+    if (body === null) return json({ error: "A report can be at most 64 KB" }, 413);
+    return writeAs(async () => json(await reportRun(db, auth.workspace.id, parseReport(body))));
+  }
+
+  if (route === "agent/start" && method === "POST") {
+    const auth = await getTokenWorkspace(db, request);
+    if (!auth) return json({ error: "Unauthorized" }, 401);
+    const body = await readText(request, 64 * 1024);
+    if (body === null) return json({ error: "A start can be at most 64 KB" }, 413);
+    return writeAs(async () => json(await sessionBrief(db, auth.workspace.id, parseStart(body), auth.token)));
   }
 
   if (route === "auth/config" && method === "GET") {
@@ -600,13 +636,14 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!rest && method === "GET") {
       const items = await db.select().from(workItems).where(eq(workItems.projectId, project.id));
       const brief = await getWorkspaceBrief(db, user.workspaceId, project.id);
-      const reply = await jsonWithTag(request, { project: publicProject(project), items: await withDetails(db, user.workspaceId, items), brief });
+      const untracked = await untrackedRuns(db, user.workspaceId, project.id, now() - FORGET_AFTER);
+      const reply = await jsonWithTag(request, { project: publicProject(project), items: await withDetails(db, user.workspaceId, items), untracked, brief });
       waitUntil(checkMerges(db, user.workspaceId, user.id, [project.id]));
       return reply;
     }
 
     if (!rest && method === "PATCH") {
-      const body = await readJson<Parameters<typeof updateProject>[3]>(request);
+      const body = await readJson<ProjectChange>(request);
       return writeAs(async () => {
         await updateProject(db, user.workspaceId, project.id, body, who(user));
         const reply = json({ ok: true });
@@ -819,7 +856,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "work" && method === "POST") {
     const body = await readJson<Parameters<typeof createWorkItem>[3]>(request);
     return writeAs(async () =>
-      json(publicWork(await createWorkItem(db, user.workspaceId, { userId: user.id, name: user.name }, body)), 201),
+      json(publicWork(await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, body)), 201),
     );
   }
 
@@ -855,13 +892,17 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         .where(and(eq(projects.id, item.projectId), eq(projects.workspaceId, user.workspaceId)))
         .get();
       const brief = await getWorkspaceBrief(db, user.workspaceId, item.projectId);
-      const latestHandoff = itemHandoffs[0] ? serializeHandoff(itemHandoffs[0]) : null;
+      const left = itemHandoffs.map(serializeHandoff);
+      const latestHandoff = left[0] ?? null;
+      const handedOver = left.find((handoff) => handoff.facts)?.facts ?? undefined;
       return jsonWithTag(request, {
         item: (await withFollows(db, user.workspaceId, [item]))[0],
+        // A built task's are in its proof.
+        checks: DONE.includes(item.status) ? [] : await checksSoFar(db, item, handedOver),
         project: project ? publicProject(project) : null,
         followUps: await followUpsOf(db, user.workspaceId, item.id),
         comments: itemComments,
-        handoffs: itemHandoffs.map(serializeHandoff),
+        handoffs: left,
         sessions: itemSessions,
         latestHandoff,
         lastSession: itemSessions[0] || null,
@@ -891,7 +932,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!rest && method === "PATCH") {
       const body = await readJson<Parameters<typeof updateWorkItem>[4]>(request);
       return writeAs(async () => {
-        await updateWorkItem(db, user.workspaceId, item.id, { userId: user.id, name: user.name }, body);
+        await updateWorkItem(db, user.workspaceId, item.id, { ...person(user), userId: user.id }, body);
         return json({ ok: true });
       });
     }
@@ -951,22 +992,18 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         machine?: string;
         status?: WorkStatus;
       }>(request);
-      const handoff = await saveHandoff(db, item, { ...body, agent: user.name });
-      const nextStatus =
-        body.status && WORK_STATUSES.includes(body.status)
-          ? body.status
-          : body.blockers?.length
-            ? "blocked"
-            : undefined;
-      await db.update(workItems).set(givenStatus(nextStatus)).where(eq(workItems.id, item.id));
-      await notifyUser(db, {
-        workspaceId: user.workspaceId,
-        userId: item.assigneeId,
-        title: "Handoff ready",
-        body: body.summary,
-        href: `/app/work/${item.id}`,
+      const nextStatus = body.status && WORK_STATUSES.includes(body.status) ? body.status : body.blockers?.length ? "blocked" : null;
+      return writeAs(async () => {
+        const { handoffId } = await leaveHandoff(db, item, { ...body, agent: user.name }, nextStatus, person(user));
+        await notifyUser(db, {
+          workspaceId: user.workspaceId,
+          userId: item.assigneeId,
+          title: "Handoff ready",
+          body: body.summary,
+          href: `/app/work/${item.id}`,
+        });
+        return json(await getHandoff(db, handoffId), 201);
       });
-      return json(handoff, 201);
     }
   }
 
