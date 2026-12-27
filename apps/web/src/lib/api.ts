@@ -58,7 +58,17 @@ import { checkMerges } from "./merges";
 import { createProject, publicProject, updateProject } from "./projects";
 import { agentAccess, boardWorkspaceId, closeNotice, isReviewer, setAgentsMaySend } from "./request-board";
 import { draftFor, listForReview, review, waitingCount } from "./request-review";
-import { listRequests, listYours, sendRequest, takeBackVote, voteCounts, voteFor, withdrawRequest } from "./requests";
+import {
+  answerRequest,
+  listRequests,
+  listYours,
+  recordShipped,
+  sendRequest,
+  takeBackVote,
+  voteCounts,
+  voteFor,
+  withdrawRequest,
+} from "./requests";
 import { createWorkItem, givenStatus, publicWork, updateWorkItem } from "./work";
 import { sendEmail } from "./email";
 import { getGithubOverview } from "./github";
@@ -534,6 +544,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!boardWorkspaceId()) return json({ error: "Requests not found" }, 404);
     const sender = { workspaceId: user.workspaceId, userId: user.id, agent: null };
     if (route === "requests" && method === "GET") {
+      await recordShipped(db);
       return writeAs(async () =>
         json(
           await listRequests(db, user.workspaceId, {
@@ -551,13 +562,19 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         return json({ ...sent, counts: await voteCounts(db, user.workspaceId) }, 201);
       });
     }
-    if (route === "requests/yours" && method === "GET") return json(await listYours(db, user.workspaceId));
+    if (route === "requests/yours" && method === "GET") {
+      await recordShipped(db);
+      return json(await listYours(db, user.workspaceId));
+    }
     const draftMatch = route.match(/^requests\/([^/]+)\/draft$/);
     const reviewMatch = route.match(/^requests\/([^/]+)\/review$/);
     const queue = route === "requests/review" && method === "GET";
     if (queue || (draftMatch && method === "GET") || (reviewMatch && method === "POST")) {
       if (!isReviewer(user)) return json({ error: "Only reviewers can do this" }, 403);
-      if (queue) return json(await listForReview(db));
+      if (queue) {
+        await recordShipped(db);
+        return json(await listForReview(db));
+      }
       if (draftMatch) return writeAs(async () => json(await draftFor(db, draftMatch[1])));
       const body = await readJson<Parameters<typeof review>[3]>(request);
       return writeAs(async () => json(await review(db, { userId: user.id, name: user.name }, reviewMatch![1], body)));
@@ -573,6 +590,14 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (voteMatch && method === "DELETE") {
       return writeAs(async () => {
         await takeBackVote(db, user.workspaceId, voteMatch[1]);
+        return json({ ok: true });
+      });
+    }
+    const answerMatch = route.match(/^requests\/([^/]+)\/answer$/);
+    if (answerMatch && method === "POST") {
+      const body = await readJson<Parameters<typeof answerRequest>[3]>(request);
+      return writeAs(async () => {
+        await answerRequest(db, sender, answerMatch[1], body ?? {});
         return json({ ok: true });
       });
     }

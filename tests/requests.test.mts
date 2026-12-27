@@ -4,7 +4,7 @@ import { startRelay } from "./support/relay.mts";
 
 // Imported after the support file, which teaches Node to load the app's source.
 const { createDb } = await import("../apps/web/src/db/index.ts");
-const { listRequests, sendRequest, voteFor } = await import("../apps/web/src/lib/requests.ts");
+const { answerRequest, awaitingAnswer, listRequests, recordShipped, sendRequest, voteFor } = await import("../apps/web/src/lib/requests.ts");
 const { privateTextProblem } = await import("../packages/shared/src/index.ts");
 
 type Relay = ReturnType<typeof startRelay>;
@@ -69,7 +69,7 @@ function ticket(relay: Relay, boardId: string, requestId: string, status: string
 test("there is no board without the setting", async () => {
   const relay = startRelay();
   await relay.devSignIn();
-  for (const [method, path] of [["GET", "requests"], ["GET", "requests/yours"], ["POST", "requests"], ["DELETE", "requests/x"], ["POST", "requests/x/vote"], ["DELETE", "requests/x/vote"]]) {
+  for (const [method, path] of [["GET", "requests"], ["GET", "requests/yours"], ["POST", "requests"], ["DELETE", "requests/x"], ["POST", "requests/x/vote"], ["DELETE", "requests/x/vote"], ["POST", "requests/x/answer"], ["GET", "requests/review"]]) {
     const res = await post(relay, path, method === "GET" ? undefined : input("Anything"), method);
     assert.deepEqual([res.status, res.body], [404, { error: "Requests not found" }], `${method} ${path}`);
   }
@@ -463,4 +463,209 @@ test("long lists stay within D1's 100 values a query", async () => {
   for (let n = 0; n < 205; n++) insert.run(`req_${n}`, sam.wsId, `tkt_${n}`);
   assert.equal((await get(relay, "requests")).more, 185);
   assert.equal((await get(relay, "requests/yours")).length, 205);
+});
+
+// Publishes a request, has another workspace back it, and builds it into a ticket, as the board's owner would.
+async function shippable(title = "Ship me") {
+  const { relay, owner } = await board();
+  const projectId = ((await (await relay.addProject()).json()) as any).id as string;
+  const sam = await customer(relay, "sam@example.com");
+  const id = await send(relay, title);
+  const act = async (action: Record<string, unknown>, on = id) => {
+    await as(relay, owner);
+    const res = await post(relay, `requests/${on}/review`, action);
+    assert.equal(res.status, 200, res.body.error);
+    return res.body;
+  };
+  const set = (ticketId: string, status: string) => relay.sqlite.prepare("UPDATE work_items SET status = ? WHERE id = ?").run(status, ticketId);
+  const build = async () => (await act({ action: "build", projectId })).ticketId as string;
+  await act({ action: "publish" });
+  const shippedAt = () => (relay.sqlite.prepare("SELECT shipped_at FROM requests WHERE id = ?").get(id) as any).shipped_at as number | null;
+  return { relay, owner, sam, id, act, set, build, shippedAt };
+}
+
+const answer = async (relay: Relay, id: string, body: unknown) => {
+  const res = await post(relay, `requests/${id}/answer`, body);
+  return res.status === 200 ? "ok" : [res.status, res.body.error];
+};
+const NOT_SHIPPED = [400, "Invalid answer: this hasn't shipped"];
+const ANSWERED = [400, "Invalid answer: this workspace already answered"];
+
+test("only a workspace that voted can answer, once for each release", async () => {
+  const { relay, sam, id, act, set, build } = await shippable();
+  const kim = await customer(relay, "kim@example.com");
+  const first = await build();
+
+  // Not there comes before anything else that is wrong with an answer.
+  assert.deepEqual(await answer(relay, "req_nothing", { helped: "no" }), [404, "Request not found"]);
+  await as(relay, sam);
+  assert.deepEqual(await answer(relay, id, { helped: "no" }), NOT_SHIPPED);
+  set(first, "released");
+  await as(relay, kim);
+  assert.deepEqual(await answer(relay, id, { helped: "no" }), [400, "Invalid answer: this workspace didn't vote for it"]);
+
+  await as(relay, sam);
+  for (const helped of [undefined, "true", 1, null]) {
+    assert.deepEqual(await answer(relay, id, { helped }), [400, "Invalid helped: send true or false"], String(helped));
+  }
+  for (const note of [undefined, "", "   ", null]) {
+    assert.deepEqual(await answer(relay, id, { helped: false, note }), [400, "Invalid note: say what is still missing"], String(note));
+  }
+  for (const helped of [true, false]) {
+    assert.deepEqual(await answer(relay, id, { helped, note: "a ".repeat(151) }), [400, "Invalid note: 300 characters at most"]);
+    assert.deepEqual(await answer(relay, id, { helped, note: "ask sam@acme.com" }), [400, "Invalid note: it holds an email address. Describe it in general terms."]);
+    assert.deepEqual(await answer(relay, id, { helped, note: 5 }), [400, "Invalid note: send text"]);
+  }
+  assert.equal(count(relay, "request_answers"), 0);
+  assert.equal((await get(relay, "requests/yours"))[0].answered, false);
+
+  assert.equal(await answer(relay, id, { helped: true }), "ok");
+  assert.deepEqual(await answer(relay, id, { helped: "no" }), ANSWERED);
+  assert.equal((await get(relay, "requests/yours"))[0].answered, true);
+  assert.deepEqual({ ...(relay.sqlite.prepare("SELECT ticket_id, helped, note, agent FROM request_answers").get() as object) }, { ticket_id: first, helped: 1, note: "", agent: null });
+
+  await act({ action: "reopen" });
+  await as(relay, sam);
+  assert.deepEqual(await answer(relay, id, { helped: true }), NOT_SHIPPED);
+  const second = await build();
+  set(second, "released");
+  await as(relay, sam);
+  const agent = { workspaceId: sam.wsId, userId: sam.userId, agent: `  ${"a".repeat(100)}  ` };
+  await answerRequest(database(relay), agent, id, { helped: false, note: "  Still slow.  " });
+  await assert.rejects(answerRequest(database(relay), agent, id, { helped: true }), { message: "Invalid answer: this workspace already answered" });
+
+  await as(relay, { email: "owner@example.com", name: "owner" });
+  const [shown] = await get(relay, "requests/review");
+  assert.deepEqual(shown.answers, [
+    { helped: false, note: "Still slow.", agent: "a".repeat(80), earlier: false },
+    { helped: true, note: "", agent: null, earlier: true },
+  ]);
+});
+
+test("two answers at once store one", async () => {
+  const { relay, sam, id, set, build } = await shippable();
+  set(await build(), "released");
+  const sender = { workspaceId: sam.wsId, userId: sam.userId, agent: null };
+  const both = await Promise.allSettled([1, 2].map(() => answerRequest(database(relay), sender, id, { helped: true })));
+  assert.deepEqual(both.map((one) => (one.status === "rejected" ? one.reason.message : "ok")).sort(), ["Invalid answer: this workspace already answered", "ok"]);
+  assert.equal(count(relay, "request_answers"), 1);
+});
+
+test("an answer to a merged request goes to the one it was merged into, and a hidden one isn't there", async () => {
+  const { relay, sam, id, act, set, build } = await shippable();
+  const kim = await customer(relay, "kim@example.com");
+  const copy = await send(relay, "The duplicate");
+  await act({ action: "merge", into: id }, copy);
+  set(await build(), "released");
+  await as(relay, kim);
+  assert.equal(await answer(relay, copy, { helped: true }), "ok");
+  assert.equal((relay.sqlite.prepare("SELECT request_id FROM request_answers").get() as any).request_id, id);
+
+  await act({ action: "unpublish" });
+  await as(relay, sam);
+  // The sender still sees it, as waiting for review, so it hasn't shipped for them.
+  assert.deepEqual(await answer(relay, id, { helped: true }), NOT_SHIPPED);
+  await as(relay, kim);
+  assert.deepEqual(await answer(relay, id, { helped: true }), [404, "Request not found"]);
+});
+
+test("releasing the same ticket twice asks once", async () => {
+  const { relay, sam, id, set, build, shippedAt } = await shippable();
+  const ticketId = await build();
+  set(ticketId, "released");
+  await as(relay, sam);
+  await get(relay, "requests");
+  const seen = shippedAt();
+  assert.ok(seen);
+  assert.deepEqual(await awaitingAnswer(database(relay), sam.wsId), [{ id, title: "Ship me" }]);
+  assert.equal(await answer(relay, id, { helped: true }), "ok");
+
+  set(ticketId, "active");
+  // shipped_at is still set, and the ticket's status is what counts.
+  assert.deepEqual(await awaitingAnswer(database(relay), sam.wsId), []);
+  assert.deepEqual(await answer(relay, id, { helped: true }), NOT_SHIPPED);
+  set(ticketId, "released");
+  await recordShipped(database(relay));
+  assert.equal(shippedAt(), seen);
+  assert.deepEqual(await awaitingAnswer(database(relay), sam.wsId), []);
+  assert.deepEqual(await answer(relay, id, { helped: false, note: "Again." }), ANSWERED);
+});
+
+test("each list on the screen records when a request shipped", async () => {
+  const { relay, owner, id, set, build, shippedAt } = await shippable();
+  const ticketId = await build();
+  await as(relay, owner);
+  for (const path of ["requests", "requests/yours", "requests/review"]) {
+    set(ticketId, "released");
+    assert.equal(shippedAt(), null, path);
+    const before = Date.now();
+    assert.equal((await relay.api(path)).status, 200);
+    assert.ok(shippedAt()! >= before, path);
+    relay.sqlite.prepare("UPDATE requests SET shipped_at = NULL WHERE id = ?").run(id);
+    set(ticketId, "next");
+  }
+
+  set(ticketId, "released");
+  // An unpublished one, a ticket outside the board's workspace and a missing board record nothing.
+  relay.sqlite.prepare("UPDATE requests SET state = 'new'").run();
+  await recordShipped(database(relay));
+  relay.sqlite.prepare("UPDATE requests SET state = 'open'").run();
+  relay.sqlite.prepare("UPDATE work_items SET workspace_id = 'ws_other' WHERE id = ?").run(ticketId);
+  await recordShipped(database(relay));
+  relay.sqlite.prepare("UPDATE work_items SET workspace_id = ? WHERE id = ?").run(owner.wsId, ticketId);
+  delete relay.env.RELAY_REQUESTS_WORKSPACE;
+  await recordShipped(database(relay));
+  assert.equal(shippedAt(), null);
+});
+
+test("a shipped request is asked about for 30 days", async () => {
+  const { relay, sam, id, set, build } = await shippable();
+  set(await build(), "released");
+  const asked = () => awaitingAnswer(database(relay), sam.wsId);
+  const shippedDaysAgo = (days: number, on = id) => relay.sqlite.prepare("UPDATE requests SET shipped_at = ? WHERE id = ?").run(Date.now() - days * DAY, on);
+
+  // Not before the shipping time is recorded.
+  assert.deepEqual(await asked(), []);
+  shippedDaysAgo(29);
+  assert.deepEqual(await asked(), [{ id, title: "Ship me" }]);
+  shippedDaysAgo(31);
+  assert.deepEqual(await asked(), []);
+  assert.deepEqual(await awaitingAnswer(database(relay), (await customer(relay, "kim@example.com")).wsId), []);
+
+  // Three at most, the longest shipped first.
+  await as(relay, sam);
+  const ticketId = (relay.sqlite.prepare("SELECT ticket_id FROM requests WHERE id = ?").get(id) as any).ticket_id;
+  const ids: string[] = [];
+  for (const days of [2, 4, 1, 3]) {
+    const next = await send(relay, `Shipped ${days}`);
+    relay.sqlite.prepare("UPDATE requests SET state = 'open', published_at = 1, ticket_id = ? WHERE id = ?").run(ticketId, next);
+    shippedDaysAgo(days, next);
+    ids[days] = next;
+  }
+  assert.deepEqual(
+    (await asked()).map((one) => one.id),
+    [ids[4], ids[3], ids[2]],
+  );
+});
+
+test("an unpublished request is no longer asked about", async () => {
+  const { relay, sam, act, set, build } = await shippable();
+  set(await build(), "released");
+  await recordShipped(database(relay));
+  assert.equal((await awaitingAnswer(database(relay), sam.wsId)).length, 1);
+  await act({ action: "unpublish" });
+  // The sender can still see it, and isn't asked either.
+  assert.deepEqual(await awaitingAnswer(database(relay), sam.wsId), []);
+});
+
+test("taking back a vote removes the answer", async () => {
+  const { relay, sam, id, set, build } = await shippable();
+  set(await build(), "released");
+  await as(relay, sam);
+  await get(relay, "requests");
+  assert.equal(await answer(relay, id, { helped: true }), "ok");
+  assert.equal((await post(relay, `requests/${id}/vote`, undefined, "DELETE")).status, 200);
+  assert.equal(count(relay, "request_answers"), 0);
+  assert.deepEqual(await awaitingAnswer(database(relay), sam.wsId), []);
+  assert.deepEqual(await answer(relay, id, { helped: true }), [400, "Invalid answer: this workspace didn't vote for it"]);
 });

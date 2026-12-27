@@ -1,6 +1,6 @@
-// The requests board: what workspaces send, vote for and take back, and what each of them may see of it.
+// The requests board: what workspaces send, vote for, take back and answer, and what each of them may see of it.
 import { privateTextProblem, REQUEST_LIMITS } from "@relay/shared";
-import { and, count, eq, inArray, isNotNull, lte, ne, notExists, or, sql } from "drizzle-orm";
+import { and, count, eq, gte, inArray, isNotNull, isNull, lte, ne, notExists, or, sql } from "drizzle-orm";
 import type { Db } from "../db";
 import { handoffs, requestAnswers, requestReports, requests, workItems, workspaces } from "../db/schema";
 import { id, inBatches, now } from "./ids";
@@ -34,6 +34,9 @@ const PAGE = 20;
 // A vote counts once its workspace is this old and has left this many handoffs, so empty accounts can't stuff.
 const COUNTS_AFTER_DAYS = 7;
 const COUNTS_AFTER_HANDOFFS = 3;
+// How long after shipping a workspace is still asked whether it helped, and about how many at a time.
+const ASK_FOR_DAYS = 30;
+const ASK_AT_MOST = 3;
 
 const NOT_FOUND = "Request not found";
 
@@ -116,7 +119,7 @@ export async function present(db: Db, workspaceId: string, rows: RequestRow[]): 
 }
 
 // Trimmed, and within its length. Anything that isn't text is refused rather than turned into it.
-export function plainText(field: "title" | "problem" | "example" | "reason", value: unknown): string {
+export function plainText(field: "title" | "problem" | "example" | "note" | "reason", value: unknown): string {
   if (value !== undefined && value !== null && typeof value !== "string") throw new Error(`Invalid ${field}: send text`);
   const text = (value ?? "").trim();
   if (!text) throw new Error(`Invalid ${field}: it is empty`);
@@ -125,7 +128,7 @@ export function plainText(field: "title" | "problem" | "example" | "reason", val
 }
 
 // Text a sender wrote that others may read.
-function checkedText(field: "title" | "problem" | "example", value: unknown): string {
+function checkedText(field: "title" | "problem" | "example" | "note", value: unknown): string {
   const text = plainText(field, value);
   const problem = privateTextProblem(text);
   if (problem) throw new Error(`Invalid ${field}: it holds ${problem}. Describe it in general terms.`);
@@ -235,6 +238,92 @@ export async function takeBackVote(db: Db, workspaceId: string, requestId: strin
   ]);
   // A workspace can take back what it backed, published or not. With nothing to take, a hidden request isn't there.
   if (!reports.length && !answers.length && !(known && row && isVisible(row, workspaceId))) throw new Error(NOT_FOUND);
+}
+
+// Notes the first time a released ticket is seen, which is what the 30 days run from. A ticket is released by
+// several paths, so this asks the tickets rather than each path having to say so.
+export async function recordShipped(db: Db): Promise<void> {
+  const board = boardWorkspaceId();
+  if (!board) return;
+  const released = db.select({ id: workItems.id }).from(workItems).where(and(eq(workItems.workspaceId, board), eq(workItems.status, "released")));
+  await db
+    .update(requests)
+    .set({ shippedAt: now() })
+    .where(and(isNull(requests.shippedAt), eq(requests.state, "open"), inArray(requests.ticketId, released)));
+}
+
+// Only inserts, so that a tool can do it and be labelled as only adding.
+export async function answerRequest(db: Db, sender: Sender, requestId: string, input: { helped: boolean; note?: string }): Promise<void> {
+  const { row, known } = await follow(db, sender.workspaceId, requestId);
+  if (!known || !row || row.state === "merged" || !isVisible(row, sender.workspaceId)) throw new Error(NOT_FOUND);
+  // The ticket says whether it shipped: shipped_at stays when a ticket is taken back out of Released.
+  const status = statusOf(row, (await ticketStatuses(db, [row])).get(row.ticketId ?? "") ?? null);
+  if (status !== "shipped") throw new Error("Invalid answer: this hasn't shipped");
+
+  const mine = and(eq(requestReports.requestId, row.id), eq(requestReports.workspaceId, sender.workspaceId));
+  const voted = await db.select({ id: requestReports.id }).from(requestReports).where(mine).limit(1).get();
+  if (!voted) throw new Error("Invalid answer: this workspace didn't vote for it");
+
+  const ANSWERED = "Invalid answer: this workspace already answered";
+  const release = row.ticketId!;
+  const answered = await db
+    .select({ id: requestAnswers.id })
+    .from(requestAnswers)
+    .where(and(eq(requestAnswers.requestId, row.id), eq(requestAnswers.workspaceId, sender.workspaceId), eq(requestAnswers.ticketId, release)))
+    .get();
+  if (answered) throw new Error(ANSWERED);
+
+  const { helped } = input;
+  if (typeof helped !== "boolean") throw new Error("Invalid helped: send true or false");
+  const given: unknown = input.note;
+  const blank = given === undefined || given === null || (typeof given === "string" && !given.trim());
+  if (blank && !helped) throw new Error("Invalid note: say what is still missing");
+
+  // Another answer can land between the read above and here, and the unique index keeps only one.
+  const stored = await db
+    .insert(requestAnswers)
+    .values({
+      id: id("ans"),
+      requestId: row.id,
+      workspaceId: sender.workspaceId,
+      ticketId: release,
+      userId: sender.userId,
+      agent: agentName(sender),
+      helped: helped ? 1 : 0,
+      note: blank ? "" : checkedText("note", given),
+      createdAt: now(),
+    })
+    .onConflictDoNothing()
+    .returning({ id: requestAnswers.id });
+  if (!stored.length) throw new Error(ANSWERED);
+}
+
+// What has shipped that this workspace voted for and hasn't said anything about.
+export async function awaitingAnswer(db: Db, workspaceId: string): Promise<Array<{ id: string; title: string }>> {
+  const voted = db.select({ requestId: requestReports.requestId }).from(requestReports).where(eq(requestReports.workspaceId, workspaceId));
+  const answered = db
+    .select({ id: requestAnswers.id })
+    .from(requestAnswers)
+    .where(and(eq(requestAnswers.requestId, requests.id), eq(requestAnswers.workspaceId, workspaceId), eq(requestAnswers.ticketId, requests.ticketId)));
+  const rows = await db
+    .select()
+    .from(requests)
+    .where(
+      and(
+        // What isPublished says of one that can have shipped, as SQL.
+        eq(requests.state, "open"),
+        isNotNull(requests.publishedAt),
+        gte(requests.shippedAt, now() - ASK_FOR_DAYS * 24 * 60 * 60 * 1000),
+        inArray(requests.id, voted),
+        notExists(answered),
+      ),
+    )
+    .orderBy(requests.shippedAt, requests.id);
+  const tickets = await ticketStatuses(db, rows);
+  return rows
+    .filter((row) => statusOf(row, tickets.get(row.ticketId ?? "") ?? null) === "shipped")
+    .slice(0, ASK_AT_MOST)
+    .map((row) => ({ id: row.id, title: row.title }));
 }
 
 export async function withdrawRequest(db: Db, workspaceId: string, requestId: string): Promise<void> {
