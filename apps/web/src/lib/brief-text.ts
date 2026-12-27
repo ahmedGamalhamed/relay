@@ -17,7 +17,7 @@ import { clip, hasBreaks, LONGEST_TITLE, oneLine, person, quote, shortTitle } fr
 import { ownChecks, pickProject, projectsByAge, type ProjectRow } from "./projects";
 import { startRun, startWrites, type Start } from "./runs";
 import { listTopicNames } from "./topics";
-import { countWork, total } from "./work";
+import { alsoInWorkspace, countWork, total } from "./work";
 
 const LONGEST = 8000; // Claude Code cuts what a hook returns at 10,000.
 const LIST_ROOM = 500; // For the titles of what a section leaves out, until it is clear how much room is left.
@@ -222,7 +222,7 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
       .from(workItems)
       .where(
         and(
-          eq(workItems.workspaceId, workspaceId),
+          alsoInWorkspace(workspaceId),
           or(
             and(eq(workItems.projectId, project.id), inArray(workItems.status, ["active", "next", "blocked"])),
             // Whatever its status or project, a task this session holds is shown.

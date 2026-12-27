@@ -722,6 +722,63 @@ test("home, get_now, open_project and list_work without a status ask only for op
   }
 });
 
+test("a query for one project's tickets looks them up by project, not among the whole workspace's", async () => {
+  const { relay, add, get } = await workspace();
+  const { token } = await relay.token();
+  const site = (await (await relay.api("projects", { method: "POST", body: { name: "Site" } })).json()) as { id: string };
+  const app = (await get("me")).projects.find((project: any) => project.slug === "app").id;
+  const active = await add("Search", "active");
+  for (const status of ["backlog", "built", "released", "dropped"]) {
+    await add(status, status);
+    await relay.api("work", { method: "POST", body: { projectId: site.id, type: "task", title: status, status } });
+  }
+  const plansOf = async (ask: () => Promise<unknown>) => {
+    const from = relay.sql().length;
+    await ask();
+    // The search for merges that a project's page starts.
+    await relay.settled();
+    return relay
+      .sql()
+      .slice(from)
+      .filter((query) => /"work_items"\."project_id" (=|in) \(?\?/.test(query))
+      .map((query) => ({ query, plan: relay.sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all().map((row) => String(row.detail)) }));
+  };
+  const call = (name: string, args: object) => async () => assert.equal((await relay.call(token, name, args)).error, undefined);
+  // Each with the least number of queries that have a project to look up.
+  const asks: Array<[string, number, () => Promise<unknown>]> = [
+    // Open, released, dropped, how many are closed, and the merge check's tickets and handoffs.
+    ["a project's page", 6, () => get("projects/app")],
+    ["a filtered list", 1, () => get(`work?projectId=${app}&status=released`)],
+    ["open_project", 2, call("open_project", { project: "app" })],
+    ["list_work", 1, call("list_work", { project: "app" })],
+    ["a follow-up", 1, call("create_work", { project: "app", type: "task", title: "Later", followsId: active })],
+    // Open work, the latest handoff, and how many wait.
+    ["the brief", 3, async () => {
+      const body = { v: "1.0.0", agent: "claude-code", session: "s1", folder: "f1", machine: "studio", sentAt: Date.now(), source: "startup", repo: "https://github.com/acme/app.git" };
+      const res = await relay.api("agent/start", { method: "POST", headers: { authorization: `Bearer ${token}` }, body });
+      assert.equal(((await res.json()) as any).project, "app");
+    }],
+  ];
+  for (const [name, least, ask] of asks) {
+    const plans = await plansOf(ask);
+    assert.ok(plans.length >= least, `${name}: ${plans.length}`);
+    for (const { query, plan } of plans) {
+      const lookups = plan.filter((step) => /work_items/.test(step));
+      assert.ok(lookups.some((step) => /\(project_id=\?/.test(step)), `${name}\n${query}\n${plan.join("\n")}`);
+      assert.deepEqual(lookups.filter((step) => /\(workspace_id=\?|^SCAN/.test(step)), [], `${name}\n${query}`);
+    }
+  }
+});
+
+test("another workspace's project id lists nothing", async () => {
+  const { relay, add, get } = await workspace();
+  await add("Search", "next");
+  const path = `work?projectId=${(await get("me")).projects[0].id}`;
+  assert.equal((await get(path)).length, 1);
+  await relay.devSignIn("other@example.com", "Local other");
+  assert.deepEqual(await get(path), []);
+});
+
 test("lists and text search leave finished tickets out, unless their status is asked for", async () => {
   const { relay, add, get } = await workspace();
   const { token } = await relay.token();

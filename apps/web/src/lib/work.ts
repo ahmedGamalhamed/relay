@@ -37,11 +37,16 @@ export function assertAllowed(field: string, value: unknown, allowed: readonly s
   }
 }
 
+/**
+ * The workspace check for a query on one project's tickets. With the plus, SQLite can't look them up by workspace, and so
+ * go through the tickets of all its projects.
+ */
+export const alsoInWorkspace = (workspaceId: string) => sql`+${workItems.workspaceId} = ${workspaceId}`;
+
 type Where = { projectId?: string; type?: string };
 const having = (workspaceId: string, statuses: readonly string[], { projectId, type }: Where) =>
   and(
-    eq(workItems.workspaceId, workspaceId),
-    projectId === undefined ? undefined : eq(workItems.projectId, projectId),
+    projectId === undefined ? eq(workItems.workspaceId, workspaceId) : and(alsoInWorkspace(workspaceId), eq(workItems.projectId, projectId)),
     inArray(workItems.status, statuses as string[]),
     type === undefined ? undefined : eq(workItems.type, type),
   );

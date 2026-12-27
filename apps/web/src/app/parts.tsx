@@ -87,7 +87,8 @@ export function Panel({ title, children, className = "" }: { title?: ReactNode; 
 
 const dots: Record<string, string> = {
   inbox: "border border-dashed border-faint",
-  backlog: "border border-line",
+  // A smaller dot than the filled ones, which stand for work that was started.
+  backlog: "border-2 border-transparent bg-muted bg-clip-padding",
   next: "border border-faint",
   active: "bg-handoff",
   blocked: "bg-bad",
