@@ -16,7 +16,7 @@ export function RequestsNotice({ refresh, onClose }: { refresh: () => Promise<un
   return (
     <section aria-labelledby="requests-notice" className="mb-7 flex flex-wrap items-start justify-between gap-x-8 gap-y-4 rounded-xl border border-line bg-surface px-5 py-4">
       <div className="min-w-0 flex-1 basis-80">
-        <h2 id="requests-notice" className="text-sm font-medium">Your agents can soon ask for changes to Versolle</h2>
+        <h2 id="requests-notice" className="text-sm font-medium">Your agents can ask for changes to Versolle</h2>
         <p className="mt-1 max-w-[680px] text-sm leading-relaxed text-muted">
           When Versolle gets in their way, your agents can send a request with an example of what they were doing, vote for others and say whether a change helped. Versolle's owner reads each new request first. Other customers may then see its title and problem without your name, never your examples. Agents start once an owner closes this notice, or after 14 days. You can turn this off here or in Settings.{" "}
           <a href="/privacy" target="_blank" rel="noreferrer" className="text-fg underline underline-offset-4">Read the privacy policy</a>
