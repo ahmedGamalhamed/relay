@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { startRelay } from "./support/relay.mts";
 
@@ -668,4 +669,98 @@ test("taking back a vote removes the answer", async () => {
   assert.equal(count(relay, "request_answers"), 0);
   assert.deepEqual(await awaitingAnswer(database(relay), sam.wsId), []);
   assert.deepEqual(await answer(relay, id, { helped: true }), [400, "Invalid answer: this workspace didn't vote for it"]);
+});
+
+// The statements an operator runs by hand, taken from the guide so that the two can't drift.
+function deletionSql(workspaceId: string) {
+  const guide = readFileSync(new URL("../docs/DEPLOY.md", import.meta.url), "utf8");
+  const sql = guide.split("## Delete a workspace's requests")[1]?.match(/```sql\r?\n([\s\S]*?)```/)?.[1];
+  assert.ok(sql, "docs/DEPLOY.md has the statements");
+  return sql.replaceAll("WORKSPACE_ID", workspaceId);
+}
+
+test("deleting a workspace's requests leaves no trace of it", async () => {
+  const { relay, owner } = await board();
+  const other = await customer(relay, "other@example.com");
+  const leaver = await customer(relay, "leaver@example.com");
+  const rows = (table: string) => relay.sqlite.prepare(`SELECT * FROM ${table} ORDER BY 1`).all() as any[];
+  const row = (id: string) => relay.sqlite.prepare("SELECT * FROM requests WHERE id = ?").get(id) as any;
+  const by = (table: string, workspaceId: string) => rows(table).filter((one) => one.workspace_id === workspaceId);
+  const merge = (id: string, into: string) => relay.sqlite.prepare("UPDATE requests SET state = 'merged', merged_into = ? WHERE id = ?").run(into, id);
+  const vote = async (id: string) => {
+    const voted = await post(relay, `requests/${id}/vote`, { example: "Hit it too." });
+    assert.equal(voted.status, 200, voted.body.error);
+  };
+
+  await as(relay, other);
+  const theirs = await send(relay, "Kept by someone else");
+  const theirDuplicate = await send(relay, "Their duplicate");
+  publish(relay, theirs);
+
+  await as(relay, leaver);
+  const published = await send(relay, "Published one");
+  const unpublished = await send(relay, "Unpublished one");
+  const waiting = await send(relay, "Waiting one");
+  const mergedUnseen = await send(relay, "Merged before anyone saw it");
+  const mergedSeen = await send(relay, "Merged after publishing");
+  publish(relay, published);
+  publish(relay, unpublished);
+  publish(relay, mergedSeen);
+  // A reviewer's wording, so that what was sent is nowhere in the published text.
+  relay.sqlite.prepare("UPDATE requests SET title = 'As published', problem = 'As published too.' WHERE id = ?").run(published);
+  await vote(theirs);
+
+  await as(relay, other);
+  await vote(published);
+  await vote(unpublished);
+  relay.sqlite.prepare("UPDATE requests SET state = 'new', published_at = NULL WHERE id = ?").run(unpublished);
+  merge(theirDuplicate, unpublished);
+  merge(mergedUnseen, theirs);
+  merge(mergedSeen, theirs);
+  for (const [id, workspace] of [[published, leaver], [published, other], [unpublished, other]] as const) {
+    relay.sqlite
+      .prepare("INSERT INTO request_answers (id, request_id, workspace_id, ticket_id, user_id, helped, created_at) VALUES (?, ?, ?, 'tkt', ?, 1, 0)")
+      .run(`ans_${id}_${workspace.wsId}`, id, workspace.wsId, workspace.userId);
+  }
+  const survivors = () => ({
+    request: row(theirs),
+    reports: by("request_reports", other.wsId).filter((one) => one.request_id === theirs || one.request_id === published),
+    answers: by("request_answers", other.wsId).filter((one) => one.request_id === published),
+  });
+  // As if it had run a board of its own once.
+  relay.sqlite.prepare("INSERT INTO request_board (workspace_id, opened_at) VALUES (?, 0)").run(leaver.wsId);
+  const before = survivors();
+  assert.deepEqual([before.reports.length, before.answers.length], [2, 1]);
+
+  relay.sqlite.exec(deletionSql(leaver.wsId));
+
+  const tables = ["requests", "request_reports", "request_answers", "request_board"];
+  const left = JSON.stringify(tables.map(rows));
+  for (const trace of [leaver.wsId, leaver.userId, "Published one", "Unpublished one", "Waiting one", "Merged before anyone saw it"]) {
+    assert.ok(!left.includes(trace), trace);
+  }
+  assert.deepEqual([row(unpublished), row(waiting), row(mergedUnseen)], [undefined, undefined, undefined]);
+  // What others added to a deleted request goes with it, and nothing points at one.
+  for (const table of ["request_reports", "request_answers"]) {
+    assert.deepEqual(rows(table).filter((one) => !row(one.request_id)), [], table);
+  }
+  assert.deepEqual([row(theirDuplicate).state, row(theirDuplicate).merged_into], ["merged", null]);
+  // What was published once stays, in its published wording and with no sender.
+  for (const id of [published, mergedSeen]) {
+    const kept = row(id);
+    assert.deepEqual(
+      [kept.workspace_id, kept.user_id, kept.agent, kept.original_title, kept.original_problem],
+      [null, null, null, kept.title, kept.problem],
+    );
+  }
+  assert.equal(row(mergedSeen).merged_into, theirs);
+  assert.deepEqual(survivors(), before);
+
+  await as(relay, other);
+  const listed = (await get(relay, "requests")).requests.find((one: any) => one.id === published);
+  assert.equal(listed?.title, "As published");
+  const mine = (await get(relay, "requests/yours")).find((one: any) => one.id === theirDuplicate);
+  assert.equal(mine.mergedInto, null);
+  await as(relay, owner);
+  assert.equal((await relay.api("requests/review")).status, 200);
 });

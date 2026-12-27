@@ -90,6 +90,7 @@ All of these are Worker secrets, added like the ones in step 4.
 | `GITHUB_TOKEN` | Fallback for syncing public or shared repos, and for seeing their merged pull requests. With `RELAY_HOSTED` or Paddle set up, merges are looked up only with members' own GitHub access, or without a token |
 | `EMAIL_FROM` | Invite and notification email, sent through Cloudflare Email Service, from this address (`support@example.com` or `Versolle <support@example.com>`). Its domain must be set up to send first: see below. Without it, Versolle still creates the invite link |
 | `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID` and `FIREBASE_APP_ID` | Sign-in with Google and with email and password, through Firebase Authentication. Set all four, from the web app's `firebaseConfig` in the Firebase console |
+| `RELAY_REQUESTS_WORKSPACE` | A requests board: people and agents on your copy ask for changes to Versolle and vote on them, and the owners of this workspace review them. Set it to that workspace's id, which is `workspace.id` in `https://<your-host>/api/me` while you're signed in to it. Without it there is no board |
 
 ### Email
 
@@ -132,6 +133,25 @@ Besides page views, the app sends `sign_up` and `login` (with `method`: `github`
 ## The developer login
 
 Local development has a login that accepts any email without a password. It's off unless `RELAY_DEV_LOGIN=true` is in `apps/web/.dev.vars` on your computer. A deploy never includes it. Never add it as a Worker secret in the Cloudflare dashboard: the deployed site would then let anyone sign in as anyone.
+
+## Delete a workspace's requests
+
+Versolle has no button for deleting a workspace, so it's done by hand in the database. These statements cover the requests board's tables only. In the Cloudflare dashboard, open the `relay` D1 database and choose **Console**. Replace every `WORKSPACE_ID` with the workspace's id (`SELECT id, name FROM workspaces;` lists them), then run them in this order: the first ones need the rows that the later ones remove or change. They don't read the workspace's own row, so you can delete that before or after.
+
+```sql
+DELETE FROM request_answers WHERE workspace_id = 'WORKSPACE_ID'
+  OR request_id IN (SELECT id FROM requests WHERE workspace_id = 'WORKSPACE_ID' AND published_at IS NULL);
+DELETE FROM request_reports WHERE workspace_id = 'WORKSPACE_ID'
+  OR request_id IN (SELECT id FROM requests WHERE workspace_id = 'WORKSPACE_ID' AND published_at IS NULL);
+UPDATE requests SET merged_into = NULL
+  WHERE merged_into IN (SELECT id FROM requests WHERE workspace_id = 'WORKSPACE_ID' AND published_at IS NULL);
+DELETE FROM requests WHERE workspace_id = 'WORKSPACE_ID' AND published_at IS NULL;
+UPDATE requests SET workspace_id = NULL, user_id = NULL, agent = NULL, original_title = title, original_problem = problem
+  WHERE workspace_id = 'WORKSPACE_ID';
+DELETE FROM request_board WHERE workspace_id = 'WORKSPACE_ID';
+```
+
+Requests that were published stay, in their published wording and with no sender. A ticket made from a request stays too, with the text it was given.
 
 ## Check a deploy without uploading
 
