@@ -33,7 +33,7 @@ import {
 import { parseEdits, writeContext, writeRule } from "./pages";
 import type { Proof } from "./proof";
 import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
-import { numbering, teamsOf, ticketId } from "./teams";
+import { numbering, teamsOf, ticketId, written } from "./teams";
 import { getTopicByName, listTopicNames, listTopics, liveTopic, saveTopic } from "./topics";
 import { assertAllowed, createWorkItem, updateWorkItem } from "./work";
 import { leaveHandoff, setStatus, type By } from "./work-status";
@@ -134,9 +134,8 @@ async function createWork(
   const { item, existing } = followsId
     ? await fileFollowUp(db, workspaceId, actor, followsId, input)
     : { item: await createWorkItem(db, workspaceId, actor, input), existing: false };
-  const [teams, numbered] = await Promise.all([teamsOf(db, workspaceId), numbering(db, workspaceId)]);
-  const team = teams.find((row) => row.id === item.teamId)?.name;
-  const reply = { id: item.id, number: numbered(item).number, status: item.status, team };
+  const team = (await teamsOf(db, workspaceId)).find((row) => row.id === item.teamId);
+  const reply = { id: item.id, number: written(team?.key, item.number), status: item.status, team: team?.name };
   if (existing) return { ...reply, existing };
   return { ...reply, ...(item.proof && { proof: (JSON.parse(item.proof) as Proof).reason }) };
 }

@@ -6,7 +6,7 @@ import { recordActivity } from "./activity";
 import { activityRow, insertIf } from "./handoff";
 import { id, now } from "./ids";
 import { notifyUser } from "./notify";
-import { insertNumbered, teamsOf } from "./teams";
+import { insertNumbered, teamsOf, ticketId } from "./teams";
 import { firstVerdict, setStatus, type By } from "./work-status";
 
 export type WorkRow = typeof workItems.$inferSelect;
@@ -53,13 +53,17 @@ function validate(input: Fields) {
   assertAllowed("severity", input.severity, SEVERITIES);
 }
 
-async function assertParent(db: Db, workspaceId: string, parentId: string) {
+/** The id of a parent that was given by its id or number. An empty one stays as it is. */
+async function parentOf(db: Db, workspaceId: string, given: string | null | undefined) {
+  if (!given) return given;
+  const parentId = await ticketId(db, workspaceId, String(given));
   const parent = await db
     .select({ id: workItems.id })
     .from(workItems)
-    .where(and(eq(workItems.id, parentId), eq(workItems.workspaceId, workspaceId)))
+    .where(and(eq(workItems.id, parentId ?? ""), eq(workItems.workspaceId, workspaceId)))
     .get();
   if (!parent) throw new Error("Parent not found");
+  return parent.id;
 }
 
 export async function createWorkItem(
@@ -80,7 +84,7 @@ export async function createWorkItem(
     .where(and(eq(projects.id, input.projectId), eq(projects.workspaceId, workspaceId)))
     .get();
   if (!project) throw new Error("Project not found");
-  if (input.parentId) await assertParent(db, workspaceId, input.parentId);
+  const parentId = await parentOf(db, workspaceId, input.parentId);
   await assertAssignee(db, workspaceId, input.assigneeId);
   const [team] = await teamsOf(db, workspaceId);
   const created = now();
@@ -89,7 +93,7 @@ export async function createWorkItem(
     id: id("wrk"),
     workspaceId,
     projectId: project.id,
-    parentId: input.parentId || null,
+    parentId: parentId || null,
     type: input.type,
     title,
     body: input.body || "",
@@ -139,10 +143,8 @@ export async function updateWorkItem(
     .get();
   if (!item) throw new Error("Work item not found");
   validate(change);
-  if (change.parentId) {
-    if (change.parentId === item.id) throw new Error("Parent not found");
-    await assertParent(db, workspaceId, change.parentId);
-  }
+  const parentId = await parentOf(db, workspaceId, change.parentId);
+  if (parentId === item.id) throw new Error("Parent not found");
   await assertAssignee(db, workspaceId, change.assigneeId);
   // Undefined leaves a column out, so what someone else saved since the item was read stays.
   const fields = {
@@ -151,7 +153,7 @@ export async function updateWorkItem(
     priority: change.priority || undefined,
     severity: change.severity || undefined,
     assigneeId: change.assigneeId,
-    parentId: change.parentId === undefined ? undefined : change.parentId || null,
+    parentId: parentId === undefined ? undefined : parentId || null,
     type: change.type || undefined,
     ...merge?.fields,
   };

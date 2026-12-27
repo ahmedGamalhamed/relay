@@ -109,6 +109,9 @@ export async function ticketId(db: Db, workspaceId: string, idOrNumber: string):
   return found?.now ?? found?.before ?? null;
 }
 
+/** A ticket's number as people write it. An old Worker's ticket has none until the next start. */
+export const written = (key: string | undefined, number: number | null) => (key && number !== null ? `${key}-${number}` : null);
+
 /** Gives tickets their number as people write it, with their team's key of today. Reads the workspace's keys once. */
 export async function numbering(db: Db, workspaceId: string) {
   const rows = await db
@@ -116,9 +119,8 @@ export async function numbering(db: Db, workspaceId: string) {
     .from(teamKeys)
     .where(and(eq(teamKeys.workspaceId, workspaceId), eq(teamKeys.current, true)));
   const keys = new Map(rows.map((row) => [row.teamId, row.key]));
-  return <T extends { teamId: string | null; number: number | null }>(item: T) => {
-    const key = keys.get(item.teamId ?? "");
-    // An old Worker's ticket has none until the next start.
-    return { ...item, number: key && item.number !== null ? `${key}-${item.number}` : null };
-  };
+  return <T extends { teamId: string | null; number: number | null }>(item: T) => ({
+    ...item,
+    number: written(keys.get(item.teamId ?? ""), item.number),
+  });
 }

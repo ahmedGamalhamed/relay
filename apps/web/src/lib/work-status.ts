@@ -109,15 +109,11 @@ const judgedRun = ({ item, runs }: Task): TaskRun | undefined =>
     .sort((a, b) => (b.statusCheckAt ?? 0) - (a.statusCheckAt ?? 0) || b.lastSeenAt - a.lastSeenAt)[0];
 
 /**
- * What to tell an agent that finished a task by its number, unless its plugin knows numbers. An older one sent no status
- * check for this call, so one that is there was for another.
+ * Whether a status check can be for this call. An older plugin sends none for a number, so one that is there was for
+ * another call. Nobody knows which session is calling, so one such plugin on the task is enough to doubt it.
  */
-function useId(task: Task, by: By): string {
-  if (by.type !== "agent" || !by.byNumber) return "";
-  const version = judgedRun(task)?.scriptVersion;
-  if (version && version !== BEFORE_NUMBERS) return "";
-  return `Name the task by its id, ${task.item.id}: an older Versolle plugin sends proof for that, but not for a number.`;
-}
+const mayHaveCheck = ({ item, runs }: Task, by: By) =>
+  by.type !== "agent" || !by.byNumber || runs.every((run) => run.workItemId !== item.id || (run.scriptVersion && run.scriptVersion !== BEFORE_NUMBERS));
 
 function judge(task: Task, by: By): Proof {
   const { item, project, runs } = task;
@@ -141,7 +137,7 @@ function judge(task: Task, by: By): Proof {
     return decideLast({ checks, contentId, read: run?.read, agentId: run?.agentId ?? "", required });
   }
   const run = judgedRun(task);
-  return decideProof({ checks, contentId: run?.state?.contentId ?? null, read: run?.read, required, fresh: run !== undefined && !useId(task, by) && isFresh(task, run) });
+  return decideProof({ checks, contentId: run?.state?.contentId ?? null, read: run?.read, required, fresh: run !== undefined && mayHaveCheck(task, by) && isFresh(task, run) });
 }
 
 /**
@@ -226,12 +222,15 @@ function decide(task: Task, status: string, by: By, instead: string): { proof: P
   const nothingNew = proof.verdict === "none" || proof.reason === NOT_ARRIVED;
   // Without a report for this verdict, it matters whether the last claim could bring one.
   const unclaimed = (kept || nothingNew) && !lastClaimReports(task);
+  // By its id a plugin can send proof that it can't send, or holds back, by number. Without a plugin there is none to send.
+  const byId = by.type === "agent" && by.byNumber && !kept && (proof.reason === NOT_ARRIVED || (proof.verdict === "none" && task.project.requireProof));
+  const useId = byId ? `Name the task by its id, ${item.id}, as proof doesn't always arrive for a number.` : "";
   if (by.type === "agent" && task.project.requireProof && proof.verdict !== "verified" && !(kept && item.status === status)) {
     const then = kept ? "mark it built again and release it" : "try again";
     const why = unclaimed
-      ? [noReport(task), claimFirst(then), askPerson(status, kept)]
-      : [proof.reason, howTo(task, proof, then, kept), `If you can't, ask a person to ${status === "built" ? "mark it built" : "release it"}.`];
-    return { proof: before, keep: true, refused: refusal(status, ...why, useId(task, by), instead) };
+      ? [noReport(task), useId, claimFirst(then), askPerson(status, kept)]
+      : [proof.reason, useId, howTo(task, proof, then, kept), `If you can't, ask a person to ${status === "built" ? "mark it built" : "release it"}.`];
+    return { proof: before, keep: true, refused: refusal(status, ...why, instead) };
   }
   const again = status === "built" ? "mark it built again" : "mark it built again and release it";
   const lead = proof.verdict === "none" ? "" : `${noReport(task)} `;
@@ -241,7 +240,7 @@ function decide(task: Task, status: string, by: By, instead: string): { proof: P
   const how = unclaimed ? lead + claimFirst(again) : howTo(task, proof, thenAgain, kept) + stays;
   // Marking a built task again without new facts says nothing against what was found before.
   const keep = kept || (nothingNew && item.status === "built" && status === "built");
-  return { proof: keep ? before : proof, keep, says: says(status, proof, [how, useId(task, by)].filter(Boolean).join(" "), kept) };
+  return { proof: keep ? before : proof, keep, says: says(status, proof, [useId, how].filter(Boolean).join(" "), kept) };
 }
 
 /**

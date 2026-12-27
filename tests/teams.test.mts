@@ -221,6 +221,28 @@ test("a number works wherever an id does", async () => {
   assert.equal((await send("work/SAM-1/claim", {})).workItemId, id);
 });
 
+test("the app can name a parent by its number", async () => {
+  const { relay, ticket } = await setup();
+  const { id } = await ticket("Search");
+  const child = await ticket("Filters");
+  const { projectId } = (await json(await relay.api("work/SAM-1"))).item;
+  const send = (path: string, method: string, body: unknown) => relay.api(path, { method, body });
+  const made = await send("work", "POST", { projectId, type: "task", title: "Sort", parentId: "sam-1" });
+  assert.deepEqual([made.status, (await json(made)).parentId], [201, id]);
+  const parent = () => (relay.sqlite.prepare("SELECT parent_id FROM work_items WHERE id = ?").get(child.id) as any).parent_id;
+  assert.equal((await send("work/SAM-2", "PATCH", { parentId: "SAM-1" })).status, 200);
+  assert.equal(parent(), id);
+  // Not itself, and not one that doesn't exist.
+  for (const parentId of ["SAM-2", child.id, "SAM-99"]) {
+    const res = await send("work/SAM-2", "PATCH", { parentId });
+    assert.deepEqual([res.status, await json(res)], [404, { error: "Parent not found" }], parentId);
+  }
+  assert.equal((await send("work", "POST", { projectId, type: "task", title: "Sort", parentId: "SAM-99" })).status, 404);
+  assert.equal(parent(), id);
+  assert.equal((await send("work/SAM-2", "PATCH", { parentId: null })).status, 200);
+  assert.equal(parent(), null);
+});
+
 test("a number leads to its ticket after its team's key changed, and after it moved to another team", async () => {
   const { relay, workspace, db, ok, ticket } = await setup();
   const { id } = await ticket("Search");
@@ -303,6 +325,10 @@ const tick = () => (last = Math.max(Date.now(), last + 1));
 const state = (contentId = "content-1") => ({
   repo: "https://github.com/acme/app", branch: "main", commit: "a".repeat(40), commits: [], files: [], uncommitted: [], unpushed: 0, contentId,
 });
+const passed = (toolUseId = "t1") => ({
+  toolUseId, checkId: "test", shown: "pnpm test", core: "pnpm test", subdir: "", kind: "test", full: true, whole: true,
+  result: "passed", why: null, contentId: "content-1", listed: null, ranAt: tick(),
+});
 /** A ticket SAM-1 that a session with this plugin has claimed, tested and handed over. */
 async function tested(v: string, requireProof = true) {
   last = 0;
@@ -317,11 +343,7 @@ async function tested(v: string, requireProof = true) {
   const { id } = await ticket("Search");
   const { session } = await ok("claim_work", { id: "SAM-1" });
   await report({ claimed: { work: id, session }, state: state() });
-  const check = {
-    toolUseId: "t1", checkId: "test", shown: "pnpm test", core: "pnpm test", subdir: "", kind: "test", full: true, whole: true,
-    result: "passed", why: null, contentId: "content-1", listed: null, ranAt: tick(),
-  };
-  await report({ checks: [check], state: state() });
+  await report({ checks: [passed()], state: state() });
   await ok("leave_handoff", { id: "SAM-1", summary: "Done", nextAction: "Ship" });
   const stored = () => relay.sqlite.prepare("SELECT status, proof FROM work_items WHERE id = ?").get(id) as { status: string; proof: string | null };
   return { ...made, id, report, stored };
@@ -370,6 +392,62 @@ test("a status check that an old plugin sent for another call never proves a fin
       assert.ok((error ?? data.proof).includes(`Name the task by its id, ${id}`), tool);
       assert.equal(stored().proof && JSON.parse(stored().proof!).verdict, requireProof ? null : "unverified", tool);
     }
+  }
+});
+
+/** The same ticket, after a session with the old plugin took it over from one with the new plugin, and tested it. */
+async function takenOver() {
+  const made = await tested("0.2.0");
+  const old = (over: Record<string, unknown>) => made.report({ v: OLD, session: "s2", folder: "f2", ...over });
+  const { session } = await made.ok("claim_work", { id: "SAM-1", takeover: true });
+  await old({ claimed: { work: made.id, session }, state: state() });
+  await old({ checks: [passed("t2")], state: state() });
+  await made.ok("leave_handoff", { id: "SAM-1", summary: "Done", nextAction: "Ship" });
+  last += 1000; // Surely after the claim.
+  return { ...made, old };
+}
+
+test("a finish by number names the wrk_ id, also when another session on the ticket has a newer plugin", async () => {
+  for (const [tool, args] of FINISHES) {
+    const { relay, token, ok, id, report, old } = await takenOver();
+    await report({ state: state() });
+    const { error } = await relay.call(token, tool, { id: "SAM-1", ...args });
+    assert.match(error!, /The latest facts didn't arrive\./, tool);
+    assert.ok(error!.includes(`Name the task by its id, ${id}`), error);
+    assert.ok(!error!.includes("plugin version") && !error!.includes("older"), error);
+    await old({ before: id, state: state() });
+    assert.equal((await ok(tool, { id, ...args })).proof, "Verified. Checks passed on the current code.", tool);
+  }
+});
+
+test("the status check of a session with a newer plugin never proves an old one's finish by number", async () => {
+  const { relay, token, id, report, stored } = await takenOver();
+  // For a call of its own that was refused for another reason. What the old plugin's session has in its folder is unknown.
+  await report({ before: "SAM-1", state: state() });
+  const { data, error } = await relay.call(token, "mark_built", { id: "SAM-1" });
+  assert.equal(data?.proof, undefined);
+  assert.ok(error!.includes(`Name the task by its id, ${id}`), error);
+  assert.notEqual(stored().status, "built");
+});
+
+test("the hint to use the id is left out where the id changes nothing", async () => {
+  // No session reports on this ticket, and the project doesn't ask for proof.
+  const { ok, ticket } = await setup();
+  await ticket("Search");
+  await ok("leave_handoff", { id: "SAM-1", summary: "Done", nextAction: "Ship" });
+  const { proof } = await ok("mark_built", { id: "SAM-1" });
+  assert.match(proof, /^No proof recorded\./);
+  assert.ok(!proof.includes("Name the task"), proof);
+
+  // A built ticket keeps its verdict when it is released.
+  for (const requireProof of [false, true]) {
+    const { relay, token, ok } = await tested("0.2.0", false);
+    assert.match((await ok("mark_built", { id: "SAM-1" })).proof, /Name the task by its id/);
+    await relay.api("projects/app", { method: "PATCH", body: { requireProof } });
+    const { data, error } = await relay.call(token, "update_work", { id: "SAM-1", status: "released" });
+    const said = requireProof ? error! : data.proof;
+    assert.match(said, /The latest facts didn't arrive\./);
+    assert.ok(!said.includes("Name the task"), said);
   }
 });
 

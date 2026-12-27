@@ -2229,6 +2229,30 @@ describe("with the real API", { concurrency: false }, () => {
     }
   });
 
+  test("a resumed session whose check is held back by number is told the id, and is Verified by it", async (t) => {
+    const { relay, w, start, tool, command, task } = await real(t);
+    assert.equal((await relay.api("projects/app", { method: "PATCH", body: { requireProof: true } })).status, 200);
+    // Another task's failure is lost.
+    await start("session-start-startup", "s2");
+    await task("Filters");
+    await tool("claim_work", { id: "LOC-1" }, "s2");
+    const answer = w.self.answer;
+    w.self.answer = (call) => (call.body.checks ? REFUSED : answer(call));
+    await command("bash-fail", "s2");
+    w.self.answer = answer;
+
+    await start("session-start-startup", "s1");
+    const id = await task("Search");
+    await tool("claim_work", { id: "LOC-2" });
+    await command("bash-pass");
+    await tool("leave_handoff", { id: "LOC-2", summary: "Done", nextAction: "None" });
+    await start("session-start-resume", "s1");
+    const { error } = await tool("mark_built", { id: "LOC-2" });
+    assert.match(error, /The latest facts didn't arrive\./);
+    assert.ok(error.includes(`Name the task by its id, ${id}`), error);
+    assert.equal((await tool("mark_built", { id })).proof, "Verified. Checks passed on the current code.");
+  });
+
   /** Marks a task built after a handoff, and gives the verdict. */
   const verdictOf = async (r: Awaited<ReturnType<typeof real>>, id: string) => {
     await r.tool("leave_handoff", { id, summary: "Done", nextAction: "None" });
