@@ -1,4 +1,5 @@
-// Work an agent finds while on one ticket. It goes to Inbox, where a person accepts or drops it.
+// Work an agent finds while on one ticket. It goes to Inbox, where a person accepts or drops it, or to Backlog in a team
+// without triage.
 import { and, asc, eq, notInArray } from "drizzle-orm";
 import type { Db } from "../db";
 import { workItems } from "../db/schema";

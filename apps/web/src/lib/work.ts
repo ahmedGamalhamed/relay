@@ -3,6 +3,7 @@ import { PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared
 import type { Db } from "../db";
 import { activity, members, projects, users, workItems } from "../db/schema";
 import { recordActivity } from "./activity";
+import { landing } from "./columns";
 import { activityRow, insertIf } from "./handoff";
 import { id, now } from "./ids";
 import { notifyUser } from "./notify";
@@ -88,7 +89,8 @@ export async function createWorkItem(
   await assertAssignee(db, workspaceId, input.assigneeId);
   const [team] = await teamsOf(db, workspaceId);
   const created = now();
-  const status = input.status || "inbox";
+  // Triage holds what no person has looked at.
+  const status = landing(team, input.status || (actor.type === "human" ? "backlog" : "inbox"));
   const item = {
     id: id("wrk"),
     workspaceId,
@@ -112,19 +114,16 @@ export async function createWorkItem(
     createdAt: created,
     updatedAt: created,
     teamId: team.id,
-    columnId: null,
     repoChangedAt: null,
     ...firstVerdict(project, status, actor),
   };
-  const number = await insertNumbered(db, item);
-  await recordActivity(db, {
-    workspaceId,
-    workItemId: item.id,
-    actorName: actor.name,
-    kind: "create",
-    body: `Created ${item.type}`,
-  });
-  return { ...item, number };
+  await insertNumbered(db, item);
+  // Read again for the number and the column it got.
+  const [, [saved]] = await db.batch([
+    db.insert(activity).values(activityRow(item, actor.name, "create", `Created ${item.type}`)),
+    db.select().from(workItems).where(eq(workItems.id, item.id)),
+  ]);
+  return saved;
 }
 
 export async function updateWorkItem(
@@ -161,8 +160,8 @@ export async function updateWorkItem(
     ? await setStatus(db, item, change.status, actor, {
         fields,
         onlyIf: merge?.onlyIf,
-        also: (still, { status: from }) => ({
-          adds: change.status === from ? [] : [insertIf(db, activity, activityRow(item, actor.name, "status", `Moved to ${change.status}`), still)],
+        also: (still, { status: from }, status) => ({
+          adds: status === from ? [] : [insertIf(db, activity, activityRow(item, actor.name, "status", `Moved to ${status}`), still)],
         }),
       })
     : (await db.update(workItems).set({ ...fields, updatedAt: now() }).where(eq(workItems.id, item.id)).returning({ status: workItems.status }))[0];

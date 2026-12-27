@@ -2,7 +2,8 @@
 import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
-import { agentRuns, projects, runChecks, sessions, workItems } from "../db/schema";
+import { agentRuns, projects, runChecks, sessions, teams, workItems } from "../db/schema";
+import { landing } from "./columns";
 import { claimsOf, contentRead, firstClaim, knownCheck, knownContent, offsets, type Facts, type StoredState } from "./facts";
 import { givenStatus } from "./given-status";
 import { handoffWrites, type WrittenHandoff } from "./handoff";
@@ -276,10 +277,18 @@ type Options = {
   fields?: Change; // other columns to change with it
   onlyIf?: SQL; // one more condition on the item for writing it. When it doesn't hold, this throws WorkChanged.
   stays?: string; // an item that has this status by then keeps it, and nothing is written
-  also?: (still: SQL, item: WorkRow) => Writes | Promise<Writes>; // what to save with it, prepared again on every try
+  // What to save with it, prepared again on every try. `status` is the one it really gets.
+  also?: (still: SQL, item: WorkRow, status: string) => Writes | Promise<Writes>;
   instead?: string; // for a refusal: what the agent can still do
 };
 const TRIES = 5;
+
+/** The status an item really gets when it is given this one, by its own team's triage. */
+async function landingOf(db: Db, { teamId }: WorkRow, status: string) {
+  if (status !== "inbox" || !teamId) return status;
+  const team = await db.select({ triage: teams.triage }).from(teams).where(eq(teams.id, teamId)).get();
+  return team ? landing(team, status) : status;
+}
 
 /**
  * Sets a task's status. Built and released come with a verdict: judged when the task gets there, and kept when a built
@@ -287,15 +296,16 @@ const TRIES = 5;
  *
  * Another call can change the task between the reading and the writing. So everything is written at once, and only if
  * the task is still as it was read. If it isn't, it is read and judged again. `says` tells an agent about the verdict,
- * and `was` is the status it had.
+ * `was` is the status it had, and `status` the one it has now, which isn't always the one asked for.
  */
 export async function setStatus(
   db: Db,
   item: WorkRow,
-  status: string,
+  asked: string,
   by: By,
   { fields, onlyIf, stays, also, instead = "" }: Options = {},
 ): Promise<{ status: string; proof: Proof | null; says?: string; was: string }> {
+  const status = await landingOf(db, item, asked);
   for (let tries = 0; tries < TRIES; tries++) {
     const task = await readTask(db, item);
     if (task.item.status === stays) {
@@ -309,7 +319,7 @@ export async function setStatus(
     }
     const unchanged = sql`${asRead(item.id)} IS ${task.was}`;
     const still = onlyIf ? sql`(${unchanged} AND EXISTS (SELECT 1 FROM work_items WHERE id = ${item.id} AND ${onlyIf}))` : unchanged;
-    const { adds, ends = [] }: Writes = (await also?.(still, task.item)) ?? { adds: [] };
+    const { adds, ends = [] }: Writes = (await also?.(still, task.item, status)) ?? { adds: [] };
     const updatedAt = now();
     // A merge that releases a built task leaves its verdict and only adds itself.
     const verdict = {

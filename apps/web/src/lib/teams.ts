@@ -3,6 +3,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { COLUMN_NAMES, parseNumber, suggestKey, TEAM_KEY, WORK_STATUSES } from "@relay/shared";
 import type { Db } from "../db";
 import { boardColumns, formerNumbers, members, teamKeys, teamMembers, teams, workItems, workspaces } from "../db/schema";
+import { firstColumn } from "./columns";
 import { id, now } from "./ids";
 
 export type Team = { id: string; name: string; key: string; triage: boolean; shipsCode: boolean; position: number };
@@ -80,13 +81,18 @@ export async function createTeam(
   return { ...team, triage: true };
 }
 
-/** Saves a ticket with its team's next number. In one batch, so that two tickets at once can't get the same one. */
-export async function insertNumbered(db: Db, item: Omit<typeof workItems.$inferInsert, "number"> & { teamId: string }): Promise<number> {
+type NewTicket = Omit<typeof workItems.$inferInsert, "number" | "columnId"> & { teamId: string; status: string };
+
+/**
+ * Saves a ticket in its team's first column of its status, with the team's next number. In one batch, so that two tickets
+ * at once can't get the same one.
+ */
+export async function insertNumbered(db: Db, item: NewTicket): Promise<number> {
   const [, [made]] = await db.batch([
     db.update(teams).set({ lastNumber: sql`${teams.lastNumber} + 1` }).where(eq(teams.id, item.teamId)),
     db
       .insert(workItems)
-      .values({ ...item, number: sql`(SELECT last_number FROM teams WHERE id = ${item.teamId})` })
+      .values({ ...item, number: sql`(SELECT last_number FROM teams WHERE id = ${item.teamId})`, columnId: firstColumn(item.teamId, item.status) })
       .returning({ number: workItems.number }),
   ]);
   return made.number!;
