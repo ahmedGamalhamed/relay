@@ -141,7 +141,7 @@ const agentName = (sender: Sender) => sender.agent?.trim().slice(0, 80) || null;
 
 function report(sender: Sender, requestId: string, example: string) {
   return {
-    id: id("rep"),
+    id: id("rpt"),
     requestId,
     workspaceId: sender.workspaceId,
     userId: sender.userId,

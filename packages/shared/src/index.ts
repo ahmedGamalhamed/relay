@@ -100,15 +100,18 @@ const PRIVATE_TEXT: Array<[string, RegExp]> = [
   [
     "an id, key or token",
     // The prefixes only count at the start of a word: "task-scheduling" holds "sk-".
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJ[\w-]+\.[\w-]+\.[\w-]+|(?<![A-Za-z0-9])(sk-|ghp_|gho_|github_pat_|xox|AKIA|rly_)[\w-]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----|(?<![A-Za-z0-9])(sk-|ghp_|gho_|github_pat_|xox|AKIA|rly_)[\w-]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
   ],
+  // A JWT always starts "eyJ" in this case, unlike "surveyJson.pages.length".
+  ["an id, key or token", /(?<![A-Za-z0-9])eyJ[\w-]+\.[\w-]+\.[\w-]+/],
 ];
 
 /** What the text holds that other customers shouldn't read, or null. */
 export function privateTextProblem(text: string): string | null {
   const found = PRIVATE_TEXT.find(([, pattern]) => pattern.test(text));
   if (found) return found[0];
-  // Any other long run of letters and digits is taken for a key.
-  const runs = text.match(/[\w-]{32,}/g) ?? [];
-  return runs.some((run) => /[A-Za-z]/.test(run) && /[0-9]/.test(run)) ? "an id, key or token" : null;
+  // Any other long run is taken for a key if a piece of it mixes letters and digits for more than 4 characters. File
+  // paths, test names and setting names are words and numbers joined by "-" or "_".
+  const pieces = (text.match(/[\w-]{32,}/g) ?? []).flatMap((run) => run.split(/[-_]/));
+  return pieces.some((piece) => piece.length > 4 && /[A-Za-z]/.test(piece) && /[0-9]/.test(piece)) ? "an id, key or token" : null;
 }

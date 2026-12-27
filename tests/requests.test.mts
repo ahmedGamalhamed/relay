@@ -177,6 +177,11 @@ test("text that could name a customer is refused", async () => {
     "-----BEGIN RSA PRIVATE KEY-----",
     "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl",
     "abcdefghijklmnop1234567890abcdef",
+    "3f786850e387550fdab836ed7e6dc881de23001b",
+    "Zk3-9aQx_Lm2Pd7Rt-Yb8Nc4Vw1Hs6Jg0Fe5Ua-q",
+    "EFE1E370-7644-4C11-8AEC-C668B63B2C8A",
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+    "SK-abcdefgh12345678",
   ]) {
     assert.equal(privateTextProblem(`I used ${secret} there`), "an id, key or token", secret);
   }
@@ -187,6 +192,13 @@ test("text that could name a customer is refused", async () => {
     "claude-code-multiple-computers",
     "a task-scheduling and risk-assessment step",
     "install lodash@4.17.21 from @types/node",
+    "docs/superpowers/plans/2026-12-17-teams-structure-design.md",
+    "test_upgrade_adds_columns_to_v2_database",
+    "migration 0015_add_requests_and_votes_tables",
+    "NEXT_PUBLIC_CLOUDFLARE_R2_BUCKET_NAME",
+    "surveyJson.pages.length is undefined",
+    "keyJson.data.value",
+    "hotkeyJump.on.press",
   ]) {
     assert.equal(privateTextProblem(plain), null, plain);
   }
@@ -204,6 +216,12 @@ test("text that could name a customer is refused", async () => {
   relay.sqlite.prepare("UPDATE request_reports SET day = '2000-01-01'").run();
   assert.equal((await post(relay, `requests/${id}/vote`, { example: "see https://acme.com" })).body.error, "Invalid example: it holds a link. Describe it in general terms.");
   assert.equal(count(relay, "request_reports"), 1);
+});
+
+test("a report's id says what it is", async () => {
+  const { relay } = await board();
+  await send(relay, "Temporary rules");
+  assert.match((relay.sqlite.prepare("SELECT id FROM request_reports").get() as any).id, /^rpt_/);
 });
 
 test("each limit refuses the next one and stores nothing", async () => {
