@@ -111,6 +111,23 @@ test("nothing else changes: the counts and every old column of every row are the
   assert.deepEqual(numbers(sqlite).at(-1), ["work_items.id", 4]);
 });
 
+test("columns that someone added to their own copy by hand keep their values", async () => {
+  // SQLite takes Number and number for one name.
+  const { sqlite } = await upgraded(`${PEOPLE}${TICKETS}
+    ALTER TABLE work_items ADD COLUMN "customer ""ref""" VARCHAR(20);
+    ALTER TABLE work_items ADD COLUMN untyped;
+    ALTER TABLE work_items ADD COLUMN Number INTEGER;
+    UPDATE work_items SET "customer ""ref""" = 'C-7', untyped = 1.5 WHERE id = 'wrk_b';`);
+  assert.deepEqual(rows(sqlite, `SELECT id, number, "customer ""ref""" AS ref, untyped FROM work_items ORDER BY number`), [
+    { id: "wrk_b", number: 1, ref: "C-7", untyped: 1.5 },
+    { id: "wrk_c", number: 2, ref: null, untyped: null },
+    { id: "wrk_a", number: 3, ref: null, untyped: null },
+  ]);
+  const kept = rows(sqlite, "PRAGMA table_info(work_items)").filter((column) => ['customer "ref"', "untyped"].includes(column.name));
+  assert.deepEqual(kept.map((column) => column.type), ["VARCHAR(20)", ""]);
+  assert.equal(rows(sqlite, "PRAGMA table_info(work_items)").find((column) => column.name === "project_id").notnull, 0);
+});
+
 test("everyone in the workspace is in the team", async () => {
   const { sqlite } = await upgraded();
   assert.deepEqual(rows(sqlite, "SELECT workspace_id, team_id, user_id FROM team_members ORDER BY team_id, user_id"), [
@@ -219,7 +236,7 @@ test("a normal start looks for tickets without a team once, through an index, an
   const reads = normal.asked.filter((sql) => !/^(CREATE|PRAGMA)/.test(sql));
   assert.equal(reads.length, 1);
   const plan = rows(sqlite, `EXPLAIN QUERY PLAN ${reads[0]}`).map((step) => step.detail);
-  assert.match(plan[0], /work_items USING .*INDEX idx_work_/);
+  assert.match(plan[0], /work_items USING .*INDEX idx_work_team /);
 
   addTicket(sqlite, "wrk_orphan", "ws_deleted");
   const before = contents(sqlite);
@@ -291,5 +308,6 @@ test("suggestKey", () => {
 
 test("parseNumber", () => {
   assert.deepEqual(parseNumber(" eng-42 "), { key: "ENG", number: 42 });
-  for (const bad of ["ENG42", "wrk_1", "ENG-", "ENG-0", "TOOLONGKEY-1"]) assert.equal(parseNumber(bad), null);
+  assert.deepEqual(parseNumber("ENG-123456789"), { key: "ENG", number: 123456789 });
+  for (const bad of ["ENG42", "wrk_1", "ENG-", "ENG-0", "TOOLONGKEY-1", "ENG-1234567890"]) assert.equal(parseNumber(bad), null);
 });

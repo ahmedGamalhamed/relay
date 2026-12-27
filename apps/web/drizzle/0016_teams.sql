@@ -46,6 +46,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_team_members_user ON team_members(team_id,
 CREATE UNIQUE INDEX IF NOT EXISTS idx_board_columns_name ON board_columns(team_id, name);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_former_numbers_number ON former_numbers(team_id, number);
 -- project_id can be empty from here on. SQLite can only loosen a column by making the table again.
+-- Columns you added to work_items yourself are lost here. Versolle's own upgrade, on its first request, keeps them.
 CREATE TABLE work_items_next (
   id TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL,
@@ -84,7 +85,6 @@ CREATE INDEX IF NOT EXISTS idx_work_status ON work_items(workspace_id, status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_work_number ON work_items(team_id, number);
 CREATE INDEX IF NOT EXISTS idx_work_team ON work_items(team_id, status, updated_at);
 CREATE INDEX IF NOT EXISTS idx_work_project_status ON work_items(project_id, status, updated_at);
-CREATE INDEX IF NOT EXISTS idx_work_unplaced ON work_items(workspace_id) WHERE team_id IS NULL;
 CREATE INDEX IF NOT EXISTS idx_work_follows ON work_items(follows_id) WHERE follows_id IS NOT NULL;
 -- Each workspace without a team gets its first one, and each ticket without a team a place in it.
 INSERT OR IGNORE INTO team_keys (workspace_id, team_id, key, current)

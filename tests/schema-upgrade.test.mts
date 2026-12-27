@@ -203,7 +203,7 @@ test("every database ends with the same tables, whichever files it already had",
   const indexed = (table: string) => shape(fresh.sqlite, table).indexes.map((i: any) => `${i.unique ? "unique " : ""}${i.on.join(",")}`).sort();
   assert.deepEqual(indexed("agent_runs"), ["unique workspace_id,agent_session_id,agent_id", "work_item_id", "work_item_id,last_seen_at,id", "workspace_id,folder_hash,last_seen_at", "workspace_id,project_id,last_seen_at"]);
   assert.deepEqual(indexed("run_checks"), ["unique run_id,tool_use_id,check_id", "work_item_id,ran_at"]);
-  assert.deepEqual(indexed("work_items"), ["follows_id", "project_id", "project_id,status,updated_at", "team_id,status,updated_at", "unique team_id,number", "workspace_id", "workspace_id,status"]);
+  assert.deepEqual(indexed("work_items"), ["follows_id", "project_id", "project_id,status,updated_at", "team_id,status,updated_at", "unique team_id,number", "workspace_id,status"]);
 });
 
 test("a database from before the plugin keeps its tasks, what is known of their merges, and its topics", async () => {

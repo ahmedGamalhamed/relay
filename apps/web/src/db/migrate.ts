@@ -401,7 +401,6 @@ const AFTER_ALTER_SQL = [
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_work_number ON work_items(team_id, number)",
   "CREATE INDEX IF NOT EXISTS idx_work_team ON work_items(team_id, status, updated_at)",
   "CREATE INDEX IF NOT EXISTS idx_work_project_status ON work_items(project_id, status, updated_at)",
-  "CREATE INDEX IF NOT EXISTS idx_work_unplaced ON work_items(workspace_id) WHERE team_id IS NULL",
   "CREATE INDEX IF NOT EXISTS idx_work_follows ON work_items(follows_id) WHERE follows_id IS NOT NULL",
 ];
 
@@ -412,18 +411,29 @@ const split = (sql: string) =>
     .filter(Boolean);
 const INIT = split(INIT_SQL);
 
-// SQLite can only drop a NOT NULL by making the table again. Another request may have done that already and people may have
-// used the result, so this copies every column, with the rowid, which orders tickets of the same moment.
+// Read from the text above, so work_items there has to keep one column per line, with no comments or table constraints.
 const WORK_TABLE = "CREATE TABLE IF NOT EXISTS work_items (";
 const WORK_COLUMNS = INIT.find((statement) => statement.startsWith(WORK_TABLE))!.slice(WORK_TABLE.length, -1);
-const WORK_NAMES = ["rowid", ...WORK_COLUMNS.trim().split("\n").map((line) => line.trim().split(" ")[0])].join(", ");
-const LOOSEN_WORK = [
-  `CREATE TABLE work_items_next (${WORK_COLUMNS})`,
-  `INSERT INTO work_items_next (${WORK_NAMES}) SELECT ${WORK_NAMES} FROM work_items`,
-  "DROP TABLE work_items",
-  "ALTER TABLE work_items_next RENAME TO work_items",
-  ...[...INIT, ...AFTER_ALTER_SQL].filter((statement) => statement.includes(" ON work_items(")),
-];
+const WORK_NAMES = WORK_COLUMNS.trim().split("\n").map((line) => line.trim().split(" ")[0]);
+
+type Column = { name: string; type: string; notnull: number };
+
+// SQLite can only drop a NOT NULL by making the table again. Another request may have done that already and people may have
+// used the result, so this copies all of our columns, with the rowid, which orders tickets of the same moment. Columns that
+// someone added to their own copy by hand come along with their name, type and values.
+function loosenWork(found: Column[]) {
+  const quoted = (name: string) => `"${name.replaceAll('"', '""')}"`;
+  const added = found.filter((column) => !WORK_NAMES.includes(column.name.toLowerCase()));
+  const names = ["rowid", ...WORK_NAMES, ...added.map((column) => quoted(column.name))].join(", ");
+  return [
+    `CREATE TABLE work_items_next (${WORK_COLUMNS})`,
+    ...added.map((column) => `ALTER TABLE work_items_next ADD COLUMN ${quoted(column.name)} ${column.type}`),
+    `INSERT INTO work_items_next (${names}) SELECT ${names} FROM work_items`,
+    "DROP TABLE work_items",
+    "ALTER TABLE work_items_next RENAME TO work_items",
+    ...[...INIT, ...AFTER_ALTER_SQL].filter((statement) => statement.includes(" ON work_items(")),
+  ];
+}
 
 // Tickets of a deleted workspace stay without a team, or every start would try again.
 const UNPLACED_SQL = "SELECT 1 FROM work_items WHERE team_id IS NULL AND EXISTS (SELECT 1 FROM workspaces WHERE id = work_items.workspace_id) LIMIT 1";
@@ -464,13 +474,13 @@ WHERE last_number < (SELECT MAX(number) FROM work_items WHERE team_id = teams.id
 `);
 
 export async function ensureSchema(db: D1Database) {
-  const run = (statements: string[]) => db.batch<{ name: string; notnull: number }>(statements.map((statement) => db.prepare(statement)));
+  const run = (statements: string[]) => db.batch<Column>(statements.map((statement) => db.prepare(statement)));
   const tables = Object.keys(ADDED_COLUMNS);
   // Every Worker's first request waits for this, and the plugin's hooks give up after a few seconds, so it is all sent at
   // once. The columns are read too, so databases that are up to date skip the ALTER statements.
   const results = await run([...INIT, ...tables.map((table) => `PRAGMA table_info(${table})`)]);
   const reads = results.slice(INIT.length);
-  const existing = new Map<string, { notnull: number }>(reads.flatMap((read, i) => read.results.map((row) => [`${tables[i]}.${row.name}`, row] as const)));
+  const existing = new Map<string, Column>(reads.flatMap((read, i) => read.results.map((row) => [`${tables[i]}.${row.name}`, row] as const)));
   for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
     for (const column of columns) {
       if (existing.has(`${table}.${column.split(" ")[0]}`)) continue;
@@ -483,7 +493,10 @@ export async function ensureSchema(db: D1Database) {
     }
   }
   // In one transaction, because a workspace without tickets gets its team only here.
-  if (existing.get("work_items.project_id")?.notnull) await run([...LOOSEN_WORK, ...PLACE_WORK]);
+  if (existing.get("work_items.project_id")?.notnull) {
+    const found = [...existing].filter(([key]) => key.startsWith("work_items.")).map(([, column]) => column);
+    await run([...loosenWork(found), ...PLACE_WORK]);
+  }
   // A Worker from before teams can still add tickets during a deploy.
   const unplaced = (await run([...AFTER_ALTER_SQL, UNPLACED_SQL])).at(-1)!;
   if (unplaced.results.length) await run(PLACE_WORK);

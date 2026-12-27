@@ -37,7 +37,7 @@ export function suggestKey(name: string, taken: string[]): string {
 
 /** The parts of a ticket number such as ENG-42, or null when the text isn't one. */
 export function parseNumber(text: string): { key: string; number: number } | null {
-  const match = text.trim().match(/^([a-z][a-z0-9]{0,6})-([1-9][0-9]*)$/i);
+  const match = text.trim().match(/^([a-z][a-z0-9]{0,6})-([1-9][0-9]{0,8})$/i);
   return match && { key: match[1].toUpperCase(), number: Number(match[2]) };
 }
 
