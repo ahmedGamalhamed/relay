@@ -17,7 +17,14 @@ import {
 } from "./handoff";
 import { id, now } from "./ids";
 import { listNotes, notesForBrief, removeNote, saveNote, searchNotes } from "./notes";
-import { READ_ONLY_INSTRUCTIONS, SERVER_INSTRUCTIONS, TOOL_DEFS, describeTool } from "./mcp-tools";
+import {
+  READ_ONLY_INSTRUCTIONS,
+  REQUEST_INSTRUCTIONS,
+  REQUEST_TOOLS,
+  SERVER_INSTRUCTIONS,
+  TOOL_DEFS,
+  describeTool,
+} from "./mcp-tools";
 import type { Who } from "./revisions";
 import {
   briefReply,
@@ -32,6 +39,17 @@ import {
 } from "./mcp-replies";
 import { parseEdits, writeContext, writeRule } from "./pages";
 import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
+import { agentAccess } from "./request-board";
+import {
+  answerRequest,
+  awaitingAnswer,
+  heldRequest,
+  listRequests,
+  recordShipped,
+  sendRequest,
+  voteCounts,
+  voteFor,
+} from "./requests";
 import { getTopicByName, listTopicNames, listTopics, liveTopic, saveTopic } from "./topics";
 import { assertAllowed, createWorkItem, givenStatus, updateWorkItem } from "./work";
 import { siteName } from "./site";
@@ -141,7 +159,12 @@ function howToChoose(any: boolean, readOnly: boolean) {
   return readOnly ? pick : `${pick} Only if none fits, make a new one: folder (its name) and create: true.`;
 }
 
-async function callTool(
+// Whether this workspace's agents have the requests board. A read-only connection never does.
+type Access = Awaited<ReturnType<typeof agentAccess>>;
+
+const isRequestTool = (name: string) => (REQUEST_TOOLS as readonly string[]).includes(name);
+
+async function requestTool(
   db: Db,
   workspaceId: string,
   userId: string,
@@ -149,6 +172,53 @@ async function callTool(
   name: string,
   args: Record<string, unknown>,
 ) {
+  // Some clients send null or "" for the optional fields they don't use.
+  const given = (value: unknown) => (value === null || value === "" ? undefined : value);
+  // An id that isn't text names no request.
+  const requestId = typeof args.id === "string" ? args.id : "";
+  const sender = { workspaceId, userId, agent: whoFor(token, args).name };
+  if (name === "search_requests") {
+    return listRequests(db, workspaceId, { query: given(args.query) as string | undefined, offset: given(args.offset) as number | undefined });
+  }
+  if (name === "answer_request") {
+    await answerRequest(db, sender, requestId, { helped: args.helped as boolean, note: args.note as string | undefined });
+    return { ok: true };
+  }
+  const backing = given(args.id) !== undefined;
+  const title = given(args.title);
+  const problem = given(args.problem);
+  if (backing === (title !== undefined || problem !== undefined)) {
+    throw new Error("Invalid request: send id to back one, or title and problem for a new one");
+  }
+  const example = args.example as string;
+  let sent = requestId;
+  if (backing) await voteFor(db, sender, requestId, example);
+  else sent = (await sendRequest(db, sender, { title: title as string, problem: problem as string, example })).id;
+  const held = await heldRequest(db, workspaceId, sent);
+  const counts = await voteCounts(db, workspaceId);
+  return {
+    id: held.id,
+    status: held.status,
+    voted: true,
+    ...(counts ? {} : { note: "This workspace's vote counts once it is 7 days old and has left 3 handoffs." }),
+  };
+}
+
+async function callTool(
+  db: Db,
+  workspaceId: string,
+  userId: string,
+  token: typeof apiTokens.$inferSelect,
+  name: string,
+  args: Record<string, unknown>,
+  access: Access,
+) {
+  if (isRequestTool(name)) {
+    // A client can remember the tools after they were turned off.
+    if (access === "none") throw new Error(`Unknown tool: ${name}`);
+    if (access !== "on") throw new Error("Sending requests to Versolle is turned off for this workspace.");
+    return requestTool(db, workspaceId, userId, token, name, args);
+  }
   if (name === "open_project") {
     const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
     const machine = text(args.machine);
@@ -172,6 +242,12 @@ async function callTool(
       const latest = await getLatestHandoff(db, item.id);
       if (latest) handoffs[item.id] = latest;
     }
+    // Releasing a ticket doesn't say a request shipped, so it is noted here before asking.
+    let shipped: Awaited<ReturnType<typeof awaitingAnswer>> = [];
+    if (access === "on") {
+      await recordShipped(db);
+      shipped = await awaitingAnswer(db, workspaceId);
+    }
     return openReply({
       project,
       created,
@@ -182,6 +258,7 @@ async function callTool(
       inbox: items.filter((item) => item.status === "inbox").length,
       inFlight: activeSessions.map(({ workItemId, actorName, machine }) => ({ workItemId, actorName, machine })),
       handoffs,
+      requests: shipped,
     });
   }
   if (name === "create_project") {
@@ -513,6 +590,7 @@ async function handleRpc(
   userId: string,
   token: typeof apiTokens.$inferSelect,
   message: JsonRpc,
+  access: Access,
 ) {
   if (!message.method) return rpcError(message.id, "Invalid request", -32600);
   if (message.method === "initialize") {
@@ -525,14 +603,19 @@ async function handleRpc(
       protocolVersion: "2025-03-26",
       capabilities: { tools: {} },
       serverInfo: { name: "relay", version: "0.1.0" },
-      instructions: isReadOnly(token) ? READ_ONLY_INSTRUCTIONS : SERVER_INSTRUCTIONS,
+      instructions: isReadOnly(token)
+        ? READ_ONLY_INSTRUCTIONS
+        : access === "on"
+          ? `${SERVER_INSTRUCTIONS}\n${REQUEST_INSTRUCTIONS}`
+          : SERVER_INSTRUCTIONS,
     });
   }
   if (message.method === "notifications/initialized" || message.method === "ping") {
     return message.id === undefined ? null : rpcResult(message.id, {});
   }
   if (message.method === "tools/list") {
-    const listed = TOOL_DEFS.filter((tool) => MCP_TOOLS.includes(tool.name as never) && mayCall(token, tool.name));
+    const offered = (name: string) => MCP_TOOLS.includes(name as never) || (access === "on" && isRequestTool(name));
+    const listed = TOOL_DEFS.filter((tool) => offered(tool.name) && mayCall(token, tool.name));
     return rpcResult(message.id, { tools: listed.map((tool) => describeTool(tool, isReadOnly(token))) });
   }
   if (message.method === "tools/call") {
@@ -540,7 +623,7 @@ async function handleRpc(
     const args = idsFromLinks((message.params?.arguments || {}) as Record<string, unknown>);
     try {
       if (!mayCall(token, name)) throw new Error(READ_ONLY_REFUSAL);
-      const result = await callTool(db, workspaceId, userId, token, name, args);
+      const result = await callTool(db, workspaceId, userId, token, name, args, access);
       return rpcResult(message.id, textResult(result));
     } catch (error) {
       return rpcResult(message.id, {
@@ -574,9 +657,11 @@ export async function handleMcp(request: Request): Promise<Response> {
 
   const payload = (await request.json()) as JsonRpc | JsonRpc[];
   const messages = Array.isArray(payload) ? payload : [payload];
+  // Once for the whole request. A read-only connection gets nothing of the board, so it isn't the board's first use.
+  const access = isReadOnly(auth.token) ? "none" : await agentAccess(db, auth.workspace);
   const replies = [];
   for (const message of messages) {
-    const reply = await handleRpc(db, auth.workspace.id, auth.user.id, auth.token, message);
+    const reply = await handleRpc(db, auth.workspace.id, auth.user.id, auth.token, message, access);
     if (reply) replies.push(reply);
   }
 

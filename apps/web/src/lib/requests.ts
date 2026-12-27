@@ -230,6 +230,12 @@ export async function voteFor(db: Db, sender: Sender, requestId: string, example
   return { added: stored.length > 0 };
 }
 
+// The request that holds a vote given to this id, which after a merge is another one. For after the vote was accepted.
+export async function heldRequest(db: Db, workspaceId: string, requestId: string): Promise<PublicRequest> {
+  const { row } = await follow(db, workspaceId, requestId);
+  return (await present(db, workspaceId, [row!]))[0];
+}
+
 export async function takeBackVote(db: Db, workspaceId: string, requestId: string): Promise<void> {
   const { row, targetId, known } = await follow(db, workspaceId, requestId);
   const [reports, answers] = await db.batch([
