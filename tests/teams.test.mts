@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { live, rows } from "./support/databases.mts";
 import { startRelay } from "./support/relay.mts";
 
@@ -232,8 +233,15 @@ test("the app can name a parent by its number", async () => {
   const parent = () => (relay.sqlite.prepare("SELECT parent_id FROM work_items WHERE id = ?").get(child.id) as any).parent_id;
   assert.equal((await send("work/SAM-2", "PATCH", { parentId: "SAM-1" })).status, 200);
   assert.equal(parent(), id);
-  // Not itself, and not one that doesn't exist.
-  for (const parentId of ["SAM-2", child.id, "SAM-99"]) {
+  for (const link of [`${LINK}SAM-1`, `${LINK}sam-1?from=inbox`, LINK + id]) {
+    relay.sqlite.exec("UPDATE work_items SET parent_id = NULL");
+    assert.equal((await send("work/SAM-2", "PATCH", { parentId: link })).status, 200, link);
+    assert.equal(parent(), id, link);
+    const linked = await send("work", "POST", { projectId, type: "task", title: "Sort", parentId: link });
+    assert.deepEqual([linked.status, (await json(linked)).parentId], [201, id], link);
+  }
+  // Not itself, not one that doesn't exist, and not a project, whatever its slug.
+  for (const parentId of ["SAM-2", child.id, `${LINK}SAM-2`, "SAM-99", `${LINK}SAM-99`, "https://relay.test/app/projects/sam-1"]) {
     const res = await send("work/SAM-2", "PATCH", { parentId });
     assert.deepEqual([res.status, await json(res)], [404, { error: "Parent not found" }], parentId);
   }
@@ -276,6 +284,8 @@ test("only fields that hold a ticket's id take a number", async () => {
   assert.equal((await json(await relay.api("projects/app-1"))).project.slug, "app-1");
   // A link to a project is no ticket, whatever its slug.
   assert.equal((await relay.call(token, "update_work", { id: "https://relay.test/app/projects/app-1", title: "Wrong" })).error, "Work item not found");
+  const child = { project: "app-1", type: "task", title: "Child", parentId: "https://relay.test/app/projects/app-1" };
+  assert.equal((await relay.call(token, "create_work", child)).error, "Parent not found");
 
   // Notes, rules and pages with such an id, as a copy of Versolle that someone filled by hand could have.
   relay.sqlite.exec(`INSERT INTO notes (id, workspace_id, title, body, created_at, updated_at) VALUES ('app-1', '${workspace}', 'N', 'n', 1, 1);
@@ -428,6 +438,149 @@ test("the status check of a session with a newer plugin never proves an old one'
   assert.equal(data?.proof, undefined);
   assert.ok(error!.includes(`Name the task by its id, ${id}`), error);
   assert.notEqual(stored().status, "built");
+});
+
+/** A ticket SAM-1, and agent sessions that work on it. Each has a plugin of its own, and can be a subagent of one. */
+async function shared(requireProof = true) {
+  last = 0;
+  const made = await setup();
+  const { relay, token, ok, ticket } = made;
+  await relay.api("projects/app", { method: "PATCH", body: { requireProof } });
+  const { id } = await ticket("Search");
+  await ticket("Another");
+  const agent = (v: string, session: string, agentId?: string) => {
+    const report = async (over: Record<string, unknown>) => {
+      await sleep(2); // Surely after what the others did.
+      const body = JSON.stringify({ v, agent: "claude-code", session, agentId, folder: session, machine: "studio", sentAt: tick(), ...over });
+      const res = await handleApi(new Request("https://relay.test/api/agent/report", { method: "POST", headers: { authorization: `Bearer ${token}` }, body }), "agent/report");
+      assert.equal(res.status, 200);
+    };
+    const claim = async (number = "SAM-1") => {
+      await sleep(2);
+      const { work, session } = await ok("claim_work", { id: number, takeover: true });
+      return { work: work.id, session };
+    };
+    return {
+      report,
+      claimUnheard: claim,
+      claim: async (number?: string) => report({ claimed: await claim(number), state: state() }),
+      test: () => report({ checks: [passed(`${session}-${agentId}`)], state: state() }),
+      check: () => {
+        last += 1000; // Surely after any claim: the server allows for how late the first one was reported.
+        return report({ before: "SAM-1", state: state() });
+      },
+      end: () => report({ stopped: "ended" }),
+    };
+  };
+  const handOff = () => ok("leave_handoff", { id: "SAM-1", summary: "Done", nextAction: "Ship" });
+  const finish = () => relay.call(token, "mark_built", { id: "SAM-1" });
+  /** A finish by number that nothing proves, and that tells how to prove it. */
+  const isDoubted = async (what: string) => {
+    const { data, error } = await finish();
+    const said = error ?? data.proof;
+    assert.match(said, /Unverified|^Nothing was saved/, what);
+    assert.ok(said.includes(`Name the task by its id, ${id}`), `${what}: ${said}`);
+  };
+  return { ...made, id, agent, handOff, finish, isDoubted };
+}
+const NEW = "0.2.0";
+const VERIFIED = "Verified. Checks passed on the current code.";
+
+test("a session's check never proves a finish by number while one that sent none can be the caller", async () => {
+  type Scene = Awaited<ReturnType<typeof shared>>;
+  const scenes: Record<string, (scene: Scene) => Promise<void>> = {
+    "the old one took over, and its claim never arrived": async ({ agent, handOff }) => {
+      const mine = agent(NEW, "s1");
+      await mine.claim();
+      await mine.test();
+      await agent(OLD, "s2").claimUnheard();
+      await handOff();
+      await mine.check();
+    },
+    "the old one had it before, and its claim never arrived": async ({ agent, handOff }) => {
+      await agent(OLD, "s2").claimUnheard();
+      const mine = agent(NEW, "s1");
+      await mine.claim();
+      await mine.test();
+      await handOff();
+      await mine.check();
+    },
+    "the old one took over, and has another ticket since": async ({ agent, handOff }) => {
+      const [mine, old] = [agent(NEW, "s1"), agent(OLD, "s2")];
+      await mine.claim();
+      await mine.test();
+      await old.claim();
+      await handOff();
+      await old.claim("SAM-2");
+      await mine.check();
+    },
+    "the old one had it before, and has another ticket since": async ({ agent, handOff }) => {
+      const [mine, old] = [agent(NEW, "s1"), agent(OLD, "s2")];
+      await old.claim();
+      await old.claim("SAM-2");
+      await mine.claim();
+      await mine.test();
+      await handOff();
+      await mine.check();
+    },
+    "the old one's helper had it before, and only the helper ended": async ({ agent, handOff }) => {
+      const helper = agent(OLD, "s2", "helper");
+      await helper.claim();
+      await helper.end();
+      const mine = agent(NEW, "s1");
+      await mine.claim();
+      await mine.test();
+      await handOff();
+      await mine.check();
+    },
+    "the one that holds it has a new plugin, which held its check back": async ({ agent, handOff }) => {
+      const [mine, other] = [agent(NEW, "s1"), agent(NEW, "s2")];
+      await mine.claim();
+      await mine.test();
+      await other.claim();
+      await handOff();
+      await mine.check();
+    },
+  };
+  for (const [what, play] of Object.entries(scenes)) {
+    for (const requireProof of [true, false]) {
+      const scene = await shared(requireProof);
+      await play(scene);
+      await scene.isDoubted(what);
+    }
+  }
+});
+
+test("a session with a new plugin finishes by number what an old one left", async () => {
+  for (const requireProof of [true, false]) {
+    // The old session ended, or went on with the new plugin.
+    for (const how of ["ended", "helper", "upgraded"]) {
+      const { agent, handOff, finish } = await shared(requireProof);
+      const old = agent(OLD, "s1", how === "helper" ? "helper" : undefined);
+      await old.claim();
+      await old.test();
+      await handOff();
+      if (how !== "upgraded") await old.end();
+      const mine = agent(NEW, how === "ended" ? "s2" : "s1");
+      await mine.report({ state: state() });
+      await mine.claim();
+      await mine.test();
+      await handOff();
+      await mine.check();
+      assert.equal((await finish()).data?.proof, VERIFIED, how);
+    }
+  }
+});
+
+test("a person's claim in the app doesn't stop a finish by number", async () => {
+  const { relay, agent, handOff, finish } = await shared();
+  const mine = agent(NEW, "s1");
+  await mine.claim();
+  await mine.test();
+  await handOff();
+  assert.equal((await relay.api("work/SAM-1/claim", { method: "POST", body: {} })).status, 201);
+  await mine.check();
+  assert.equal((await finish()).data?.proof, VERIFIED);
 });
 
 test("the hint to use the id is left out where the id changes nothing", async () => {

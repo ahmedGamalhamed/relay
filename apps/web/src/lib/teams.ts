@@ -109,6 +109,18 @@ export async function ticketId(db: Db, workspaceId: string, idOrNumber: string):
   return found?.now ?? found?.before ?? null;
 }
 
+/** What a link to a ticket or a project in the app leads to: the page, and the id, number or slug in it. */
+export function appLink(text: string) {
+  const [, page, key] = text.match(/\/app\/(work|projects)\/([^/?#\s]+)/) ?? [];
+  return page ? { page, key } : null;
+}
+
+/** As ticketId, but it also takes a link to the ticket. A project's slug can look like a number, so its link is none. */
+export async function ticketFrom(db: Db, workspaceId: string, given: string): Promise<string | null> {
+  const link = appLink(given);
+  return link?.page === "projects" ? null : ticketId(db, workspaceId, link?.key ?? given);
+}
+
 /** A ticket's number as people write it. An old Worker's ticket has none until the next start. */
 export const written = (key: string | undefined, number: number | null) => (key && number !== null ? `${key}-${number}` : null);
 

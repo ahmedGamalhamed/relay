@@ -6,7 +6,7 @@ import { recordActivity } from "./activity";
 import { activityRow, insertIf } from "./handoff";
 import { id, now } from "./ids";
 import { notifyUser } from "./notify";
-import { insertNumbered, teamsOf, ticketId } from "./teams";
+import { insertNumbered, teamsOf, ticketFrom } from "./teams";
 import { firstVerdict, setStatus, type By } from "./work-status";
 
 export type WorkRow = typeof workItems.$inferSelect;
@@ -53,10 +53,10 @@ function validate(input: Fields) {
   assertAllowed("severity", input.severity, SEVERITIES);
 }
 
-/** The id of a parent that was given by its id or number. An empty one stays as it is. */
+/** The id of a parent that was given by its id, its number or a link to it. An empty one stays as it is. */
 async function parentOf(db: Db, workspaceId: string, given: string | null | undefined) {
   if (!given) return given;
-  const parentId = await ticketId(db, workspaceId, String(given));
+  const parentId = await ticketFrom(db, workspaceId, String(given));
   const parent = await db
     .select({ id: workItems.id })
     .from(workItems)

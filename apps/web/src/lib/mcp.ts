@@ -33,7 +33,7 @@ import {
 import { parseEdits, writeContext, writeRule } from "./pages";
 import type { Proof } from "./proof";
 import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
-import { numbering, teamsOf, ticketId, written } from "./teams";
+import { appLink, numbering, teamsOf, ticketFrom, written } from "./teams";
 import { getTopicByName, listTopicNames, listTopics, liveTopic, saveTopic } from "./topics";
 import { assertAllowed, createWorkItem, updateWorkItem } from "./work";
 import { leaveHandoff, setStatus, type By } from "./work-status";
@@ -82,14 +82,12 @@ async function idsFromLinks(db: Db, workspaceId: string, tool: string, args: Rec
   for (const key of ["id", "parentId", "followsId", "project"]) {
     const given = out[key];
     if (typeof given !== "string") continue;
-    const [, page, linked] = given.match(/\/app\/(work|projects)\/([^/?#\s]+)/) ?? [];
-    const value = linked ?? given;
-    out[key] = value;
+    const named = appLink(given)?.key ?? given;
     const isTicket = key === "id" ? TICKET_TOOLS.includes(tool) : key !== "project";
-    if (!isTicket || page === "projects") continue;
-    const id = (await ticketId(db, workspaceId, value)) ?? value;
-    out[key] = id;
-    if (key === "id") byNumber = id !== value;
+    const id = isTicket ? await ticketFrom(db, workspaceId, given) : named;
+    // What leads to no ticket stays as it is, so that the tool says it wasn't found.
+    out[key] = id ?? given;
+    if (key === "id") byNumber = id !== null && id !== named;
   }
   const topic = typeof out.topic === "string" && out.topic.match(/\/app\/topics\/([^/?#\s]+)/);
   if (topic) out.topic = topic[1];

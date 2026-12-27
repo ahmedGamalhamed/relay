@@ -35,13 +35,22 @@ const asRead = (workItemId: string) => sql<string>`(
     (SELECT max(status_check_at) FROM agent_runs WHERE work_item_id = work_items.id))
   FROM work_items WHERE id = ${workItemId})`;
 
+/**
+ * Whether no call can come from the run's agent session any more that its plugin sent no check for, though it named the
+ * task by number. A main session can finish what its subagent claimed, so it has to have ended or be new enough as well.
+ */
+const sendsForNumbers = sql<number>`(agent_runs.stopped IS 'ended' OR agent_runs.script_version <> ${BEFORE_NUMBERS})
+  AND EXISTS (SELECT 1 FROM agent_runs main
+    WHERE main.workspace_id = agent_runs.workspace_id AND main.agent_session_id = agent_runs.agent_session_id AND main.agent_id = ''
+      AND (main.stopped IS 'ended' OR main.script_version <> ${BEFORE_NUMBERS}))`.as("sends_for_numbers");
+
 /** What is known about a task: its runs, everything they checked, and who has claimed it, newest first. */
 async function readTask(db: Db, { id, projectId }: WorkRow) {
   const [[current], [project], runs, checks, claims] = await db.batch([
     db.select({ item: workItems, was: asRead(id).as("as_read") }).from(workItems).where(eq(workItems.id, id)),
     db.select().from(projects).where(eq(projects.id, projectId)),
     db
-      .select({ run: agentRuns, firstClaim })
+      .select({ run: agentRuns, firstClaim, sendsForNumbers })
       .from(agentRuns)
       .where(inArray(agentRuns.id, db.select({ id: sessions.runId }).from(sessions).where(eq(sessions.workItemId, id)))),
     db.select().from(runChecks).where(eq(runChecks.workItemId, id)),
@@ -52,11 +61,12 @@ async function readTask(db: Db, { id, projectId }: WorkRow) {
 }
 
 /** A run with its computer's times made comparable with ours. */
-function readRun({ run, firstClaim }: { run: typeof agentRuns.$inferSelect; firstClaim: number | null }) {
+function readRun({ run, firstClaim, sendsForNumbers }: { run: typeof agentRuns.$inferSelect; firstClaim: number | null; sendsForNumbers: number }) {
   const { latest, earliest } = offsets(run, firstClaim);
   const state = run.state ? (JSON.parse(run.state) as StoredState) : null;
   return {
     ...run,
+    sendsForNumbers: Boolean(sendsForNumbers),
     claims: claimsOf(run),
     state,
     read: state ? contentRead(run, state.idAt, firstClaim) : undefined,
@@ -109,11 +119,14 @@ const judgedRun = ({ item, runs }: Task): TaskRun | undefined =>
     .sort((a, b) => (b.statusCheckAt ?? 0) - (a.statusCheckAt ?? 0) || b.lastSeenAt - a.lastSeenAt)[0];
 
 /**
- * Whether a status check can be for this call. An older plugin sends none for a number, so one that is there was for
- * another call. Nobody knows which session is calling, so one such plugin on the task is enough to doubt it.
+ * Whether this run's status check can prove a call that named the task by its number. Nobody knows which session calls,
+ * and one with an older plugin, or without any, sent no check for it. So the check has to come from the session that
+ * holds the task, and every other that claimed it must be known not to be such a caller. People don't call.
  */
-const mayHaveCheck = ({ item, runs }: Task, by: By) =>
-  by.type !== "agent" || !by.byNumber || runs.every((run) => run.workItemId !== item.id || (run.scriptVersion && run.scriptVersion !== BEFORE_NUMBERS));
+function provesByNumber({ runs, claims }: Task, run: TaskRun) {
+  const byAgents = claims.filter((claim) => claim.actorType !== "human");
+  return byAgents[0]?.runId === run.id && byAgents.every(({ runId }) => runs.some((entry) => entry.id === runId && entry.sendsForNumbers));
+}
 
 function judge(task: Task, by: By): Proof {
   const { item, project, runs } = task;
@@ -137,7 +150,8 @@ function judge(task: Task, by: By): Proof {
     return decideLast({ checks, contentId, read: run?.read, agentId: run?.agentId ?? "", required });
   }
   const run = judgedRun(task);
-  return decideProof({ checks, contentId: run?.state?.contentId ?? null, read: run?.read, required, fresh: run !== undefined && mayHaveCheck(task, by) && isFresh(task, run) });
+  const fresh = run !== undefined && isFresh(task, run) && (!by.byNumber || provesByNumber(task, run));
+  return decideProof({ checks, contentId: run?.state?.contentId ?? null, read: run?.read, required, fresh });
 }
 
 /**
