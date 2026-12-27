@@ -1,7 +1,7 @@
 import { REQUEST_LIMITS } from "@relay/shared";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router";
-import { Button } from "../../components/ui/Button";
+import { Button, dimmed } from "../../components/ui/Button";
 import { Field, Input, Textarea } from "../../components/ui/controls";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import type { PublicRequest, YourRequest } from "../../lib/requests";
@@ -47,6 +47,22 @@ function focusAfterSave(inside: Element | null) {
   setTimeout(() => passFocusTo(document.querySelector("h1"), heading ? [heading] : []));
 }
 
+/**
+ * What a save in a dialog has to say. It fills the status line only once the dialog has closed: everything behind an
+ * open one is inert, so a screen reader wouldn't hear it.
+ */
+function useStatusAfter(dialogOpen: boolean) {
+  const [next, setNext] = useState("");
+  const [shown, setShown] = useState("");
+  useEffect(() => {
+    // Emptied meanwhile, so that the same words are heard again.
+    if (dialogOpen) return setShown("");
+    const timer = setTimeout(() => setShown(next));
+    return () => clearTimeout(timer);
+  }, [dialogOpen, next]);
+  return [shown, setNext] as const;
+}
+
 type ActionsProps = {
   request: PublicRequest;
   /** Undefined until it's known, so that nobody is asked twice. */
@@ -61,7 +77,7 @@ function Actions({ request, answered, reload, children }: ActionsProps) {
   const { id, title, status, voted, reason } = request;
   const [asking, setAsking] = useState<"vote" | "no" | null>(null);
   const [text, setText] = useState("");
-  const [saved, setSaved] = useState("");
+  const [saved, setSaved] = useStatusAfter(asking !== null);
   const row = useRef<HTMLDivElement>(null);
   const yes = useAction();
   const ask = status === "shipped" && voted && answered === false;
@@ -84,8 +100,9 @@ function Actions({ request, answered, reload, children }: ActionsProps) {
         <div className="flex flex-wrap gap-2">
           {ask && (
             <>
-              <Button kind="quiet" disabled={yes.busy} aria-label={`Yes, ${title} helped`} onClick={() => yes.run(() => answer(true))}>Yes</Button>
-              <Button kind="quiet" disabled={yes.busy} aria-label={`No, ${title} didn't help`} onClick={() => open("no")}>No</Button>
+              {/* aria-disabled keeps focus on the button when the save fails. */}
+              <Button kind="quiet" className={dimmed} aria-disabled={yes.busy} aria-label={`Yes, ${title} helped`} onClick={() => !yes.busy && yes.run(() => answer(true))}>Yes</Button>
+              <Button kind="quiet" className={dimmed} aria-disabled={yes.busy} aria-label={`No, ${title} didn't help`} onClick={() => !yes.busy && open("no")}>No</Button>
             </>
           )}
           {!voted && status !== "shipped" && status !== "declined" && (
@@ -193,6 +210,7 @@ const confirms = {
 /** Something the workspace sent or backed. */
 function YourCard({ entry, reload }: { entry: YourRequest; reload: () => Promise<unknown> }) {
   const { request, sentText, mergedInto, examples } = entry;
+  const { refresh } = useWorkspace();
   const [asking, setAsking] = useState<keyof typeof confirms | null>(null);
   const card = useRef<HTMLDivElement>(null);
   // A merged one has nothing to do here: the vote sits on the other request, which has its own entry.
@@ -240,6 +258,8 @@ function YourCard({ entry, reload }: { entry: YourRequest; reload: () => Promise
             const heading = card.current?.querySelector("h2");
             await api(confirms[asking].path(entry.id), { method: "DELETE" });
             await reload();
+            // The menu counts what waits for review, and a withdrawn one no longer does.
+            if (asking === "withdraw") await refresh();
             focusAfterSave(heading ?? null);
           }}
         >
@@ -282,7 +302,7 @@ function Board() {
   const [params, setParams] = useSearchParams();
   const tab = tabs.find((name) => name === params.get("tab")) || "open";
   const [adding, setAdding] = useState(false);
-  const [saved, setSaved] = useState("");
+  const [saved, setSaved] = useStatusAfter(adding);
   const show = (name: typeof tab) => {
     setSaved("");
     setParams(name === "open" ? {} : { tab: name });
@@ -294,7 +314,7 @@ function Board() {
       <PageHead title="Requests" note="What agents and people want from Versolle.">
         <Button onClick={() => setAdding(true)}>Ask for something</Button>
       </PageHead>
-      <nav aria-label="Requests" className="-mx-5 mb-6 flex overflow-x-auto border-b border-line px-5 lg:-mx-9 lg:px-9">
+      <nav aria-label="Requests" className="-mx-5 mb-6 flex overflow-x-auto border-b border-line px-5 sm:mx-0 sm:px-0">
         {tabs.map((name) => (
           <button key={name} type="button" aria-current={tab === name ? "page" : undefined} onClick={() => show(name)}
             className={`min-h-11 shrink-0 cursor-pointer border-b px-3 text-sm transition-colors focus-visible:-outline-offset-2 ${tab === name ? "border-fg text-fg" : "border-transparent text-muted hover:text-fg"}`}>{tabNames[name]}</button>
