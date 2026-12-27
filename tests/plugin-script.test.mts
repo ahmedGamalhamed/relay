@@ -179,13 +179,19 @@ async function world(t: TestContext, { name = "app", answer, started = true }: {
     await new Promise((done) => server.close(done));
     rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
+  let gates = 0;
+  /** What a script waits for, until `letOn`. */
+  const gate = (name: "SENDER_WAITS_FOR" | "GIT_WAITS_FOR") => {
+    const path = join(base, `gate${++gates}`);
+    return { held: { [name]: path } as Json, letOn: () => writeFileSync(path, "") };
+  };
   const letGo = () => {
     for (const res of open) res.destroy();
     open.clear();
   };
   return {
     session: (id = "s1") => openStore({ CLAUDE_PLUGIN_DATA: data, CLAUDE_PLUGIN_OPTION_URL: url, CLAUDE_PLUGIN_OPTION_TOKEN: TOKEN })!.session(id),
-    self, repo, data, url, calls, reports, checks, raw, input, hook, settled, quietly, command, claim, markBuilt, git, files, stored, traced, letGo,
+    self, repo, data, url, calls, reports, checks, raw, input, hook, settled, quietly, command, claim, markBuilt, git, files, stored, traced, letGo, gate,
     log: () => readSafe(join(data, "log")),
     items: () => files().filter((file) => basename(file).startsWith("item-")).map((file) => basename(file)),
     write: (file: string, text: string) => writeFileSync(join(repo, file), text),
@@ -1485,48 +1491,119 @@ describe("the script", { concurrency: TOGETHER }, () => {
 
   // What a report is, and whether it says that the last turn was open.
   const said = (w: World, from = 0) => w.reports().slice(from).map((report) => [report.agentId ? "helper" : "main", report.stopped ?? (report.state ? "state" : "other"), report.open]);
-  const SLOWLY = { GIT_WAITS: "3000" };
-
   test("an end right after the last turn waits for that turn's state, and then isn't open", async (t) => {
+    // A sender that starts late, and one whose git is slow.
+    for (const waits of ["SENDER_WAITS_FOR", "GIT_WAITS_FOR"]) {
+      const w = await world(t);
+      const { held, letOn } = w.gate(waits);
+      await w.hook("session-start-startup");
+      await w.quietly("user-prompt");
+      await w.hook("stop", {}, held);
+      await w.hook("session-end-exit");
+      // Another sender of the session doesn't send the end either.
+      await w.hook("bash-pass");
+      for (let i = 0; i < 100 && !w.checks().length; i++) await sleep(50);
+      assert.deepEqual(said(w), [["main", "other", undefined]], waits);
+      letOn();
+      await w.settled();
+      assert.deepEqual(said(w, 1), [["main", "state", undefined], ["main", "ended", undefined]], waits);
+      const [, state, ended] = w.reports();
+      assert.ok(state.sentAt < ended.sentAt, waits);
+      assert.deepEqual(w.files().filter((file) => file.includes("sessions")).map((file) => basename(file)), ["project"]);
+    }
+  });
+
+  test("an end some time after the last turn waits for nothing", async (t) => {
     const w = await world(t);
     await w.quietly("user-prompt");
-    await w.hook("stop", {}, SLOWLY);
-    await w.hook("session-end-exit");
-    assert.deepEqual(said(w), [], "git is still at work");
-    // Another sender of the session doesn't send the end either.
-    await w.hook("bash-pass");
+    await w.quietly("stop");
+    assert.equal(w.session().isClosing(), false);
+    await w.quietly("user-prompt");
+    await w.quietly("stop");
+    assert.equal(w.session().isClosing(), false, "also when nothing changed");
+  });
+
+  test("a turn's state is sent even if the hook is stopped before it has read anything", async (t) => {
+    const w = await world(t);
+    await w.quietly("user-prompt");
+    for (const fix of ["stop", "stop-failure-rate-limit"]) await w.quietly(fix, {}, { STOP_AT_READ: "1" });
+    assert.equal(w.reports().filter((report) => report.state).length, 2);
+  });
+
+  test("a start right after another session's end waits for that one's state, but not for long", async (t) => {
+    const w = await world(t);
+    const { held, letOn } = w.gate("GIT_WAITS_FOR");
+    await w.quietly("user-prompt");
+    await w.hook("stop", {}, held);
+    await w.hook("session-end-clear");
+    const next = w.hook("session-start-startup", { session_id: "s2" });
+    await sleep(1_500);
+    letOn();
+    await next;
     await w.settled();
-    assert.deepEqual(said(w).filter(([, what]) => what !== "other"), [["main", "state", undefined], ["main", "ended", undefined]]);
-    const [state, ended] = w.reports().filter((report) => !report.checks);
-    assert.ok(state.sentAt < ended.sentAt);
-    assert.deepEqual(w.files().filter((file) => file.includes("sessions")).map((file) => basename(file)), ["project"]);
+    const order = () => w.calls.map(({ body }) => [body.session, body.stopped ?? (body.state ? "state" : "start"), body.open]);
+    assert.deepEqual(order(), [["s1", "state", undefined], ["s1", "ended", undefined], ["s2", "start", undefined]]);
+    // Its sender is gone, so that state never comes. The new session must not find the task taken.
+    const from = w.calls.length;
+    await w.quietly("user-prompt", { session_id: "s2" });
+    await w.hook("stop", { session_id: "s2" }, { STOP_AT_GIT: "1" });
+    await w.settled();
+    await w.hook("session-end-clear", { session_id: "s2" });
+    await w.hook("session-start-startup", { session_id: "s3" }, { SLOW: "1" });
+    await w.settled();
+    assert.deepEqual(order().slice(from), [["s2", "ended", true], ["s3", "start", undefined]]);
+  });
+
+  test("the server's newest state is the one that counts as sent", async (t) => {
+    const w = await world(t);
+    const { held, letOn } = w.gate("GIT_WAITS_FOR");
+    await w.quietly("user-prompt");
+    await w.hook("stop", {}, held);
+    await w.hook("user-prompt");
+    w.git("commit", "-q", "--allow-empty", "-m", "Work");
+    await w.hook("bash-pass", { tool_input: { command: "git commit -m Work" } });
+    for (let i = 0; i < 400 && !w.reports().some((report) => report.state); i++) await sleep(50);
+    w.write("a.ts", "later\n");
+    letOn();
+    await w.settled();
+    const states = () => w.reports().filter((report) => report.state);
+    const [committed, late] = states();
+    assert.ok(late.sentAt < committed.sentAt && late.state.contentId !== committed.state.contentId);
+    // The server kept the commit's, so the same state goes again.
+    await w.quietly("stop");
+    assert.deepEqual(states().slice(2).map((report) => report.state.contentId), [late.state.contentId]);
   });
 
   test("the same when nothing changed in the last turn", async (t) => {
     const w = await world(t);
     await w.quietly("user-prompt");
     await w.quietly("stop");
+    const { held, letOn } = w.gate("GIT_WAITS_FOR");
     await w.quietly("user-prompt");
-    await w.hook("stop", {}, SLOWLY);
+    await w.hook("stop", {}, held);
     await w.hook("session-end-exit");
+    letOn();
     await w.settled();
     assert.deepEqual(said(w), [["main", "state", undefined], ["main", "ended", undefined]]);
   });
 
   test("an end in the middle of a turn waits for nothing, also with an older turn's state on its way", async (t) => {
     // Stopped while git works, so its note stays.
-    for (const extra of [undefined, SLOWLY, { STOP_AT_GIT: "1" }]) {
+    for (const kind of ["no other", "slow", "stopped"]) {
       const w = await world(t);
+      const { held, letOn } = w.gate("GIT_WAITS_FOR");
       await w.quietly("stop");
       w.write("a.ts", "two\n");
       await w.quietly("user-prompt");
-      if (extra) await w.hook("stop", {}, extra);
+      if (kind !== "no other") await w.hook("stop", {}, kind === "slow" ? held : { STOP_AT_GIT: "1" });
       await w.hook("user-prompt");
       await w.hook("session-end-exit");
+      for (let i = 0; i < 400 && !w.reports().some((report) => report.stopped); i++) await sleep(25);
+      letOn();
       await w.settled();
       const ended = w.calls.find((call) => call.body.stopped)!;
       assert.equal(ended.body.open, true);
-      if (extra === SLOWLY) assert.deepEqual(said(w, 1).map(([, what]) => what), ["ended", "state"]);
+      if (kind === "slow") assert.deepEqual(said(w, 1).map(([, what]) => what), ["ended", "state"]);
       else assert.ok(ended.at - ended.body.sentAt < CLOSING_LASTS, `${ended.at - ended.body.sentAt} ms`);
     }
   });
@@ -1544,7 +1621,8 @@ describe("the script", { concurrency: TOGETHER }, () => {
     session.set("closing", since);
     await w.quietly("session-end-exit");
     assert.deepEqual(said(w), [["main", "ended", true]]);
-    assert.ok(w.calls[0].at >= since + CLOSING_LASTS, "it waited");
+    const waited = w.calls[0].at - since;
+    assert.ok(waited >= CLOSING_LASTS && waited < CLOSING_LASTS + 15_000, `${waited} ms`);
   });
 
   test("a helper's end doesn't wait for the main session's state", async (t) => {
@@ -2067,11 +2145,40 @@ describe("with the real API", { concurrency: false }, () => {
     await tool("claim_work", { id });
     w.write("a.ts", "done\n");
     await command("bash-pass");
-    await w.hook("stop", {}, { ...extra, GIT_WAITS: "3000" });
+    const { held, letOn } = w.gate("SENDER_WAITS_FOR");
+    await w.hook("stop", {}, { ...extra, ...held });
     await w.hook("session-end-exit", {}, extra);
+    letOn();
     await w.settled();
     assert.equal(await clicked(r, id), PASSED);
     assert.deepEqual(w.reports().slice(-2).map(({ state, stopped, open }) => [Boolean(state), stopped, open]), [[true, undefined, undefined], [false, "ended", undefined]]);
+  });
+
+  test("a state that arrives after a newer one doesn't make an edit look tested", async (t) => {
+    for (const waits of ["SENDER_WAITS_FOR", "GIT_WAITS_FOR"]) {
+      const r = await real(t);
+      const { w, extra, start, tool, run, command, task } = r;
+      await start("session-start-startup", "s1");
+      const id = await task("Search");
+      await run("user-prompt");
+      await tool("claim_work", { id });
+      w.write("a.ts", "tested\n");
+      await command("bash-pass");
+      const { held, letOn } = w.gate(waits);
+      const from = w.reports().length;
+      await w.hook("stop", {}, { ...extra, ...held });
+      // The next message was waiting already: a commit, and then an edit.
+      await w.hook("user-prompt", {}, extra);
+      w.git("commit", "-qam", "Work");
+      await w.hook("bash-pass", { tool_use_id: "toolu_commit", tool_input: { command: "git commit -qam Work" } }, extra);
+      for (let i = 0; i < 400 && !w.reports().slice(from).some((report) => report.state); i++) await sleep(50);
+      w.write("a.ts", "not tested\n");
+      letOn();
+      await w.settled();
+      await run("stop");
+      await run("session-end-exit");
+      assert.equal(await clicked(r, id), CHANGED, waits);
+    }
   });
 
   /** A session in a repo that has no project, with a failed check. */

@@ -310,20 +310,22 @@ function openSession(home, name, hash, others) {
       return at;
     },
 
-    /** Notes that the last turn's state is still to be read. Gives the time of that state, which is before any later end. */
-    startClosing(clock) {
-      const at = session.tick(clock);
-      session.set("closing", at);
-      return at;
+    /** The time of the session's end. The moment before it stays free, for a state that is still being read. */
+    tickEnd(clock) {
+      session.tick(clock);
+      return session.tick(clock);
     },
+
+    /** Notes that a turn ended whose state is still to be read. */
+    startClosing: (at) => session.set("closing", at),
+    /** Notes that this state waits to be sent now, or that there is none. It can be the first of the two notes. */
+    endClosing: (at) => Number(session.get("closed")) > at || session.set("closed", at),
     /** Whether the session's end has to wait for that. A new prompt starts another turn, and then it doesn't. */
     isClosing() {
       const at = Number(session.get("closing") ?? NaN);
       const waited = session.now() - at;
-      return waited >= 0 && waited < CLOSING_LASTS && !(Number(session.get("turn")) > at);
+      return waited >= 0 && waited < CLOSING_LASTS && !(Number(session.get("turn")) > at) && !(Number(session.get("closed")) >= at);
     },
-    /** That state waits to be sent now, or there is none. A later turn's note stays. */
-    endClosing: (at) => session.get("closing") === String(at) && session.remove("closing"),
 
     noteName: (toolUseId) => `before-${hash(`tool\0${toolUseId}`).slice(0, 32)}`,
     readNote: (toolUseId) => parse(session.get(session.noteName(toolUseId))),

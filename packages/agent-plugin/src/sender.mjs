@@ -132,11 +132,14 @@ export function openSender(env) {
 
   /** Sends one report, and keeps what the answer says. */
   const report = async (session, at, { stateKey, fingerprint, ...body }, timeoutMs) => {
+    // The server keeps the newest state, so one that is older than what it has changes nothing there.
+    const sent = body.state && stateKey && `sent-${stateKey}`;
+    const counts = sent && !(Number(session.get(sent)?.split(" ")[1]) > at);
     // Until an answer comes, nobody knows which state the server has.
-    if (body.state && stateKey) session.remove(`sent-${stateKey}`);
+    if (counts) session.remove(sent);
     const { verdict, body: reply } = await send(session, PATHS.report, fit(envelope(at, body)), timeoutMs);
     if (verdict !== "arrived") return verdict;
-    if (body.state && stateKey) session.set(`sent-${stateKey}`, `${fingerprint} ${at}`);
+    if (counts) session.set(sent, `${fingerprint} ${at}`);
     if (typeof reply.notice === "string" && reply.notice) session.set("notice", reply.notice);
     if (typeof reply.project === "string" && body.folder) store.rememberProject(body.folder, reply.project);
     // It names the project of a claim that it knows. Another server's claim changes nothing there.
@@ -225,10 +228,10 @@ export function openSender(env) {
 
   /**
    * What is unsent, without the end of a session whose last turn's state is still being read. Once it is there, it goes
-   * before the end. The note is read first: if it is gone, that state is among the items.
+   * before the end. The notes are read first: once they say so, that state is among the items.
    */
-  const unsent = (session) => {
-    const isClosing = session.isClosing();
+  const unsent = (session, isHeld = true) => {
+    const isClosing = isHeld && session.isClosing();
     return session.items().filter((item) => !(isClosing && item.kind === "ended" && item.agent === "main"));
   };
 
@@ -240,9 +243,10 @@ export function openSender(env) {
   /**
    * Sends what is unsent, oldest duties first, until all of `kinds` has arrived. The caller holds the lock. False means
    * that something didn't arrive, and then nothing after it was sent either. Without a project only starts and claims
-   * are ever sent, as their answer can name one. If neither is there and nobody knows, that is asked first.
+   * are ever sent, as their answer can name one. If neither is there and nobody knows, that is asked first. Without
+   * `isHeld` a session's end doesn't wait for its last turn's state.
    */
-  const drain = async (session, { until, kinds = Object.keys(RANK), ownClaim = false, oldStarts = true, placeOf }) => {
+  const drain = async (session, { until, kinds = Object.keys(RANK), ownClaim = false, oldStarts = true, isHeld = true, placeOf }) => {
     const left = () => Math.min(ASK_FOR, until - performance.now());
     const isOld = (item) => session.now() - item.at > (oldStarts ? WEEK : 600_000);
     let most = Infinity; // checks in one report
@@ -258,7 +262,7 @@ export function openSender(env) {
       if (session.get("quiet") !== null) return false;
       const hasProject = session.hasProject();
       if (hasProject === false) forgetRest(session);
-      const all = inOrder(unsent(session), hasFailed);
+      const all = inOrder(unsent(session, isHeld), hasFailed);
       const items = hasProject ? all : all.filter((item) => ["start", "claimed"].includes(item.kind));
       if (!(hasProject === false ? items : all).some((item) => kinds.includes(item.kind))) return true;
       if (left() <= 0) return false;
@@ -413,8 +417,11 @@ export async function runSender(env, job) {
   if (job.does === "state" && session.hasProject() === false) {
     if (closes) closeTurn(session, closes);
   } else if (job.does === "state") {
-    const at = job.closing ?? session.tick();
+    const read = session.tick();
     const facts = gather(store, session, cwd, agentId, 8_000, job.stopped);
+    // If the session's end is already waiting for this, it goes just before that end, and after all else.
+    const end = Math.max(...session.items().filter((item) => item.kind === "ended" && item.agent === "main").map((item) => item.at));
+    const at = closes && end < read && end > closes && session.isClosing() ? end - 1 : read;
     const [sent, sentAt] = (session.get(`sent-${facts.stateKey}`) ?? "").split(" ");
     // To the server a check after the last state means that the code may have changed, also once an edit is undone. So
     // each turn ends with a state that is newer than its checks.
@@ -427,7 +434,7 @@ export async function runSender(env, job) {
     }
     else session.put("state", at, agentId, { session: id, agentId, ...facts, stopped: job.stopped, closes: facts.state && closes });
   }
-  if (job.closing) session.endClosing(job.closing);
+  if (closes) session.endClosing(closes);
   if (job.does === "end" && !agentId && session.hasProject() === false) {
     // The session may be back already.
     if (!(Number(session.get("started")) > job.at + session.ahead())) session.keepChecks(Date.now());
@@ -437,7 +444,7 @@ export async function runSender(env, job) {
     for (let i = 0; i < 25 && !agentId && !isNoted(); i++) await new Promise((done) => setTimeout(done, 20));
     if (!isNoted() && !session.isKnown()) return session.clear();
     if (!isNoted()) {
-      const at = session.tick(job.at);
+      const at = session.tickEnd(job.at);
       const facts = agentId ? gather(store, session, cwd, agentId, 8_000) : { folder: store.hash(projectFolder(cwd)) };
       const body = { session: id, agentId, ...facts, stopped: "ended" };
       if (!session.put("ended", at, agentId, body) && session.hasProject()) await report(session, at, body, ASK_FOR);

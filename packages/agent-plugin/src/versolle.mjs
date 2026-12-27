@@ -102,8 +102,9 @@ async function sessionStarted(input, job) {
   if (store) {
     const until = performance.now() + left() / 2;
     for (const other of waitingFor(place.body.folder, ["ended"], until) ?? []) {
-      await untilClosed(other, until);
-      await inTurn(other, until, () => drain(other, { until, kinds: ["ended"], oldStarts: false }));
+      // Not for long, or its task would look taken. Then its end goes as one in the middle of a turn.
+      await untilClosed(other, performance.now() + (until - performance.now()) / 2);
+      await inTurn(other, until, () => drain(other, { until, kinds: ["ended"], oldStarts: false, isHeld: false }));
     }
   }
   const source = String(input.source ?? "startup");
@@ -119,16 +120,13 @@ async function sessionStarted(input, job) {
   if (reply) await print("SessionStart", reply.text.slice(0, 9_500));
 }
 
-/** Sends the state that the turn leaves. A note says so first, as the session can end before the sender has started. */
+/** Sends the state that the turn leaves, and notes that it is on its way, as the session can end before it is read. */
 async function turnEnded(job) {
-  let closing;
-  try {
-    const { openStore } = await import("./store.mjs");
-    const session = openStore(env)?.session(job.session);
-    if (session && session.get("quiet") === null && session.hasProject() !== false) closing = session.startClosing(job.at);
-  } finally {
-    startSender({ ...job, does: "state", closes: job.at, closing });
-  }
+  // First of all, as Claude Code may stop this halfway.
+  startSender({ ...job, does: "state", closes: job.at });
+  const { openStore } = await import("./store.mjs");
+  const session = openStore(env)?.session(job.session);
+  if (session && session.get("quiet") === null && session.hasProject() !== false) session.startClosing(job.at + session.ahead());
 }
 
 /** Leaves a note that the session ended, which stays until the server knows. */
@@ -141,7 +139,7 @@ async function sessionEnded(input, endedAt) {
   if (session.get("quiet") !== null || !session.isKnown()) return;
   if (session.hasProject() === false) return session.keepChecks(Date.now());
   const folder = store.hash(projectFolder(input.cwd));
-  session.put("ended", session.tick(endedAt), "", { session: input.session_id, folder, stopped: "ended" });
+  session.put("ended", session.tickEnd(endedAt), "", { session: input.session_id, folder, stopped: "ended" });
 }
 
 /** Tells the agent once if someone else has its task. Asks nobody: the message came with an earlier answer. */
