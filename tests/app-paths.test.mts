@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterSignIn, asksAboutReleases, changedField, changedFields, errorText, mergeLabel, noteByline, opensCapture, openTicketMerge, projectsKey, releaseNote, restoreMovesNote, signInPath, tooSoonAfterChange } from "../apps/web/src/app/logic.ts";
+import { afterSignIn, asksAboutReleases, changedField, changedFields, errorText, mergeLabel, noteByline, opensCapture, mergeTargets, openTicketMerge, projectsKey, releaseNote, restoreMovesNote, reviewActions, signInPath, tooSoonAfterChange } from "../apps/web/src/app/logic.ts";
 
 test("signing in again returns to the same screen", () => {
   const path = signInPath({ pathname: "/app/work/1", search: "?a=1" });
@@ -120,4 +120,24 @@ test("a note's history says when restoring a version would also move the note", 
   // A version from before notes had topics has no topicId.
   assert.equal(restoreMovesNote(version({ projectId: "p1" }), inProject), false);
   assert.equal(restoreMovesNote(version({ projectId: null }), { projectId: null, topicId: null }), false);
+});
+
+test("a request under review offers only what its status allows", () => {
+  const offered = (status: string, publishedBefore: boolean) => reviewActions({ status, publishedBefore });
+  assert.deepEqual(offered("new", false), ["publish", "build", "merge", "decline", "edit"]);
+  assert.deepEqual(offered("open", true), ["build", "merge", "decline", "edit", "unpublish"]);
+  assert.deepEqual(offered("planned", true), ["edit", "unpublish"]);
+  assert.deepEqual(offered("shipped", true), ["reopen", "edit", "unpublish"]);
+  assert.deepEqual(offered("declined", true), ["publish", "edit", "unpublish"]);
+  assert.deepEqual(offered("declined", false), ["publish", "edit"]);
+});
+
+test("a request merges only into another Open or Planned one, found by its title", () => {
+  const list = ["new", "open", "planned", "shipped", "declined"].map((status) => ({ id: status, title: `Search ${status} handoffs`, status }));
+  const found = (from: string, query: string) => mergeTargets(list, from, query).map((one) => one.id);
+  assert.deepEqual(found("new", ""), ["open", "planned"]);
+  assert.deepEqual(found("open", ""), ["planned"]);
+  assert.deepEqual(found("new", " PLANNED "), ["planned"]);
+  assert.deepEqual(found("new", "handoffs search"), ["open", "planned"]);
+  assert.deepEqual(found("new", "notes"), []);
 });

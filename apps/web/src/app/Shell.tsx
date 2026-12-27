@@ -28,6 +28,12 @@ const row = "flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-le
 const quiet = "text-muted hover:bg-raised hover:text-fg";
 const linkClass = ({ isActive }: { isActive: boolean }) => `${row} ${isActive ? "bg-raised text-fg" : quiet}`;
 
+/** The number beside a menu entry. Nothing when there is nothing to count. */
+function Count({ value, words }: { value: number | undefined; words: string }) {
+  if (!value) return null;
+  return <span className="ml-auto rounded-full bg-fg px-1.5 text-xs font-medium text-bg">{value}<span className="sr-only"> {words}</span></span>;
+}
+
 function Sidebar({ me, onSearch, onCapture }: { me: Me; onSearch: () => void; onCapture: () => void }) {
   const { run, error } = useAction();
   const switchTo = (workspaceId: string) =>
@@ -53,9 +59,8 @@ function Sidebar({ me, onSearch, onCapture }: { me: Me; onSearch: () => void; on
         {screens.filter(({ to }) => to !== "/app/requests" || me.requests).map(({ to, label, icon: Icon }) => (
           <NavLink key={to} to={to} end={to === "/app"} className={linkClass}>
             <Icon aria-hidden className="size-4" />{label}
-            {to === "/app/notifications" && !!me.unreadNotifications && (
-              <span className="ml-auto rounded-full bg-fg px-1.5 text-xs font-medium text-bg">{me.unreadNotifications}<span className="sr-only"> unread</span></span>
-            )}
+            {to === "/app/notifications" && <Count value={me.unreadNotifications} words="unread" />}
+            {to === "/app/requests" && <Count value={me.requests?.waiting} words="waiting for review" />}
           </NavLink>
         ))}
       </nav>

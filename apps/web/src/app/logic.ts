@@ -101,3 +101,28 @@ export function releaseNote(answer: "yes" | "no", item: { status: string }, proj
   const moving = item.status === "built" && !project.mergesProblem;
   return `Merged tickets now move to Released by themselves.${moving ? " This one moves in a moment." : ""}`;
 }
+
+/** What a reviewer can do with a request, in the order of its buttons. The server has the last word. */
+export function reviewActions({ status, publishedBefore }: { status: string; publishedBefore: boolean }) {
+  const fresh = status === "new";
+  const waiting = fresh || status === "open";
+  const offered = {
+    publish: fresh || status === "declined",
+    build: waiting,
+    merge: waiting,
+    decline: waiting,
+    reopen: status === "shipped",
+    edit: true,
+    // Published now. A New one with a date was unpublished already.
+    unpublish: publishedBefore && !fresh,
+  };
+  return (Object.keys(offered) as (keyof typeof offered)[]).filter((action) => offered[action]);
+}
+
+/** The requests a duplicate can be merged into, narrowed to those whose title has every word typed. */
+export function mergeTargets<T extends { id: string; title: string; status: string }>(list: T[], from: string, query: string) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return list.filter(
+    (one) => one.id !== from && (one.status === "open" || one.status === "planned") && words.every((word) => one.title.toLowerCase().includes(word)),
+  );
+}

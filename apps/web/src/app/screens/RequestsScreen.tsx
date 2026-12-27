@@ -9,9 +9,11 @@ import { api, useAction, useApi, useWorkspace } from "../api";
 import FormDialog from "../FormDialog";
 import { ago, capitalize } from "../logic";
 import { Missing, PageHead, passFocusTo } from "../parts";
+import { emptyClass, focusAfterSave, RequestCard, useStatusAfter } from "../RequestCard";
+import RequestReview from "./RequestReview";
 
-const tabNames = { open: "Open", planned: "Planned", shipped: "Shipped", yours: "Yours" };
-const tabs = Object.keys(tabNames) as (keyof typeof tabNames)[];
+const tabNames = { open: "Open", planned: "Planned", shipped: "Shipped", yours: "Yours", review: "Review" };
+const allTabs = Object.keys(tabNames) as (keyof typeof tabNames)[];
 const emptyTabs = {
   open: "No requests yet. Your agents send one when Versolle gets in their way.",
   planned: "Nothing planned yet.",
@@ -19,49 +21,7 @@ const emptyTabs = {
 };
 const WAITS = "Saved. Your vote counts once this workspace is 7 days old and has left 3 handoffs.";
 
-const empty = "rounded-xl border border-dashed border-line px-4 py-5 text-sm text-faint";
-
 type Page = { requests: PublicRequest[]; more?: number };
-
-/** One request as a card. What can be done with it goes inside. */
-export function RequestCard({ title, problem, votes, children }: { title: string; problem?: string; votes?: number; children?: ReactNode }) {
-  return (
-    <article className="min-w-0 rounded-xl border border-line bg-surface p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        {/* Takes focus when what had it leaves the card. */}
-        <h2 tabIndex={-1} className="min-w-0 text-sm font-medium break-words">{title}</h2>
-        {votes !== undefined && <span className="text-[13px] text-faint">{votes} {votes === 1 ? "workspace" : "workspaces"}</span>}
-      </div>
-      {problem && <p className="mt-1.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-muted">{problem}</p>}
-      {children}
-    </article>
-  );
-}
-
-/**
- * For after a save that may take away the button that was pressed. Focus goes to the card's heading, or to the screen's
- * when the card went too. A timeout, so that the dialog has closed by then: nothing behind an open one takes focus.
- */
-function focusAfterSave(inside: Element | null) {
-  const heading = inside?.closest("article")?.querySelector("h2");
-  setTimeout(() => passFocusTo(document.querySelector("h1"), heading ? [heading] : []));
-}
-
-/**
- * What a save in a dialog has to say. It fills the status line only once the dialog has closed: everything behind an
- * open one is inert, so a screen reader wouldn't hear it.
- */
-function useStatusAfter(dialogOpen: boolean) {
-  const [next, setNext] = useState("");
-  const [shown, setShown] = useState("");
-  useEffect(() => {
-    // Emptied meanwhile, so that the same words are heard again.
-    if (dialogOpen) return setShown("");
-    const timer = setTimeout(() => setShown(next));
-    return () => clearTimeout(timer);
-  }, [dialogOpen, next]);
-  return [shown, setNext] as const;
-}
 
 type ActionsProps = {
   request: PublicRequest;
@@ -164,7 +124,7 @@ function StatusPage({ status, offset, yours, onMore }: StatusPageProps) {
     <>
       <ErrorNote message={error?.message} retry={reload} />
       {!data && !error && <Loading what="requests" />}
-      {data && !data.requests.length && !offset && <p className={empty}>{emptyTabs[status]}</p>}
+      {data && !data.requests.length && !offset && <p className={emptyClass}>{emptyTabs[status]}</p>}
       <div ref={list} className="grid gap-4 empty:hidden">
         {data?.requests.map((request) => (
           <RequestCard key={request.id} title={request.title} problem={request.problem} votes={request.votes}>
@@ -298,8 +258,9 @@ function AskDialog({ onSent, onClose }: { onSent: (counts: boolean) => Promise<u
 }
 
 function Board() {
-  const { refresh } = useWorkspace();
+  const { me, refresh } = useWorkspace();
   const [params, setParams] = useSearchParams();
+  const tabs = allTabs.filter((name) => name !== "review" || me.requests?.reviewer);
   const tab = tabs.find((name) => name === params.get("tab")) || "open";
   const [adding, setAdding] = useState(false);
   const [saved, setSaved] = useStatusAfter(adding);
@@ -325,11 +286,13 @@ function Board() {
       {tab === "yours" ? (
         <>
           {!yours.data && !yours.error && <Loading what="requests" />}
-          {yours.data && !yours.data.length && <p className={empty}>Nothing from this workspace yet.</p>}
+          {yours.data && !yours.data.length && <p className={emptyClass}>Nothing from this workspace yet.</p>}
           <div className="grid gap-4">
             {yours.data?.map((entry) => <YourCard key={entry.id} entry={entry} reload={yours.reload} />)}
           </div>
         </>
+      ) : tab === "review" ? (
+        <RequestReview />
       ) : <StatusList key={tab} status={tab} yours={yours} />}
       {adding && (
         <AskDialog
