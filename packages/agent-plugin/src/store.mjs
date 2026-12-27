@@ -488,10 +488,13 @@ function takeStale(path) {
   return true;
 }
 
-function isRunning(pid) {
+/** On Linux a process that has ended stays listed until its parent has seen that. In many containers nobody looks. */
+const isZombie = (pid) => process.platform === "linux" && /^\d+ \(.*\) [ZX] /s.test(read(`/proc/${pid}/stat`) ?? "");
+
+export function isRunning(pid) {
   try {
     process.kill(pid, 0);
-    return true;
+    return !isZombie(pid);
   } catch (error) {
     return error.code === "EPERM"; // someone else's process
   }

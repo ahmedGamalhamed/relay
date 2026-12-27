@@ -10,7 +10,7 @@ import { basename, dirname, join } from "node:path";
 import { after, before, describe, test, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { outcomeOf } from "../packages/agent-plugin/src/outcome.mjs";
-import { CLOSING_LASTS, openStore, settings } from "../packages/agent-plugin/src/store.mjs";
+import { CLOSING_LASTS, isRunning, openStore, settings } from "../packages/agent-plugin/src/store.mjs";
 import { VERSION } from "../packages/agent-plugin/src/sender.mjs";
 import { startRelay } from "./support/relay.mts";
 import { fieldsOf, SENT } from "./support/sent-fields.mts";
@@ -40,14 +40,6 @@ const WORK = `wrk_${uuid(1)}`;
 const CLAIM = `ses_${uuid(2)}`;
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const fixture = (name: string): Json => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), "utf8"));
-const isRunning = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 let blank: string;
 before(() => {
@@ -183,7 +175,8 @@ async function world(t: TestContext, { name = "app", answer, started = true }: {
   /** What a script waits for, until `letOn`. */
   const gate = (name: "SENDER_WAITS_FOR" | "GIT_WAITS_FOR") => {
     const path = join(base, `gate${++gates}`);
-    return { held: { [name]: path } as Json, letOn: () => writeFileSync(path, "") };
+    const made = Date.now();
+    return { held: { [name]: path } as Json, letOn: () => writeFileSync(path, ""), age: () => Date.now() - made };
   };
   const letGo = () => {
     for (const res of open) res.destroy();
@@ -198,6 +191,23 @@ async function world(t: TestContext, { name = "app", answer, started = true }: {
   };
 }
 type World = Awaited<ReturnType<typeof world>>;
+/**
+ * For a test in which a session's end has to be waiting when `letOn` is called. That wait has a limit on the real clock,
+ * so the test starts over if the computer was too busy to stay within it.
+ */
+async function whileEndWaits(waits: "SENDER_WAITS_FOR" | "GIT_WAITS_FOR", make: () => Promise<World>, work: (w: World, gate: ReturnType<World["gate"]>) => Promise<void>) {
+  for (let tries = 1; ; tries++) {
+    const w = await make();
+    const gate = w.gate(waits);
+    let age = 0;
+    try {
+      return await work(w, { ...gate, letOn: () => { age = gate.age(); gate.letOn(); } });
+    } catch (error) {
+      gate.letOn();
+      if (tries === 5 || (age || gate.age()) < CLOSING_LASTS / 2) throw error;
+    }
+  }
+}
 const readdirSafe = (path: string) => { try { return readdirSync(path); } catch { return null; } };
 const readSafe = (path: string) => { try { return readFileSync(path, "utf8"); } catch { return ""; } };
 const results = (w: World) => w.checks().map((check) => [check.shown, check.subdir, check.result, check.why]);
@@ -217,6 +227,17 @@ function assertPrivate(w: World, ...secrets: string[]) {
     for (const path of [w.repo, folder]) assert.ok(!text.replaceAll("\\\\", "\\").includes(path), `a path is in the ${place}`);
   }
 }
+
+test("a process that has ended isn't running, also where nobody collects it, as in a container", { skip: process.platform !== "linux" && "only Linux keeps them" }, async (t) => {
+  // The shell starts a process and becomes a program that never looks at it.
+  const parent = spawn("sh", ["-c", "sleep 0 & echo $!; exec sleep 20"], { stdio: ["ignore", "pipe", "ignore"] });
+  t.after(() => parent.kill());
+  const pid = Number(await new Promise((done) => parent.stdout.once("data", done)));
+  for (let i = 0; i < 100 && isRunning(pid); i++) await sleep(20);
+  assert.doesNotThrow(() => process.kill(pid, 0), "it is still listed");
+  assert.equal(isRunning(pid), false);
+  assert.equal(isRunning(parent.pid!), true);
+});
 
 describe("the script", { concurrency: TOGETHER }, () => {
   test("a session start prints the brief and says which session it is", async (t) => {
@@ -1529,9 +1550,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
   const said = (w: World, from = 0) => w.reports().slice(from).map((report) => [report.agentId ? "helper" : "main", report.stopped ?? (report.state ? "state" : "other"), report.open]);
   test("an end right after the last turn waits for that turn's state, and then isn't open", async (t) => {
     // A sender that starts late, and one whose git is slow.
-    for (const waits of ["SENDER_WAITS_FOR", "GIT_WAITS_FOR"]) {
-      const w = await world(t);
-      const { held, letOn } = w.gate(waits);
+    for (const waits of ["SENDER_WAITS_FOR", "GIT_WAITS_FOR"] as const) await whileEndWaits(waits, () => world(t), async (w, { held, letOn }) => {
       await w.hook("session-start-startup");
       await w.quietly("user-prompt");
       await w.hook("stop", {}, held);
@@ -1546,7 +1565,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
       const [, state, ended] = w.reports();
       assert.ok(state.sentAt < ended.sentAt, waits);
       assert.deepEqual(w.files().filter((file) => file.includes("sessions")).map((file) => basename(file)), ["project"]);
-    }
+    });
   });
 
   test("an end some time after the last turn waits for nothing", async (t) => {
@@ -1566,9 +1585,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
     assert.equal(w.reports().filter((report) => report.state).length, 2);
   });
 
-  test("a start right after another session's end waits for that one's state, but not for long", async (t) => {
-    const w = await world(t);
-    const { held, letOn } = w.gate("SENDER_WAITS_FOR");
+  test("a start right after another session's end waits for that one's state, but not for long", (t) => whileEndWaits("SENDER_WAITS_FOR", () => world(t), async (w, { held, letOn }) => {
     await w.hook("session-start-startup");
     await w.quietly("user-prompt");
     await w.hook("stop", {}, held);
@@ -1589,7 +1606,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
     await w.hook("session-start-startup", { session_id: "s3" }, { SLOW: "1" });
     await w.settled();
     assert.deepEqual(order().slice(from), [["s2", "ended", true], ["s3", "start", undefined]]);
-  });
+  }));
 
   test("the server's newest state is the one that counts as sent", async (t) => {
     const w = await world(t);
@@ -1611,18 +1628,16 @@ describe("the script", { concurrency: TOGETHER }, () => {
     assert.deepEqual(states().slice(2).map((report) => report.state.contentId), [late.state.contentId]);
   });
 
-  test("the same when nothing changed in the last turn", async (t) => {
-    const w = await world(t);
+  test("the same when nothing changed in the last turn", (t) => whileEndWaits("GIT_WAITS_FOR", () => world(t), async (w, { held, letOn }) => {
     await w.quietly("user-prompt");
     await w.quietly("stop");
-    const { held, letOn } = w.gate("GIT_WAITS_FOR");
     await w.quietly("user-prompt");
     await w.hook("stop", {}, held);
     await w.hook("session-end-exit");
     letOn();
     await w.settled();
     assert.deepEqual(said(w), [["main", "state", undefined], ["main", "ended", undefined]]);
-  });
+  }));
 
   test("an end in the middle of a turn waits for nothing, also with an older turn's state on its way", async (t) => {
     // Stopped while git works, so its note stays.
