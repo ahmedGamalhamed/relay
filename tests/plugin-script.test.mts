@@ -1568,7 +1568,8 @@ describe("the script", { concurrency: TOGETHER }, () => {
 
   test("a start right after another session's end waits for that one's state, but not for long", async (t) => {
     const w = await world(t);
-    const { held, letOn } = w.gate("GIT_WAITS_FOR");
+    const { held, letOn } = w.gate("SENDER_WAITS_FOR");
+    await w.hook("session-start-startup");
     await w.quietly("user-prompt");
     await w.hook("stop", {}, held);
     await w.hook("session-end-clear");
@@ -1578,7 +1579,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
     await next;
     await w.settled();
     const order = () => w.calls.map(({ body }) => [body.session, body.stopped ?? (body.state ? "state" : "start"), body.open]);
-    assert.deepEqual(order(), [["s1", "state", undefined], ["s1", "ended", undefined], ["s2", "start", undefined]]);
+    assert.deepEqual(order().slice(1), [["s1", "state", undefined], ["s1", "ended", undefined], ["s2", "start", undefined]]);
     // Its sender is gone, so that state never comes. The new session must not find the task taken.
     const from = w.calls.length;
     await w.quietly("user-prompt", { session_id: "s2" });
