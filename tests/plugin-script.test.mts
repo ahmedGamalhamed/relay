@@ -2764,7 +2764,7 @@ describe("with the real API", { concurrency: false }, () => {
     await w.hook("session-end-clear", { session_id: "s1" }, extra);
     const brief = await start("session-start-clear", "s2");
     assert.match(brief, /Written automatically/);
-    assert.match(brief, new RegExp(`Search \\(${id}\\): active, free`));
+    assert.match(brief, new RegExp(`Search \\(LOC-1, ${id}\\): active, free`));
     assert.deepEqual(holders(id).includes("active"), false);
   });
 
@@ -2776,7 +2776,7 @@ describe("with the real API", { concurrency: false }, () => {
     await run("stop");
     await run("session-end-exit");
     assert.ok(!holders(id).includes("active"));
-    assert.match(await start("session-start-resume", "s1"), new RegExp(`This session holds its task again: Search \\(${id}\\)`));
+    assert.match(await start("session-start-resume", "s1"), new RegExp(`This session holds its task again: Search \\(LOC-1, ${id}\\)`));
     assert.equal(holders(id).at(-1), "active");
     await run("session-end-exit");
     await relay.call(token, "claim_work", { id, agent: "Robin" });
