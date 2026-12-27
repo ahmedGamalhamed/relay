@@ -126,3 +126,21 @@ export function mergeTargets<T extends { id: string; title: string; status: stri
     (one) => one.id !== from && (one.status === "open" || one.status === "planned") && words.every((word) => one.title.toLowerCase().includes(word)),
   );
 }
+
+type Ticket = { title: string; body: string };
+type RequestText = { title: string; problem: string };
+
+/**
+ * What Build's ticket fields hold, and so what is sent. A field the reviewer hasn't typed in follows their edit of the
+ * request, so that a detail they take out of the request doesn't stay in the ticket.
+ */
+export function shownTicket(draft: Ticket, stored: RequestText, edited: RequestText, typed: Partial<Ticket>): Ticket {
+  // The draft's body is its first line, the problem and the link line, a blank line apart (ticketDraft in
+  // lib/request-review.ts). Cut at the first and last blank line: the problem's words can be in the other two as well.
+  const body =
+    edited.problem === stored.problem
+      ? draft.body
+      : draft.body.slice(0, draft.body.indexOf("\n\n") + 2) + edited.problem.trim() + draft.body.slice(draft.body.lastIndexOf("\n\n"));
+  const title = edited.title === stored.title ? draft.title : edited.title.trim();
+  return { title: typed.title ?? title, body: typed.body ?? body };
+}

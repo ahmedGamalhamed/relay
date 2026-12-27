@@ -9,7 +9,7 @@ import { ErrorNote, Loading } from "../../components/ui/feedback";
 import type { ReviewAction, ReviewRequest } from "../../lib/request-review";
 import { api, useApi, useWorkspace } from "../api";
 import FormDialog from "../FormDialog";
-import { capitalize, changedFields, mergeTargets, reviewActions } from "../logic";
+import { capitalize, changedFields, mergeTargets, reviewActions, shownTicket } from "../logic";
 import { passFocusTo } from "../parts";
 import { emptyClass, focusAfterSave, RequestCard, useStatusAfter, workspaceCount } from "../RequestCard";
 
@@ -93,7 +93,7 @@ function ReviewCard({ request, saved, onAct }: CardProps) {
           <p className={`min-w-0 ${small}`}>
             {capitalize(status)}
             {now.length > 0 && ` · ${helped} helped, ${now.length - helped} didn't`}
-            {uncounted > 0 && ` · ${uncounted} more from new ${uncounted === 1 ? "workspace" : "workspaces"}`}
+            {uncounted > 0 && ` · ${uncounted} more from ${uncounted === 1 ? "a new workspace" : "new workspaces"}`}
             {ticketId && <> · <Link to={`/app/work/${ticketId}`} aria-label={`Open the ticket for ${title}`} className={link}>Open the ticket</Link></>}
           </p>
           <div className="flex flex-wrap gap-2">
@@ -214,9 +214,9 @@ function BuildDialog({ request, send, onClose }: DialogProps) {
   const key = `versolle.requestProject.${me.workspace.id}`;
   const draft = useApi<Ticket>(`requests/${request.id}/draft`);
   const [text, setText] = useState(() => textOf(request));
-  const [typed, setTyped] = useState<Ticket | null>(null);
+  const [typed, setTyped] = useState<Partial<Ticket>>({});
   const [chosen, setChosen] = useState(() => localStorage.getItem(key));
-  const ticket = typed ?? draft.data;
+  const ticket = draft.data && shownTicket(draft.data, textOf(request), text, typed);
   // The last one may be gone since.
   const projectId = (me.projects.find((project) => project.id === chosen) ?? me.projects[0])?.id;
   return (
@@ -237,12 +237,12 @@ function BuildDialog({ request, send, onClose }: DialogProps) {
       {ticket && (
         <>
           <Field label="Ticket title">
-            <Input required value={ticket.title} onChange={(event) => setTyped({ ...ticket, title: event.target.value })} />
+            <Input required value={ticket.title} onChange={(event) => setTyped({ ...typed, title: event.target.value })} />
           </Field>
           <Field label="Ticket text">
-            <Textarea required className="min-h-40" value={ticket.body} onChange={(event) => setTyped({ ...ticket, body: event.target.value })} />
+            <Textarea required className="min-h-40" value={ticket.body} onChange={(event) => setTyped({ ...typed, body: event.target.value })} />
           </Field>
-          <p className={small}>The ticket's text doesn't follow edits to the request above.</p>
+          <p className={small}>A ticket field follows your edits to the request until you type in it.</p>
         </>
       )}
       {projectId ? (
@@ -309,7 +309,8 @@ export default function RequestReview() {
     const heading = card?.querySelector("h2");
     if (!heading) return;
     passFocusTo(null, [heading]);
-    card!.scrollIntoView({ block: "start" });
+    // After focus has moved, and at once: the page's smooth scrolling gets cut short.
+    setTimeout(() => card!.scrollIntoView({ block: "start", behavior: "instant" }));
   }, [loaded]);
 
   const send = async ({ request, card }: Asking, body: ReviewAction, message: string) => {
@@ -321,7 +322,7 @@ export default function RequestReview() {
     await refresh();
     focusAfterSave(card);
     // A card can move down the list when its status changes, out of sight.
-    setTimeout(() => document.activeElement?.scrollIntoView({ block: "nearest" }));
+    setTimeout(() => document.activeElement?.scrollIntoView({ block: "nearest", behavior: "instant" }));
   };
   const numbers = counted
     .map((status) => ({ status, n: data?.filter((one) => one.status === status).length ?? 0 }))
