@@ -106,3 +106,13 @@ test("a note removed before the rename returns to its repo", async () => {
   const note = relay.sqlite.prepare("SELECT project_id FROM notes WHERE id = 'n1'").get() as { project_id: string | null };
   assert.equal(note.project_id, repo.id);
 });
+
+test("a new snapshot keeps the stored name projectId, which a Worker from before reads", async () => {
+  const { relay, json } = await setup();
+  const repo = await json(await relay.addProject());
+  const note = await json(await relay.api("notes", { method: "POST", body: { title: "Plan", body: "a", repoId: repo.id } }));
+  await relay.api(`notes/${note.id}`, { method: "PATCH", body: { body: "b" } });
+  const { snapshot } = relay.sqlite.prepare("SELECT snapshot FROM revisions WHERE entity_id = ? AND action = 'update'").get(note.id) as { snapshot: string };
+  assert.equal(JSON.parse(snapshot).projectId, repo.id);
+  assert.ok(!snapshot.includes("repoId"), snapshot);
+});

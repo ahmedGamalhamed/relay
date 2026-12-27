@@ -120,3 +120,18 @@ test("search finds a note by its words in any order, not only the exact phrase",
   const found = await relay.call(token, "search_notes", { query: "tests run" });
   assert.deepEqual(found.data.map((n: any) => n.id), [saved.id]);
 });
+
+test("a tab opened before the rename still saves and reads in its repo, with projectId", async () => {
+  const { relay, json } = await setup();
+  const { repo } = await json(await relay.api("repos/app"));
+  for (const path of ["notes", "context", "rules"]) {
+    const made = await json(await relay.api(path, { method: "POST", body: { title: "Old tab", body: "x", projectId: repo.id } }));
+    assert.equal(made.repoId, repo.id, path);
+  }
+  await relay.api("work", { method: "POST", body: { repoId: repo.id, type: "task", title: "Here" } });
+  // Each read answers the old name as it answers the new one, not as it answers neither.
+  for (const path of ["notes", "context", "rules", "changes", "work", "brief"]) {
+    const read = async (query: string) => json(await relay.api(`${path}${query}`));
+    assert.deepEqual(await read(`?projectId=${repo.id}`), await read(`?repoId=${repo.id}`), path);
+  }
+});

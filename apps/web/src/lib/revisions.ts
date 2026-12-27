@@ -15,7 +15,7 @@ export type Revision = Omit<typeof revisions.$inferSelect, "snapshot"> & { snaps
 /** For a repo whose address changed: the last merge check was about another one. */
 export const NEVER_CHECKED = { mergesCheckedAt: null, mergesProblem: null };
 
-// History saved before the code said "repo" calls it projectId.
+// The stored name is projectId.
 const readSnapshot = (text: string): Record<string, any> => {
   const { projectId, ...snapshot } = JSON.parse(text);
   return projectId === undefined ? snapshot : { repoId: projectId, ...snapshot };
@@ -45,7 +45,7 @@ export async function recordRevision(
 ): Promise<void> {
   // A repo's proof settings are rules, not content: they aren't kept here, and a restore leaves them alone. Its last
   // merge check is bookkeeping, not part of the version.
-  const { requiredChecks: _, requireProof: __, mergesCheckedAt: ___, ...before } = input.before ?? {};
+  const { requiredChecks: _, requireProof: __, mergesCheckedAt: ___, repoId, ...before } = input.before ?? {};
   await db.insert(revisions).values({
     id: id("rev"),
     workspaceId: input.workspaceId,
@@ -54,7 +54,8 @@ export async function recordRevision(
     entityId: input.entityId,
     action: input.action,
     title: input.title,
-    snapshot: input.before ? JSON.stringify(before) : null,
+    // Stored as projectId, like the database's columns: a Worker from before may restore it.
+    snapshot: input.before ? JSON.stringify({ ...before, projectId: repoId }) : null,
     reason: input.reason ?? null,
     changedBy: input.who.name,
     machine: input.who.machine,

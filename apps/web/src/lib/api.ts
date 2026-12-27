@@ -170,6 +170,10 @@ async function withCreators<T extends { agent: string | null; createdByUserId: s
   return rows.map((row) => ({ ...row, createdBy: (!row.agent && names.get(row.createdByUserId ?? "")) || null }));
 }
 
+// Tabs opened before the code said "repo" still send projectId, and without it they would reach the whole workspace.
+// Can go once such tabs are gone.
+const sentRepoId = (sent: { repoId?: string | null; projectId?: string | null }) => sent.repoId ?? sent.projectId ?? null;
+
 // Turns the errors the writers throw on purpose into the right status.
 async function writeAs(run: () => Promise<Response>): Promise<Response> {
   try {
@@ -686,7 +690,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "context" && method === "GET") {
-    const repoId = url.searchParams.get("repoId");
+    const repoId = sentRepoId(Object.fromEntries(url.searchParams));
     const rows = repoId
       ? await db
           .select()
@@ -701,7 +705,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
   if (route === "context" && method === "POST") {
     const body = await readJson<{ title: string; body: string; repoId?: string | null }>(request);
-    return writeAs(async () => json(await writeContext(db, user.workspaceId, { ...body }, who(user)), 201));
+    return writeAs(async () => json(await writeContext(db, user.workspaceId, { ...body, repoId: sentRepoId(body) }, who(user)), 201));
   }
 
   const contextMatch = route.match(/^context\/([^/]+)$/);
@@ -714,7 +718,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "rules" && method === "GET") {
-    const repoId = url.searchParams.get("repoId");
+    const repoId = sentRepoId(Object.fromEntries(url.searchParams));
     const rows = repoId
       ? await db
           .select()
@@ -729,7 +733,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
   if (route === "rules" && method === "POST") {
     const body = await readJson<{ title: string; body: string; enforcement?: string; repoId?: string | null }>(request);
-    return writeAs(async () => json(await writeRule(db, user.workspaceId, { ...body }, who(user)), 201));
+    return writeAs(async () => json(await writeRule(db, user.workspaceId, { ...body, repoId: sentRepoId(body) }, who(user)), 201));
   }
 
   const ruleMatch = route.match(/^rules\/([^/]+)$/);
@@ -744,7 +748,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "notes" && method === "GET") {
     const removed = url.searchParams.get("removed") === "1";
     const topicId = url.searchParams.get("topicId") || undefined;
-    const rows = await listNotes(db, user.workspaceId, url.searchParams.get("repoId") || null, { removed, topicId });
+    const rows = await listNotes(db, user.workspaceId, sentRepoId(Object.fromEntries(url.searchParams)) || null, { removed, topicId });
     return json(await withCreators(db, rows));
   }
 
@@ -755,7 +759,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         await saveNote(db, user.workspaceId, user.id, who(user), {
           title: String(body.title || "").trim(),
           body: String(body.body ?? ""),
-          repoId: body.repoId || null,
+          repoId: sentRepoId(body) || null,
           topicId: body.topicId ? String(body.topicId) : null,
         }),
         201,
@@ -841,13 +845,13 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "changes" && method === "GET") {
-    return json(await recentChanges(db, user.workspaceId, url.searchParams.get("repoId")));
+    return json(await recentChanges(db, user.workspaceId, sentRepoId(Object.fromEntries(url.searchParams))));
   }
 
   if (route === "work" && method === "GET") {
     const status = url.searchParams.get("status");
     const type = url.searchParams.get("type");
-    const repoId = url.searchParams.get("repoId");
+    const repoId = sentRepoId(Object.fromEntries(url.searchParams));
     const priority = url.searchParams.get("priority");
     const assigneeId = url.searchParams.get("assigneeId");
     const query = (url.searchParams.get("q") || "").trim();
@@ -1138,7 +1142,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "brief" && method === "GET") {
-    return json(await getWorkspaceBrief(db, user.workspaceId, url.searchParams.get("repoId")));
+    return json(await getWorkspaceBrief(db, user.workspaceId, sentRepoId(Object.fromEntries(url.searchParams))));
   }
 
   return json({ error: "Not found" }, 404);
