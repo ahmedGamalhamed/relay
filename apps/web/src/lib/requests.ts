@@ -39,7 +39,7 @@ const NOT_FOUND = "Request not found";
 
 const today = () => new Date(now()).toISOString().slice(0, 10);
 
-const isPublished = (row: RequestRow) => row.publishedAt !== null && (row.state === "open" || row.state === "declined");
+export const isPublished = (row: RequestRow) => row.publishedAt !== null && (row.state === "open" || row.state === "declined");
 
 // Every place that hands out a request asks this first.
 const isVisible = (row: RequestRow, workspaceId: string) => row.workspaceId === workspaceId || isPublished(row);
@@ -108,19 +108,25 @@ function toPublic(row: RequestRow, status: RequestStatus, votes: number, voted: 
 }
 
 // The one way rows become what a workspace reads. The caller has checked that it may see each of them.
-async function present(db: Db, workspaceId: string, rows: RequestRow[]): Promise<PublicRequest[]> {
+export async function present(db: Db, workspaceId: string, rows: RequestRow[]): Promise<PublicRequest[]> {
   const tickets = await ticketStatuses(db, rows);
   const votes = await votesFor(db, rows.map((row) => row.id));
   const backed = await backedBy(db, workspaceId);
   return rows.map((row) => toPublic(row, statusOf(row, tickets.get(row.ticketId ?? "") ?? null), votes.get(row.id)?.counted ?? 0, backed.has(row.id)));
 }
 
-// Text others may read, trimmed. Anything that isn't text is refused rather than turned into it.
-function checkedText(field: "title" | "problem" | "example", value: unknown): string {
+// Trimmed, and within its length. Anything that isn't text is refused rather than turned into it.
+export function plainText(field: "title" | "problem" | "example" | "reason", value: unknown): string {
   if (value !== undefined && value !== null && typeof value !== "string") throw new Error(`Invalid ${field}: send text`);
   const text = (value ?? "").trim();
   if (!text) throw new Error(`Invalid ${field}: it is empty`);
   if (text.length > REQUEST_LIMITS[field]) throw new Error(`Invalid ${field}: ${REQUEST_LIMITS[field]} characters at most`);
+  return text;
+}
+
+// Text a sender wrote that others may read.
+function checkedText(field: "title" | "problem" | "example", value: unknown): string {
+  const text = plainText(field, value);
   const problem = privateTextProblem(text);
   if (problem) throw new Error(`Invalid ${field}: it holds ${problem}. Describe it in general terms.`);
   return text;
@@ -186,7 +192,7 @@ export async function sendRequest(db: Db, sender: Sender, input: { title: string
   return { id: row.id };
 }
 
-const getRow = (db: Db, requestId: string) => db.select().from(requests).where(eq(requests.id, requestId)).get();
+export const getRow = (db: Db, requestId: string) => db.select().from(requests).where(eq(requests.id, requestId)).get();
 
 // The row an id stands for: itself, or the one it was merged into. `known` says whether the workspace could have had
 // the id it gave, so that a duplicate nobody else saw doesn't lead them anywhere.

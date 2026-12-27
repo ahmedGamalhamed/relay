@@ -64,7 +64,7 @@ test("only an owner of the board's workspace is a reviewer", async () => {
 
 test("agents wait until an owner closes the notice", async () => {
   const { relay, wsId } = await board();
-  assert.deepEqual((await me(relay)).requests, { reviewer: true, agentsMaySend: true, notice: true });
+  assert.deepEqual((await me(relay)).requests, { reviewer: true, agentsMaySend: true, notice: true, waiting: 0 });
   assert.equal(await access(relay, wsId), "waiting");
   assert.equal((await settings(relay, { closeNotice: true })).status, 200);
   assert.equal(await access(relay, wsId), "on");
@@ -104,7 +104,7 @@ test("the switch turns agents off and on, for owners only", async () => {
   assert.equal((await settings(relay, { agentsMaySend: false })).status, 200);
   assert.equal(await access(relay, wsId), "off");
   // Using the switch shows the owner has read the notice.
-  assert.deepEqual((await me(relay)).requests, { reviewer: true, agentsMaySend: false, notice: false });
+  assert.deepEqual((await me(relay)).requests, { reviewer: true, agentsMaySend: false, notice: false, waiting: 0 });
   assert.equal((await settings(relay, { agentsMaySend: true })).status, 200);
   assert.equal(await access(relay, wsId), "on");
 

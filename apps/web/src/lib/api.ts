@@ -57,6 +57,7 @@ import { id, inBatches, now, slugify } from "./ids";
 import { checkMerges } from "./merges";
 import { createProject, publicProject, updateProject } from "./projects";
 import { agentAccess, boardWorkspaceId, closeNotice, isReviewer, setAgentsMaySend } from "./request-board";
+import { draftFor, listForReview, review, waitingCount } from "./request-review";
 import { listRequests, listYours, sendRequest, takeBackVote, voteCounts, voteFor, withdrawRequest } from "./requests";
 import { createWorkItem, givenStatus, publicWork, updateWorkItem } from "./work";
 import { sendEmail } from "./email";
@@ -146,8 +147,9 @@ async function writeAs(run: () => Promise<Response>): Promise<Response> {
     return await run();
   } catch (error) {
     const message = error instanceof Error ? error.message : "Request failed";
-    if (message.endsWith("not found")) return json({ error: message }, 404);
+    // Before "not found": a refusal can end that way by repeating a reviewer's reason.
     if (message.startsWith("Invalid ") || [TOPICS_FULL, TOPIC_REMOVED, TOPIC_FULL].includes(message)) return json({ error: message }, 400);
+    if (message.endsWith("not found")) return json({ error: message }, 404);
     if (message === "Another project already uses this repo") return json({ error: message }, 409);
     if (message === "Nothing to restore" || message === "Title is required") return json({ error: message }, 400);
     throw error;
@@ -490,6 +492,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
               reviewer: isReviewer(user),
               agentsMaySend: !requestsOffAt,
               notice: user.role === "owner" && !requestsNoticeClosedAt,
+              ...(isReviewer(user) && { waiting: await waitingCount(db) }),
             },
       agentConnected: Boolean(connectedToken),
       workspaces: workspaceRows.map((row) => ({
@@ -549,6 +552,16 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       });
     }
     if (route === "requests/yours" && method === "GET") return json(await listYours(db, user.workspaceId));
+    const draftMatch = route.match(/^requests\/([^/]+)\/draft$/);
+    const reviewMatch = route.match(/^requests\/([^/]+)\/review$/);
+    const queue = route === "requests/review" && method === "GET";
+    if (queue || (draftMatch && method === "GET") || (reviewMatch && method === "POST")) {
+      if (!isReviewer(user)) return json({ error: "Only reviewers can do this" }, 403);
+      if (queue) return json(await listForReview(db));
+      if (draftMatch) return writeAs(async () => json(await draftFor(db, draftMatch[1])));
+      const body = await readJson<Parameters<typeof review>[3]>(request);
+      return writeAs(async () => json(await review(db, { userId: user.id, name: user.name }, reviewMatch![1], body)));
+    }
     const voteMatch = route.match(/^requests\/([^/]+)\/vote$/);
     if (voteMatch && method === "POST") {
       const body = await readJson<{ example: string }>(request);
