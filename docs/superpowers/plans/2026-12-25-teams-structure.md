@@ -10,14 +10,14 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-25-teams-structure-design.md`
 
-**Starts after PR 46 (`agent-plugin-design`) is merged.** File references are to that branch at ee008b1. Read a file again before changing it.
+**PR 46 (`agent-plugin-design`) was merged on 2026-12-27.** File references are to that branch at ee008b1; later commits changed only the plugin's scripts and tests. Read a file again before changing it.
 
 ## Global Constraints
 
 - pnpm only, never npm or npx. No new dependency.
 - Deploys happen only by merging to `main`, and only Ahmed merges. Never run a deploy or a remote migration.
 - The database keeps the names `projects` and `project_id` for repos. `ensureSchema` upgrades on a Worker's first request, and an old Worker can use the same database meanwhile. So an upgrade adds, or loosens, and never renames or removes.
-- `INIT_SQL` and `ADDED_COLUMNS` in `apps/web/src/db/migrate.ts` are what upgrades a database. `apps/web/drizzle/*.sql` must end in the same shape. Next free file number: 0015. Check open branches again before committing.
+- `INIT_SQL` and `ADDED_COLUMNS` in `apps/web/src/db/migrate.ts` are what upgrades a database. `apps/web/drizzle/*.sql` must end in the same shape. Teams take 0016 and planned projects 0017, because the requests board (PR 51) has 0015. Check open branches again before committing.
 - `INIT_SQL` is split on `;`, so no triggers.
 - D1 takes at most 100 bound values in a query (`inBatches` in `lib/ids.ts`).
 - Statuses, in this order: `inbox`, `backlog`, `next`, `active`, `blocked`, `built`, `released`, `dropped`. First column names: Triage, Backlog, Next, Active, Blocked, Built, Released, Dropped.
@@ -46,7 +46,7 @@
 | File | Responsibility |
 |---|---|
 | `packages/shared/src/index.ts` | Statuses, first column names, key and number parsing, tool names |
-| `apps/web/src/db/schema.ts`, `migrate.ts`, `apps/web/drizzle/0015_teams.sql`, `0016_planned_projects.sql` | Tables and upgrades |
+| `apps/web/src/db/schema.ts`, `migrate.ts`, `apps/web/drizzle/0016_teams.sql`, `0017_planned_projects.sql` | Tables and upgrades |
 | `apps/web/src/lib/teams.ts` (new) | Teams, members, keys, numbers, moving a ticket between teams |
 | `apps/web/src/lib/columns.ts` (new) | A team's columns, and which one a ticket is in |
 | `apps/web/src/lib/given-status.ts` | The one place that writes status and column together |
@@ -66,8 +66,8 @@ After it: every ticket shows a number, there is a Backlog, and nothing else look
 ### Task 1: Tables, and the upgrade of existing data
 
 **Files:**
-- Create: `apps/web/drizzle/0015_teams.sql`, `tests/teams-upgrade.test.mts`
-- Modify: `packages/shared/src/index.ts`, `apps/web/src/db/schema.ts`, `apps/web/src/db/migrate.ts`, `tests/schema-upgrade.test.mts` (add the new tables and 0015), `docs/DEPLOY.md` (the list of tables to clear when an account is deleted), `package.json`
+- Create: `apps/web/drizzle/0016_teams.sql`, `tests/teams-upgrade.test.mts`
+- Modify: `packages/shared/src/index.ts`, `apps/web/src/db/schema.ts`, `apps/web/src/db/migrate.ts`, `tests/schema-upgrade.test.mts` (add the new tables and 0016), `docs/DEPLOY.md` (the list of tables to clear when an account is deleted), `package.json`
 
 **Interfaces:**
 - Produces, in `@relay/shared`: `WORK_STATUSES` with `backlog`, `COLUMN_NAMES: Record<WorkStatus, string>`, `TEAM_KEY: RegExp`, `suggestKey(name: string, taken: string[]): string`, `parseNumber(text: string): { key: string; number: number } | null` (trims, any letter case, key returned in capitals).
@@ -123,7 +123,7 @@ test("parseNumber", () => {
   2. If that ran, or `SELECT 1 FROM work_items WHERE team_id IS NULL LIMIT 1` finds a row, run the backfill in one `db.batch`: a team for each workspace that has none (id `team_` plus the workspace id, `INSERT OR IGNORE`), its key, its members, its eight columns (id `col_<team>_<status>`), then numbers with `ROW_NUMBER() OVER (PARTITION BY workspace_id ORDER BY created_at, rowid)` on top of `last_number`, then `last_number`, then `column_id`.
 
   A database that is up to date runs neither, so a normal start gains one indexed read.
-- [ ] **Step 5: Write `0015_teams.sql`** with the same statements. Its first line is `ALTER TABLE work_items ADD COLUMN team_id TEXT;`, so on a database that `ensureSchema` has upgraded it stops there and changes nothing. Test that. In `schema-upgrade.test.mts`, the case "0010 last" uses the files up to 0014: the live database has 0010 by then.
+- [ ] **Step 5: Write `0016_teams.sql`** with the same statements. Its first line is `ALTER TABLE work_items ADD COLUMN team_id TEXT;`, so on a database that `ensureSchema` has upgraded it stops there and changes nothing. Test that. In `schema-upgrade.test.mts`, the case "0010 last" uses the files up to 0014: the live database has 0010 by then.
 - [ ] **Step 6: Run** both upgrade test files. Expected: PASS, including "every database ends with the same tables".
 - [ ] **Step 7: Commit** `Add teams, ticket numbers and columns to the database`.
 
@@ -503,7 +503,7 @@ After it: a project is a goal with dates, milestones and progress.
 ### Task 12: Projects, milestones and progress
 
 **Files:**
-- Create: `apps/web/drizzle/0016_planned_projects.sql`, `apps/web/src/lib/planned-projects.ts`, `tests/planned-projects.test.mts`
+- Create: `apps/web/drizzle/0017_planned_projects.sql`, `apps/web/src/lib/planned-projects.ts`, `tests/planned-projects.test.mts`
 - Modify: `schema.ts`, `migrate.ts`, `revisions.ts`, `repos.ts` (`uniqueSlug`), `work.ts`, `api.ts`, `docs/DEPLOY.md`, `packages/shared/src/index.ts` (`PROJECT_STATUSES = ["planned", "active", "paused", "done", "canceled"]`), `package.json`
 
 **Interfaces:**
