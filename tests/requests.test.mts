@@ -727,6 +727,11 @@ test("deleting a workspace's requests leaves no trace of it", async () => {
     reports: by("request_reports", other.wsId).filter((one) => one.request_id === theirs || one.request_id === published),
     answers: by("request_answers", other.wsId).filter((one) => one.request_id === published),
   });
+  // Everything here was sent through the app, which names no agent, so one is put where it has to be removed.
+  relay.sqlite.prepare("UPDATE requests SET agent = 'Leaving agent' WHERE id = ?").run(published);
+  for (const table of ["request_reports", "request_answers"]) {
+    relay.sqlite.prepare(`UPDATE ${table} SET agent = 'Leaving agent' WHERE workspace_id = ?`).run(leaver.wsId);
+  }
   // As if it had run a board of its own once.
   relay.sqlite.prepare("INSERT INTO request_board (workspace_id, opened_at) VALUES (?, 0)").run(leaver.wsId);
   const before = survivors();
@@ -736,7 +741,7 @@ test("deleting a workspace's requests leaves no trace of it", async () => {
 
   const tables = ["requests", "request_reports", "request_answers", "request_board"];
   const left = JSON.stringify(tables.map(rows));
-  for (const trace of [leaver.wsId, leaver.userId, "Published one", "Unpublished one", "Waiting one", "Merged before anyone saw it"]) {
+  for (const trace of [leaver.wsId, leaver.userId, "Leaving agent", "Published one", "Unpublished one", "Waiting one", "Merged before anyone saw it"]) {
     assert.ok(!left.includes(trace), trace);
   }
   assert.deepEqual([row(unpublished), row(waiting), row(mergedUnseen)], [undefined, undefined, undefined]);

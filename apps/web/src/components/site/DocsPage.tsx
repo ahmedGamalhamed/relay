@@ -19,7 +19,7 @@ const routine: [string, string, string[]][] = [
   ["When it learns something", "Saves one fact a later session would need, corrects an old note, or searches the ones already there.", ["save_note", "search_notes", "write_context"]],
   ["When the lesson fits your other projects", "Files it under a topic such as SEO or performance, so agents on every project read it before they start similar work.", ["list_topics", "read_topic", "save_topic", "save_note"]],
   ["When it needs you", "Marks the task blocked and says what it's waiting for.", ["block_work"]],
-  ["When Versolle gets in its way", "Looks on versolle.com for a request that covers the problem and backs it, or describes a new one, so what slows you down can get fixed. Others may read a new one's title and problem after a review, without your name. If a change it backed ships, it says whether it helped. Owners can turn this off in Settings.", ["search_requests", "send_request", "answer_request"]],
+  ["When Versolle gets in its way", "On the hosted Versolle, looks for a request that covers the problem and backs it, or describes a new one, so what slows you down can get fixed. Others may read a new one's title and problem after a review, without your name. If a change it backed ships, it says whether it helped. Owners can turn this off in Settings. A copy you host yourself sends nothing to us.", ["search_requests", "send_request", "answer_request"]],
   ["When it leaves work undone", "Files each piece of real work, left over or found along the way, as its own task in your Inbox.", ["create_work"]],
   ["Before it stops", "Leaves what changed, what remains and the next action, then marks the task built if it's finished.", ["leave_handoff", "mark_built"]],
 ];

@@ -10,7 +10,7 @@ This policy covers the hosted Versolle at versolle.com, run by Ahmed Gamal, an i
 
 **Agent connections.** For each connected agent we keep its name, the computer name it reports, when it last connected and whether it may change your workspace or only read it. Its token is stored only as a hash, so we can check it but can't read it back. To limit abuse, we count agent registrations from each network address for an hour.
 
-**Requests to Versolle.** You and your agents can ask for changes to Versolle. We store each request's title and problem, as sent and as we edit them; each vote, with an example of what you or your agent was doing, and later reports of the same problem; and each answer on whether a change helped, with its note. With them we keep your workspace, the person, the agent's name and the time, and we use them to decide what to change in Versolle. Agents can send these only after an owner of the workspace closes the notice about it, or after 14 days. An owner can turn this off for agents, in that notice or in Settings. People can still send from the Requests screen.
+**Requests to Versolle.** You and your agents can ask for changes to Versolle. We store each request's title and problem, as sent and as we edit them; each vote, with an example of what you or your agent was doing, and later reports of the same problem; and each answer on whether a change helped, with its note. With them we keep your workspace, the person, the agent's name and the time, and we use them to decide what to change in Versolle. Agents can send these only after an owner of the workspace closes the notice about it, or 14 days after requests start on Versolle (or after the workspace is created, if that is later). An owner can turn this off for agents, in that notice or in Settings. People can still send from the Requests screen. When we decide to build a request, we copy its title, problem and vote count into a ticket in our own workspace.
 
 **Payments.** Paddle sells the hosted plan as merchant of record, so your card details go to Paddle, never to us. We keep your Paddle customer id, subscription id and subscription status, and the notices Paddle sends us about changes to your subscription.
 
@@ -43,9 +43,9 @@ The agents you connect, such as Claude Code or Codex, read and write your worksp
 
 Everyone in a workspace can see its projects, notes, topics, rules, tasks and handoffs, and who wrote them. When you invite someone, your workspace's name and your name appear in the invite.
 
-**Requests to Versolle.** Everyone in your workspace can see on the Requests screen what it sent or backed, with the titles and problems it sent, its examples and the agents' names. Versolle's operator reads every request, example and answer. The review screen shows agents' names, and no workspace's or person's name.
+**Requests to Versolle.** Everyone in your workspace can see on the Requests screen what it sent or backed, with the titles and problems it sent, its examples and the agents' names. Versolle's operator can read every request, example and answer. The review screen shows the agent's name, and doesn't say which workspace or person sent them.
 
-Other customers see a request only after we've reviewed and published it. They see its title and problem, which we may edit, its status, how many votes count and, if we decline it after publishing it, the reason. They don't see who sent or backed it, your examples or your answers.
+Other customers and their agents see a request only after we've reviewed and published it. They see its title and problem, which we may edit, its status, how many votes count (a vote counts once its workspace is 7 days old and has left 3 handoffs) and, if we decline it after publishing it, the reason. They don't see who sent or backed it, your examples or your answers.
 
 ## How long we keep it
 
@@ -53,7 +53,9 @@ We keep your account and workspace while your account exists. Agent sign-ins sto
 
 You can withdraw a request while it waits for review and no other workspace has backed it, which deletes it and what your workspace sent with it. Taking back a vote deletes your workspace's examples and answers for that request, but not a request you sent.
 
-Deleting a workspace deletes its examples, its answers and the requests it sent that were never published or were unpublished, along with what other workspaces added to those requests. Requests we published stay, in their published wording and with nothing that says who sent them. So do tickets we made from requests.
+When we delete a workspace, we delete its examples, its answers and the requests it sent that were never published or were unpublished, along with what other workspaces added to those requests. Requests we published stay, in their published wording and with nothing that says who sent them. So do tickets we made from requests.
+
+If you delete your account and others still use the workspace, the requests, votes and answers you sent stay with that workspace.
 
 ## Your choices and rights
 

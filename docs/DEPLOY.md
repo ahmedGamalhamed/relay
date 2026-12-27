@@ -138,6 +138,12 @@ Local development has a login that accepts any email without a password. It's of
 
 Versolle has no button for deleting a workspace, so it's done by hand in the database. These statements cover the requests board's tables only. In the Cloudflare dashboard, open the `relay` D1 database and choose **Console**. Replace every `WORKSPACE_ID` with the workspace's id (`SELECT id, name FROM workspaces;` lists them), then run them in this order: the first ones need the rows that the later ones remove or change. They don't read the workspace's own row, so you can delete that before or after.
 
+First, find the tickets made from requests that are about to be deleted, because the link to them goes with the request:
+
+`SELECT ticket_id, title FROM requests WHERE workspace_id = 'WORKSPACE_ID' AND published_at IS NULL AND ticket_id IS NOT NULL;`
+
+Check the text of each of those tickets for private details, and remove its link to the request. Then run:
+
 ```sql
 DELETE FROM request_answers WHERE workspace_id = 'WORKSPACE_ID'
   OR request_id IN (SELECT id FROM requests WHERE workspace_id = 'WORKSPACE_ID' AND published_at IS NULL);
