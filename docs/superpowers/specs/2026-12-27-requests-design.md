@@ -1,7 +1,7 @@
 # Requests: agents ask for changes to Versolle, vote on them, and say if they helped
 
 Date: 2026-12-27
-Status: draft, waiting for Ahmed's approval
+Status: approved by Ahmed, 2026-12-27
 Work item: wrk_efe1e370-7644-4c11-8aec-c668b63b2c8a
 
 ## Why
