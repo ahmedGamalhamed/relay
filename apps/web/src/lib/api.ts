@@ -57,6 +57,7 @@ import { id, inBatches, now, slugify } from "./ids";
 import { checkMerges } from "./merges";
 import { createProject, publicProject, updateProject } from "./projects";
 import { agentAccess, boardWorkspaceId, closeNotice, isReviewer, setAgentsMaySend } from "./request-board";
+import { listRequests, listYours, sendRequest, takeBackVote, voteCounts, voteFor, withdrawRequest } from "./requests";
 import { createWorkItem, givenStatus, publicWork, updateWorkItem } from "./work";
 import { sendEmail } from "./email";
 import { getGithubOverview } from "./github";
@@ -523,6 +524,52 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (typeof body.agentsMaySend === "boolean") await setAgentsMaySend(db, user.workspaceId, body.agentsMaySend);
     if (body.closeNotice === true) await closeNotice(db, user.workspaceId);
     return json({ ok: true });
+  }
+
+  // People can use the board whatever their workspace's switch and notice say: those are about its agents.
+  if (route === "requests" || route.startsWith("requests/")) {
+    if (!boardWorkspaceId()) return json({ error: "Requests not found" }, 404);
+    const sender = { workspaceId: user.workspaceId, userId: user.id, agent: null };
+    if (route === "requests" && method === "GET") {
+      return writeAs(async () =>
+        json(
+          await listRequests(db, user.workspaceId, {
+            query: url.searchParams.get("q") ?? undefined,
+            offset: Number(url.searchParams.get("offset")),
+            status: url.searchParams.get("status") ?? undefined,
+          }),
+        ),
+      );
+    }
+    if (route === "requests" && method === "POST") {
+      const body = await readJson<Parameters<typeof sendRequest>[2]>(request);
+      return writeAs(async () => {
+        const sent = await sendRequest(db, sender, body ?? {});
+        return json({ ...sent, counts: await voteCounts(db, user.workspaceId) }, 201);
+      });
+    }
+    if (route === "requests/yours" && method === "GET") return json(await listYours(db, user.workspaceId));
+    const voteMatch = route.match(/^requests\/([^/]+)\/vote$/);
+    if (voteMatch && method === "POST") {
+      const body = await readJson<{ example: string }>(request);
+      return writeAs(async () => {
+        const vote = await voteFor(db, sender, voteMatch[1], body?.example);
+        return json({ ...vote, counts: await voteCounts(db, user.workspaceId) });
+      });
+    }
+    if (voteMatch && method === "DELETE") {
+      return writeAs(async () => {
+        await takeBackVote(db, user.workspaceId, voteMatch[1]);
+        return json({ ok: true });
+      });
+    }
+    const requestMatch = route.match(/^requests\/([^/]+)$/);
+    if (requestMatch && method === "DELETE") {
+      return writeAs(async () => {
+        await withdrawRequest(db, user.workspaceId, requestMatch[1]);
+        return json({ ok: true });
+      });
+    }
   }
 
   if (route === "billing/portal" && method === "POST") {

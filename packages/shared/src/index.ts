@@ -89,3 +89,26 @@ export const MCP_TOOLS = [
   "read_topic",
   "save_topic",
 ] as const;
+
+// The requests board's limits. A day is a UTC date.
+export const REQUEST_LIMITS = { newADay: 5, waiting: 20, reportsADay: 20, title: 120, problem: 1000, example: 300, note: 300, reason: 300 } as const;
+
+// What other customers may come to read must hold nothing that names one of them or opens anything of theirs.
+const PRIVATE_TEXT: Array<[string, RegExp]> = [
+  ["an email address", /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/],
+  ["a link", /https?:\/\/|\bwww\./i],
+  [
+    "an id, key or token",
+    // The prefixes only count at the start of a word: "task-scheduling" holds "sk-".
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJ[\w-]+\.[\w-]+\.[\w-]+|(?<![A-Za-z0-9])(sk-|ghp_|gho_|github_pat_|xox|AKIA|rly_)[\w-]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
+  ],
+];
+
+/** What the text holds that other customers shouldn't read, or null. */
+export function privateTextProblem(text: string): string | null {
+  const found = PRIVATE_TEXT.find(([, pattern]) => pattern.test(text));
+  if (found) return found[0];
+  // Any other long run of letters and digits is taken for a key.
+  const runs = text.match(/[\w-]{32,}/g) ?? [];
+  return runs.some((run) => /[A-Za-z]/.test(run) && /[0-9]/.test(run)) ? "an id, key or token" : null;
+}
