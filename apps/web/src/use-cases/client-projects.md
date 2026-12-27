@@ -32,6 +32,9 @@ This matters, so here is exactly what Versolle does and doesn't do:
 - **An agent is given one project at a time.** In client A's repo, it gets client A's rules, notes and tasks, plus your workspace-wide ones. Don't put client details in workspace-wide rules or notes.
 - **A connected agent could ask for another project.** Access covers your whole workspace, and can't yet be limited to one project.
 - **Don't invite a client to a workspace that holds other clients.** Everyone in it can see every project.
+- **From a repo you haven't added, the Claude Code plugin reports only that a session started:** the repo's address, your computer's name and a few technical ids. In a session that has a project, it reports the branch, commit titles, file names and check results. These reports never contain code.
+- **Claude can add a repo too,** by opening it in Versolle. To keep Claude Code from doing that, [turn the plugin off there](/docs#plugin-off). If you also connected Claude Code without the plugin, [turn that connection off there too](/docs#plugin-off). Codex and other agents you connected can still add it, so don't use them in that repo while they're connected to Versolle.
+- **Start a new Claude Code session for each client.** Once a session has a project, the plugin also reports from other repos that session works in.
 - **If a contract says project data must stay on systems you control,** [host Versolle yourself](/use-cases/self-hosted), or leave that client out.
 
 ## What it costs
@@ -46,7 +49,7 @@ No. Each repo gets its own project with its own rules, notes and tasks. Your acc
 
 ### Can I use it without the client knowing or installing anything?
 
-There's nothing to install in their repo. The optional git hook lives in your local `.git` folder and isn't committed. Versolle does store notes and handoffs about the project, so check your contract if it covers where project information may be kept.
+There's nothing to install in their repo. The optional git hook lives in your local `.git` folder and isn't committed. Versolle does store notes and handoffs about the project, and with the Claude Code plugin also commit titles, file names and check results, so check your contract if it covers where project information may be kept.
 
 ### What if the client has several repos?
 

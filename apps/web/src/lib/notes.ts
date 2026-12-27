@@ -150,13 +150,11 @@ export async function removeNote(db: Db, workspaceId: string, id: string, who: W
   await touchTopics(db, old.topicId);
 }
 
-// Without a topic: the notes outside topics, which is what a project and the workspace show.
-export async function listNotes(
-  db: Db,
-  workspaceId: string,
-  projectId: string | null,
-  opts: { removed?: boolean; topicId?: string } = {},
-): Promise<NoteRow[]> {
+/**
+ * Without a topic: the notes outside topics, which is what a project and the workspace show. Not sent until it is awaited,
+ * so it can also go in a batch.
+ */
+export function listNotes(db: Db, workspaceId: string, projectId: string | null, opts: { removed?: boolean; topicId?: string } = {}) {
   const scope = projectId ? or(eq(notes.projectId, projectId), isNull(notes.projectId)) : isNull(notes.projectId);
   const where = opts.topicId
     ? and(eq(notes.topicId, opts.topicId), reachable(db, workspaceId))

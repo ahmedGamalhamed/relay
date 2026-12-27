@@ -20,6 +20,7 @@ import {
   type RequestStatus,
 } from "./requests";
 import { createWorkItem, updateWorkItem } from "./work";
+import type { By } from "./work-status";
 
 export type ReviewRequest = PublicRequest & {
   originalTitle: string;
@@ -42,7 +43,7 @@ export type ReviewAction =
   | { action: "reopen" };
 
 type Action = ReviewAction["action"];
-type Reviewer = { userId: string; name: string };
+type Reviewer = By & { userId: string };
 
 const EXAMPLES = 20;
 const NOT_FOUND = "Request not found";

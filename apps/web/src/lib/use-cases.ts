@@ -34,7 +34,7 @@ export const useCases: UseCase[] = [
     summary: "Every teammate's agent gets the same rules, notes and open work, and can carry on from a colleague's handoff.",
     guides: ["claude-code-multiple-agents", "claude-code-ignores-claude-md", "claude-code-task-management"],
     published: "2026-12-22",
-    checked: "2026-12-22",
+    checked: "2026-12-23",
   },
   {
     slug: "client-projects",
@@ -46,7 +46,7 @@ export const useCases: UseCase[] = [
     summary: "Each client's repo keeps its own rules, notes and last handoff, ready when you come back to it weeks later.",
     guides: ["claude-code-multiple-accounts", "claude-code-handoff", "claude-code-multiple-computers"],
     published: "2026-12-22",
-    checked: "2026-12-22",
+    checked: "2026-12-23",
   },
   {
     slug: "self-hosted",

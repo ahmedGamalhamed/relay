@@ -103,7 +103,7 @@ Codex has a `Stop` event that accepts the same JSON. Put this in `.codex/hooks.j
 
 There's a second gap between what an agent says and what's true: the code exists, but it isn't merged, deployed or checked by you. A task list with one "done" column hides that.
 
-[Versolle](/)'s board has separate **Built** and **Released** statuses. An agent can't mark a task built until it has left a handoff saying what changed and what remains, and the optional git hook lists the commits it really made next to that. You read what the agent claims beside what git shows, and move the task to Released when it's live. Versolle doesn't run your tests, so keep the Stop hook or CI for that. [Task management for Claude Code across sessions](/guides/claude-code-task-management) shows how the board works.
+[Versolle](/)'s board has separate **Built** and **Released** statuses. An agent can't mark a task built until it has left a handoff saying what changed and what remains, and the optional git hook lists the commits it really made next to that. You read what the agent claims beside what git shows, and move the task to Released when it's live. With the [Claude Code plugin](/docs#proof), a built task also says Verified if your tests passed on that exact code, or Unverified and why. Versolle doesn't run your tests itself, so keep the Stop hook or CI for that. [Task management for Claude Code across sessions](/guides/claude-code-task-management) shows how the board works.
 
 ## Questions
 

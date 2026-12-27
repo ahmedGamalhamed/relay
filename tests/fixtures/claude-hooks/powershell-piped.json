@@ -1,0 +1,20 @@
+{
+  "session_id": "001ac0ff-ee12-4456-8890-abcdef123456",
+  "transcript_path": "C:\\Users\\sam\\.claude\\projects\\C--Users-sam-code-demo\\001ac0ff-ee12-4456-8890-abcdef123456.jsonl",
+  "cwd": "C:\\Users\\sam\\code\\demo",
+  "prompt_id": "001bc0ff-ee12-4456-8890-abcdef123456",
+  "permission_mode": "default",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PostToolUseFailure",
+  "tool_name": "PowerShell",
+  "tool_input": {
+    "command": "pnpm typecheck | Select-Object -Last 5",
+    "description": "Check types"
+  },
+  "tool_use_id": "toolu_010000000000000000000029",
+  "error": "Exit code 2\n$ node -e \"console.log('3 errors');process.exit(2)\"\n3 errors\r\n[ELIFECYCLE] Command failed with exit code 2.",
+  "is_interrupt": false,
+  "duration_ms": 16998
+}

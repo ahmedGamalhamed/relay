@@ -1,0 +1,23 @@
+{
+  "session_id": "001ac0ff-ee12-4456-8890-abcdef123456",
+  "transcript_path": "C:\\Users\\sam\\.claude\\projects\\C--Users-sam-code-demo\\001ac0ff-ee12-4456-8890-abcdef123456.jsonl",
+  "cwd": "C:\\Users\\sam\\code\\demo",
+  "prompt_id": "001bc0ff-ee12-4456-8890-abcdef123456",
+  "permission_mode": "default",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PostToolUseFailure",
+  "tool_name": "mcp__plugin_versolle_relay__claim_fail",
+  "tool_input": {
+    "id": "tsk_1"
+  },
+  "tool_use_id": "toolu_010000000000000000000040",
+  "error": "Someone else holds this task.",
+  "is_interrupt": false,
+  "duration_ms": 116,
+  "mcp_server": {
+    "name": "plugin:versolle:relay",
+    "source": "plugin"
+  }
+}

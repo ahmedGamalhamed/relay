@@ -1,3 +1,6 @@
+import type { Facts } from "../lib/facts";
+import type { Proof } from "../lib/proof";
+
 export type Project = {
   id: string;
   name: string;
@@ -7,6 +10,8 @@ export type Project = {
   /** Whether a merge releases the ticket. Null until someone answers. */
   mergeReleases: "yes" | "no" | null;
   mergesProblem: "no_access" | null;
+  requiredChecks: string[];
+  requireProof: boolean;
 };
 
 export type Handoff = {
@@ -24,6 +29,8 @@ export type Handoff = {
   agent: string | null;
   machine: string | null;
   createdAt: number;
+  automatic: number; // 1 when it was written from the facts alone
+  facts?: Facts | null; // not in lists
 };
 
 export type Session = {
@@ -50,6 +57,8 @@ export type WorkItem = {
   severity: string | null;
   assigneeId: string | null;
   updatedAt: number;
+  proof?: string | null; // JSON for readProof, only the verdict in lists. Left out while a move is being saved.
+  builtBy: string | null; // a person. Null when an agent marked it built.
   mergedAt: number | null;
   /** Null when the work reached main without a pull request. */
   mergedPr: number | null;
@@ -75,6 +84,7 @@ export type Activity = { id: string; actorName: string; kind: string; body: stri
 
 export type WorkData = {
   item: WorkItem;
+  checks: Proof["checks"]; // while it has no verdict
   project: Project | null;
   followUps: (WorkLink & { status: string })[];
   comments: Comment[];
@@ -85,7 +95,21 @@ export type WorkData = {
   brief: { rules: Page[] };
 };
 
-export type ProjectData = { project: Project; items: WorkItem[] };
+/** An agent's session that never claimed a task. */
+export type Untracked = {
+  id: string;
+  agent: string;
+  machine: string | null;
+  lastSeenAt: number;
+  stopped: Facts["stopped"];
+  branch: string | null;
+  commits: number;
+  uncommitted: number;
+  unpushed: number | null;
+  shared: boolean;
+  checks: Proof["checks"];
+};
+export type ProjectData = { project: Project; items: WorkItem[]; untracked: Untracked[] };
 
 export type GithubData =
   | { signInRequired: true }

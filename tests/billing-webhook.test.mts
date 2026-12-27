@@ -176,6 +176,17 @@ test("a subscription stays with the workspace it was bought for", async () => {
   assert.deepEqual({ ...other }, { plan: "free", subscription_status: "inactive" });
 });
 
+test("an event for a workspace that was deleted is acknowledged and stores nothing", async () => {
+  const { relay, workspaceId, send, events } = await startBilling();
+  await send();
+  relay.sqlite.prepare("DELETE FROM paddle_subscriptions WHERE workspace_id = ?").run(workspaceId);
+  relay.sqlite.prepare("DELETE FROM workspaces WHERE id = ?").run(workspaceId);
+  const before = events();
+  for (const status of ["active", "canceled"]) assert.equal((await send({ status })).status, 200);
+  assert.deepEqual(relay.sqlite.prepare("SELECT * FROM paddle_subscriptions").all(), []);
+  assert.equal(events(), before);
+});
+
 test("an event delivered twice is applied once", async () => {
   const { send, plan, events } = await startBilling();
   await send({ id: "evt_same", at: "2026-12-01T10:00:00Z" });

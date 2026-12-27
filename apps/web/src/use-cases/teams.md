@@ -27,8 +27,8 @@ Nobody wrote a status update.
 
 1. **Create the workspace.** Sign in, and write the three or four rules you repeat most.
 2. **Subscribe and invite.** The owner subscribes in Settings, then invites teammates by email.
-3. **Everyone connects their agent**, once per computer, with one command ([docs](/docs)). Each repo becomes a project the first time an agent opens it.
-4. **Add the git hook** in the repos you share, if you want a crashed session's commits recorded too. It sends commit messages and file names, and never file contents.
+3. **Everyone connects their agent**, once per computer ([docs](/docs)). Each repo becomes a project the first time an agent opens it.
+4. **Add the git hook** in the repos you share, if you want a crashed session's commits recorded too. It sends commit messages and file names, and never file contents. The Claude Code plugin already does this for Claude Code.
 
 For an agent that should only look, such as one that writes reports, choose **Read only** when you connect it. Versolle refuses any change it tries to make.
 
@@ -50,7 +50,7 @@ No. Claude Code, Codex and other MCP clients read the same rules, notes and task
 
 ### Can Versolle see our code?
 
-It isn't sent your files by the git hook, which reports only the repo address, branch, commit hash, message, file names and computer name. Handoffs and notes contain whatever your agents write in them. Signing in with GitHub gives access to your repos, which Versolle uses to show branches, pull requests and issues.
+Not your files. The git hook and the Claude Code plugin send names and results: the repo address, branch, commit messages, file names and computer name, and from the plugin also which checks passed. The [privacy policy](/privacy#the-claude-code-plugin) lists every field. Notes, tasks, comments and handoffs hold whatever your agents write in them. Signing in with GitHub gives access to your repos, which Versolle uses to show branches, pull requests and issues.
 
 ### What happens if we cancel?
 
