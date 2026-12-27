@@ -393,6 +393,11 @@ function openSession(home, name, hash, others) {
     /** Whether an agent of this session has claimed a task, also if the server doesn't know yet. */
     hasTask: (agentId) =>
       has(path(`task-${agentKey(agentId)}`)) || session.items().some((item) => item.kind === "claimed" && item.agent === agentKey(agentId)),
+    /** Whether a subagent that claimed a task hasn't ended yet, as far as anyone here knows. */
+    hasHelper() {
+      const agents = [...names(folder).map((name) => /^task-(\w+)$/.exec(name)?.[1]), ...session.items().filter((item) => item.kind === "claimed").map((item) => item.agent)];
+      return agents.some((agent) => agent && agent !== "main" && !has(path(`over-${agent}`)));
+    },
     /** Whose task the server will add a check to that an agent runs now. */
     taskNow(agentId) {
       const own = agentId && session.hasTask(agentId) ? agentId : "";

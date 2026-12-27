@@ -1489,6 +1489,42 @@ describe("the script", { concurrency: TOGETHER }, () => {
     assert.deepEqual(w.reports().filter((report) => report.stopped).map((report) => [report.session, report.open]), [["s1", true], ["s2", undefined], ["s3", undefined], ["s4", true]]);
   });
 
+  test("an end is open too while a helper with a task of its own still works", async (t) => {
+    const w = await world(t);
+    const agent_id = fixture("subagent-stop").agent_id;
+    const ends = () => w.reports().filter((report) => report.stopped).map((report) => [report.agentId ? "helper" : "main", report.open]);
+    await w.claim({ agent_id });
+    await w.quietly("stop");
+    await w.quietly("session-end-exit");
+    assert.deepEqual(ends(), [["main", true]]);
+    await w.claim({ agent_id, session_id: "s2" });
+    await w.quietly("subagent-stop", { session_id: "s2" });
+    await w.quietly("stop", { session_id: "s2" });
+    await w.quietly("session-end-exit", { session_id: "s2" });
+    assert.deepEqual(ends().slice(1), [["helper", undefined], ["main", undefined]]);
+  });
+
+  test("an older state doesn't count as sent after a newer one whose answer was lost", async (t) => {
+    const w = await world(t);
+    await w.claim();
+    const { held, letOn } = w.gate("GIT_WAITS_FOR");
+    await w.quietly("user-prompt");
+    await w.hook("stop", {}, held);
+    await w.hook("user-prompt");
+    w.write("a.ts", "built\n");
+    // The server has it, but the script doesn't hear so.
+    w.self.answer = ({ body }) => (body.before ? DOWN : undefined);
+    await w.hook("mcp-claim-before", { tool_name: "mcp__plugin_versolle_relay__mark_built", tool_input: { id: WORK } });
+    assert.ok(w.reports().at(-1)!.before);
+    w.write("a.ts", "later\n");
+    letOn();
+    await w.settled();
+    const from = w.reports().length;
+    assert.ok(w.reports().at(-1)!.sentAt < w.reports().at(-2)!.sentAt);
+    await w.quietly("stop");
+    assert.equal(w.reports().slice(from).filter((report) => report.state).length, 1, "it goes again");
+  });
+
   // What a report is, and whether it says that the last turn was open.
   const said = (w: World, from = 0) => w.reports().slice(from).map((report) => [report.agentId ? "helper" : "main", report.stopped ?? (report.state ? "state" : "other"), report.open]);
   test("an end right after the last turn waits for that turn's state, and then isn't open", async (t) => {
@@ -1597,6 +1633,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
       await w.quietly("user-prompt");
       if (kind !== "no other") await w.hook("stop", {}, kind === "slow" ? held : { STOP_AT_GIT: "1" });
       await w.hook("user-prompt");
+      assert.equal(w.session().isClosing(), false);
       await w.hook("session-end-exit");
       for (let i = 0; i < 400 && !w.reports().some((report) => report.stopped); i++) await sleep(25);
       letOn();
@@ -2152,6 +2189,26 @@ describe("with the real API", { concurrency: false }, () => {
     await w.settled();
     assert.equal(await clicked(r, id), PASSED);
     assert.deepEqual(w.reports().slice(-2).map(({ state, stopped, open }) => [Boolean(state), stopped, open]), [[true, undefined, undefined], [false, "ended", undefined]]);
+  });
+
+  test("a helper's task isn't Verified if the session ended while the helper still worked", async (t) => {
+    const r = await real(t);
+    const { w, extra, start, run, task, relay, token } = r;
+    await start("session-start-startup", "s1");
+    const id = await task("Helper's");
+    const agent_id = fixture("subagent-stop").agent_id;
+    await run("user-prompt");
+    const { data } = await relay.call(token, "claim_work", { id });
+    await run("mcp-claim", { agent_id, tool_input: { id }, tool_use_id: "toolu_h", tool_response: [{ type: "text", text: JSON.stringify(data) }] });
+    w.write("a.ts", "tested\n");
+    await w.command("bash-pass", { over: { agent_id }, extra });
+    w.git("commit", "-qam", "Helper's");
+    await run("bash-pass", { agent_id, tool_use_id: "toolu_hc", tool_input: { command: "git commit -qam x" } });
+    // It goes on in the background, while the main turn ends.
+    w.write("a.ts", "not tested\n");
+    await run("stop");
+    await run("session-end-exit");
+    assert.equal(await clicked(r, id), "Couldn't confirm what the code looks like now.");
   });
 
   test("a state that arrives after a newer one doesn't make an edit look tested", async (t) => {

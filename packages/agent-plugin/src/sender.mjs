@@ -135,8 +135,8 @@ export function openSender(env) {
     // The server keeps the newest state, so one that is older than what it has changes nothing there.
     const sent = body.state && stateKey && `sent-${stateKey}`;
     const counts = sent && !(Number(session.get(sent)?.split(" ")[1]) > at);
-    // Until an answer comes, nobody knows which state the server has.
-    if (counts) session.remove(sent);
+    // Until an answer comes, nobody knows which state the server has. It may be this one.
+    if (counts && session.remove(sent)) session.set(sent, `? ${at}`);
     const { verdict, body: reply } = await send(session, PATHS.report, fit(envelope(at, body)), timeoutMs);
     if (verdict !== "arrived") return verdict;
     if (counts) session.set(sent, `${fingerprint} ${at}`);
@@ -183,8 +183,8 @@ export function openSender(env) {
       const { claimed, ...facts } = body;
       return report(session, at, facts, timeoutMs());
     }
-    // The last turn is still open, or its report didn't arrive.
-    if (kind === "ended" && items[0].agent === "main" && session.get("turn") !== null) body.open = true;
+    // The last turn is still open, its report didn't arrive, or a subagent was still at its own task.
+    if (kind === "ended" && items[0].agent === "main" && (session.get("turn") !== null || session.hasHelper())) body.open = true;
     const verdict = await report(session, at, body, timeoutMs());
     if (verdict === "arrived" && closes) closeTurn(session, closes);
     return verdict;

@@ -265,7 +265,8 @@ session ended in the middle of a turn, nobody knows what the code is. So its tas
 Unverified until a state read after that end arrives. The facts of a handoff go by the same rule. A session can also end
 right after its last turn, while that turn's state is still being read. The plugin then holds the end back until the state
 has gone, for at most 15 s after the turn, so that it doesn't look like an end in the middle of one. A session that starts
-in the same folder meanwhile waits a few seconds at most, as the task would look taken otherwise.
+in the same folder meanwhile waits a few seconds at most, as the task would look taken otherwise. An end while a subagent
+is still at a task of its own counts as one in the middle of a turn.
 
 **The folder must hold still while a check runs.** The content id is taken before and after. If they differ, because
 another session edited a file or the check rewrote one (`lint --fix`), the result doesn't count and the check has to
