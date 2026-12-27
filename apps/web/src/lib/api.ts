@@ -294,7 +294,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!auth) return json({ error: "Unauthorized" }, 401);
     const body = await readText(request, 64 * 1024);
     if (body === null) return json({ error: "A start can be at most 64 KB" }, 413);
-    return writeAs(async () => json(await sessionBrief(db, auth.workspace.id, parseStart(body), auth.token)));
+    return writeAs(async () => json(await sessionBrief(db, auth.workspace, parseStart(body), auth.token)));
   }
 
   if (route === "auth/config" && method === "GET") {

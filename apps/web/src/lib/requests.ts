@@ -250,9 +250,13 @@ export async function takeBackVote(db: Db, workspaceId: string, requestId: strin
 // several paths, so this asks the tickets rather than each path having to say so.
 export async function recordShipped(db: Db): Promise<void> {
   const board = boardWorkspaceId();
-  if (!board) return;
+  if (board) await noteShipped(db, board);
+}
+
+// Not sent until it is awaited, so it can also go in a batch.
+function noteShipped(db: Db, board: string) {
   const released = db.select({ id: workItems.id }).from(workItems).where(and(eq(workItems.workspaceId, board), eq(workItems.status, "released")));
-  await db
+  return db
     .update(requests)
     .set({ shippedAt: now() })
     .where(and(isNull(requests.shippedAt), eq(requests.state, "open"), inArray(requests.ticketId, released)));
@@ -304,16 +308,32 @@ export async function answerRequest(db: Db, sender: Sender, requestId: string, i
   if (!stored.length) throw new Error(ANSWERED);
 }
 
+export type Shipped = { id: string; title: string };
+
 // What has shipped that this workspace voted for and hasn't said anything about.
-export async function awaitingAnswer(db: Db, workspaceId: string): Promise<Array<{ id: string; title: string }>> {
+export async function awaitingAnswer(db: Db, workspaceId: string): Promise<Shipped[]> {
+  const board = boardWorkspaceId();
+  return board ? unanswered(db, workspaceId, board) : [];
+}
+
+/** For a batch: what recordShipped does, then what awaitingAnswer reads. Without a board, nothing. */
+export function shippedReads(db: Db, workspaceId: string) {
+  const board = boardWorkspaceId();
+  return board ? [noteShipped(db, board), unanswered(db, workspaceId, board)] : [];
+}
+
+// Like noteShipped, not sent until it is awaited.
+function unanswered(db: Db, workspaceId: string, board: string) {
   const voted = db.select({ requestId: requestReports.requestId }).from(requestReports).where(eq(requestReports.workspaceId, workspaceId));
   const answered = db
     .select({ id: requestAnswers.id })
     .from(requestAnswers)
     .where(and(eq(requestAnswers.requestId, requests.id), eq(requestAnswers.workspaceId, workspaceId), eq(requestAnswers.ticketId, requests.ticketId)));
-  const rows = await db
-    .select()
+  return db
+    .select({ id: requests.id, title: requests.title })
     .from(requests)
+    // The ticket says whether it shipped, as in statusOf.
+    .innerJoin(workItems, and(eq(workItems.id, requests.ticketId), eq(workItems.workspaceId, board), eq(workItems.status, "released")))
     .where(
       and(
         // What isPublished says of one that can have shipped, as SQL.
@@ -324,12 +344,8 @@ export async function awaitingAnswer(db: Db, workspaceId: string): Promise<Array
         notExists(answered),
       ),
     )
-    .orderBy(requests.shippedAt, requests.id);
-  const tickets = await ticketStatuses(db, rows);
-  return rows
-    .filter((row) => statusOf(row, tickets.get(row.ticketId ?? "") ?? null) === "shipped")
-    .slice(0, ASK_AT_MOST)
-    .map((row) => ({ id: row.id, title: row.title }));
+    .orderBy(requests.shippedAt, requests.id)
+    .limit(ASK_AT_MOST);
 }
 
 export async function withdrawRequest(db: Db, workspaceId: string, requestId: string): Promise<void> {

@@ -15,6 +15,8 @@ import { READ_ONLY_RULES } from "./mcp-tools";
 import { listNotes, notesForBrief } from "./notes";
 import { clip, hasBreaks, LONGEST_TITLE, oneLine, person, quote, shortTitle } from "./plain-text";
 import { ownChecks, pickProject, projectsByAge, type ProjectRow } from "./projects";
+import { agentAccess, type WorkspaceRow } from "./request-board";
+import { shippedReads, type Shipped } from "./requests";
 import { startRun, startWrites, type Start } from "./runs";
 import { listTopicNames } from "./topics";
 
@@ -121,7 +123,7 @@ type Own = { work: string | null; session: string | null };
 
 const STALLED = { limit: ", which stopped at a usage limit", quiet: ", which has been quiet for over two hours" };
 
-const named = (item: Item) => `${shortTitle(item.title)} (${item.id})`;
+const named = (item: { id: string; title: string }) => `${shortTitle(item.title)} (${item.id})`;
 function taskLine(item: Item, claim: Claim | undefined, own: Own | undefined) {
   const line = `${named(item)}: ${item.status}`;
   if (claim && claim.id === own?.session) return `${line}, claimed by this session`;
@@ -209,10 +211,11 @@ async function shortBrief(db: Db, workspaceId: string, project: ProjectRow, run:
   return { sections, held: undefined };
 }
 
-async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: Run | undefined, writes: BatchItem<"sqlite">[]) {
+async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: Run | undefined, writes: BatchItem<"sqlite">[], hasRequests: boolean) {
   // Read again, because the session may just have claimed its task.
   const ownSession = sql`(SELECT session_id FROM agent_runs WHERE id = ${run?.id ?? ""})`;
-  const [r1, r2, r3, r4, r5, r6, notes, topics, open, claims, [latest], runs, checks, [own], [inbox]] = await db.batch([
+  const asking: BatchItem<"sqlite">[] = hasRequests ? shippedReads(db, workspaceId) : [];
+  const [r1, r2, r3, r4, r5, r6, notes, topics, open, claims, [latest], runs, checks, [own], [inbox], ...rest] = await db.batch([
     ...briefReads(db, workspaceId, project.id),
     listNotes(db, workspaceId, project.id),
     listTopicNames(db, workspaceId),
@@ -242,6 +245,7 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
     ...tasklessReads(db, workspaceId, project.id, run?.id ?? ""),
     db.select({ work: agentRuns.workItemId, session: agentRuns.sessionId }).from(agentRuns).where(eq(agentRuns.id, run?.id ?? "")),
     db.select({ many: count() }).from(workItems).where(and(eq(workItems.projectId, project.id), eq(workItems.status, "inbox"))),
+    ...asking,
     ...writes,
   ]);
   const brief = toBrief([r1, r2, r3, r4, r5, r6]);
@@ -286,6 +290,18 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
       where: "list_topics has them all.",
     });
   }
+  // The second of shippedReads. open_project lists the same ones.
+  const shipped = asking.length ? (rest[1] as Shipped[]) : [];
+  if (shipped.length) {
+    sections.push({
+      heading: "## Changes to Versolle that this workspace asked for\nThese shipped. Use one when your work calls for it, then say with answer_request whether it helped.",
+      parts: shipped.map((request) => ({ title: clip(oneLine(request.title), LONGEST_TITLE - 1), text: `- ${named(request)}` })),
+      gap: "\n",
+      what: "request",
+      where: "search_requests finds them.",
+      first: 1000, // all of them, since open_project isn't called to list them
+    });
+  }
   pages("## Context", "page", `get_workspace_brief (project: "${slug}") has the text.`, brief.context);
   return { sections, held: held[0] };
 }
@@ -293,12 +309,18 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
 /** Saves that a session started and returns its brief. A read-only connection gets the brief and stores nothing. */
 export async function sessionBrief(
   db: Db,
-  workspaceId: string,
+  workspace: WorkspaceRow,
   start: Start,
   token: typeof apiTokens.$inferSelect,
 ): Promise<{ text: string; project: string | null; checks: string[]; notice?: string }> {
+  const workspaceId = workspace.id;
   const readOnly = isReadOnly(token);
-  const started = readOnly ? undefined : await startRun(db, workspaceId, start, token);
+  const compact = start.source === "compact";
+  const [started, access] = await Promise.all([
+    readOnly ? undefined : startRun(db, workspaceId, start, token),
+    // As on /mcp, a read-only connection gets nothing of the requests board. Neither does a session that goes on.
+    readOnly || compact ? "none" : agentAccess(db, workspace),
+  ]);
   const { run, notice } = started ?? {};
   const projects = started?.projects ?? (await projectsByAge(db, workspaceId));
   const project =
@@ -308,9 +330,10 @@ export async function sessionBrief(
     return { text: readOnly ? NO_PROJECT_READ_ONLY : NO_PROJECT, project: null, checks: [] };
   }
 
-  const compact = start.source === "compact";
   const writes = run ? [...startWrites(db, run, project.id)] : [];
-  const { sections, held } = await (compact ? shortBrief : fullBrief)(db, workspaceId, project, run, writes);
+  const { sections, held } = compact
+    ? await shortBrief(db, workspaceId, project, run, writes)
+    : await fullBrief(db, workspaceId, project, run, writes, access === "on");
   const head = [
     `Versolle brief for ${shortTitle(project.name)}. open_project has already run: don't call it again. The project's slug is "${project.slug}".`,
     notice ?? (held && `This session holds its task again: ${named(held)}.`),
