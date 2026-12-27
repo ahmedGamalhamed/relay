@@ -1,7 +1,7 @@
 import type { Facts } from "../lib/facts";
 import type { Proof } from "../lib/proof";
 
-export type Project = {
+export type Repo = {
   id: string;
   name: string;
   slug: string;
@@ -50,7 +50,7 @@ export type WorkLink = { id: string; number: string | null; title: string };
 export type WorkItem = {
   id: string;
   number: string | null;
-  projectId: string;
+  repoId: string;
   type: string;
   title: string;
   body: string;
@@ -72,15 +72,15 @@ export type WorkItem = {
 };
 
 export type HomeData = {
-  projects: Project[];
+  repos: Repo[];
   needsYou: WorkItem[];
   active: WorkItem[];
   next: WorkItem[];
   inbox: WorkItem[];
   inFlight: (Session & { workItem: { number: string | null; title: string; status: string } | null })[];
-  /** Only counted, here and by project id. Not in an old Worker's reply, which a new page can get during a deploy. */
+  /** Only counted, here and by repo id. Not in an old Worker's reply, which a new page can get during a deploy. */
   backlog?: number;
-  backlogByProject?: Record<string, number>;
+  backlogByRepo?: Record<string, number>;
 };
 
 export type Page = { id: string; title: string; body: string; enforcement?: string | null };
@@ -90,7 +90,7 @@ export type Activity = { id: string; actorName: string; kind: string; body: stri
 export type WorkData = {
   item: WorkItem;
   checks: Proof["checks"]; // while it has no verdict
-  project: Project | null;
+  repo: Repo | null;
   followUps: (WorkLink & { status: string })[];
   comments: Comment[];
   handoffs: Handoff[];
@@ -115,7 +115,7 @@ export type Untracked = {
   checks: Proof["checks"];
 };
 /** `items` has every open ticket, and the latest of the released and of the dropped ones. `closed` counts all of those, but isn't in an old Worker's reply. */
-export type ProjectData = { project: Project; items: WorkItem[]; closed?: { released: number; dropped: number }; untracked: Untracked[] };
+export type RepoData = { repo: Repo; items: WorkItem[]; closed?: { released: number; dropped: number }; untracked: Untracked[] };
 
 export type GithubData =
   | { signInRequired: true }
@@ -134,7 +134,7 @@ export type Token = { id: string; name: string; prefix: string; userId: string |
 export type Me = {
   user: { id: string; name: string; email: string; role: string; githubLinked: boolean };
   workspace: { id: string; name: string; plan: string; subscriptionStatus: string };
-  projects: Project[];
+  repos: Repo[];
   members: { id: string; role: string; user: { id: string; name: string; email: string } | null }[];
   workspaces: { id: string; name: string; role: string }[];
   paddle: { enabled: boolean; clientToken: string | null; environment: "production" | "sandbox"; prices: { monthly: string | null; yearly: string | null } };
@@ -145,7 +145,7 @@ export type Me = {
 
 export type NoteRow = {
   id: string;
-  projectId: string | null;
+  repoId: string | null;
   topicId: string | null;
   title: string;
   body: string;
@@ -158,7 +158,7 @@ export type NoteRow = {
   removedAt: number | null;
 };
 
-/** A subject every project shares. Its lessons are the notes that carry its id. */
+/** A subject every repo shares. Its lessons are the notes that carry its id. */
 export type Topic = {
   id: string;
   name: string;

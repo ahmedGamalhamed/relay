@@ -38,7 +38,7 @@ const login = await req("/api/auth/dev", {
   body: JSON.stringify({ name: "Local developer", email: "dev@relay.local" }),
 });
 const me = await req("/api/me");
-const project = await req("/api/projects", {
+const project = await req("/api/repos", {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ name: "Relay", description: "Agent workspace" }),
@@ -46,18 +46,18 @@ const project = await req("/api/projects", {
 await req("/api/context", {
   method: "POST",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ title: "Stack", body: "Astro, React, Cloudflare", projectId: project.id }),
+  body: JSON.stringify({ title: "Stack", body: "Astro, React, Cloudflare", repoId: project.id }),
 });
 await req("/api/rules", {
   method: "POST",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ title: "No silent stops", body: "Always leave a handoff", projectId: project.id }),
+  body: JSON.stringify({ title: "No silent stops", body: "Always leave a handoff", repoId: project.id }),
 });
 const issue = await req("/api/work", {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({
-    projectId: project.id,
+    repoId: project.id,
     type: "issue",
     title: "Login cookie missing",
     status: "inbox",
@@ -68,7 +68,7 @@ const task = await req("/api/work", {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({
-    projectId: project.id,
+    repoId: project.id,
     type: "task",
     title: "Ship handoff timeline",
     status: "next",

@@ -59,10 +59,10 @@ function Sidebar({ me, onSearch, onCapture }: { me: Me; onSearch: () => void; on
       </nav>
       <nav aria-label="Projects" className="grid gap-0.5">
         <p className="px-2.5 pb-1 text-[13px] text-faint">Projects</p>
-        {me.projects.map((project) => (
-          <NavLink key={project.id} to={`/app/projects/${project.slug}`} className={linkClass}><span className="truncate">{project.name}</span></NavLink>
+        {me.repos.map((repo) => (
+          <NavLink key={repo.id} to={`/app/projects/${repo.slug}`} className={linkClass}><span className="truncate">{repo.name}</span></NavLink>
         ))}
-        {!me.projects.length && <p className="px-2.5 text-[13px] text-faint">None yet</p>}
+        {!me.repos.length && <p className="px-2.5 text-[13px] text-faint">None yet</p>}
       </nav>
       <div className="mt-auto grid gap-0.5">
         <NavLink to="/app/connect" className={linkClass}><Plug aria-hidden className="size-4" />Connect a computer</NavLink>
@@ -139,7 +139,7 @@ export default function Shell() {
   // Only close what's still open: the menu closes itself after it has opened Search.
   const close = (which: typeof open) => () => setOpen((now) => (now === which ? null : now));
   const sidebar = <Sidebar me={me} onSearch={() => setOpen("search")} onCapture={() => setOpen("capture")} />;
-  const projectId = me.projects.find((project) => pathname === `/app/projects/${project.slug}`)?.id;
+  const repoId = me.repos.find((repo) => pathname === `/app/projects/${repo.slug}`)?.id;
   const iconButton = "flex size-11 cursor-pointer items-center justify-center rounded-lg hover:bg-raised";
   return (
     <WorkspaceContext.Provider value={{ me, version, refresh }}>
@@ -162,7 +162,7 @@ export default function Shell() {
       </div>
       {open === "menu" && <Dialog side title={siteName} onClose={close("menu")}>{sidebar}</Dialog>}
       {open === "search" && <SearchDialog onClose={close("search")} />}
-      {open === "capture" && <CaptureDialog projectId={projectId} onClose={close("capture")} />}
+      {open === "capture" && <CaptureDialog repoId={repoId} onClose={close("capture")} />}
     </WorkspaceContext.Provider>
   );
 }

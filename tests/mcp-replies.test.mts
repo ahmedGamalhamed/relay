@@ -6,7 +6,7 @@ const item = (over = {}) => ({
   id: "wrk_1",
   number: "ENG-42",
   workspaceId: "wsp_1",
-  projectId: "prj_1",
+  repoId: "prj_1",
   type: "task",
   title: "Filter search",
   body: "A long description",
@@ -262,9 +262,9 @@ test("the topic list keeps descriptions until its budget is used, then names onl
 });
 
 test("found notes keep today's shape, and topic notes stop carrying bodies past the budget", () => {
-  const row = (id: string, size: number, over: { projectId?: string | null; topicId?: string | null }) =>
-    ({ id, title: id, body: "x".repeat(size), projectId: null, topicId: null, ...over }) as Parameters<typeof notesFound>[0][number];
-  const rows = [row("a", 9000, { projectId: "prj_1" }), ...["b", "c", "d"].map((id) => row(id, 4000, { topicId: "top_1" }))];
+  const row = (id: string, size: number, over: { repoId?: string | null; topicId?: string | null }) =>
+    ({ id, title: id, body: "x".repeat(size), repoId: null, topicId: null, ...over }) as Parameters<typeof notesFound>[0][number];
+  const rows = [row("a", 9000, { repoId: "prj_1" }), ...["b", "c", "d"].map((id) => row(id, 4000, { topicId: "top_1" }))];
   const full = (id: string) => ({ id, title: id, body: "x".repeat(4000), scope: "topic", topic: "seo" });
   assert.deepEqual(notesFound(rows, new Map([["top_1", "seo"]])), [
     { id: "a", title: "a", body: "x".repeat(9000), scope: "project" },

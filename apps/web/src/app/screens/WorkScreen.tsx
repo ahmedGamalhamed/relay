@@ -14,7 +14,7 @@ import { api, useAction, useApi, useWorkspace } from "../api";
 import FormDialog from "../FormDialog";
 import { ago, asksAboutReleases, capitalize, mergeLabel, openTicketMerge, releaseNote, tooSoonAfterChange, workPath } from "../logic";
 import { HandoffCard, Missing, Named, PageHead, Panel, passFocusTo, SavedText, Status } from "../parts";
-import type { Project, Session, WorkData, WorkItem } from "../types";
+import type { Repo, Session, WorkData, WorkItem } from "../types";
 import { ProofPanel } from "./ProofPanel";
 
 export default function WorkScreen() {
@@ -40,7 +40,7 @@ function WorkView({ id }: { id: string }) {
     return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="work" />;
   }
 
-  const { item, project, followUps, latestHandoff, lastSession } = data;
+  const { item, repo, followUps, latestHandoff, lastSession } = data;
   const held = lastSession?.status === "active" ? lastSession : null;
   const branch = latestHandoff?.gitBranch;
   const merged = mergeLabel(item);
@@ -77,9 +77,9 @@ function WorkView({ id }: { id: string }) {
         note={
           <>
             <span className="flex flex-wrap gap-x-2 gap-y-1">
-              {project && <><Link to={`/app/projects/${project.slug}`} className="min-w-0 break-words hover:text-fg">{project.name}</Link><span aria-hidden>·</span></>}
+              {repo && <><Link to={`/app/projects/${repo.slug}`} className="min-w-0 break-words hover:text-fg">{repo.name}</Link><span aria-hidden>·</span></>}
               <span>{capitalize(item.type)}</span>
-              {project?.repoUrl && <><span aria-hidden>·</span><a href={branch ? `${project.repoUrl.replace(/\/$/, "")}/tree/${branch}` : project.repoUrl} target="_blank" rel="noreferrer" className="min-w-0 break-words hover:text-fg">{branch ? `Branch ${branch}` : "Open repo"}</a></>}
+              {repo?.repoUrl && <><span aria-hidden>·</span><a href={branch ? `${repo.repoUrl.replace(/\/$/, "")}/tree/${branch}` : repo.repoUrl} target="_blank" rel="noreferrer" className="min-w-0 break-words hover:text-fg">{branch ? `Branch ${branch}` : "Open repo"}</a></>}
               {merged && <><span aria-hidden>·</span>{item.mergedUrl ? <a href={item.mergedUrl} target="_blank" rel="noreferrer" className="hover:text-fg">{merged}</a> : <span>{merged}</span>}</>}
             </span>
             {item.follows && <span className="mt-1 block break-words">From: <Link to={workPath(item.follows)} className="text-fg underline underline-offset-4"><Named item={item.follows} /></Link></span>}
@@ -93,7 +93,7 @@ function WorkView({ id }: { id: string }) {
           <Panel>
             <div className="grid grid-cols-2 gap-4 lg:grid-cols-1">
               {held && holder}
-              {canStart && <StartWithClaude prompt={startPrompt(item, project?.repoUrl, window.location.origin)} changedAt={changedAt} />}
+              {canStart && <StartWithClaude prompt={startPrompt(item, repo?.repoUrl, window.location.origin)} changedAt={changedAt} />}
               <Button size="large" kind={canStart ? "quiet" : "main"} className="col-span-full" disabled={change.busy} onClick={(event) => { if (!tooSoonAfterChange(event, changedAt.current)) held ? setTakingOver(held) : void claim(); }}>{held ? "Take over" : latestHandoff ? "Resume" : "Claim"}</Button>
               {!held && holder}
               <Field label="Status">
@@ -120,7 +120,7 @@ function WorkView({ id }: { id: string }) {
         </aside>
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6">
           {stillOpen && <p className="text-sm break-words text-muted">{stillOpen}</p>}
-          <ReleaseQuestion item={item} project={project} />
+          <ReleaseQuestion item={item} repo={repo} />
           <ProofPanel item={item} checks={data.checks} handoff={latestHandoff} />
           {latestHandoff && <HandoffCard handoff={latestHandoff} latest />}
           <SavedText name="body" label="Details" value={item.body} multiline placeholder="What needs to happen, and how you'll know it's done" save={saveBody} />
@@ -180,15 +180,15 @@ function useFocusLeaves(box: RefObject<HTMLElement | null>, done?: RefObject<boo
   }, []);
 }
 
-type Releases = NonNullable<Project["mergeReleases"]>;
+type Releases = NonNullable<Repo["mergeReleases"]>;
 
 /** Stays on the page after the answer, to say what happens next. */
-function ReleaseQuestion({ item, project }: { item: WorkItem; project: Project | null }) {
+function ReleaseQuestion({ item, repo }: { item: WorkItem; repo: Repo | null }) {
   const [answer, setAnswer] = useState<Releases | null>(null);
-  const saved = project?.mergeReleases ?? null;
+  const saved = repo?.mergeReleases ?? null;
   const [shown, setShown] = useState(saved);
   const line = useRef<HTMLParagraphElement>(null);
-  // Compared only when it changes: right after the answer, the page still has the project from before it.
+  // Compared only when it changes: right after the answer, the page still has the repo from before it.
   if (saved !== shown) {
     setShown(saved);
     if (saved !== answer) setAnswer(null); // A teammate answered something else.
@@ -199,11 +199,11 @@ function ReleaseQuestion({ item, project }: { item: WorkItem; project: Project |
       if (document.activeElement === document.body) line.current?.focus();
     } else if (document.activeElement === line.current) passFocusTo(document.querySelector("h1"));
   }, [answer]);
-  const asking = asksAboutReleases(item, project);
+  const asking = asksAboutReleases(item, repo);
   return (
     <div className={asking || answer ? "min-w-0" : "hidden"}>
-      {project && asking && !answer && <AskAboutReleases slug={project.slug} onAnswer={setAnswer} />}
-      <p ref={line} role="status" tabIndex={-1} className="text-sm text-muted">{project && answer && releaseNote(answer, item, project)}</p>
+      {repo && asking && !answer && <AskAboutReleases slug={repo.slug} onAnswer={setAnswer} />}
+      <p ref={line} role="status" tabIndex={-1} className="text-sm text-muted">{repo && answer && releaseNote(answer, item, repo)}</p>
     </div>
   );
 }
@@ -236,7 +236,7 @@ function AskAboutReleases({ slug, onAnswer }: { slug: string; onAnswer: (answer:
   const send = (mergeReleases: Releases) => {
     if (busy) return;
     void run(async () => {
-      await api(`projects/${slug}`, { method: "PATCH", body: { mergeReleases } });
+      await api(`repos/${slug}`, { method: "PATCH", body: { mergeReleases } });
       answered.current = true;
       onAnswer(mergeReleases);
       await refresh();

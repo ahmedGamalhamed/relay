@@ -39,7 +39,7 @@ const token = await req("/api/tokens", {
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ name: "verify-m4" }),
 });
-const project = await req("/api/projects", {
+const project = await req("/api/repos", {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ name: "Agent Loop" }),
@@ -47,7 +47,7 @@ const project = await req("/api/projects", {
 const work = await req("/api/work", {
   method: "POST",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ projectId: project.data.id, type: "task", title: "Resume billing from handoff", status: "next" }),
+  body: JSON.stringify({ repoId: project.data.id, type: "task", title: "Resume billing from handoff", status: "next" }),
 });
 
 const tools = await mcp(token.data.token, "tools/list");

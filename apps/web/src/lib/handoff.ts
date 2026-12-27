@@ -2,7 +2,7 @@ import { and, desc, eq, getTableColumns, inArray, isNotNull, isNull, sql, type S
 import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import type { Db } from "../db";
-import { activity, agentRuns, checkpoints, handoffs, projects, sessions, teamKeys, workItems } from "../db/schema";
+import { activity, agentRuns, checkpoints, handoffs, repos, sessions, teamKeys, workItems } from "../db/schema";
 import { addCommit, claimRefusal, FILE_LIMIT, gitDetails, latestGit, pickSession, recoveredHandoff, type Checkpoint, type Commit, type Left } from "./checkpoint";
 import { broughtNothing, factReads, readFacts, stoppedNow, withLate, type Facts } from "./facts";
 import { repoKey } from "./github-url";
@@ -81,9 +81,9 @@ export const readSessions = (db: Db, which: SQL | undefined) =>
     .leftJoin(checkpoints, eq(checkpoints.sessionId, sessions.id))
     .where(which);
 
-/** The open sessions of a workspace, or of one project, newest first. Each comes with the ticket it holds, whatever its status. */
-export async function openSessions(db: Db, workspaceId: string, projectId?: string) {
-  const inProject = projectId === undefined ? undefined : eq(sessions.projectId, projectId);
+/** The open sessions of a workspace, or of one repo, newest first. Each comes with the ticket it holds, whatever its status. */
+export async function openSessions(db: Db, workspaceId: string, repoId?: string) {
+  const inRepo = repoId === undefined ? undefined : eq(sessions.repoId, repoId);
   const found = await db
     .select({
       session: sessions,
@@ -95,7 +95,7 @@ export async function openSessions(db: Db, workspaceId: string, projectId?: stri
     .from(sessions)
     .leftJoin(workItems, eq(workItems.id, sessions.workItemId))
     .leftJoin(teamKeys, keyOfTicket)
-    .where(and(eq(sessions.workspaceId, workspaceId), inProject, eq(sessions.status, "active")))
+    .where(and(eq(sessions.workspaceId, workspaceId), inRepo, eq(sessions.status, "active")))
     .orderBy(desc(sessions.startedAt));
   return found.map(({ session, title, status, number, key }) => ({
     ...session,
@@ -125,7 +125,7 @@ export async function openSession(
   const session = {
     id: id("ses"),
     workspaceId: item.workspaceId,
-    projectId: item.projectId,
+    repoId: item.repoId,
     workItemId: item.id,
     ...who,
     status: "active",
@@ -318,16 +318,16 @@ export async function recoverClaim(db: Db, session: SessionRow, left: Left, runI
 
 /** Adds a commit to the open session it belongs to. Says why when it can't. */
 export async function recordCommit(db: Db, workspaceId: string, repo: string | null, commit: Commit) {
-  const inRepo = (await db.select().from(projects).where(eq(projects.workspaceId, workspaceId)))
-    .filter((project) => repo && repoKey(project.repoUrl) === repo)
-    .map((project) => project.id);
+  const inRepo = (await db.select().from(repos).where(eq(repos.workspaceId, workspaceId)))
+    .filter((row) => repo && repoKey(row.repoUrl) === repo)
+    .map((row) => row.id);
   if (!inRepo.length && !commit.workId) return { recorded: false, reason: `No project in this workspace uses ${repo || "this repo"}` };
   const open = await db
-    .select({ id: sessions.id, workItemId: sessions.workItemId, actorName: sessions.actorName, projectId: sessions.projectId, machine: sessions.machine, branch: checkpoints.gitBranch })
+    .select({ id: sessions.id, workItemId: sessions.workItemId, actorName: sessions.actorName, repoId: sessions.repoId, machine: sessions.machine, branch: checkpoints.gitBranch })
     .from(sessions)
     .leftJoin(checkpoints, eq(checkpoints.sessionId, sessions.id))
     .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active")));
-  const fits = open.filter((session) => commit.workId || (session.projectId && inRepo.includes(session.projectId)));
+  const fits = open.filter((session) => commit.workId || (session.repoId && inRepo.includes(session.repoId)));
   const session = pickSession(fits, commit);
   if (!session?.workItemId) {
     const reason = fits.length > 1 && !commit.workId

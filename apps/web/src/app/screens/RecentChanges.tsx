@@ -8,8 +8,8 @@ import { HistoryDialog } from "./HistoryDialog";
 const verbs = { create: "created", update: "changed", remove: "removed", restore: "restored" };
 const things = { note: "note", context: "context page", rule: "rule", project: "project", topic: "topic" };
 
-export function RecentChanges({ projectId, refresh, onChanged }: { projectId?: string; refresh?: number; onChanged?: () => void }) {
-  const { data, error, reload } = useApi<Revision[]>(`changes${projectId ? `?projectId=${projectId}` : ""}`);
+export function RecentChanges({ repoId, refresh, onChanged }: { repoId?: string; refresh?: number; onChanged?: () => void }) {
+  const { data, error, reload } = useApi<Revision[]>(`changes${repoId ? `?repoId=${repoId}` : ""}`);
   useReloadOn(refresh, reload);
   const [open, setOpen] = useState<Revision | null>(null);
   return (

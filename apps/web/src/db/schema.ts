@@ -42,7 +42,9 @@ export const invites = sqliteTable("invites", {
   createdAt: integer("created_at").notNull(),
 });
 
-export const projects = sqliteTable("projects", {
+// A repo is a codebase. The database still calls it a project, here and in every project_id column: an upgrade never
+// renames, because a Worker from before may be using the same database.
+export const repos = sqliteTable("projects", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
   name: text("name").notNull(),
@@ -50,7 +52,7 @@ export const projects = sqliteTable("projects", {
   description: text("description"),
   repoUrl: text("repo_url"),
   repoKey: text("repo_key"),
-  // Whether a merge releases this project's tickets. Null until asked, then "yes" or "no".
+  // Whether a merge releases this repo's tickets. Null until asked, then "yes" or "no".
   mergeReleases: text("merge_releases"),
   mergesCheckedAt: integer("merges_checked_at"),
   // Null, or "no_access" when GitHub won't show this repo's merges.
@@ -107,7 +109,7 @@ export const formerNumbers = sqliteTable("former_numbers", {
 export const contextPages = sqliteTable("context_pages", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
-  projectId: text("project_id"),
+  repoId: text("project_id"),
   title: text("title").notNull(),
   body: text("body").notNull(),
   updatedAt: integer("updated_at").notNull(),
@@ -116,7 +118,7 @@ export const contextPages = sqliteTable("context_pages", {
 export const rules = sqliteTable("rules", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
-  projectId: text("project_id"),
+  repoId: text("project_id"),
   title: text("title").notNull(),
   body: text("body").notNull(),
   enforcement: text("enforcement"),
@@ -127,7 +129,7 @@ export const workItems = sqliteTable("work_items", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
   // The database takes null, for a ticket without a repo. The app makes none yet and counts on there being one.
-  projectId: text("project_id").notNull(),
+  repoId: text("project_id").notNull(),
   parentId: text("parent_id"),
   type: text("type").notNull(),
   title: text("title").notNull(),
@@ -171,7 +173,7 @@ export const comments = sqliteTable("comments", {
 export const sessions = sqliteTable("sessions", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
-  projectId: text("project_id"),
+  repoId: text("project_id"),
   workItemId: text("work_item_id"),
   actorType: text("actor_type").notNull(),
   actorName: text("actor_name").notNull(),
@@ -265,8 +267,8 @@ export const oauthCodes = sqliteTable("oauth_codes", {
 export const notes = sqliteTable("notes", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
-  projectId: text("project_id"), // null = a workspace-wide note
-  topicId: text("topic_id"), // set = a lesson in a topic, with no project
+  repoId: text("project_id"), // null = a workspace-wide note
+  topicId: text("topic_id"), // set = a lesson in a topic, with no repo
   title: text("title").notNull(),
   body: text("body").notNull(),
   createdByUserId: text("created_by_user_id"),
@@ -278,7 +280,7 @@ export const notes = sqliteTable("notes", {
   removedAt: integer("removed_at"),
 });
 
-// A subject, such as SEO, whose notes every project in the workspace shares.
+// A subject, such as SEO, whose notes every repo in the workspace shares.
 export const topics = sqliteTable("topics", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
@@ -294,11 +296,11 @@ export const topics = sqliteTable("topics", {
   removedAt: integer("removed_at"),
 });
 
-// One row per change to a note, context page, rule, project or topic, with the entity as it was before.
+// One row per change to a note, context page, rule, repo or topic, with the entity as it was before.
 export const revisions = sqliteTable("revisions", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
-  projectId: text("project_id"),
+  repoId: text("project_id"),
   entityType: text("entity_type").notNull(), // note | context | rule | project | topic
   entityId: text("entity_id").notNull(),
   action: text("action").notNull(), // create | update | remove | restore
@@ -349,7 +351,7 @@ export const activity = sqliteTable("activity", {
 export const agentRuns = sqliteTable("agent_runs", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
-  projectId: text("project_id"), // null when no project matches the folder
+  repoId: text("project_id"), // null when no repo matches the folder
   agent: text("agent").notNull(),
   agentSessionId: text("agent_session_id").notNull(), // the agent's own id for its session
   agentId: text("agent_id").notNull().default(""), // empty for the main session

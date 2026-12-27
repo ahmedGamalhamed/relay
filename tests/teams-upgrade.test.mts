@@ -293,7 +293,7 @@ test("the app reads the new tables and columns", async () => {
   assert.equal((await app.select().from(schema.teamMembers)).length, 3);
   assert.equal((await app.select().from(schema.boardColumns))[0].hidden, false);
   assert.deepEqual(await app.select().from(schema.formerNumbers), []);
-  assert.equal((await app.select().from(schema.projects))[0].teamId, null);
+  assert.equal((await app.select().from(schema.repos))[0].teamId, null);
   const [ticket] = await app.select().from(schema.workItems);
   assert.deepEqual([ticket.teamId, ticket.number, ticket.columnId, ticket.repoChangedAt], ["team_ws_sam", 3, "col_team_ws_sam_released", null]);
 });

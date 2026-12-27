@@ -82,7 +82,7 @@ export type HandoffPayload = {
 
 export type WorkspaceBrief = {
   workspace: { id: string; name: string };
-  project?: { id: string; name: string; slug: string; description: string | null };
+  repo?: { id: string; name: string; slug: string; description: string | null };
   context: Array<{ id: string; title: string; body: string; scope: "workspace" | "project" }>;
   rules: Array<{
     id: string;

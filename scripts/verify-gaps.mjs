@@ -33,7 +33,7 @@ const me = await req("/api/me");
 if (!me.res.ok) throw new Error(`me failed: ${JSON.stringify(me.data)}`);
 if (typeof me.data.unreadNotifications !== "number") throw new Error("unreadNotifications missing");
 
-const patched = await req("/api/projects/harbor", {
+const patched = await req("/api/repos/harbor", {
   method: "PATCH",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({
@@ -43,15 +43,15 @@ const patched = await req("/api/projects/harbor", {
 });
 if (!patched.res.ok) throw new Error(`project patch failed: ${JSON.stringify(patched.data)}`);
 
-const project = await req("/api/projects/harbor");
-if (project.data.project?.description !== "Harbor workspace used to verify Relay handoff and GitHub sync.") {
+const project = await req("/api/repos/harbor");
+if (project.data.repo?.description !== "Harbor workspace used to verify Relay handoff and GitHub sync.") {
   throw new Error("project description did not persist");
 }
-if (project.data.project?.repoUrl !== "https://github.com/ahmedGamalhamed/relay") {
+if (project.data.repo?.repoUrl !== "https://github.com/ahmedGamalhamed/relay") {
   throw new Error("project repo URL did not persist");
 }
 
-const github = await req("/api/projects/harbor/github");
+const github = await req("/api/repos/harbor/github");
 if (!github.res.ok) throw new Error(`github sync failed: ${JSON.stringify(github.data)}`);
 if (github.data.repo?.fullName !== "ahmedGamalhamed/relay") {
   throw new Error(`unexpected github repo: ${JSON.stringify(github.data.repo)}`);
@@ -64,7 +64,7 @@ const created = await req("/api/work", {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({
-    projectId: project.data.project.id,
+    repoId: project.data.repo.id,
     type: "task",
     title: "Gap close handoff check",
     status: "inbox",

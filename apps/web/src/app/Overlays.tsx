@@ -9,7 +9,7 @@ import { api, useApi, useWorkspace } from "./api";
 import FormDialog from "./FormDialog";
 import { capitalize, workPath } from "./logic";
 import { WorkList } from "./parts";
-import type { Project, WorkItem } from "./types";
+import type { Repo, WorkItem } from "./types";
 
 export function SearchDialog({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState("");
@@ -26,8 +26,8 @@ export function SearchDialog({ onClose }: { onClose: () => void }) {
 }
 
 type CaptureProps = {
-  projectId?: string;
-  /** Opened from a project, which settles the project, and the type too for an issue. */
+  repoId?: string;
+  /** Opened from a repo, which settles that, and the type too for an issue. */
   adding?: "work" | "issue";
   /** The column it was opened from. */
   status?: WorkStatus;
@@ -35,10 +35,10 @@ type CaptureProps = {
 };
 const captureTitles = { work: "Add work", issue: "Add issue" };
 
-export function CaptureDialog({ projectId: first, adding, status: column = "backlog", onClose }: CaptureProps) {
+export function CaptureDialog({ repoId: first, adding, status: column = "backlog", onClose }: CaptureProps) {
   const { me, refresh } = useWorkspace();
-  const [chosen, setChosen] = useState(first || me.projects[0]?.id);
-  const projectId = chosen || me.projects[0]?.id; // The first project can arrive while this is open.
+  const [chosen, setChosen] = useState(first || me.repos[0]?.id);
+  const repoId = chosen || me.repos[0]?.id; // The first repo can arrive while this is open.
   const [type, setType] = useState(adding === "issue" ? "issue" : adding === "work" ? "task" : "idea");
   const [status, setStatus] = useState(column);
   const [title, setTitle] = useState("");
@@ -53,7 +53,7 @@ export function CaptureDialog({ projectId: first, adding, status: column = "back
       </Dialog>
     );
   }
-  if (!me.projects.length) {
+  if (!me.repos.length) {
     return (
       <Dialog title="Capture work" onClose={onClose}>
         <p className="text-sm text-muted">There's no project to save it in yet. Your agent creates one the first time it opens a repo, or you can make one with New project on Home.</p>
@@ -67,7 +67,7 @@ export function CaptureDialog({ projectId: first, adding, status: column = "back
       action={`Save to ${COLUMN_NAMES[status]}`}
       onClose={onClose}
       save={async () => {
-        setSaved(await api<WorkItem>("work", { method: "POST", body: { projectId, type, title, status } }));
+        setSaved(await api<WorkItem>("work", { method: "POST", body: { repoId, type, title, status } }));
         await refresh();
       }}
     >
@@ -75,8 +75,8 @@ export function CaptureDialog({ projectId: first, adding, status: column = "back
       <div className="grid gap-4 sm:grid-cols-2">
         {!adding && (
           <Field label="Project">
-            <Select value={projectId} onChange={(event) => setChosen(event.target.value)}>
-              {me.projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+            <Select value={repoId} onChange={(event) => setChosen(event.target.value)}>
+              {me.repos.map((repo) => <option key={repo.id} value={repo.id}>{repo.name}</option>)}
             </Select>
           </Field>
         )}
@@ -107,9 +107,9 @@ export function NewProjectDialog({ onClose }: { onClose: () => void }) {
       action="Create project"
       onClose={onClose}
       save={async () => {
-        const project = await api<Project>("projects", { method: "POST", body: { name } });
+        const repo = await api<Repo>("repos", { method: "POST", body: { name } });
         await refresh();
-        navigate(`/app/projects/${project.slug}`);
+        navigate(`/app/projects/${repo.slug}`);
       }}
     >
       <Field label="Name"><Input required value={name} onChange={(event) => setName(event.target.value)} /></Field>

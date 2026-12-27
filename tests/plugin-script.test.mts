@@ -2217,7 +2217,7 @@ describe("with the real API", { concurrency: false }, () => {
 
   test("a task finished by its number, or a link with it, is Verified", async (t) => {
     const { relay, start, tool, command, run, task } = await real(t);
-    assert.equal((await relay.api("projects/app", { method: "PATCH", body: { requireProof: true } })).status, 200);
+    assert.equal((await relay.api("repos/app", { method: "PATCH", body: { requireProof: true } })).status, 200);
     await start("session-start-startup", "s1");
     await run("user-prompt");
     for (const [title, id] of [["Search", "LOC-1"], ["Filters", "https://relay.test/app/work/loc-2"]]) {
@@ -2231,7 +2231,7 @@ describe("with the real API", { concurrency: false }, () => {
 
   test("a resumed session whose check is held back by number is told the id, and is Verified by it", async (t) => {
     const { relay, w, start, tool, command, task } = await real(t);
-    assert.equal((await relay.api("projects/app", { method: "PATCH", body: { requireProof: true } })).status, 200);
+    assert.equal((await relay.api("repos/app", { method: "PATCH", body: { requireProof: true } })).status, 200);
     // Another task's failure is lost.
     await start("session-start-startup", "s2");
     await task("Filters");
@@ -2605,7 +2605,7 @@ describe("with the real API", { concurrency: false }, () => {
 
   /** Each case gets a session of its own, which knows the checks listed then. A step is what happened to a command, or an edit. */
   const verdictAfter = async (r: Awaited<ReturnType<typeof real>>, name: string, listed: string[], steps: Array<[how: "fail" | "pass" | "edit", what: string]>, later = listed) => {
-    const list = async (requiredChecks: string[]) => assert.equal((await r.relay.api("projects/app", { method: "PATCH", body: { requiredChecks } })).status, 200);
+    const list = async (requiredChecks: string[]) => assert.equal((await r.relay.api("repos/app", { method: "PATCH", body: { requiredChecks } })).status, 200);
     await list(listed);
     await r.start("session-start-startup", name);
     const id = await r.task(name);
@@ -2640,7 +2640,7 @@ describe("with the real API", { concurrency: false }, () => {
     const r = await real(t);
     const { w, relay, start, tool, task, extra } = r;
     const [chain] = ENV_CHAINS;
-    assert.equal((await relay.api("projects/app", { method: "PATCH", body: { requiredChecks: [chain] } })).status, 200);
+    assert.equal((await relay.api("repos/app", { method: "PATCH", body: { requiredChecks: [chain] } })).status, 200);
     await start("session-start-startup", "s1");
     const FAILED = /^Built, but Unverified\. pnpm test failed and hasn't passed since\./;
     // [what was noted, what ran, what is sent, what is said once the chain has passed]
@@ -2687,7 +2687,7 @@ describe("with the real API", { concurrency: false }, () => {
     const r = await real(t);
     const { w, relay, start, tool, task, extra } = r;
     const command = "git submodule update --init && pnpm test";
-    assert.equal((await relay.api("projects/app", { method: "PATCH", body: { requiredChecks: [command], requireProof: true } })).status, 200);
+    assert.equal((await relay.api("repos/app", { method: "PATCH", body: { requiredChecks: [command], requireProof: true } })).status, 200);
     await start("session-start-startup", "s1");
     const id = await task("Submodules");
     await tool("claim_work", { id });

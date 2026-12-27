@@ -169,13 +169,13 @@ test("every reply about a ticket has its number, and a new one's names the team"
   const numberIn = (items: any[]) => items.find((item) => item.id === made.id).number;
   const get = async (path: string) => json(await relay.api(path));
   assert.equal(numberIn((await get("home")).active), "SAM-1");
-  assert.equal(numberIn((await get("projects/app")).items), "SAM-1");
+  assert.equal(numberIn((await get("repos/app")).items), "SAM-1");
   assert.equal(numberIn(await get("work")), "SAM-1");
   assert.equal(numberIn(await get("search?q=search")), "SAM-1");
   assert.equal((await get(`work/${made.id}`)).item.number, "SAM-1");
   assert.equal((await get(`work/${made.id}/resume`)).item.number, "SAM-1");
-  const { projectId } = (await get(`work/${made.id}`)).item;
-  const byPerson = await json(await relay.api("work", { method: "POST", body: { projectId, type: "task", title: "Mine" } }));
+  const { repoId } = (await get(`work/${made.id}`)).item;
+  const byPerson = await json(await relay.api("work", { method: "POST", body: { repoId, type: "task", title: "Mine" } }));
   assert.equal(byPerson.number, "SAM-3");
 });
 
@@ -226,9 +226,9 @@ test("the app can name a parent by its number", async () => {
   const { relay, ticket } = await setup();
   const { id } = await ticket("Search");
   const child = await ticket("Filters");
-  const { projectId } = (await json(await relay.api("work/SAM-1"))).item;
+  const { repoId } = (await json(await relay.api("work/SAM-1"))).item;
   const send = (path: string, method: string, body: unknown) => relay.api(path, { method, body });
-  const made = await send("work", "POST", { projectId, type: "task", title: "Sort", parentId: "sam-1" });
+  const made = await send("work", "POST", { repoId, type: "task", title: "Sort", parentId: "sam-1" });
   assert.deepEqual([made.status, (await json(made)).parentId], [201, id]);
   const parent = () => (relay.sqlite.prepare("SELECT parent_id FROM work_items WHERE id = ?").get(child.id) as any).parent_id;
   assert.equal((await send("work/SAM-2", "PATCH", { parentId: "SAM-1" })).status, 200);
@@ -237,7 +237,7 @@ test("the app can name a parent by its number", async () => {
     relay.sqlite.exec("UPDATE work_items SET parent_id = NULL");
     assert.equal((await send("work/SAM-2", "PATCH", { parentId: link })).status, 200, link);
     assert.equal(parent(), id, link);
-    const linked = await send("work", "POST", { projectId, type: "task", title: "Sort", parentId: link });
+    const linked = await send("work", "POST", { repoId, type: "task", title: "Sort", parentId: link });
     assert.deepEqual([linked.status, (await json(linked)).parentId], [201, id], link);
   }
   // Not itself, not one that doesn't exist, and not a project, whatever its slug.
@@ -245,7 +245,7 @@ test("the app can name a parent by its number", async () => {
     const res = await send("work/SAM-2", "PATCH", { parentId });
     assert.deepEqual([res.status, await json(res)], [404, { error: "Parent not found" }], parentId);
   }
-  assert.equal((await send("work", "POST", { projectId, type: "task", title: "Sort", parentId: "SAM-99" })).status, 404);
+  assert.equal((await send("work", "POST", { repoId, type: "task", title: "Sort", parentId: "SAM-99" })).status, 404);
   assert.equal(parent(), id);
   assert.equal((await send("work/SAM-2", "PATCH", { parentId: null })).status, 200);
   assert.equal(parent(), null);
@@ -281,7 +281,7 @@ test("only fields that hold a ticket's id take a number", async () => {
   assert.equal((await ok("open_project", { project: "app-1" })).project.slug, "app-1");
   await ok("create_work", { project: "https://relay.test/app/projects/app-1", type: "task", title: "In App 1" });
   assert.deepEqual((await ok("list_work", { project: "app-1" })).work.map((item: any) => item.number), ["APP-2"]);
-  assert.equal((await json(await relay.api("projects/app-1"))).project.slug, "app-1");
+  assert.equal((await json(await relay.api("repos/app-1"))).repo.slug, "app-1");
   // A link to a project is no ticket, whatever its slug.
   assert.equal((await relay.call(token, "update_work", { id: "https://relay.test/app/projects/app-1", title: "Wrong" })).error, "Work item not found");
   const child = { project: "app-1", type: "task", title: "Child", parentId: "https://relay.test/app/projects/app-1" };
@@ -404,7 +404,7 @@ async function tested(v: string, requireProof = true) {
   last = 0;
   const made = await setup();
   const { relay, token, ok, ticket } = made;
-  assert.equal((await relay.api("projects/app", { method: "PATCH", body: { requireProof } })).status, 200);
+  assert.equal((await relay.api("repos/app", { method: "PATCH", body: { requireProof } })).status, 200);
   const report = async (over: Record<string, unknown>) => {
     const body = JSON.stringify({ v, agent: "claude-code", session: "s1", folder: "f1", machine: "studio", sentAt: tick(), ...over });
     const res = await handleApi(new Request("https://relay.test/api/agent/report", { method: "POST", headers: { authorization: `Bearer ${token}` }, body }), "agent/report");
@@ -505,7 +505,7 @@ async function shared(requireProof = true) {
   last = 0;
   const made = await setup();
   const { relay, token, ok, ticket } = made;
-  await relay.api("projects/app", { method: "PATCH", body: { requireProof } });
+  await relay.api("repos/app", { method: "PATCH", body: { requireProof } });
   const { id } = await ticket("Search");
   await ticket("Another");
   const agent = (v: string, session: string, agentId?: string) => {
@@ -656,7 +656,7 @@ test("the hint to use the id is left out where the id changes nothing", async ()
   for (const requireProof of [false, true]) {
     const { relay, token, ok } = await tested("0.2.0", false);
     assert.match((await ok("mark_built", { id: "SAM-1" })).proof, /Name the task by its id/);
-    await relay.api("projects/app", { method: "PATCH", body: { requireProof } });
+    await relay.api("repos/app", { method: "PATCH", body: { requireProof } });
     const { data, error } = await relay.call(token, "update_work", { id: "SAM-1", status: "released" });
     const said = requireProof ? error! : data.proof;
     assert.match(said, /The latest facts didn't arrive\./);
@@ -672,7 +672,7 @@ test("a refusal names the id only where that helps", async () => {
   assert.ok(!error!.includes(id));
   // Nobody knows which plugin a session has whose claim never arrived.
   const other = await setup();
-  await other.relay.api("projects/app", { method: "PATCH", body: { requireProof: true } });
+  await other.relay.api("repos/app", { method: "PATCH", body: { requireProof: true } });
   const made = await other.ticket("Search");
   await other.ok("leave_handoff", { id: "SAM-1", summary: "Done", nextAction: "Ship" });
   assert.ok((await other.relay.call(other.token, "mark_built", { id: "SAM-1" })).error!.includes(`Name the task by its id, ${made.id}`));

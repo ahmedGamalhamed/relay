@@ -150,7 +150,7 @@ export function WorkList({ items, empty = "Nothing here", actions }: { items: Wo
   return (
     <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
       {items.map((item) => {
-        const project = me.projects.find((entry) => entry.id === item.projectId)?.name;
+        const repo = me.repos.find((entry) => entry.id === item.repoId)?.name;
         const handoff = item.latestHandoff;
         // The actions sit under the link on a phone and beside it on wider screens.
         return (
@@ -159,7 +159,7 @@ export function WorkList({ items, empty = "Nothing here", actions }: { items: Wo
               <span className="flex h-5 items-center"><Status status={item.status} hideLabel /></span>
               <span className="min-w-0 flex-1">
                 <span className="block text-sm font-medium break-words"><Named item={item} /></span>
-                <span className="mt-0.5 block text-[13px] break-words text-faint">{[project, capitalize(item.type), item.priority || item.severity, mergeLabel(item)].filter(Boolean).join(" · ")}{verdictWords(item) && <> · <Verdict item={item} /></>}</span>
+                <span className="mt-0.5 block text-[13px] break-words text-faint">{[repo, capitalize(item.type), item.priority || item.severity, mergeLabel(item)].filter(Boolean).join(" · ")}{verdictWords(item) && <> · <Verdict item={item} /></>}</span>
                 {actions && item.follows && <span className="mt-1 block text-[13px] break-words text-muted">From: <Named item={item.follows} /></span>}
                 {handoff && <span className="mt-1 block text-[13px] break-words text-muted">{handoff.nextAction ? `Next: ${handoff.nextAction}` : handoff.summary}</span>}
               </span>

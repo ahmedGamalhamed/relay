@@ -321,9 +321,9 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
     mcp,
     call,
     addProject: (repo = "acme/app") =>
-      api("projects", { method: "POST", body: { name: "App", repoUrl: `https://github.com/${repo}` } }),
+      api("repos", { method: "POST", body: { name: "App", repoUrl: `https://github.com/${repo}` } }),
     sync: async () => {
-      const res = await api("projects/app/github");
+      const res = await api("repos/app/github");
       return { status: res.status, body: (await res.json()) as any };
     },
     user: () => sqlite.prepare("SELECT * FROM users").get() as Record<string, any>,

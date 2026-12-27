@@ -2,13 +2,13 @@
 import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
-import { agentRuns, projects, runChecks, sessions, teams, workItems } from "../db/schema";
+import { agentRuns, repos, runChecks, sessions, teams, workItems } from "../db/schema";
 import { landing } from "./columns";
 import { claimsOf, contentRead, firstClaim, knownCheck, knownContent, offsets, type Facts, type StoredState } from "./facts";
 import { givenStatus } from "./given-status";
 import { handoffWrites, type WrittenHandoff } from "./handoff";
 import { now } from "./ids";
-import { ownChecks, type ProjectRow } from "./projects";
+import { ownChecks, type RepoRow } from "./repos";
 import { cut, decideLast, decideProof, fewChecks, isFailure, isNotHere, NOT_ARRIVED, placeOf, UNSURE, type Proof } from "./proof";
 import type { WorkRow } from "./work";
 
@@ -46,10 +46,10 @@ const sendsForNumbers = sql<number>`(agent_runs.stopped IS 'ended' OR agent_runs
       AND (main.stopped IS 'ended' OR main.script_version <> ${BEFORE_NUMBERS}))`.as("sends_for_numbers");
 
 /** What is known about a task: its runs, everything they checked, and who has claimed it, newest first. */
-async function readTask(db: Db, { id, projectId }: WorkRow) {
-  const [[current], [project], runs, checks, claims] = await db.batch([
+async function readTask(db: Db, { id, repoId }: WorkRow) {
+  const [[current], [repo], runs, checks, claims] = await db.batch([
     db.select({ item: workItems, was: asRead(id).as("as_read") }).from(workItems).where(eq(workItems.id, id)),
-    db.select().from(projects).where(eq(projects.id, projectId)),
+    db.select().from(repos).where(eq(repos.id, repoId)),
     db
       .select({ run: agentRuns, firstClaim, sendsForNumbers })
       .from(agentRuns)
@@ -58,7 +58,7 @@ async function readTask(db: Db, { id, projectId }: WorkRow) {
     db.select().from(sessions).where(eq(sessions.workItemId, id)).orderBy(desc(sessions.startedAt), sql`rowid DESC`),
   ]);
   if (!current) throw new Error("Work item not found");
-  return { ...current, project, runs: runs.map(readRun), checks, claims };
+  return { ...current, repo, runs: runs.map(readRun), checks, claims };
 }
 
 /** A run with its computer's times made comparable with ours. */
@@ -130,13 +130,13 @@ function provesByNumber({ runs, claims }: Task, run: TaskRun) {
 }
 
 function judge(task: Task, by: By): Proof {
-  const { item, project, runs } = task;
+  const { item, repo, runs } = task;
   if (!runs.length) return NONE;
   const checks = task.checks.map((check) => {
     const run = runs.find((entry) => entry.id === check.runId);
     return { ...check, earliest: run?.earliest(run.onComputer(check.ranAt)) };
   });
-  const required = ownChecks(project);
+  const required = ownChecks(repo);
   if (by.type === "merge") {
     // The pull request can hold commits that the run never had, and the folder changes that were never pushed.
     const run = lastRun(task);
@@ -189,7 +189,7 @@ const claimFirst = (then: string) =>
   `If this session started with a Versolle brief, claim the task with claim_work, run its checks${then.includes(" and ") ? "," : " and"} ${then}.`;
 
 /** What an agent can do to prove the task, ending with `then`. `kept` says the verdict is from earlier. */
-function howTo({ item, project, runs }: Task, proof: Proof, then: string, kept: boolean): string {
+function howTo({ item, repo, runs }: Task, proof: Proof, then: string, kept: boolean): string {
   if (isNotHere(proof)) {
     return `To prove it, start a session in that folder, if it is a worktree or repo of its own, claim the task there with claim_work and run its checks. Then ${then}.`;
   }
@@ -200,7 +200,7 @@ function howTo({ item, project, runs }: Task, proof: Proof, then: string, kept: 
   }
   const { rerun } = proof;
   // A listed check is given as it is listed. Any other is also given in words, as Windows PowerShell has no "&&".
-  const place = rerun !== null && !ownChecks(project).includes(rerun) ? placeOf(rerun) : null;
+  const place = rerun !== null && !ownChecks(repo).includes(rerun) ? placeOf(rerun) : null;
   const where = place ? `in the ${place.folder} folder (\`${rerun}\`), on its own and` : "in the repo's main folder, on its own and";
   const run = rerun === null ? "run all the project's tests on their own, without a pipe" : `run \`${place?.command ?? rerun}\` ${where} without a pipe`;
   const steps = isFailure(proof) ? `fix that, then ${run}, or run the same command again` : run;
@@ -238,9 +238,9 @@ function decide(task: Task, status: string, by: By, instead: string): { proof: P
   // Without a report for this verdict, it matters whether the last claim could bring one.
   const unclaimed = (kept || nothingNew) && !lastClaimReports(task);
   // By its id a plugin can send proof that it can't send, or holds back, by number. Without a plugin there is none to send.
-  const byId = by.type === "agent" && by.byNumber && !kept && (proof.reason === NOT_ARRIVED || (proof.verdict === "none" && task.project.requireProof));
+  const byId = by.type === "agent" && by.byNumber && !kept && (proof.reason === NOT_ARRIVED || (proof.verdict === "none" && task.repo.requireProof));
   const useId = byId ? `Name the task by its id, ${item.id}, as proof doesn't always arrive for a number.` : "";
-  if (by.type === "agent" && task.project.requireProof && proof.verdict !== "verified" && !(kept && item.status === status)) {
+  if (by.type === "agent" && task.repo.requireProof && proof.verdict !== "verified" && !(kept && item.status === status)) {
     const then = kept ? "mark it built again and release it" : "try again";
     const why = unclaimed
       ? [noReport(task), useId, claimFirst(then), askPerson(status, kept)]
@@ -292,7 +292,7 @@ async function landingOf(db: Db, { teamId }: WorkRow, status: string) {
 
 /**
  * Sets a task's status. Built and released come with a verdict: judged when the task gets there, and kept when a built
- * one is released. Any other status clears it. Where the project requires proof, an agent without it is refused.
+ * one is released. Any other status clears it. Where the repo requires proof, an agent without it is refused.
  *
  * Another call can change the task between the reading and the writing. So everything is written at once, and only if
  * the task is still as it was read. If it isn't, it is read and judged again. `says` tells an agent about the verdict,
@@ -374,9 +374,9 @@ export async function leaveHandoff(
 }
 
 /** The verdict a new task starts with. No run has worked on it, so a built one has no proof. */
-export function firstVerdict(project: ProjectRow, status: string, by: By) {
+export function firstVerdict(repo: RepoRow, status: string, by: By) {
   if (!DONE.includes(status)) return { proof: null, builtBy: null };
-  if (by.type === "agent" && project.requireProof) {
+  if (by.type === "agent" && repo.requireProof) {
     const then = `mark it built${status === "released" ? " and release it" : ""}`;
     throw refusal(
       status,

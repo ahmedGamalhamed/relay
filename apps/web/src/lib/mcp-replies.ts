@@ -21,7 +21,7 @@ export const TOPICS_BRIEF_BUDGET = 3000;
 type Item = {
   id: string;
   number: string | null;
-  projectId: string;
+  repoId: string;
   type: string;
   title: string;
   body: string;
@@ -45,7 +45,7 @@ type Handoff = {
 };
 type Session = { actorName: string; machine: string | null; status: string };
 type Comment = { authorName: string; body: string; createdAt: number };
-type ProjectRef = { id: string; slug: string };
+type RepoRef = { id: string; slug: string };
 
 function withoutEmpty<T extends object>(value: T): Partial<T> {
   return Object.fromEntries(
@@ -59,7 +59,7 @@ export function replyText(data: unknown): string {
 
 export function listReply(
   items: Item[],
-  projects: ProjectRef[],
+  repos: RepoRef[],
   filter: { status?: string; query?: string; offset?: number } = {},
   first?: Item,
 ) {
@@ -77,7 +77,7 @@ export function listReply(
     type: item.type,
     status: item.status,
     priority: item.priority,
-    project: projects.find((project) => project.id === item.projectId)?.slug,
+    project: repos.find((repo) => repo.id === item.repoId)?.slug,
   }));
   return rows.length > end ? { work, more: rows.length - end } : { work };
 }
@@ -151,7 +151,7 @@ export function workReply(item: Item, comments: Comment[], handoff: Handoff | nu
 }
 
 export function openReply(input: {
-  project: { slug: string; name: string; repoUrl: string | null };
+  repo: { slug: string; name: string; repoUrl: string | null };
   created: boolean;
   brief: WorkspaceBrief;
   notes: unknown;
@@ -162,10 +162,10 @@ export function openReply(input: {
   inFlight: Array<{ workItemId: string | null; number: string | null; actorName: string; machine: string | null }>;
   handoffs: Record<string, Handoff>;
 }) {
-  const { project, created, brief, notes, topics, work, inbox, backlog, inFlight, handoffs } = input;
+  const { repo, created, brief, notes, topics, work, inbox, backlog, inFlight, handoffs } = input;
   const resumes = Object.fromEntries(Object.entries(handoffs).map(([itemId, handoff]) => [itemId, resume(handoff)]));
   return {
-    project: { slug: project.slug, name: project.name, repoUrl: project.repoUrl },
+    project: { slug: repo.slug, name: repo.name, repoUrl: repo.repoUrl },
     created,
     ...briefReply(brief, true),
     notes,
@@ -187,13 +187,13 @@ export function topicsForBrief(topics: Array<{ name: string; description: string
   );
 }
 
-type FoundNote = { id: string; title: string; body: string; projectId: string | null; topicId: string | null };
+type FoundNote = { id: string; title: string; body: string; repoId: string | null; topicId: string | null };
 
-/** A search's notes. Topic notes are long and shared by every project, so only the first ones bring their text. */
+/** A search's notes. Topic notes are long and shared by every repo, so only the first ones bring their text. */
 export function notesFound(rows: FoundNote[], topicNames: Map<string, string>, budget = TOPIC_BUDGET): object[] {
   let used = 0;
-  return rows.map(({ id, title, body, projectId, topicId }) => {
-    if (!topicId) return { id, title, body, scope: projectId ? "project" : "workspace" };
+  return rows.map(({ id, title, body, repoId, topicId }) => {
+    if (!topicId) return { id, title, body, scope: repoId ? "project" : "workspace" };
     const fits = (used += body.length) <= budget;
     return { id, title, ...(fits ? { body } : {}), scope: "topic", topic: topicNames.get(topicId) };
   });

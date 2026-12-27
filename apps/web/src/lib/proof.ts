@@ -1,8 +1,8 @@
 // Turns the checks an agent ran into Verified or Unverified. When in doubt it is Unverified.
 
 /**
- * One check as it ran. `contentId` names the folder's content at the time, `listed` the project's own check it was, or the
- * project's chain it ran inside.
+ * One check as it ran. `contentId` names the folder's content at the time, `listed` the repo's own check it was, or the
+ * repo's chain it ran inside.
  * Checks of different runs come from different clocks: `ranAt` is then the latest it can have run, `earliest` the
  * earliest, if that is known.
  */
@@ -82,7 +82,7 @@ const UNKNOWN_BECAUSE = {
   changed: (name: string) => `Code changed while ${name} ran, so its result is unknown.`,
 };
 
-/** Whether a check ran inside a chain that the project lists, on files the chain may have swapped. `listed` is that chain. */
+/** Whether a check ran inside a chain that the repo lists, on files the chain may have swapped. `listed` is that chain. */
 const isInside = (row: CheckRow) => row.listed !== null && row.listed !== row.shown;
 
 // A listed check is known by its text as well, so that it clears across computers. A chain runs from the repo's root and
@@ -113,7 +113,7 @@ function blocking(rows: CheckRow[], contentId: string | null): { failure: CheckR
     (failure) => failure.contentId !== null || here.some((r) => r.result === "passed" && sameCheck(r, failure) && !isLater(r, failure)),
   );
   const open = standing(rows);
-  // Of failures at the same time, the project's own check is the one to report.
+  // Of failures at the same time, the repo's own check is the one to report.
   const isOwn = (row: CheckRow) => row.listed !== null && !isInside(row);
   const failure = [...open, ...undone].sort((a, b) => a.ranAt - b.ranAt || Number(isOwn(a)) - Number(isOwn(b))).at(-1);
   return failure && { failure, says: open.includes(failure) ? "failed and hasn't passed since" : "failed on the current code" };
@@ -172,7 +172,7 @@ export const PASSED = "Checks passed on the current code.";
 export const UNSURE = "Couldn't confirm what the code looks like now.";
 
 /**
- * `required` are the project's own checks, and `fresh` says the latest facts arrived. `read` is when the content id was
+ * `required` are the repo's own checks, and `fresh` says the latest facts arrived. `read` is when the content id was
  * read. It only decides what is said of each check, never the verdict.
  */
 export function decideProof(input: { checks: CheckRow[]; contentId: string | null; read?: Read; required: string[]; fresh: boolean }): Proof {
@@ -202,18 +202,18 @@ export function decideProof(input: { checks: CheckRow[]; contentId: string | nul
 
   if (!fresh) return unverified(NOT_ARRIVED, null);
 
-  // A command only the project's list knows can't be asked for once it has left the list.
+  // A command only the repo's list knows can't be asked for once it has left the list.
   const gone = (row: CheckRow) => row.kind === "listed" && !required.includes(row.core);
   const blocked = blocking(rows.filter((row) => !gone(row)), contentId);
   if (blocked) {
     const { failure, says } = blocked;
-    // A listed check is run as listed: the plain command may not work in this project.
+    // A listed check is run as listed: the plain command may not work in this repo.
     const listed = failure.listed !== null && required.includes(failure.listed) ? failure.listed : null;
     const rerun = listed !== null && isInside(failure) ? listed : again({ ...failure, core: listed ?? failure.core });
     return unverified(`${inFolder(failure.shown, failure.subdir)} ${says}.`, rerun);
   }
 
-  // Said before asking for the project's checks: here they would pass on code that nobody changed.
+  // Said before asking for the repo's checks: here they would pass on code that nobody changed.
   const notHere = (row: CheckRow | undefined) => (row && isElsewhere(row) ? unverified(`${inFolder(row.shown, row.subdir)} ${NOT_HERE}`, null) : null);
   const lastTest = rows.filter((row) => row.kind === "test").at(-1);
   const last = notHere(lastTest ?? rows.at(-1));

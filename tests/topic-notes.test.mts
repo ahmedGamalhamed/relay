@@ -57,7 +57,7 @@ async function setup() {
       id: noteId,
       title: note.title,
       body: note.body,
-      projectId: null,
+      repoId: null,
       topicId,
     });
   };
@@ -76,12 +76,12 @@ async function refused(response: Promise<Response>, pattern: RegExp, status = 40
 
 test("a topic's notes are listed under the topic and nowhere else", async () => {
   const { relay, json, project, topic, add, ids } = await setup();
-  const note = await add({ topicId: topic.id, projectId: project.id });
+  const note = await add({ topicId: topic.id, repoId: project.id });
   assert.equal(note.topicId, topic.id);
-  assert.equal(note.projectId, null);
+  assert.equal(note.repoId, null);
   assert.deepEqual(await ids(`?topicId=${topic.id}`), [note.id]);
   assert.deepEqual(await ids(), []);
-  assert.deepEqual(await ids(`?projectId=${project.id}`), []);
+  assert.deepEqual(await ids(`?repoId=${project.id}`), []);
   const [seo] = await json(await relay.api("topics"));
   assert.equal(seo.notes, 1);
 });
@@ -153,13 +153,13 @@ test("a project note moves into a topic, and restoring the earlier version moves
   const saved = await saveProjectNote();
   const moved = await move(saved.id, topic.id);
   assert.equal(moved.topicId, topic.id);
-  assert.equal(moved.projectId, null);
+  assert.equal(moved.repoId, null);
   assert.equal(row(saved.id).topic_id, topic.id);
   assert.equal(row(saved.id).project_id, null);
   const revisions = await history(saved.id);
   assert.deepEqual(revisions.map((r: any) => r.action), ["update", "create"]);
-  assert.equal(revisions[0].projectId, project.id);
-  assert.equal(revisions[0].snapshot.projectId, project.id);
+  assert.equal(revisions[0].repoId, project.id);
+  assert.equal(revisions[0].snapshot.repoId, project.id);
 
   assert.equal((await restore(revisions[0].id)).status, 200);
   assert.equal(row(saved.id).project_id, project.id);
@@ -186,7 +186,7 @@ test("restoring a version from before topics, or from a project that is gone, ke
   assert.equal((await patch(saved.id, { body: "changed" })).status, 200);
   const [latest] = await history(saved.id);
   const { topicId: _, ...old } = latest.snapshot;
-  relay.sqlite.prepare("UPDATE revisions SET snapshot = ? WHERE id = ?").run(JSON.stringify({ ...old, projectId: null }), latest.id);
+  relay.sqlite.prepare("UPDATE revisions SET snapshot = ? WHERE id = ?").run(JSON.stringify({ ...old, repoId: null }), latest.id);
   assert.equal((await restore(latest.id)).status, 200);
   assert.equal(row(saved.id).topic_id, null);
   assert.equal(row(saved.id).body, "pnpm test");

@@ -82,7 +82,7 @@ test("opening a repo through a read-only connection never creates a project", as
 
 test("a read-only connection finds the project a full one would, and saves nothing on it", async () => {
   const { relay, reader } = await setup();
-  await relay.api("projects", { method: "POST", body: { name: "Shop" } }); // Made by hand: no repo yet.
+  await relay.api("repos", { method: "POST", body: { name: "Shop" } }); // Made by hand: no repo yet.
   await relay.addProject("acme/old");
   relay.sqlite.exec("UPDATE projects SET repo_key = NULL WHERE repo_url LIKE '%acme/old'"); // From before repo keys.
   const before = contents(relay);
@@ -95,7 +95,7 @@ test("a read-only connection finds the project a full one would, and saves nothi
 
 test("with no remote, a read-only connection isn't told to create a project", async () => {
   const { relay, reader } = await setup();
-  await relay.api("projects", { method: "POST", body: { name: "Shop" } });
+  await relay.api("repos", { method: "POST", body: { name: "Shop" } });
   const out = await relay.call(reader, "open_project", { folder: "shop" });
   assert.deepEqual(out.data.choose.map((project: any) => project.slug), ["app", "shop"]);
   assert.match(out.data.next, /one of these/);

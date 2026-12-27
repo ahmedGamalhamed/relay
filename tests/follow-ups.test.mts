@@ -111,7 +111,7 @@ test("a link copied from the app works as followsId", async () => {
 test("the app can't set follows_id on a new ticket", async () => {
   const { relay, first, row } = await setup();
   const { project_id } = row(first);
-  const res = await relay.api("work", { method: "POST", body: { projectId: project_id, type: "task", title: "Typed", followsId: first } });
+  const res = await relay.api("work", { method: "POST", body: { repoId: project_id, type: "task", title: "Typed", followsId: first } });
   assert.equal(row(((await res.json()) as { id: string }).id).follows_id, null);
 });
 

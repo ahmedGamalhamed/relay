@@ -39,13 +39,13 @@ test("recent changes lists a project's edits, newest first", async () => {
   const { relay, json } = await setup();
   const project = await json(await relay.addProject());
   const page = await json(
-    await relay.api("context", { method: "POST", body: { title: "Stack", body: "a", projectId: project.id } }),
+    await relay.api("context", { method: "POST", body: { title: "Stack", body: "a", repoId: project.id } }),
   );
   await relay.api(`context/${page.id}`, { method: "PATCH", body: { body: "b" } });
-  await relay.api("rules", { method: "POST", body: { title: "Test first", body: "Always", projectId: project.id } });
+  await relay.api("rules", { method: "POST", body: { title: "Test first", body: "Always", repoId: project.id } });
   const global = await json(await relay.api("rules", { method: "POST", body: { title: "Global rule", body: "x" } }));
   await relay.api(`rules/${global.id}`, { method: "PATCH", body: { body: "y" } });
-  const changes = await json(await relay.api(`changes?projectId=${project.id}`));
+  const changes = await json(await relay.api(`changes?repoId=${project.id}`));
   assert.deepEqual(changes.map((r: any) => r.title), ["Test first", "Stack", "Stack", "App"]);
   assert.ok(!changes.some((r: any) => r.title === "Global rule"));
 });
@@ -85,4 +85,24 @@ test("restoring a remove revision brings a note back, and a project's repo confl
   const res = await relay.api("revisions/rev_p/restore", { method: "POST" });
   assert.equal(res.status, 409);
   assert.equal((await json(res)).error, "Another project already uses this repo");
+});
+
+test("a note removed before the rename returns to its repo", async () => {
+  const { relay, json } = await setup();
+  const repo = await json(await relay.addProject());
+  const { workspace_id } = relay.sqlite.prepare("SELECT workspace_id FROM projects WHERE id = ?").get(repo.id) as { workspace_id: string };
+  // The snapshot as it was saved before the code called a codebase a repo.
+  const snapshot = JSON.stringify({ id: "n1", title: "Plan", body: "Old", removedAt: null, projectId: repo.id, topicId: null });
+  relay.sqlite
+    .prepare("INSERT INTO notes (id, workspace_id, title, body, created_at, updated_at, removed_at) VALUES ('n1', ?, 'Plan', 'New', 1, 1, 5)")
+    .run(workspace_id);
+  relay.sqlite
+    .prepare("INSERT INTO revisions (id, workspace_id, entity_type, entity_id, action, title, snapshot, changed_at) VALUES ('rev_old', ?, 'note', 'n1', 'remove', 'Plan', ?, 5)")
+    .run(workspace_id, snapshot);
+  // The app reads it under the new name, to say whether a restore would move the note.
+  const [old] = await json(await relay.api("revisions?entityType=note&entityId=n1"));
+  assert.equal(old.snapshot.repoId, repo.id);
+  assert.equal((await relay.api("revisions/rev_old/restore", { method: "POST" })).status, 200);
+  const note = relay.sqlite.prepare("SELECT project_id FROM notes WHERE id = 'n1'").get() as { project_id: string | null };
+  assert.equal(note.project_id, repo.id);
 });

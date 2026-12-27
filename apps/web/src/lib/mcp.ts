@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
 import { MCP_TOOLS, OPEN_STATUSES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import { getDb, type Db } from "../db";
-import { apiTokens, comments, projects, workItems } from "../db/schema";
+import { apiTokens, comments, repos, workItems } from "../db/schema";
 import { READ_ONLY_REFUSAL, isReadOnly, mayCall } from "./access";
 import { getTokenWorkspace } from "./auth";
 import { recordActivity } from "./activity";
@@ -33,7 +33,7 @@ import {
 } from "./mcp-replies";
 import { parseEdits, writeContext, writeRule } from "./pages";
 import type { Proof } from "./proof";
-import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
+import { createRepo, findRepoToOpen, openRepo, updateRepo } from "./repos";
 import { appLink, numbering, teamsOf, ticketFrom, written } from "./teams";
 import { getTopicByName, listTopicNames, listTopics, liveTopic, saveTopic } from "./topics";
 import { assertAllowed, countWork, createWorkItem, readWork, searchedNumber, total, updateWorkItem } from "./work";
@@ -74,7 +74,7 @@ function count(value: unknown) {
 const TICKET_TOOLS = ["get_work", "update_work", "claim_work", "resume_work", "comment_work", "update_progress", "leave_handoff", "block_work", "mark_built"];
 
 /**
- * People paste links from the app where a tool wants an id or a project slug, and use a ticket's number for its id. Only
+ * People paste links from the app where a tool wants an id or a repo slug, and use a ticket's number for its id. Only
  * in a ticket's fields, because a slug such as app-1 looks like a number. `byNumber` says that "id" was one.
  */
 async function idsFromLinks(db: Db, workspaceId: string, tool: string, args: Record<string, unknown>) {
@@ -95,8 +95,8 @@ async function idsFromLinks(db: Db, workspaceId: string, tool: string, args: Rec
   return { args: out, byNumber };
 }
 
-async function findProject(db: Db, workspaceId: string, key: string) {
-  const rows = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
+async function findRepo(db: Db, workspaceId: string, key: string) {
+  const rows = await db.select().from(repos).where(eq(repos.workspaceId, workspaceId));
   return rows.find((row) => row.id === key || row.slug === key) || null;
 }
 
@@ -116,11 +116,11 @@ async function createWork(
   type: string,
   args: Record<string, unknown>,
 ) {
-  const project = await findProject(db, workspaceId, String(args.project || ""));
-  if (!project) throw new Error("Project not found");
+  const repo = await findRepo(db, workspaceId, String(args.project || ""));
+  if (!repo) throw new Error("Project not found");
   const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
   const input = {
-    projectId: project.id,
+    repoId: repo.id,
     type,
     title: String(args.title || ""),
     body: typeof args.body === "string" ? args.body : undefined,
@@ -139,8 +139,8 @@ async function createWork(
   return { ...reply, ...(item.proof && { proof: (JSON.parse(item.proof) as Proof).reason }) };
 }
 
-async function inFlight(db: Db, workspaceId: string, projectId?: string) {
-  const open = await openSessions(db, workspaceId, projectId);
+async function inFlight(db: Db, workspaceId: string, repoId?: string) {
+  const open = await openSessions(db, workspaceId, repoId);
   return open.map(({ workItemId, workItem, actorName, machine }) => ({ workItemId, number: workItem?.number ?? null, actorName, machine }));
 }
 
@@ -150,13 +150,13 @@ async function unfiled(db: Db, workspaceId: string, workItemId: string, remainin
   return found ? { leftovers: found } : {};
 }
 
-// Pages and rules belong to one project or to the whole workspace.
-async function scopeProject(db: Db, workspaceId: string, args: Record<string, unknown>, what: string) {
+// Pages and rules belong to one repo or to the whole workspace.
+async function scopeRepo(db: Db, workspaceId: string, args: Record<string, unknown>, what: string) {
   if (args.scope === "workspace") return null;
   if (!args.project) throw new Error(`project is required for a project ${what}`);
-  const project = await findProject(db, workspaceId, String(args.project));
-  if (!project) throw new Error("Project not found");
-  return project.id;
+  const repo = await findRepo(db, workspaceId, String(args.project));
+  if (!repo) throw new Error("Project not found");
+  return repo.id;
 }
 
 function howToChoose(any: boolean, readOnly: boolean) {
@@ -187,50 +187,50 @@ async function callTool(
       await db.update(apiTokens).set({ machine }).where(eq(apiTokens.id, token.id));
     }
     const who = whoFor(token, args);
-    const wanted = { repoUrl: text(args.repoUrl), folder: text(args.folder), project: text(args.project), create: args.create === true };
+    const wanted = { repoUrl: text(args.repoUrl), folder: text(args.folder), repo: text(args.project), create: args.create === true };
     const readOnly = isReadOnly(token);
-    const opened = readOnly ? await findProjectToOpen(db, workspaceId, wanted) : await openProject(db, workspaceId, wanted, who);
+    const opened = readOnly ? await findRepoToOpen(db, workspaceId, wanted) : await openRepo(db, workspaceId, wanted, who);
     if ("choose" in opened) return { choose: opened.choose, next: howToChoose(opened.choose.length > 0, readOnly) };
-    const { project, created } = opened;
-    const open = await readWork(db, workspaceId, ["active", "next", "blocked"], { projectId: project.id });
-    const waiting = await countWork(db, workspaceId, ["inbox", "backlog"], { projectId: project.id });
+    const { repo, created } = opened;
+    const open = await readWork(db, workspaceId, ["active", "next", "blocked"], { repoId: repo.id });
+    const waiting = await countWork(db, workspaceId, ["inbox", "backlog"], { repoId: repo.id });
     const handoffs: Record<string, NonNullable<Awaited<ReturnType<typeof getLatestHandoff>>>> = {};
     for (const item of open.filter((entry) => entry.status === "active")) {
       const latest = await getLatestHandoff(db, item.id);
       if (latest) handoffs[item.id] = latest;
     }
     return openReply({
-      project,
+      repo,
       created,
-      brief: await getWorkspaceBrief(db, workspaceId, project.id),
-      notes: notesForBrief(await listNotes(db, workspaceId, project.id)),
+      brief: await getWorkspaceBrief(db, workspaceId, repo.id),
+      notes: notesForBrief(await listNotes(db, workspaceId, repo.id)),
       topics: topicsForBrief(await listTopicNames(db, workspaceId)),
       work: open.map(await numbering(db, workspaceId)),
       inbox: total(waiting, "inbox"),
       backlog: total(waiting, "backlog"),
-      inFlight: await inFlight(db, workspaceId, project.id),
+      inFlight: await inFlight(db, workspaceId, repo.id),
       handoffs,
     });
   }
   if (name === "create_project") {
     refuseProofSettings(args);
-    const project = await createProject(
+    const repo = await createRepo(
       db,
       workspaceId,
       { name: String(args.name || ""), description: args.description ? String(args.description) : undefined, repoUrl: args.repoUrl ? String(args.repoUrl) : null },
       whoFor(token, args),
     );
     // The Claude Code plugin reads these three (opened() in versolle.mjs), and installed copies can be older than this.
-    return { slug: project.slug, name: project.name, repoUrl: project.repoUrl };
+    return { slug: repo.slug, name: repo.name, repoUrl: repo.repoUrl };
   }
   if (name === "update_project") {
     refuseProofSettings(args);
-    const project = await findProject(db, workspaceId, String(args.project || ""));
-    if (!project) throw new Error("Project not found");
-    const changed = await updateProject(
+    const repo = await findRepo(db, workspaceId, String(args.project || ""));
+    if (!repo) throw new Error("Project not found");
+    const changed = await updateRepo(
       db,
       workspaceId,
-      project.id,
+      repo.id,
       {
         name: args.name ? String(args.name) : undefined,
         description: typeof args.description === "string" ? args.description : undefined,
@@ -250,34 +250,34 @@ async function callTool(
     if (args.scope === "topic") {
       if (!args.topic) throw new Error("topic is required for a topic note");
       const topic = await findTopic(db, workspaceId, String(args.topic), isReadOnly(token));
-      const note = await saveNote(db, workspaceId, userId, whoFor(token, args), { ...text, projectId: null, topicId: topic.id });
+      const note = await saveNote(db, workspaceId, userId, whoFor(token, args), { ...text, repoId: null, topicId: topic.id });
       return { id: note.id, title: note.title, scope: "topic", topic: topic.name };
     }
     const scope = args.scope === "workspace" ? "workspace" : "project";
-    let projectId: string | null = null;
+    let repoId: string | null = null;
     if (scope === "project") {
       if (!args.project) throw new Error("project is required for a project note");
-      const project = await findProject(db, workspaceId, String(args.project));
-      if (!project) throw new Error("Project not found");
-      projectId = project.id;
+      const repo = await findRepo(db, workspaceId, String(args.project));
+      if (!repo) throw new Error("Project not found");
+      repoId = repo.id;
     }
-    const note = await saveNote(db, workspaceId, userId, whoFor(token, args), { ...text, projectId });
+    const note = await saveNote(db, workspaceId, userId, whoFor(token, args), { ...text, repoId });
     // A topic note corrected this way stays in its topic, and the reply says so.
     if (note.topicId) {
       const { name: topic } = await liveTopic(db, workspaceId, note.topicId);
       return { id: note.id, title: note.title, scope: "topic", topic };
     }
-    return { id: note.id, title: note.title, scope: note.projectId ? "project" : "workspace" };
+    return { id: note.id, title: note.title, scope: note.repoId ? "project" : "workspace" };
   }
   if (name === "remove_note") {
     await removeNote(db, workspaceId, String(args.id || ""), whoFor(token, args), String(args.reason || "").trim() || "Removed by an agent");
     return { ok: true };
   }
   if (name === "search_notes") {
-    const project = args.project ? await findProject(db, workspaceId, String(args.project)) : null;
-    if (args.project && !project) throw new Error("Project not found");
+    const repo = args.project ? await findRepo(db, workspaceId, String(args.project)) : null;
+    if (args.project && !repo) throw new Error("Project not found");
     const topic = args.topic ? await findTopic(db, workspaceId, String(args.topic), isReadOnly(token)) : null;
-    const found = await searchNotes(db, workspaceId, project?.id ?? null, String(args.query || ""), topic?.id);
+    const found = await searchNotes(db, workspaceId, repo?.id ?? null, String(args.query || ""), topic?.id);
     const topics = found.some((note) => note.topicId) ? await listTopicNames(db, workspaceId) : [];
     return notesFound(found, new Map(topics.map((row) => [row.id, row.name])));
   }
@@ -312,18 +312,18 @@ async function callTool(
     return { name: topic.name, description: topic.description, created };
   }
   if (name === "get_workspace_brief") {
-    const project = args.project ? await findProject(db, workspaceId, String(args.project)) : null;
-    return briefReply(await getWorkspaceBrief(db, workspaceId, project?.id));
+    const repo = args.project ? await findRepo(db, workspaceId, String(args.project)) : null;
+    return briefReply(await getWorkspaceBrief(db, workspaceId, repo?.id));
   }
   if (name === "list_projects") {
-    const rows = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
+    const rows = await db.select().from(repos).where(eq(repos.workspaceId, workspaceId));
     return rows.map(({ slug, name, repoUrl }) => ({ slug, name, repoUrl }));
   }
   if (name === "get_now") {
     const rows = await readWork(db, workspaceId, ["blocked", "built", "next", "active"]);
     const items = rows.map(await numbering(db, workspaceId));
     const backlog = total(await countWork(db, workspaceId, ["backlog"]));
-    const refs = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
+    const refs = await db.select().from(repos).where(eq(repos.workspaceId, workspaceId));
     return {
       needsYou: listReply(items.filter((item) => item.status === "blocked" || item.status === "built"), refs),
       inFlight: await inFlight(db, workspaceId),
@@ -336,17 +336,17 @@ async function callTool(
     // An empty list would read as "no work", so a filter that can't match anything is an error.
     assertAllowed("status", args.status, WORK_STATUSES);
     assertAllowed("type", args.type, WORK_TYPES);
-    const refs = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
+    const refs = await db.select().from(repos).where(eq(repos.workspaceId, workspaceId));
     const key = args.project ? String(args.project) : null;
-    const project = key ? refs.find((row) => row.id === key || row.slug === key) : null;
-    if (key && !project) throw new Error("Project not found");
+    const repo = key ? refs.find((row) => row.id === key || row.slug === key) : null;
+    if (key && !repo) throw new Error("Project not found");
     const status = args.status ? String(args.status) : undefined;
-    const where = { projectId: project?.id, type: args.type ? String(args.type) : undefined };
+    const where = { repoId: repo?.id, type: args.type ? String(args.type) : undefined };
     const rows = await readWork(db, workspaceId, status ? [status] : OPEN_STATUSES, where);
     const query = typeof args.query === "string" ? args.query : undefined;
     const named = query ? await searchedNumber(db, workspaceId, query) : undefined;
     // What else the call asks for holds for it too.
-    const asked = named && (!project || named.projectId === project.id) && (!status || named.status === status) && (!where.type || named.type === where.type);
+    const asked = named && (!repo || named.repoId === repo.id) && (!status || named.status === status) && (!where.type || named.type === where.type);
     const numbered = await numbering(db, workspaceId);
     return listReply(rows.map(numbered), refs, { status, query, offset: count(args.offset) }, asked ? numbered(named) : undefined);
   }
@@ -389,7 +389,7 @@ async function callTool(
     const edits = args.edits === undefined ? undefined : parseEdits(args.edits);
     if (edits && !args.id) throw new Error("edits needs the id of an existing page");
     if (edits && args.body !== undefined) throw new Error("Pass body or edits, not both");
-    const projectId = args.id ? null : await scopeProject(db, workspaceId, args, "page");
+    const repoId = args.id ? null : await scopeRepo(db, workspaceId, args, "page");
     const page = await writeContext(
       db,
       workspaceId,
@@ -398,14 +398,14 @@ async function callTool(
         title: String(args.title || "").trim() || undefined,
         body: args.body === undefined ? undefined : String(args.body ?? ""),
         edits,
-        projectId,
+        repoId,
       },
       whoFor(token, args),
     );
-    return { id: page.id, title: page.title, scope: page.projectId ? "project" : "workspace" };
+    return { id: page.id, title: page.title, scope: page.repoId ? "project" : "workspace" };
   }
   if (name === "add_rule") {
-    const projectId = await scopeProject(db, workspaceId, args, "rule");
+    const repoId = await scopeRepo(db, workspaceId, args, "rule");
     const rule = await writeRule(
       db,
       workspaceId,
@@ -413,11 +413,11 @@ async function callTool(
         title: String(args.title || "").trim() || undefined,
         body: String(args.body ?? ""),
         enforcement: args.enforcement ? String(args.enforcement) : null,
-        projectId,
+        repoId,
       },
       whoFor(token, args),
     );
-    return { id: rule.id, title: rule.title, scope: rule.projectId ? "project" : "workspace" };
+    return { id: rule.id, title: rule.title, scope: rule.repoId ? "project" : "workspace" };
   }
   if (name === "update_rule") {
     const rule = await writeRule(
@@ -458,7 +458,7 @@ async function callTool(
       },
       args.takeover === true,
     );
-    const brief = await getWorkspaceBrief(db, workspaceId, item.projectId);
+    const brief = await getWorkspaceBrief(db, workspaceId, item.repoId);
     return startReply((await numbering(db, workspaceId))(item), latestHandoff, brief, session.id);
   }
   if (name === "update_progress" || name === "comment_work") {

@@ -67,7 +67,7 @@ async function setup() {
   const merge = (values: Partial<Pull> = {}) =>
     void relay.github.pulls.push({ number: 34, branch: "feature", base: "main", mergedAt: new Date(ago(2)).toISOString(), commits: [sha("a")], ...values });
 
-  const open = async (path = "projects/app") => {
+  const open = async (path = "repos/app") => {
     const res = await relay.api(path);
     await relay.settled();
     assert.equal(res.status, 200);
@@ -79,7 +79,7 @@ async function setup() {
     return open(path);
   };
   const patch = async (body: unknown, slug = "app") => {
-    const res = await relay.api(`projects/${slug}`, { method: "PATCH", body });
+    const res = await relay.api(`repos/${slug}`, { method: "PATCH", body });
     await relay.settled();
     return res.status;
   };
@@ -152,7 +152,7 @@ test("the project page replies before GitHub answers, then the ticket moves", as
     return relay.github.fetch(input, init);
   }) as typeof fetch;
 
-  const res = await relay.api("projects/app");
+  const res = await relay.api("repos/app");
   assert.equal(((await res.json()) as any).items[0].status, "active");
   assert.equal(relay.github.requests.filter((path) => path.startsWith("/repos/")).length, 0);
   answer();
@@ -574,9 +574,9 @@ test("a project with nothing to ask makes no request and keeps its turn", async 
 
   await relay.call(token, "create_project", { name: "Docs", repoUrl: "https://gitlab.com/acme/docs" });
   await ticket({ project: "docs" });
-  await open("projects/docs");
+  await open("repos/docs");
   run("UPDATE projects SET repo_url = NULL WHERE slug = 'docs'");
-  await open("projects/docs");
+  await open("repos/docs");
   assert.equal(github.requests.length, asked);
   assert.deepEqual(turns(), []);
 
@@ -607,7 +607,7 @@ test("without access nothing moves and the project says so, until access works",
   assert.equal(row(id).merge_checked_at, null);
   assert.equal(project().merges_problem, "no_access");
   const asked = github.requests.length;
-  assert.equal((await open()).project.mergesProblem, "no_access");
+  assert.equal((await open()).repo.mergesProblem, "no_access");
   assert.equal(github.requests.length, asked);
   github.readers = null;
   await openLater();
@@ -715,7 +715,7 @@ test("Yes releases every built ticket whose merge still counts, in that project 
   // Within the 2 minutes: Yes doesn't wait for them, but asks GitHub nothing.
   const before = project().merges_checked_at;
   const asked = github.requests.length;
-  const res = await relay.api("projects/app", { method: "PATCH", body: { mergeReleases: "yes" } });
+  const res = await relay.api("repos/app", { method: "PATCH", body: { mergeReleases: "yes" } });
   assert.deepEqual([res.status, row(one).status], [200, "built"]);
   await relay.settled();
   assert.deepEqual([one, two, stale, elsewhere].map((id) => row(id).status), ["released", "released", "built", "built"]);
@@ -1228,7 +1228,7 @@ test("replies carry the merge and leave out when it was checked", async () => {
   const id = await ticket({ remaining: ["Deploy"] });
   merge();
   await open();
-  const pages = { home: "home", project: "projects/app", work: "work", ticket: `work/${id}`, resume: `work/${id}/resume`, search: "search?q=ticket" };
+  const pages = { home: "home", project: "repos/app", work: "work", ticket: `work/${id}`, resume: `work/${id}/resume`, search: "search?q=ticket" };
   const replies: Record<string, any> = {};
   for (const [name, path] of Object.entries(pages)) replies[name] = await open(path);
   for (const [name, item] of Object.entries({
@@ -1240,12 +1240,12 @@ test("replies carry the merge and leave out when it was checked", async () => {
     assert.ok(item.mergedAt, name);
   }
   replies.me = await open("me");
-  replies.projects = await open("projects");
-  for (const one of [replies.project.project, replies.projects[0], replies.me.projects[0]]) {
+  replies.projects = await open("repos");
+  for (const one of [replies.project.repo, replies.projects[0], replies.me.repos[0]]) {
     assert.deepEqual([one.mergeReleases, one.mergesProblem], [null, null]);
   }
-  replies.newTicket = await (await relay.api("work", { method: "POST", body: { projectId: project().id, type: "task", title: "New" } })).json();
-  replies.newProject = await (await relay.api("projects", { method: "POST", body: { name: "New" } })).json();
+  replies.newTicket = await (await relay.api("work", { method: "POST", body: { repoId: project().id, type: "task", title: "New" } })).json();
+  replies.newProject = await (await relay.api("repos", { method: "POST", body: { name: "New" } })).json();
   await patch({ description: "New" });
   replies.revisions = await open(`revisions?entityType=project&entityId=${project().id}`);
   assert.doesNotMatch(JSON.stringify(replies), /mergesCheckedAt|mergeCheckedAt|mergeActed|mergeBasis/);
@@ -1268,8 +1268,8 @@ test("a workspace with over 100 tickets and projects is checked", async () => {
   merge();
   for (let n = 0; n < 101; n++) {
     run("INSERT INTO projects (id, workspace_id, name, slug, repo_url, created_at) VALUES (?, ?, 'P', ?, 'https://github.com/acme/other', 1)", `prj_${n}`, workspaceId, `p${n}`);
-    for (const projectId of [`prj_${n}`, project().id]) {
-      run("INSERT INTO work_items (id, workspace_id, project_id, type, title, status, created_at, updated_at) VALUES (?, ?, ?, 'task', 'T', 'active', 1, 1)", `wrk_${n}_${projectId}`, workspaceId, projectId);
+    for (const repoId of [`prj_${n}`, project().id]) {
+      run("INSERT INTO work_items (id, workspace_id, project_id, type, title, status, created_at, updated_at) VALUES (?, ?, ?, 'task', 'T', 'active', 1, 1)", `wrk_${n}_${repoId}`, workspaceId, repoId);
     }
   }
   await open("home");
@@ -1290,7 +1290,7 @@ test("what an open page repeats every 15 seconds never reads a whole table", asy
     statements.add(sql);
     return prepare(sql);
   };
-  for (const path of ["home", "projects/app", `work/${id}`]) {
+  for (const path of ["home", "repos/app", `work/${id}`]) {
     run("UPDATE projects SET merges_checked_at = 1");
     await open(path);
   }

@@ -4,7 +4,7 @@ import { Link } from "react-router";
 import { Button, buttonClass, dimmed } from "../../components/ui/Button";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { ago, backlogOf, count, projectsKey, tooSoonAfterChange, workPath } from "../logic";
+import { ago, backlogOf, count, reposKey, tooSoonAfterChange, workPath } from "../logic";
 import { NewProjectDialog } from "../Overlays";
 import { Named, PageHead, Panel, passFocusTo, useKeptFocus, WorkList } from "../parts";
 import ConnectScreen from "./ConnectScreen";
@@ -54,12 +54,12 @@ function useHome() {
   const { me, refresh } = useWorkspace();
   const home = useApi<HomeData>("home", { live: true });
   useKeptFocus();
-  // The sidebar and the lists take projects from `me`, which doesn't refresh by itself. Runs only when Home's projects
+  // The sidebar and the lists take repos from `me`, which doesn't refresh by itself. Runs only when Home's repos
   // change, so it asks once even if `me` still differs afterwards.
-  const projects = home.data && projectsKey(home.data.projects);
+  const repos = home.data && reposKey(home.data.repos);
   useEffect(() => {
-    if (projects && projects !== projectsKey(me.projects)) void refresh();
-  }, [projects]);
+    if (repos && repos !== reposKey(me.repos)) void refresh();
+  }, [repos]);
   return home;
 }
 
@@ -122,7 +122,7 @@ export function HomeScreen() {
   return me.agentConnected || skipped ? <Dashboard /> : <ConnectScreen gate onSkip={skip} />;
 }
 
-/** Only how many, for each project that has any. The tickets are on its board. */
+/** Only how many, for each repo that has any. The tickets are on its board. */
 function Backlog({ home }: { home: HomeData }) {
   const having = backlogOf(home);
   if (!having) return null;
@@ -131,10 +131,10 @@ function Backlog({ home }: { home: HomeData }) {
       <h2 className="mb-3 text-sm font-medium">Backlog <span className="ml-1 font-normal text-faint">{home.backlog}</span></h2>
       {having.length ? (
         <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
-          {having.map(({ project, many }) => (
-            <li key={project.id}>
-              <Link to={`/app/projects/${project.slug}`} className="flex min-h-11 items-center justify-between gap-4 px-4 py-2 text-sm transition-colors hover:bg-raised focus-visible:-outline-offset-2">
-                <span className="min-w-0 break-words">{project.name}</span>
+          {having.map(({ repo, many }) => (
+            <li key={repo.id}>
+              <Link to={`/app/projects/${repo.slug}`} className="flex min-h-11 items-center justify-between gap-4 px-4 py-2 text-sm transition-colors hover:bg-raised focus-visible:-outline-offset-2">
+                <span className="min-w-0 break-words">{repo.name}</span>
                 <span className="shrink-0 text-muted">{count(many, "ticket")}</span>
               </Link>
             </li>
@@ -157,7 +157,7 @@ function Dashboard() {
       </PageHead>
       <ErrorNote message={error?.message} retry={reload} className="mb-6" />
       {!data && !error && <Loading what="your work" />}
-      {data && !me.projects.length && (
+      {data && !me.repos.length && (
         <Empty title="Your projects appear here">
           {me.agentConnected
             ? <p>Start a session in a repo. In a repo that Versolle doesn't know yet, ask your agent to track the work there, and it creates the project, with the rules, context, notes and tasks your agents share.</p>
@@ -165,7 +165,7 @@ function Dashboard() {
           {!me.agentConnected && <Link to="/app/connect" className={`mt-5 ${buttonClass("main", "small")}`}>Connect your coding agent</Link>}
         </Empty>
       )}
-      {data && !!me.projects.length && (
+      {data && !!me.repos.length && (
         <div className="grid items-start gap-8 xl:grid-cols-[minmax(0,1fr)_320px]">
           <div className="grid min-w-0 gap-8">
             {groups.map(([title, items, actions]) => (

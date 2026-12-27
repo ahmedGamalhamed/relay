@@ -28,7 +28,7 @@ async function setup() {
     assert.ok(res.ok, `${path} ${res.status}`);
     return (await res.json()) as any;
   };
-  const byPerson = (over: Record<string, unknown> = {}) => send("work", "POST", { projectId: project.id, type: "task", title: "Mine", ...over });
+  const byPerson = (over: Record<string, unknown> = {}) => send("work", "POST", { repoId: project.id, type: "task", title: "Mine", ...over });
   const addColumn = (id: string, name: string, status: string, position: number, of = team) =>
     relay.sqlite
       .prepare("INSERT INTO board_columns (id, workspace_id, team_id, name, status, position) VALUES (?, ?, ?, ?, ?, ?)")
@@ -73,7 +73,7 @@ test("claiming, blocking, handing off, marking built, a merge and a person's mov
   const hour = 3_600_000;
   relay.sqlite.exec(`UPDATE work_items SET created_at = created_at - ${3 * hour}; UPDATE handoffs SET created_at = created_at - ${2 * hour}`);
   relay.github.pulls.push({ number: 34, branch: "feature", base: "main", mergedAt: new Date(Date.now() - hour).toISOString(), commits: ["a".repeat(40)] });
-  await relay.api("projects/app");
+  await relay.api("repos/app");
   await relay.settled();
   assert.deepEqual(place(merged.id), ["built", "Built"]);
 

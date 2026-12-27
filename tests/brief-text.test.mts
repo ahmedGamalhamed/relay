@@ -498,8 +498,8 @@ test("a start saves the run's folder, computer and project, and never changes th
 
 test("a project made by hand with the repo's name is found, and nothing on it changes", async () => {
   const { relay, token } = await setup();
-  await relay.api("projects", { method: "POST", body: { name: "Shop" } });
-  await relay.api("projects", { method: "POST", body: { name: "Named" } });
+  await relay.api("repos", { method: "POST", body: { name: "Shop" } });
+  await relay.api("repos", { method: "POST", body: { name: "Named" } });
   const before = all(relay, "SELECT * FROM projects");
   const repo = "https://github.com/acme/shop.git";
   assert.equal((await start(token, { repo })).project, "shop");
@@ -510,7 +510,7 @@ test("a project made by hand with the repo's name is found, and nothing on it ch
   assert.equal((await start((await relay.token("reader", "read")).token, { repo })).project, "shop");
   assert.deepEqual(all(relay, "SELECT * FROM projects"), before);
   // One that has the repo wins, also when it is newer or from before repo keys.
-  await relay.api("projects", { method: "POST", body: { name: "Webshop", repoUrl: repo } });
+  await relay.api("repos", { method: "POST", body: { name: "Webshop", repoUrl: repo } });
   assert.equal((await start(token, { repo, session: "s3" })).project, "webshop");
   relay.sqlite.exec("UPDATE projects SET repo_key = NULL");
   assert.equal((await start(token, { repo, session: "s4" })).project, "webshop");

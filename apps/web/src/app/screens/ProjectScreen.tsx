@@ -11,7 +11,7 @@ import FormDialog from "../FormDialog";
 import { agentName, ago, capitalize, changedFields, closedIn, count, latestOf, mergeLabel, moved, workPath } from "../logic";
 import { CaptureDialog } from "../Overlays";
 import { Checks, Missing, Named, PageHead, Panel, Status, useKeptFocus, useWho, Verdict, WorkList } from "../parts";
-import type { GithubData, Project, ProjectData, Untracked, WorkItem } from "../types";
+import type { GithubData, Repo, RepoData, Untracked, WorkItem } from "../types";
 import { ContextAndRules } from "./ContextScreen";
 import { NotesPanel } from "./NotesPanel";
 import { RecentChanges } from "./RecentChanges";
@@ -28,7 +28,7 @@ function ProjectView({ slug }: { slug: string }) {
   const { refresh } = useWorkspace();
   const [dragging, setDragging] = useState<string | null>(null);
   const [saving, setSaving] = useState(0); // Moves on their way. A second card can be dropped before the first is saved.
-  const { data, error, reload, setData } = useApi<ProjectData>(`projects/${slug}`, { live: true, paused: dragging !== null || saving > 0 });
+  const { data, error, reload, setData } = useApi<RepoData>(`repos/${slug}`, { live: true, paused: dragging !== null || saving > 0 });
   useKeptFocus();
   const [params, setParams] = useSearchParams();
   const tab = tabs.find((name) => name === params.get("tab")) || "board";
@@ -41,7 +41,7 @@ function ProjectView({ slug }: { slug: string }) {
   if (error?.status === 404) return <Missing title="This project doesn't exist"><p>It may be in another workspace.</p></Missing>;
   if (!data) return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="project" />;
 
-  const { project } = data;
+  const { repo } = data;
   const issuesOnly = tab === "issues";
   const items = data.items.filter((item) =>
     (issuesOnly ? item.type === "issue" : !filter.type || item.type === filter.type) &&
@@ -65,12 +65,12 @@ function ProjectView({ slug }: { slug: string }) {
 
   return (
     <>
-      <PageHead title={project.name} note={project.description}>
-        {project.repoUrl && <a href={project.repoUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center gap-1.5 px-2 text-sm text-muted hover:text-fg">Open repo<ExternalLink aria-hidden className="size-3.5" /></a>}
+      <PageHead title={repo.name} note={repo.description}>
+        {repo.repoUrl && <a href={repo.repoUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center gap-1.5 px-2 text-sm text-muted hover:text-fg">Open repo<ExternalLink aria-hidden className="size-3.5" /></a>}
         <Button kind="quiet" onClick={() => setEditing(true)}>Edit</Button>
       </PageHead>
       <ErrorNote message={error?.message} retry={reload} className="mb-6" />
-      {project.repoUrl && project.mergesProblem === "no_access" && (
+      {repo.repoUrl && repo.mergesProblem === "no_access" && (
         <Panel className="mb-6">
           <p className="text-sm leading-relaxed text-muted"><span className="text-fg">{siteName} can't see this repo's merges.</span> Sign in with GitHub using an account that can open the repo, and it checks again within a few minutes.</p>
           <div className="mt-4"><GithubSignIn /></div>
@@ -97,16 +97,16 @@ function ProjectView({ slug }: { slug: string }) {
           {tab === "board" && !!data.untracked.length && <UntrackedSessions sessions={data.untracked} />}
         </>
       )}
-      {tab === "github" && (project.repoUrl ? <Github slug={slug} /> : (
+      {tab === "github" && (repo.repoUrl ? <Github slug={slug} /> : (
         <Empty title="Connect a GitHub repo">
           <p>Add the repo's address to see its branches, pull requests and issues here.</p>
           <Button className="mt-5" onClick={() => setEditing(true)}>Add repo</Button>
         </Empty>
       ))}
-      {tab === "context" && <><ContextAndRules projectId={project.id} refresh={tick} onChanged={changed} /><RecentChanges projectId={project.id} refresh={tick} onChanged={changed} /></>}
-      {tab === "notes" && <><NotesPanel projectId={project.id} refresh={tick} onChanged={changed} /><RecentChanges projectId={project.id} refresh={tick} onChanged={changed} /></>}
-      {adding && <CaptureDialog adding={issuesOnly ? "issue" : "work"} projectId={project.id} status={adding} onClose={() => setAdding(null)} />}
-      {editing && <EditProject project={project} onClose={() => setEditing(false)} />}
+      {tab === "context" && <><ContextAndRules repoId={repo.id} refresh={tick} onChanged={changed} /><RecentChanges repoId={repo.id} refresh={tick} onChanged={changed} /></>}
+      {tab === "notes" && <><NotesPanel repoId={repo.id} refresh={tick} onChanged={changed} /><RecentChanges repoId={repo.id} refresh={tick} onChanged={changed} /></>}
+      {adding && <CaptureDialog adding={issuesOnly ? "issue" : "work"} repoId={repo.id} status={adding} onClose={() => setAdding(null)} />}
+      {editing && <EditProject repo={repo} onClose={() => setEditing(false)} />}
     </>
   );
 }
@@ -137,16 +137,16 @@ function Filters({ filter, onChange, issuesOnly, children }: { filter: Filter; o
   );
 }
 
-function EditProject({ project, onClose }: { project: Project; onClose: () => void }) {
+function EditProject({ repo, onClose }: { repo: Repo; onClose: () => void }) {
   const { refresh } = useWorkspace();
   // As the dialog opened. Only what changed is sent: "yes" starts a check on GitHub, the page can be a moment old, and
   // nobody else's change since is undone.
   const [before] = useState({
-    description: project.description || "",
-    repoUrl: project.repoUrl || "",
-    mergeReleases: project.mergeReleases || "",
-    requiredChecks: project.requiredChecks.join("\n"),
-    requireProof: project.requireProof ? "yes" : "",
+    description: repo.description || "",
+    repoUrl: repo.repoUrl || "",
+    mergeReleases: repo.mergeReleases || "",
+    requiredChecks: repo.requiredChecks.join("\n"),
+    requireProof: repo.requireProof ? "yes" : "",
   });
   const [now, setNow] = useState<Record<keyof typeof before, string>>(before);
   const set = (name: keyof typeof before, value: string) => setNow({ ...now, [name]: value });
@@ -157,7 +157,7 @@ function EditProject({ project, onClose }: { project: Project; onClose: () => vo
   const id = useId();
   return (
     <FormDialog
-      title={`Edit ${project.name}`}
+      title={`Edit ${repo.name}`}
       action="Save project"
       onClose={onClose}
       save={async () => {
@@ -170,7 +170,7 @@ function EditProject({ project, onClose }: { project: Project; onClose: () => vo
           ...(requiredChecks !== undefined && { requiredChecks: requiredChecks.split("\n") }),
           ...(requireProof !== undefined && { requireProof: requireProof === "yes" }),
         };
-        await api(`projects/${project.slug}`, { method: "PATCH", body });
+        await api(`repos/${repo.slug}`, { method: "PATCH", body });
         await refresh();
       }}
     >
@@ -313,7 +313,7 @@ function GithubSignIn() {
 }
 
 function Github({ slug }: { slug: string }) {
-  const { data, error, reload } = useApi<GithubData>(`projects/${slug}/github`);
+  const { data, error, reload } = useApi<GithubData>(`repos/${slug}/github`);
   if (error) return <ErrorNote message={error.message} retry={reload} />;
   if (!data) return <Loading what="GitHub" />;
   if (data.signInRequired) {

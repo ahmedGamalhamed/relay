@@ -25,9 +25,9 @@ export function tooSoonAfterChange(click: { detail: number; timeStamp: number },
   return click.detail !== 0 && click.timeStamp - changedAt < 500;
 }
 
-/** The same text for the same projects, in any order. Only what the sidebar and the lists show of them counts. */
-export function projectsKey(projects: { id: string; name: string; slug: string; repoUrl: string | null }[]) {
-  return JSON.stringify(projects.map(({ id, name, slug, repoUrl }) => [id, name, slug, repoUrl]).sort(([a], [b]) => (a! < b! ? -1 : 1)));
+/** The same text for the same repos, in any order. Only what the sidebar and the lists show of them counts. */
+export function reposKey(repos: { id: string; name: string; slug: string; repoUrl: string | null }[]) {
+  return JSON.stringify(repos.map(({ id, name, slug, repoUrl }) => [id, name, slug, repoUrl]).sort(([a], [b]) => (a! < b! ? -1 : 1)));
 }
 
 /** What to save after an edit. Sending other fields too would put their old values back. */
@@ -44,11 +44,11 @@ export function changedFields(before: Record<string, string>, after: Record<stri
 /** Whether restoring a note's version would also move it: the snapshot holds the place the note was in then. */
 export function restoreMovesNote(
   revision: { entityType: string; snapshot: Record<string, unknown> | null },
-  place: { projectId: string | null; topicId: string | null },
+  place: { repoId: string | null; topicId: string | null },
 ) {
   const { entityType, snapshot } = revision;
   if (entityType !== "note" || !snapshot) return false;
-  return (snapshot.projectId ?? null) !== (place.projectId ?? null) || (snapshot.topicId ?? null) !== (place.topicId ?? null);
+  return (snapshot.repoId ?? null) !== (place.repoId ?? null) || (snapshot.topicId ?? null) !== (place.topicId ?? null);
 }
 
 /** The message in a failed reply. */
@@ -75,12 +75,12 @@ export function latestOf({ shown, loaded, all }: { shown: number; loaded: number
   return all > loaded ? `${shown < loaded ? "from the" : "the"} latest ${loaded} of ${all}` : null;
 }
 
-/** How many tickets a project has in a finished status. An old Worker doesn't say, but it sends them all. */
+/** How many tickets a repo has in a finished status. An old Worker doesn't say, but it sends them all. */
 export const closedIn = ({ closed }: { closed?: Record<string, number> }, status: string) => closed?.[status] ?? 0;
 
-/** The projects with tickets in Backlog, and how many. Null from an old Worker, which doesn't say. */
-export const backlogOf = <T extends { id: string }>({ projects, backlogByProject: counts }: { projects: T[]; backlogByProject?: Record<string, number> }) =>
-  counts ? projects.flatMap((project) => (counts[project.id] ? [{ project, many: counts[project.id] }] : [])) : null;
+/** The repos with tickets in Backlog, and how many. Null from an old Worker, which doesn't say. */
+export const backlogOf = <T extends { id: string }>({ repos, backlogByRepo: counts }: { repos: T[]; backlogByRepo?: Record<string, number> }) =>
+  counts ? repos.flatMap((repo) => (counts[repo.id] ? [{ repo, many: counts[repo.id] }] : [])) : null;
 
 export const isDone = (status: string) => status === "built" || status === "released";
 
@@ -151,13 +151,13 @@ export function openTicketMerge(item: { status: string; mergedAt: number | null;
   return `${merged} ${latestHandoff?.remaining.length ? "This ticket stays open because work is left on it." : "This ticket is still open."}`;
 }
 
-export function asksAboutReleases(item: { status: string; mergedAt: number | null }, project: { repoUrl: string | null; mergeReleases: "yes" | "no" | null } | null) {
-  return item.status === "built" && item.mergedAt !== null && Boolean(project?.repoUrl) && project?.mergeReleases === null;
+export function asksAboutReleases(item: { status: string; mergedAt: number | null }, repo: { repoUrl: string | null; mergeReleases: "yes" | "no" | null } | null) {
+  return item.status === "built" && item.mergedAt !== null && Boolean(repo?.repoUrl) && repo?.mergeReleases === null;
 }
 
 /** What the ticket page says after someone answers. */
-export function releaseNote(answer: "yes" | "no", item: { status: string }, project: { mergesProblem: string | null }) {
+export function releaseNote(answer: "yes" | "no", item: { status: string }, repo: { mergesProblem: string | null }) {
   if (answer === "no") return "Merged tickets stay in Built until someone releases them.";
-  const moving = item.status === "built" && !project.mergesProblem;
+  const moving = item.status === "built" && !repo.mergesProblem;
   return `Merged tickets now move to Released by themselves.${moving ? " This one moves in a moment." : ""}`;
 }

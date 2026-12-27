@@ -1,7 +1,7 @@
 import { and, count, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { COLUMN_NAMES, parseNumber, PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES, type WorkStatus } from "@relay/shared";
 import type { Db } from "../db";
-import { activity, members, projects, users, workItems } from "../db/schema";
+import { activity, members, repos, users, workItems } from "../db/schema";
 import { recordActivity } from "./activity";
 import { landing } from "./columns";
 import { activityRow, insertIf } from "./handoff";
@@ -38,15 +38,15 @@ export function assertAllowed(field: string, value: unknown, allowed: readonly s
 }
 
 /**
- * The workspace check for a query on one project's tickets. With the plus, SQLite can't look them up by workspace, and so
- * go through the tickets of all its projects.
+ * The workspace check for a query on one repo's tickets. With the plus, SQLite can't look them up by workspace, and so
+ * go through the tickets of all its repos.
  */
 export const alsoInWorkspace = (workspaceId: string) => sql`+${workItems.workspaceId} = ${workspaceId}`;
 
-type Where = { projectId?: string; type?: string };
-const having = (workspaceId: string, statuses: readonly string[], { projectId, type }: Where) =>
+type Where = { repoId?: string; type?: string };
+const having = (workspaceId: string, statuses: readonly string[], { repoId, type }: Where) =>
   and(
-    projectId === undefined ? eq(workItems.workspaceId, workspaceId) : and(alsoInWorkspace(workspaceId), eq(workItems.projectId, projectId)),
+    repoId === undefined ? eq(workItems.workspaceId, workspaceId) : and(alsoInWorkspace(workspaceId), eq(workItems.repoId, repoId)),
     inArray(workItems.status, statuses as string[]),
     type === undefined ? undefined : eq(workItems.type, type),
   );
@@ -67,13 +67,13 @@ export async function searchedNumber(db: Db, workspaceId: string, query: string)
 /** The order they were added in. With the plus, SQLite doesn't take an index that has this order but not the status. */
 export const asAdded = sql`+${workItems}.rowid`;
 
-/** How many there are, for each project and status that has any. */
+/** How many there are, for each repo and status that has any. */
 export const countWork = (db: Db, workspaceId: string, statuses: readonly string[], where: Where = {}) =>
   db
-    .select({ projectId: workItems.projectId, status: workItems.status, many: count() })
+    .select({ repoId: workItems.repoId, status: workItems.status, many: count() })
     .from(workItems)
     .where(having(workspaceId, statuses, where))
-    .groupBy(workItems.projectId, workItems.status);
+    .groupBy(workItems.repoId, workItems.status);
 
 /** All that countWork found, or those with one status. */
 export const total = (counts: Array<{ status: string; many: number }>, status?: string) =>
@@ -113,7 +113,7 @@ export async function createWorkItem(
   db: Db,
   workspaceId: string,
   actor: Actor,
-  input: Fields & { projectId: string; type: string; title: string },
+  input: Fields & { repoId: string; type: string; title: string },
   // Apart from input, which the app's request body fills: only fileFollowUp has checked this.
   followsId: string | null = null,
 ): Promise<WorkRow> {
@@ -121,12 +121,12 @@ export async function createWorkItem(
   validate(input);
   const title = String(input.title || "").trim();
   if (!title) throw new Error("Title is required");
-  const project = await db
+  const repo = await db
     .select()
-    .from(projects)
-    .where(and(eq(projects.id, input.projectId), eq(projects.workspaceId, workspaceId)))
+    .from(repos)
+    .where(and(eq(repos.id, input.repoId), eq(repos.workspaceId, workspaceId)))
     .get();
-  if (!project) throw new Error("Project not found");
+  if (!repo) throw new Error("Project not found");
   const parentId = await parentOf(db, workspaceId, input.parentId);
   await assertAssignee(db, workspaceId, input.assigneeId);
   const [team] = await teamsOf(db, workspaceId);
@@ -136,7 +136,7 @@ export async function createWorkItem(
   const item = {
     id: id("wrk"),
     workspaceId,
-    projectId: project.id,
+    repoId: repo.id,
     parentId: parentId || null,
     type: input.type,
     title,
@@ -157,7 +157,7 @@ export async function createWorkItem(
     updatedAt: created,
     teamId: team.id,
     repoChangedAt: null,
-    ...firstVerdict(project, status, actor),
+    ...firstVerdict(repo, status, actor),
   };
   await insertNumbered(db, item);
   // Read again for the number and the column it got.
