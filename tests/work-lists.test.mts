@@ -770,6 +770,30 @@ test("a query for one project's tickets looks them up by project, not among the 
   }
 });
 
+test("a new ticket and a new member never go through every workspace's teams", async () => {
+  const { relay, add } = await workspace();
+  const { token } = await relay.token();
+  await relay.devSignIn("other@example.com", "Local other");
+  const theirs = ((await (await relay.api("me")).json()) as any).workspace.id;
+  relay.sqlite.prepare("INSERT INTO invites (id, workspace_id, email, token, created_at) VALUES ('inv_1', ?, 'dev@relay.local', 'abc', 1)").run(theirs);
+  await relay.devSignIn();
+  const asks: Array<[string, () => Promise<unknown>]> = [
+    ["create_work", async () => assert.equal((await relay.call(token, "create_work", { project: "app", type: "task", title: "Search" })).error, undefined)],
+    ["the app's create", async () => assert.ok(await add("Dark mode"))],
+    ["accepting an invitation", async () => assert.equal((await relay.api("invites/abc/accept", { method: "POST" })).status, 200)],
+  ];
+  for (const [name, ask] of asks) {
+    const from = relay.sql().length;
+    await ask();
+    const queries = relay.sql().slice(from).filter((query) => /\b(teams|team_keys|team_members|board_columns|former_numbers)\b/.test(query));
+    assert.ok(queries.some((query) => /\bteam_keys\b/.test(query)), name);
+    for (const query of queries) {
+      const plan = relay.sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all().map((row) => String(row.detail));
+      assert.deepEqual(plan.filter((step) => /^SCAN/.test(step)), [], `${name}\n${query}\n${plan.join("\n")}`);
+    }
+  }
+});
+
 test("another workspace's project id lists nothing", async () => {
   const { relay, add, get } = await workspace();
   await add("Search", "next");

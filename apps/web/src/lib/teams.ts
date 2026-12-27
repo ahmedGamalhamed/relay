@@ -42,11 +42,14 @@ export function firstTeamWrites(db: Db, { id: workspaceId, name, slug, createdAt
   return [first.team.onConflictDoNothing(), first.key.onConflictDoNothing(), first.columns.onConflictDoNothing(), ...first.members] as const;
 }
 
+/** Leaves the keys that teams had before. The index for it needs a plain 1, not a bound value. */
+const isCurrent = sql`${teamKeys.current} = 1`;
+
 const readTeams = (db: Db, workspaceId: string): Promise<Team[]> =>
   db
     .select({ id: teams.id, name: teams.name, key: teamKeys.key, triage: teams.triage, shipsCode: teams.shipsCode, position: teams.position })
     .from(teams)
-    .innerJoin(teamKeys, and(eq(teamKeys.teamId, teams.id), eq(teamKeys.current, true)))
+    .innerJoin(teamKeys, and(eq(teamKeys.teamId, teams.id), eq(teamKeys.workspaceId, workspaceId), isCurrent))
     .where(eq(teams.workspaceId, workspaceId))
     .orderBy(asc(teams.position), asc(teams.id));
 
@@ -130,15 +133,15 @@ export async function ticketFrom(db: Db, workspaceId: string, given: string): Pr
 /** A ticket's number as people write it. An old Worker's ticket has none until the next start. */
 export const written = (key: string | null | undefined, number: number | null) => (key && number !== null ? `${key}-${number}` : null);
 
-/** Joins their team's key of today to a query's tickets, for `written`. The index for it needs a plain 1, not a bound value. */
-export const keyOfTicket = and(eq(teamKeys.teamId, workItems.teamId), sql`${teamKeys.current} = 1`);
+/** Joins their team's key of today to a query's tickets, for `written`. */
+export const keyOfTicket = and(eq(teamKeys.teamId, workItems.teamId), isCurrent);
 
 /** Gives tickets their number as people write it, with their team's key of today. Reads the workspace's keys once. */
 export async function numbering(db: Db, workspaceId: string) {
   const rows = await db
     .select({ teamId: teamKeys.teamId, key: teamKeys.key })
     .from(teamKeys)
-    .where(and(eq(teamKeys.workspaceId, workspaceId), eq(teamKeys.current, true)));
+    .where(and(eq(teamKeys.workspaceId, workspaceId), isCurrent));
   const keys = new Map(rows.map((row) => [row.teamId, row.key]));
   return <T extends { teamId: string | null; number: number | null }>(item: T) => ({
     ...item,
