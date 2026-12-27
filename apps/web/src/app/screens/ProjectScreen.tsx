@@ -8,7 +8,7 @@ import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { siteName } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
 import FormDialog from "../FormDialog";
-import { agentName, ago, capitalize, changedFields, count, latestOf, mergeLabel, moved, workPath } from "../logic";
+import { agentName, ago, capitalize, changedFields, closedIn, count, latestOf, mergeLabel, moved, workPath } from "../logic";
 import { CaptureDialog } from "../Overlays";
 import { Checks, Missing, Named, PageHead, Panel, Status, useKeptFocus, useWho, Verdict, WorkList } from "../parts";
 import type { GithubData, Project, ProjectData, Untracked, WorkItem } from "../types";
@@ -51,8 +51,7 @@ function ProjectView({ slug }: { slug: string }) {
   /** What to say of a status that the page has only the latest tickets of. */
   const latest = (status: WorkStatus) => {
     const many = (some: WorkItem[]) => some.filter((item) => item.status === status).length;
-    const all = status === "released" || status === "dropped" ? data.closed[status] : 0;
-    return latestOf({ shown: many(items), loaded: many(data.items), all });
+    return latestOf({ shown: many(items), loaded: many(data.items), all: closedIn(data, status) });
   };
 
   async function moveTo(id: string, status: string) {

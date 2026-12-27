@@ -4,7 +4,7 @@ import { Link } from "react-router";
 import { Button, buttonClass, dimmed } from "../../components/ui/Button";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { ago, count, projectsKey, tooSoonAfterChange, workPath } from "../logic";
+import { ago, backlogOf, count, projectsKey, tooSoonAfterChange, workPath } from "../logic";
 import { NewProjectDialog } from "../Overlays";
 import { Named, PageHead, Panel, passFocusTo, useKeptFocus, WorkList } from "../parts";
 import ConnectScreen from "./ConnectScreen";
@@ -123,18 +123,19 @@ export function HomeScreen() {
 }
 
 /** Only how many, for each project that has any. The tickets are on its board. */
-function Backlog({ home: { projects, backlog, backlogByProject } }: { home: HomeData }) {
-  const having = projects.filter((project) => backlogByProject[project.id]);
+function Backlog({ home }: { home: HomeData }) {
+  const having = backlogOf(home);
+  if (!having) return null;
   return (
     <section>
-      <h2 className="mb-3 text-sm font-medium">Backlog <span className="ml-1 font-normal text-faint">{backlog}</span></h2>
+      <h2 className="mb-3 text-sm font-medium">Backlog <span className="ml-1 font-normal text-faint">{home.backlog}</span></h2>
       {having.length ? (
         <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
-          {having.map((project) => (
+          {having.map(({ project, many }) => (
             <li key={project.id}>
               <Link to={`/app/projects/${project.slug}`} className="flex min-h-11 items-center justify-between gap-4 px-4 py-2 text-sm transition-colors hover:bg-raised focus-visible:-outline-offset-2">
                 <span className="min-w-0 break-words">{project.name}</span>
-                <span className="shrink-0 text-muted">{count(backlogByProject[project.id], "ticket")}</span>
+                <span className="shrink-0 text-muted">{count(many, "ticket")}</span>
               </Link>
             </li>
           ))}

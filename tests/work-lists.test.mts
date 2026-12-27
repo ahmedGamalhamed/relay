@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clock, latestOf, moved, reasonWords, verdictWords, workPath } from "../apps/web/src/app/logic.ts";
+import { backlogOf, clock, closedIn, latestOf, moved, reasonWords, verdictWords, workPath } from "../apps/web/src/app/logic.ts";
 import { checkWords, readProof } from "../apps/web/src/lib/proof.ts";
 import { startRelay } from "./support/relay.mts";
 
@@ -857,6 +857,20 @@ test("an open session has its ticket's number, also when that ticket is finished
 test("a ticket without a number is linked by its id", () => {
   assert.equal(workPath({ id: "wrk_1", number: "ENG-42" }), "/app/work/ENG-42");
   assert.equal(workPath({ id: "wrk_1", number: null }), "/app/work/wrk_1");
+});
+
+test("the screens can show a reply from before Backlog and the counts, which an old Worker sends during a deploy", async () => {
+  const { add, get } = await workspace();
+  for (const status of ["backlog", "backlog", "released"]) await add(status, status);
+  const home = await get("home");
+  const page = await get("projects/app");
+  assert.deepEqual(backlogOf(home)?.map(({ project, many }) => [project.name, many]), [["App", 2]]);
+  assert.deepEqual([closedIn(page, "released"), closedIn(page, "dropped"), closedIn(page, "next")], [1, 0, 0]);
+  const { backlog, backlogByProject, ...oldHome } = home;
+  const { closed, ...oldPage } = page;
+  assert.equal(backlogOf(oldHome), null);
+  assert.equal(closedIn(oldPage, "released"), 0);
+  assert.equal(workPath({ id: "wrk_1" }), "/app/work/wrk_1");
 });
 
 test("a list says when it has only the latest finished tickets", () => {
