@@ -237,6 +237,9 @@ test("the privacy page names everything the Claude Code plugin sends, what its r
   const rights = section(privacy, "Your choices and rights");
   assert.match(rights, /including what the Claude Code plugin reported/);
   assert.match(rights, /still use[^.]* stays, with your name on it\. That includes what the plugin reported/);
+  // "Everything in them" has one exception, and the statements in docs/DEPLOY.md do the same.
+  assert.match(rights, /Only published requests to Versolle stay/);
+  assert.match(rights, /nothing that says who sent them/);
   assert.match(saying(section(privacy, "Who in your workspace sees what"), /plugin/), /how and when a session stopped/);
 });
 
@@ -363,6 +366,7 @@ test("the steps to delete an account name every table that holds a workspace's d
   // A session that still runs could report in between, and nobody would clear that again.
   const position = (name: string) => steps.indexOf(`\`${name}\``);
   for (const name of own.filter((name) => !["api_tokens", "oauth_codes"].includes(name))) assert.ok(position("api_tokens") < position(name), name);
+  assert.ok(steps.includes("(#delete-a-workspaces-requests)"));
 });
 
 test("the app tells people their GitHub access is used to see merges", () => {

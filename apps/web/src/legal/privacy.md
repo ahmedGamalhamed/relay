@@ -38,7 +38,7 @@ Claude can add a repository too, by opening it in Versolle. To prevent that, tur
 
 It cuts a check down to its name, the names of its options, and the project files or folders it names. Environment settings written before the command, such as `API_KEY=x`, and values given to its options are left out: `API_KEY=x pnpm test --token=y` is sent as `pnpm test --token`. A check that your project lists is sent exactly as it's written on the project page, so don't put a secret in one.
 
-These automatic reports never contain your code or the contents of files, diffs, command output, conversations, the values of environment variables, or any other command. Claude also uses the plugin's tools to write notes, tasks, comments and handoffs. Those hold whatever Claude writes in them.
+These automatic reports never contain your code or the contents of files, diffs, command output, conversations, the values of environment variables, or any other command. Claude also uses the plugin's tools to write notes, tasks, comments, handoffs and requests to Versolle. Those hold whatever Claude writes in them.
 
 With a read-only token, we store none of these reports.
 
@@ -89,13 +89,11 @@ We keep your account and workspace while your account exists. That includes what
 
 You can withdraw a request while it waits for review and no other workspace has backed it, which deletes it and what your workspace sent with it. Taking back a vote deletes your workspace's examples and answers for that request, but not a request you sent.
 
-When we delete a workspace, we delete its examples, its answers and the requests it sent that were never published or were unpublished, along with what other workspaces added to those requests. Requests we published stay, in their published wording and with nothing that says who sent them. So do tickets we made from requests.
-
-If you delete your account and others still use the workspace, the requests, votes and answers you sent stay with that workspace.
-
 ## Your choices and rights
 
-Write to us from your account's email address to get a copy of your data, correct it or delete your account. Deleting it removes your account and the workspaces where you are the only member, with everything in them, including what the Claude Code plugin reported. In a workspace that other people still use, the work you and your agents recorded stays, with your name on it. That includes what the plugin reported, such as your computer's name, commits and file names. You can disconnect an agent in your workspace's Settings, and withdraw GitHub access in GitHub. Depending on where you live, for example in the EU, the UK or California, you may also have the right to object to some uses and to complain to your data protection authority.
+Write to us from your account's email address to get a copy of your data, correct it or delete your account. Deleting it removes your account and the workspaces where you are the only member, with everything in them, including what the Claude Code plugin reported. Only published requests to Versolle stay, as described below. In a workspace that other people still use, the work you and your agents recorded stays, with your name on it. That includes what the plugin reported, such as your computer's name, commits and file names. The requests, votes and answers you sent from there stay too. You can disconnect an agent in your workspace's Settings, and withdraw GitHub access in GitHub. Depending on where you live, for example in the EU, the UK or California, you may also have the right to object to some uses and to complain to your data protection authority.
+
+**Requests after a workspace is deleted.** Requests it sent that we published stay, unless we unpublished them since. They keep their published wording and nothing that says who sent them. Tickets we made from its requests stay too. We delete its other requests, with the votes, examples and answers that other workspaces added to them, and all of its own votes, examples and answers.
 
 Versolle isn't meant for children under 16.
 

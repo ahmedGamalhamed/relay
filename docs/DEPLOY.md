@@ -135,17 +135,14 @@ Besides page views, the app sends `sign_up` and `login` (with `method`: `github`
 Nobody can delete an account in the app: they ask by email, and you do it by hand in the database. Check that the request comes from the account's own address.
 
 1. Delete the person's rows from `api_tokens` and `oauth_codes`, by `user_id`, first, so that no agent of theirs can write any more. Find the workspaces where they are the only member, and cancel the Paddle subscriptions of those. In each, delete the rows that belong to its tasks: `comments` and `handoffs`, by `work_item_id`.
-2. Then delete the rows with that `workspace_id` from `agent_runs`, `run_checks`, `checkpoints`, `sessions`, `activity`, `work_items`, `notes`, `topics`, `context_pages`, `rules`, `revisions`, `projects`, `notifications`, `invites`, `oauth_codes`, `api_tokens`, `paddle_subscriptions` and `members`, and the workspace itself from `workspaces`. `agent_runs` and `run_checks` hold what the Claude Code plugin reported.
-3. In workspaces that others still use, delete only the person's own rows, by `user_id`: `members` and `notifications`, and any `invites` sent to their address. Clear `assignee_id` in `work_items` where it is theirs. What they and their agents recorded there stays, with their name on it, including what the plugin reported. If they are the only owner, first agree with the others who becomes one.
-4. Delete the person from `users`, and from Firebase Authentication if they signed in with Google or email.
-
-## The developer login
-
-Local development has a login that accepts any email without a password. It's off unless `RELAY_DEV_LOGIN=true` is in `apps/web/.dev.vars` on your computer. A deploy never includes it. Never add it as a Worker secret in the Cloudflare dashboard: the deployed site would then let anyone sign in as anyone.
+2. For each of those workspaces, follow [Delete a workspace's requests](#delete-a-workspaces-requests), which covers `requests`, `request_reports`, `request_answers` and `request_board`. If your copy never had a requests board, these tables are empty and you can skip this.
+3. Then delete the rows with that `workspace_id` from `agent_runs`, `run_checks`, `checkpoints`, `sessions`, `activity`, `work_items`, `notes`, `topics`, `context_pages`, `rules`, `revisions`, `projects`, `notifications`, `invites`, `oauth_codes`, `api_tokens`, `paddle_subscriptions` and `members`, and the workspace itself from `workspaces`. `agent_runs` and `run_checks` hold what the Claude Code plugin reported.
+4. In workspaces that others still use, delete only the person's own rows, by `user_id`: `members` and `notifications`, and any `invites` sent to their address. Clear `assignee_id` in `work_items` where it is theirs. What they and their agents recorded there stays, with their name on it, including what the plugin reported. The requests, votes and answers sent from there stay too, so leave those tables alone. If they are the only owner, first agree with the others who becomes one.
+5. Delete the person from `users`, and from Firebase Authentication if they signed in with Google or email.
 
 ## Delete a workspace's requests
 
-Versolle has no button for deleting a workspace, so it's done by hand in the database. These statements cover the requests board's tables only. In the Cloudflare dashboard, open the `relay` D1 database and choose **Console**. Replace every `WORKSPACE_ID` with the workspace's id (`SELECT id, name FROM workspaces;` lists them), then run them in this order: the first ones need the rows that the later ones remove or change. They don't read the workspace's own row, so you can delete that before or after.
+This is step 2 of [deleting an account](#delete-an-account), for each workspace that goes. In the Cloudflare dashboard, open the `relay` D1 database and choose **Console**. In everything below, replace every `WORKSPACE_ID` with the workspace's id (`SELECT id, name FROM workspaces;` lists them). Run the statements in this order, because the first ones need rows that the later ones remove or change.
 
 First, find the tickets made from requests that are about to be deleted, because the link to them goes with the request:
 
@@ -167,6 +164,10 @@ DELETE FROM request_board WHERE workspace_id = 'WORKSPACE_ID';
 ```
 
 Requests that were published stay, in their published wording and with no sender. A ticket made from a request stays too, with the text it was given.
+
+## The developer login
+
+Local development has a login that accepts any email without a password. It's off unless `RELAY_DEV_LOGIN=true` is in `apps/web/.dev.vars` on your computer. A deploy never includes it. Never add it as a Worker secret in the Cloudflare dashboard: the deployed site would then let anyone sign in as anyone.
 
 ## Check a deploy without uploading
 

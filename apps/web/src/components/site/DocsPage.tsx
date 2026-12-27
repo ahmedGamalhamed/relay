@@ -147,7 +147,7 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
         <div className="space-y-4 leading-relaxed text-muted">
           <p>From a repo you haven't added, the plugin reports only that a session started: the repo's address, your computer's name and a few technical ids. Its branch, commits, file names and checks aren't sent. Check results wait on your computer for up to 30 days, in case you add it.</p>
           <p>Once a session has a project, the plugin reports names and results: the branch, commit titles, which of those commits were made in that folder, when and on which branch, when they were first written, file names, and which checks passed or failed. That includes other repos the same session works in.</p>
-          <p>These automatic reports never contain your code, command output or conversations. Claude also uses the plugin's tools to write notes, tasks, comments and handoffs. Those hold whatever Claude writes in them. The <a className={link} href="/privacy#the-claude-code-plugin">privacy policy</a> lists every field.</p>
+          <p>These automatic reports never contain your code, command output or conversations. Claude also uses the plugin's tools to write notes, tasks, comments, handoffs and requests to Versolle. Those hold whatever Claude writes in them. The <a className={link} href="/privacy#the-claude-code-plugin">privacy policy</a> lists every field.</p>
         </div>
       ),
     },
