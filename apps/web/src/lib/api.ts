@@ -80,7 +80,7 @@ import {
   workspacePaymentOverdue,
 } from "./paddle";
 import { siteName } from "./site";
-import { firstTeamWrites, joinTeam, keyOfTicket, numbering, teamsOf, ticketId, written } from "./teams";
+import { firstTeamWrites, joinTeam, keyOfTicket, numbering, teamsOf, ticketFrom, ticketId, written } from "./teams";
 import { getNote, listNotes, removeNote, saveNote, TOPIC_FULL } from "./notes";
 import { writeContext, writeRule } from "./pages";
 import { listTopics, removeTopic, saveTopic, TOPIC_REMOVED, TOPICS_FULL, updateTopic } from "./topics";
@@ -261,13 +261,15 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const text = (value: unknown, max: number) => (typeof value === "string" ? value.trim().slice(0, max) : "");
     const commit = text(body.commit, 64);
     if (!/^[0-9a-f]{7,64}$/i.test(commit)) return json({ error: "A commit hash is required" }, 400);
+    const work = text(body.work, 100);
     const result = await recordCommit(db, auth.workspace.id, repoKey(text(body.repo, 300)), {
       commit,
       branch: text(body.branch, 200) || "detached HEAD",
       subject: text(body.subject, 200),
       files: (Array.isArray(body.files) ? body.files : []).map((file) => text(file, 300)).filter(Boolean),
       machine: text(body.machine, 100) || null,
-      workId: text(body.work, 100) || undefined,
+      // What leads to no ticket stays as it is, or the commit would go to a session by guess.
+      workId: work ? ((await ticketFrom(db, auth.workspace.id, work)) ?? work) : undefined,
     });
     return json(result);
   }

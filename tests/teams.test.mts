@@ -348,6 +348,38 @@ test("a number of another workspace is not found", async () => {
   assert.equal((await relay.call(token, "get_work", { id: "ENG-1" })).data.work.title, "Search");
 });
 
+test("a commit that names its ticket by number goes to that ticket's session, in its own workspace only", async () => {
+  const { relay, token, ok, ticket } = await setup();
+  const work = [(await ticket("Search")).id, (await ticket("Menu")).id];
+  for (const id of work) await ok("claim_work", { id, agent: "Claude Code", machine: "studio" });
+  let commits = 0;
+  const send = async (by: string, named?: string) => {
+    const body = { repo: "https://github.com/acme/app.git", branch: "main", commit: `${++commits}`.padEnd(40, "a"), subject: "Add it", files: ["a.ts"], machine: "studio", work: named };
+    return json(await relay.api("checkpoint", { method: "POST", headers: { authorization: `Bearer ${by}` }, body }));
+  };
+  const saved = () => rows(relay.sqlite, "SELECT sessions.work_item_id AS work, checkpoints.commits FROM checkpoints JOIN sessions ON sessions.id = checkpoints.session_id ORDER BY sessions.started_at, sessions.rowid");
+  assert.deepEqual(await send(token), { recorded: false, reason: "More than one session is open here. Name one with: git config relay.work <work item id or number>" });
+  for (const named of ["SAM-1", "sam-1", `${LINK}SAM-1`, work[0]]) assert.deepEqual(await send(token, named), { recorded: true, work: work[0] }, named);
+  assert.deepEqual(await send(token, "SAM-2"), { recorded: true, work: work[1] });
+  // What leads to no ticket is not a reason to guess.
+  const none = { recorded: false, reason: "No open session for this repo" };
+  for (const named of ["SAM-9", "wrk_gone", "sam", "https://relay.test/app/projects/app"]) assert.deepEqual(await send(token, named), none, named);
+  const before = [{ work: work[0], commits: 4 }, { work: work[1], commits: 1 }];
+  assert.deepEqual(saved(), before);
+
+  await relay.devSignIn("ana@example.com", "Ana");
+  await relay.addProject();
+  const other = (await relay.token()).token;
+  for (const named of ["SAM-1", `${LINK}SAM-1`, work[0]]) assert.deepEqual(await send(other, named), none, named);
+  // The same key in both workspaces: each reaches its own ticket.
+  relay.sqlite.exec("UPDATE team_keys SET key = 'ENG'");
+  const theirs = (await relay.call(other, "create_work", { project: "app", type: "task", title: "Theirs" })).data.id;
+  assert.deepEqual(await send(other, "ENG-1"), none);
+  await relay.call(other, "claim_work", { id: theirs });
+  assert.deepEqual(await send(other, "ENG-1"), { recorded: true, work: theirs });
+  assert.deepEqual(saved().filter((row) => row.work !== theirs), before);
+});
+
 test("a read-only connection reads by number and changes nothing", async () => {
   const { relay, ticket } = await setup();
   await ticket("Search");

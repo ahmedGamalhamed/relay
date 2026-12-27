@@ -331,7 +331,7 @@ export async function recordCommit(db: Db, workspaceId: string, repo: string | n
   const session = pickSession(fits, commit);
   if (!session?.workItemId) {
     const reason = fits.length > 1 && !commit.workId
-      ? "More than one session is open here. Name one with: git config relay.work <work item id>"
+      ? "More than one session is open here. Name one with: git config relay.work <work item id or number>"
       : "No open session for this repo";
     return { recorded: false, reason };
   }
