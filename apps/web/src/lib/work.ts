@@ -1,5 +1,5 @@
 import { and, count, eq, inArray, sql, type SQL } from "drizzle-orm";
-import { COLUMN_NAMES, PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES, type WorkStatus } from "@relay/shared";
+import { COLUMN_NAMES, parseNumber, PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES, type WorkStatus } from "@relay/shared";
 import type { Db } from "../db";
 import { activity, members, projects, users, workItems } from "../db/schema";
 import { recordActivity } from "./activity";
@@ -7,7 +7,7 @@ import { landing } from "./columns";
 import { activityRow, insertIf } from "./handoff";
 import { id, now } from "./ids";
 import { notifyUser } from "./notify";
-import { insertNumbered, teamsOf, ticketFrom } from "./teams";
+import { insertNumbered, teamsOf, ticketFrom, ticketId } from "./teams";
 import { firstVerdict, setStatus, type By } from "./work-status";
 
 export type WorkRow = typeof workItems.$inferSelect;
@@ -57,6 +57,12 @@ const having = (workspaceId: string, statuses: readonly string[], { projectId, t
  */
 export const readWork = (db: Db, workspaceId: string, statuses: readonly string[], where: Where = {}) =>
   db.select().from(workItems).where(having(workspaceId, statuses, where));
+
+/** The ticket whose number was typed as a search, whatever its status. */
+export async function searchedNumber(db: Db, workspaceId: string, query: string): Promise<WorkRow | undefined> {
+  const found = parseNumber(query) && (await ticketId(db, workspaceId, query));
+  return found ? db.select().from(workItems).where(and(eq(workItems.id, found), eq(workItems.workspaceId, workspaceId))).get() : undefined;
+}
 
 /** The order they were added in. With the plus, SQLite doesn't take an index that has this order but not the status. */
 export const asAdded = sql`+${workItems}.rowid`;

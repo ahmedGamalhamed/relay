@@ -298,6 +298,34 @@ test("only fields that hold a ticket's id take a number", async () => {
   assert.equal((await ok("get_work", { id: first })).work.title, "First");
 });
 
+test("list_work finds a ticket by its number, also a finished one, before what only has the words", async () => {
+  const { relay, token, ok, ticket } = await setup();
+  await ok("create_project", { name: "Docs" });
+  const { id } = await ticket("Search");
+  await ok("update_work", { id, status: "released" });
+  const names = (await ticket("Finish what SAM-1 began")).id;
+  const found = async (args: Record<string, unknown>, by = token) => {
+    const { data, error } = await relay.call(by, "list_work", args);
+    assert.equal(error, undefined);
+    return data.work.map((item: any) => item.id);
+  };
+  for (const query of ["SAM-1", "sam-1", " SAM-1 "]) assert.deepEqual(await found({ query }), [id, names], query);
+  assert.deepEqual(await found({ query: "SAM-2" }), [names]);
+  assert.deepEqual(await found({ query: "SAM-1", offset: 1 }), [names]);
+  assert.deepEqual(await found({ query: "SAM-1", project: "app", status: "released", type: "task" }), [id]);
+  // Without the status, type or project that the call names, it isn't what was asked for.
+  assert.deepEqual(await found({ query: "SAM-1", status: "next" }), []);
+  assert.deepEqual(await found({ query: "SAM-1", type: "issue" }), []);
+  assert.deepEqual(await found({ query: "SAM-1", project: "docs" }), []);
+  // Not a ticket's number, so only words.
+  const words = (await ticket("Move to UTF-8")).id;
+  assert.deepEqual(await found({ query: "utf-8" }), [words]);
+
+  await relay.devSignIn("ana@example.com", "Ana");
+  await relay.addProject();
+  assert.deepEqual(await found({ query: "SAM-1" }, (await relay.token()).token), []);
+});
+
 test("a number of another workspace is not found", async () => {
   const { relay, token, ticket } = await setup();
   await ticket("Search");

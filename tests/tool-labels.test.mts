@@ -125,6 +125,20 @@ test("tool and field descriptions say what they do, without giving orders", asyn
   assert.deepEqual(found.filter(([, text]: [string, string]) => ORDERS.test(text)), []);
 });
 
+test("every field for a ticket says that it takes an id, a number or a link", async () => {
+  const { relay, full } = await setup();
+  const listed = (await relay.mcp(full, "tools/list")).body.result.tools as Array<{ name: string; inputSchema: { properties: Record<string, { description?: string }> } }>;
+  const field = (tool: string, name: string) => listed.find((entry) => entry.name === tool)!.inputSchema.properties[name].description ?? "";
+  const byId = ["get_work", "claim_work", "comment_work", "leave_handoff", "block_work", "mark_built", "update_work"].map((tool) => [tool, "id"]);
+  for (const [tool, name] of [...byId, ["create_work", "parentId"], ["create_work", "followsId"], ["update_work", "parentId"]]) {
+    for (const way of [/\bid\b/i, /number such as ENG-42/, /link/]) assert.match(field(tool, name), way, `${tool} ${name}`);
+  }
+  assert.match(field("list_work", "query"), /number such as ENG-42/);
+  for (const { name, inputSchema } of listed) {
+    if (inputSchema.properties.status) assert.match(field(name, "status"), /inbox.*Triage/, name);
+  }
+});
+
 test("the server instructions carry the routine the descriptions leave out", async () => {
   const { relay, full } = await setup();
   const text = (await relay.mcp(full, "initialize", {})).body.result.instructions as string;

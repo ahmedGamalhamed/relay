@@ -36,7 +36,7 @@ import type { Proof } from "./proof";
 import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
 import { appLink, numbering, teamsOf, ticketFrom, written } from "./teams";
 import { getTopicByName, listTopicNames, listTopics, liveTopic, saveTopic } from "./topics";
-import { assertAllowed, countWork, createWorkItem, readWork, total, updateWorkItem } from "./work";
+import { assertAllowed, countWork, createWorkItem, readWork, searchedNumber, total, updateWorkItem } from "./work";
 import { leaveHandoff, setStatus, type By } from "./work-status";
 import { siteName } from "./site";
 import { resourceMetadataUrl } from "./oauth";
@@ -343,11 +343,12 @@ async function callTool(
     const status = args.status ? String(args.status) : undefined;
     const where = { projectId: project?.id, type: args.type ? String(args.type) : undefined };
     const rows = await readWork(db, workspaceId, status ? [status] : OPEN_STATUSES, where);
-    return listReply(rows.map(await numbering(db, workspaceId)), refs, {
-      status,
-      query: typeof args.query === "string" ? args.query : undefined,
-      offset: count(args.offset),
-    });
+    const query = typeof args.query === "string" ? args.query : undefined;
+    const named = query ? await searchedNumber(db, workspaceId, query) : undefined;
+    // What else the call asks for holds for it too.
+    const asked = named && (!project || named.projectId === project.id) && (!status || named.status === status) && (!where.type || named.type === where.type);
+    const numbered = await numbering(db, workspaceId);
+    return listReply(rows.map(numbered), refs, { status, query, offset: count(args.offset) }, asked ? numbered(named) : undefined);
   }
   if (name === "get_work") {
     const item = await db

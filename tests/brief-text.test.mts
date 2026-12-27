@@ -204,6 +204,14 @@ test("the brief says how many tasks are in Backlog, and gives none of them as op
   assert.match(await brief(), /\n2 tasks are in Backlog\./);
 });
 
+test("a task without a number has only its id in the brief", async () => {
+  const { relay, token } = await setup();
+  const { work } = await claim(relay, token, "Search", { state: state() });
+  relay.sqlite.exec("UPDATE work_items SET number = NULL");
+  assert.ok((await start(token)).text.includes(`- Search (${work}): active, claimed by this session`));
+  assert.ok((await start(token, { source: "compact" })).text.includes(`Search (${work}): active, claimed by this session.`));
+});
+
 test("a handoff's files are listed once", async () => {
   const files = async (filesTouched: string[], facts?: Record<string, unknown>) => {
     const { relay, token } = await setup();
@@ -230,7 +238,7 @@ test("an automatic handoff says so, and how the session stopped", async () => {
   assert.match(text, /Written automatically/);
   assert.match(text, /The session ended without a handoff/);
   assert.match(text, /No next step was recorded/);
-  assert.match(text, /Search \(wrk_\S+\): active, free/);
+  assert.match(text, /Search \(LOC-1, wrk_\S+\): active, free/);
 });
 
 const many = async (relay: Relay, token: string, body: string, count = 40) => {
@@ -406,7 +414,7 @@ test("a task held by a session that stopped at a limit, or went quiet, says so b
     const { work } = await claim(relay, token, "Search");
     await change(relay, token, work);
     const { text } = await start(token, { session: "s2" });
-    assert.ok(text.includes(`- Search (${work}): active, claimed by Claude Code on studio${says}\n`) || text.endsWith(`claimed by Claude Code on studio${says}`), `${name}\n${text}`);
+    assert.ok(text.includes(`- Search (LOC-1, ${work}): active, claimed by Claude Code on studio${says}\n`) || text.endsWith(`claimed by Claude Code on studio${says}`), `${name}\n${text}`);
     const { error } = await relay.call(token, "claim_work", { id: work });
     assert.equal(/Claim again with takeover/.test(error!), Boolean(says), name);
     // After a compaction, the one it was taken from reads the same.
@@ -421,9 +429,9 @@ test("after its own handoff, a session reads that it no longer holds the task", 
   const { work } = await claim(relay, token, "Search", { state: state() });
   await must(relay, token, "leave_handoff", { id: work, summary: "Half done" });
   const compact = async () => (await start(token, { source: "compact" })).text;
-  assert.ok((await compact()).includes(`Search (${work}): active, free. This session no longer holds it: claim_work takes it again.`));
+  assert.ok((await compact()).includes(`Search (LOC-1, ${work}): active, free. This session no longer holds it: claim_work takes it again.`));
   relay.sqlite.exec("UPDATE work_items SET status = 'built'");
-  assert.ok((await compact()).includes(`Search (${work}): built. This session no longer holds it.\n`));
+  assert.ok((await compact()).includes(`Search (LOC-1, ${work}): built. This session no longer holds it.\n`));
   const reader = (await relay.token("reader", "read")).token;
   assert.doesNotMatch((await start(reader, { source: "compact" })).text, /claim_work|longer holds/);
 });
@@ -443,7 +451,7 @@ test("after a compaction there are the rules, the claimed task and its facts, an
 
   // The same with a task somebody took over, and with none.
   await take(relay, token, work, { takeover: true, agent: "Codex", machine: "laptop" });
-  assert.match((await start(token, { source: "compact" })).text, /Add PDF export \(\S+\): active, claimed by Codex on laptop/);
+  assert.match((await start(token, { source: "compact" })).text, /Add PDF export \(LOC-2, wrk_\S+\): active, claimed by Codex on laptop/);
   assert.match((await start(token, { source: "compact", session: "s2" })).text, /Never npm\.[^]*This session has no task\./);
 });
 
@@ -586,11 +594,11 @@ test("a resumed session claims its task again and sees it first, or hears who ha
   const mine = await start(token, { source: "resume" });
   assert.equal(mine.notice, undefined);
   assert.equal(active(relay, work).length, 1);
-  assert.ok(mine.text.split("\n\n")[0].includes(`This session holds its task again: Add PDF export (${work}).`), mine.text);
+  assert.ok(mine.text.split("\n\n")[0].includes(`This session holds its task again: Add PDF export (LOC-1, ${work}).`), mine.text);
   inOrder(mine.text.slice(mine.text.indexOf("Open work")), [
-    `Add PDF export (${work}): active, claimed by this session`, `Their task (${theirs.work}): active, claimed by Codex on laptop`,
+    `Add PDF export (LOC-1, ${work}): active, claimed by this session`, `Their task (LOC-3, ${theirs.work}): active, claimed by Codex on laptop`,
   ]);
-  assert.match(mine.text, new RegExp(`Newer task \\(${newer}\\): next`));
+  assert.match(mine.text, new RegExp(`Newer task \\(LOC-2, ${newer}\\): next`));
 
   await settle();
   await send(token, { stopped: "ended" });
@@ -672,7 +680,7 @@ test("a read-only token gets the brief and stores nothing", async () => {
   const before = contents(relay);
   const reply = await start(reader, { source: "resume" });
   assert.deepEqual([reply.project, reply.notice], ["app", undefined]);
-  inOrder(reply.text, ["open_project has already run", "read-only", "Never npm.", "Latest handoff", `Search (${work}): active, free`]);
+  inOrder(reply.text, ["open_project has already run", "read-only", "Never npm.", "Latest handoff", `Search (LOC-1, ${work}): active, free`]);
   assert.doesNotMatch(reply.text, /claim_work|leave_handoff|save_note|create_work|without pipes|this session/);
   const short = await start(reader, { source: "compact" });
   assert.match(short.text, /read-only[^]*Never npm\./);

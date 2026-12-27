@@ -5,7 +5,6 @@ import {
   COLUMN_NAMES,
   MEMBER_ROLES,
   OPEN_STATUSES,
-  parseNumber,
   WORK_STATUSES,
   type WorkStatus,
 } from "@relay/shared";
@@ -63,7 +62,7 @@ import { id, inBatches, now, slugify } from "./ids";
 import { checkMerges } from "./merges";
 import { createProject, publicProject, updateProject, type ProjectChange } from "./projects";
 import { matchesWords } from "./text-match";
-import { asAdded, countWork, createWorkItem, publicWork, readWork, total, updateWorkItem } from "./work";
+import { asAdded, countWork, createWorkItem, publicWork, readWork, searchedNumber, total, updateWorkItem } from "./work";
 import { checksSoFar, DONE, leaveHandoff, type By } from "./work-status";
 import { sessionBrief } from "./brief-text";
 import { FORGET_AFTER, parseReport, parseStart, reportRun } from "./runs";
@@ -860,14 +859,10 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
   if (route === "search" && method === "GET") {
     const query = (url.searchParams.get("q") || "").trim();
-    // A number finds its ticket whatever its status.
-    const named = parseNumber(query) && (await ticketId(db, user.workspaceId, query));
-    const asked = named
-      ? await db.select().from(workItems).where(and(eq(workItems.id, named), eq(workItems.workspaceId, user.workspaceId)))
-      : [];
+    const named = await searchedNumber(db, user.workspaceId, query);
     const open = await readWork(db, user.workspaceId, OPEN_STATUSES).orderBy(desc(workItems.updatedAt));
-    const matches = query ? open.filter((item) => item.id !== named && matchesQuery(item, query)) : open.slice(0, 20);
-    return json(await withDetails(db, user.workspaceId, [...asked, ...matches].slice(0, 30)));
+    const matches = query ? open.filter((item) => item.id !== named?.id && matchesQuery(item, query)) : open.slice(0, 20);
+    return json(await withDetails(db, user.workspaceId, [...(named ? [named] : []), ...matches].slice(0, 30)));
   }
 
   if (route === "work" && method === "POST") {

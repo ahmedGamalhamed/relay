@@ -61,11 +61,14 @@ export function listReply(
   items: Item[],
   projects: ProjectRef[],
   filter: { status?: string; query?: string; offset?: number } = {},
+  first?: Item,
 ) {
-  const rows = items
+  const matches = items
+    .filter((item) => item.id !== first?.id)
     .filter((item) => (filter.status ? item.status === filter.status : OPEN_STATUSES.includes(item.status as WorkStatus)))
     .filter((item) => !filter.query || matchesWords(filter.query, `${item.title}\n${item.body}`))
     .sort((a, b) => b.updatedAt - a.updatedAt);
+  const rows = first ? [first, ...matches] : matches;
   const end = (filter.offset ?? 0) + LIST_LIMIT;
   const work = rows.slice(end - LIST_LIMIT, end).map((item) => ({
     id: item.id,
