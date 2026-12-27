@@ -20,6 +20,7 @@ let limit = LIMITS.PreToolUse;
 const left = () => limit - performance.now();
 
 const WORK = /^wrk_[0-9a-f-]{36}$/;
+const NUMBER = /^[a-z][a-z0-9]{0,6}-[1-9][0-9]{0,8}$/i; // such as ENG-42, as parseNumber in packages/shared reads it
 const CLAIM = /^ses_[0-9a-f-]{36}$/;
 const CLAIMS = ["claim_work", "resume_work"]; // "resume_work" is no longer listed, but still works.
 const DONE = ["built", "released"];
@@ -164,10 +165,11 @@ async function subagentStopped(input, job) {
 const isShell = (tool) => tool === "Bash" || tool === "PowerShell";
 /** The name of an MCP tool without its server's, as people may also have Versolle connected by themselves. */
 const toolName = (tool) => /^mcp__.+__(\w+)$/.exec(tool)?.[1];
-/** An id, also from a link to the task in the app. */
+/** A task's id or number, also from a link to the task in the app. */
 const workId = (value) => {
   const id = typeof value === "string" ? (/\/app\/work\/([^/?#\s]+)/.exec(value)?.[1] ?? value) : "";
-  return WORK.test(id) ? id : undefined;
+  if (WORK.test(id)) return id;
+  return NUMBER.test(id.trim()) ? id.trim() : undefined;
 };
 
 async function beforeTool(input, job) {
@@ -383,8 +385,8 @@ async function afterCommand(input, job) {
 async function claimed(input, job) {
   setLimit(CLAIM_LIMIT);
   const reply = readReply(input.tool_response);
-  const work = workId(reply?.work?.id);
-  if (!work || !CLAIM.test(reply.session)) return;
+  const work = reply?.work?.id;
+  if (!WORK.test(work) || !CLAIM.test(reply.session)) return;
   const { gather, openSender } = await import("./sender.mjs");
   const { store, drain, inTurn } = openSender(env);
   const session = store?.session(input.session_id);
@@ -443,11 +445,13 @@ async function beforeStatus(input, work) {
   const facts = gather(store, session, input.cwd, agentId, Math.min(8_000, left() - 3_000));
   const until = performance.now() + left() - 100;
   const kinds = ["claimed", "check"];
-  const others = waitingFor(facts.folder, kinds, until, work, id);
+  // Asked again after each step, as a claim that arrives can tell which task a number is.
+  const task = () => (WORK.test(work) ? session.taskKey(work) : session.taskHeld(agentId));
+  const others = waitingFor(facts.folder, kinds, until, task(), id);
   if (!others) return say("No status check sent: looking for earlier reports took too long.");
   for (const other of others) {
     const arrived = await inTurn(other, until, () => drain(other, { until, kinds, oldStarts: false }));
-    if (!other.healthy || (!arrived && store.hidesFailure(work, id, until))) return say("No status check sent: another session's report hasn't arrived.");
+    if (!other.healthy || (!arrived && store.hidesFailure(task(), id, until))) return say("No status check sent: another session's report hasn't arrived.");
   }
   const sent = await inTurn(session, until, async () => {
     const placeOf = () => ({ session: id, folder: facts.folder, repo: facts.state?.repo ?? undefined, project: facts.project });
@@ -457,7 +461,7 @@ async function beforeStatus(input, work) {
     if (!session.hasProject()) return false;
     // Only an unknown result changes nothing when it is missing.
     if (!arrived && !session.items().every((item) => !kinds.includes(item.kind) || isUnknown(session.readItem(item).body))) return false;
-    if (!session.healthy || store.hidesFailure(work, id, until)) return false;
+    if (!session.healthy || store.hidesFailure(task(), id, until)) return false;
     await report(session, at, { session: id, agentId, before: work, ...facts }, until - performance.now());
     return true;
   });

@@ -8,9 +8,10 @@ import { startRelay } from "./support/relay.mts";
 type Row = Record<string, unknown>;
 type Tool = { name: string; title?: string; annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean } };
 
-// Bookkeeping, not something a person wrote: when a connection was used, and when an item was last touched.
+// Bookkeeping, not something a person wrote: when a connection was used, when an item was last touched, and how many
+// numbers a team has given out.
 const SKIPPED_TABLE = "api_tokens";
-const SKIPPED_COLUMN = "updated_at";
+const SKIPPED_COLUMNS = ["updated_at", "last_number"];
 
 async function setup() {
   const relay = startRelay();
@@ -31,8 +32,8 @@ function rows(relay: ReturnType<typeof startRelay>) {
     .filter(({ name }) => name !== SKIPPED_TABLE)
     .flatMap(({ name }) =>
       (relay.sqlite.prepare(`SELECT * FROM ${name}`).all() as Row[]).map((row) => {
-        const { [SKIPPED_COLUMN]: _, ...kept } = row;
-        return { table: name, ...kept } as Row;
+        const kept = Object.entries(row).filter(([column]) => !SKIPPED_COLUMNS.includes(column));
+        return { table: name, ...Object.fromEntries(kept) } as Row;
       }),
     );
 }

@@ -239,7 +239,7 @@ test("a task no run ever worked on has no proof recorded", async () => {
 test("all four tools give the verdict, and nothing else in their replies changes", async () => {
   const { relay, token } = await setup();
   const made = await relay.call(token, "create_work", { project: "app", type: "task", title: "Old", status: "built" });
-  assert.deepEqual(Object.keys(made.data), ["id", "status", "proof"]);
+  assert.deepEqual(Object.keys(made.data), ["id", "number", "status", "team", "proof"]);
   assert.equal(made.data.proof, "No proof recorded.");
   assert.deepEqual(verdict(relay, made.data.id), ["built", "none", null]);
 

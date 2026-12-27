@@ -4,6 +4,7 @@ import { listReply, notesFound, replyText, startReply, topicReply, topicsForBrie
 
 const item = (over = {}) => ({
   id: "wrk_1",
+  number: "ENG-42",
   workspaceId: "wsp_1",
   projectId: "prj_1",
   type: "task",
@@ -45,7 +46,7 @@ const brief = {
 
 test("a work list leaves out descriptions and bookkeeping fields", () => {
   assert.deepEqual(listReply([item()], projects), {
-    work: [{ id: "wrk_1", title: "Filter search", type: "task", status: "active", priority: "high", project: "relay" }],
+    work: [{ id: "wrk_1", number: "ENG-42", title: "Filter search", type: "task", status: "active", priority: "high", project: "relay" }],
   });
 });
 
@@ -69,7 +70,7 @@ test("a long work list keeps the most recently updated items and counts the rest
 
 test("starting work returns the task, handoff, rules and context once each", () => {
   assert.deepEqual(startReply(item(), handoff, brief, "ses_1"), {
-    work: { id: "wrk_1", title: "Filter search", type: "task", body: "A long description" },
+    work: { id: "wrk_1", number: "ENG-42", title: "Filter search", type: "task", body: "A long description" },
     session: "ses_1",
     resume: {
       summary: "Search accepts an assignee",

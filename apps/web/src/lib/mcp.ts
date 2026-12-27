@@ -33,6 +33,7 @@ import {
 import { parseEdits, writeContext, writeRule } from "./pages";
 import type { Proof } from "./proof";
 import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
+import { numbering, teamsOf, ticketId } from "./teams";
 import { getTopicByName, listTopicNames, listTopics, liveTopic, saveTopic } from "./topics";
 import { assertAllowed, createWorkItem, updateWorkItem } from "./work";
 import { leaveHandoff, setStatus, type By } from "./work-status";
@@ -68,16 +69,31 @@ function count(value: unknown) {
   return Math.max(0, Math.floor(Number(value) || 0));
 }
 
-// People paste links from the app where a tool wants an id or a project slug.
-function idsFromLinks(args: Record<string, unknown>) {
+// The tools whose "id" is a ticket's. In the others it is a note's, a rule's or a page's.
+const TICKET_TOOLS = ["get_work", "update_work", "claim_work", "resume_work", "comment_work", "update_progress", "leave_handoff", "block_work", "mark_built"];
+
+/**
+ * People paste links from the app where a tool wants an id or a project slug, and use a ticket's number for its id. Only
+ * in a ticket's fields, because a slug such as app-1 looks like a number. `byNumber` says that "id" was one.
+ */
+async function idsFromLinks(db: Db, workspaceId: string, tool: string, args: Record<string, unknown>) {
   const out = { ...args };
+  let byNumber = false;
   for (const key of ["id", "parentId", "followsId", "project"]) {
-    const link = typeof out[key] === "string" && (out[key] as string).match(/\/app\/(?:work|projects)\/([^/?#\s]+)/);
-    if (link) out[key] = link[1];
+    const given = out[key];
+    if (typeof given !== "string") continue;
+    const [, page, linked] = given.match(/\/app\/(work|projects)\/([^/?#\s]+)/) ?? [];
+    const value = linked ?? given;
+    out[key] = value;
+    const isTicket = key === "id" ? TICKET_TOOLS.includes(tool) : key !== "project";
+    if (!isTicket || page === "projects") continue;
+    const id = (await ticketId(db, workspaceId, value)) ?? value;
+    out[key] = id;
+    if (key === "id") byNumber = id !== value;
   }
   const topic = typeof out.topic === "string" && out.topic.match(/\/app\/topics\/([^/?#\s]+)/);
   if (topic) out.topic = topic[1];
-  return out;
+  return { args: out, byNumber };
 }
 
 async function findProject(db: Db, workspaceId: string, key: string) {
@@ -118,8 +134,11 @@ async function createWork(
   const { item, existing } = followsId
     ? await fileFollowUp(db, workspaceId, actor, followsId, input)
     : { item: await createWorkItem(db, workspaceId, actor, input), existing: false };
-  if (existing) return { id: item.id, status: item.status, existing };
-  return { id: item.id, status: item.status, ...(item.proof && { proof: (JSON.parse(item.proof) as Proof).reason }) };
+  const [teams, numbered] = await Promise.all([teamsOf(db, workspaceId), numbering(db, workspaceId)]);
+  const team = teams.find((row) => row.id === item.teamId)?.name;
+  const reply = { id: item.id, number: numbered(item).number, status: item.status, team };
+  if (existing) return { ...reply, existing };
+  return { ...reply, ...(item.proof && { proof: (JSON.parse(item.proof) as Proof).reason }) };
 }
 
 // Added to the reply when a ticket is finished.
@@ -155,8 +174,9 @@ async function callTool(
   userId: string,
   token: typeof apiTokens.$inferSelect,
   name: string,
-  args: Record<string, unknown>,
+  given: Record<string, unknown>,
 ) {
+  const { args, byNumber } = await idsFromLinks(db, workspaceId, name, given);
   if (name === "open_project") {
     const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
     const machine = text(args.machine);
@@ -186,7 +206,7 @@ async function callTool(
       brief: await getWorkspaceBrief(db, workspaceId, project.id),
       notes: notesForBrief(await listNotes(db, workspaceId, project.id)),
       topics: topicsForBrief(await listTopicNames(db, workspaceId)),
-      work: open,
+      work: open.map(await numbering(db, workspaceId)),
       inbox: items.filter((item) => item.status === "inbox").length,
       inFlight: activeSessions.map(({ workItemId, actorName, machine }) => ({ workItemId, actorName, machine })),
       handoffs,
@@ -300,7 +320,8 @@ async function callTool(
     return rows.map(({ slug, name, repoUrl }) => ({ slug, name, repoUrl }));
   }
   if (name === "get_now") {
-    const items = await db.select().from(workItems).where(eq(workItems.workspaceId, workspaceId));
+    const rows = await db.select().from(workItems).where(eq(workItems.workspaceId, workspaceId));
+    const items = rows.map(await numbering(db, workspaceId));
     const activeSessions = await db
       .select()
       .from(sessions)
@@ -322,7 +343,7 @@ async function callTool(
     const key = args.project ? String(args.project) : null;
     const project = key ? refs.find((row) => row.id === key || row.slug === key) : null;
     if (key && !project) throw new Error("Project not found");
-    return listReply(rows, refs, {
+    return listReply(rows.map(await numbering(db, workspaceId)), refs, {
       project: project?.id,
       status: args.status ? String(args.status) : undefined,
       type: args.type ? String(args.type) : undefined,
@@ -340,10 +361,10 @@ async function callTool(
     const itemComments = await db.select().from(comments).where(eq(comments.workItemId, item.id));
     const latest = await getLatestHandoff(db, item.id);
     const lastSession = await getLastSession(db, item.id);
-    return workReply(item, itemComments, latest, lastSession, count(args.skipComments));
+    return workReply((await numbering(db, workspaceId))(item), itemComments, latest, lastSession, count(args.skipComments));
   }
   // Whoever has a token is an agent.
-  const by: By = { type: "agent", name: whoFor(token, args).name };
+  const by: By = { type: "agent", name: whoFor(token, args).name, byNumber };
   const actor = { ...by, userId };
   // create_issue, create_task, capture_idea, resume_work and update_progress are no longer listed: other tools
   // cover them. They still work for clients that remember the old list.
@@ -439,7 +460,7 @@ async function callTool(
       args.takeover === true,
     );
     const brief = await getWorkspaceBrief(db, workspaceId, item.projectId);
-    return startReply(item, latestHandoff, brief, session.id);
+    return startReply((await numbering(db, workspaceId))(item), latestHandoff, brief, session.id);
   }
   if (name === "update_progress" || name === "comment_work") {
     if (!item) throw new Error("Work item not found");
@@ -541,7 +562,7 @@ async function handleRpc(
   }
   if (message.method === "tools/call") {
     const name = String(message.params?.name || "");
-    const args = idsFromLinks((message.params?.arguments || {}) as Record<string, unknown>);
+    const args = (message.params?.arguments || {}) as Record<string, unknown>;
     try {
       if (!mayCall(token, name)) throw new Error(READ_ONLY_REFUSAL);
       const result = await callTool(db, workspaceId, userId, token, name, args);

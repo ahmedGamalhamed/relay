@@ -6,6 +6,7 @@ import { recordActivity } from "./activity";
 import { activityRow, insertIf } from "./handoff";
 import { id, now } from "./ids";
 import { notifyUser } from "./notify";
+import { insertNumbered, teamsOf } from "./teams";
 import { firstVerdict, setStatus, type By } from "./work-status";
 
 export type WorkRow = typeof workItems.$inferSelect;
@@ -22,8 +23,11 @@ type Fields = {
   assigneeId?: string | null;
 };
 
-/** For the app: without what only the merge check needs, which would make every check look like a change. */
-export const publicWork = <T extends WorkRow>({ mergeActed, mergeBasis, mergeCheckedAt, ...item }: T) => item;
+/**
+ * For the app: a ticket with its number as people write it, and without what only the merge check needs, which would make
+ * every check look like a change.
+ */
+export const publicWork = <T extends Omit<WorkRow, "number"> & { number: string | null }>({ mergeActed, mergeBasis, mergeCheckedAt, ...item }: T) => item;
 
 export function assertAllowed(field: string, value: unknown, allowed: readonly string[]) {
   if (value === undefined || value === null || value === "") return;
@@ -78,9 +82,10 @@ export async function createWorkItem(
   if (!project) throw new Error("Project not found");
   if (input.parentId) await assertParent(db, workspaceId, input.parentId);
   await assertAssignee(db, workspaceId, input.assigneeId);
+  const [team] = await teamsOf(db, workspaceId);
   const created = now();
   const status = input.status || "inbox";
-  const item: WorkRow = {
+  const item = {
     id: id("wrk"),
     workspaceId,
     projectId: project.id,
@@ -102,13 +107,12 @@ export async function createWorkItem(
     mergeCheckedAt: null,
     createdAt: created,
     updatedAt: created,
-    teamId: null,
-    number: null,
+    teamId: team.id,
     columnId: null,
     repoChangedAt: null,
     ...firstVerdict(project, status, actor),
   };
-  await db.insert(workItems).values(item);
+  const number = await insertNumbered(db, item);
   await recordActivity(db, {
     workspaceId,
     workItemId: item.id,
@@ -116,7 +120,7 @@ export async function createWorkItem(
     kind: "create",
     body: `Created ${item.type}`,
   });
-  return item;
+  return { ...item, number };
 }
 
 export async function updateWorkItem(

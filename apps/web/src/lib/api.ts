@@ -74,6 +74,7 @@ import {
   workspacePaymentOverdue,
 } from "./paddle";
 import { siteName } from "./site";
+import { firstTeamWrites, joinTeam, numbering, teamsOf, ticketId } from "./teams";
 import { getNote, listNotes, removeNote, saveNote, TOPIC_FULL } from "./notes";
 import { writeContext, writeRule } from "./pages";
 import { listTopics, removeTopic, saveTopic, TOPIC_REMOVED, TOPICS_FULL, updateTopic } from "./topics";
@@ -98,7 +99,8 @@ async function withFollows(db: Awaited<ReturnType<typeof getDb>>, workspaceId: s
     )
   ).flat();
   const origins = new Map(found.map((origin) => [origin.id, origin]));
-  return items.map((item) => ({ ...publicWork(item), follows: origins.get(item.followsId || "") || null }));
+  const numbered = await numbering(db, workspaceId);
+  return items.map((item) => ({ ...publicWork(numbered(item)), follows: origins.get(item.followsId || "") || null }));
 }
 
 // Lists don't show what was recorded for a handoff, and it can be long.
@@ -186,21 +188,13 @@ async function ensureWorkspaceForUser(
   if (membership) return membership.workspaceId;
   const workspaceId = id("ws");
   const created = now();
-  await db.insert(workspaces).values({
-    id: workspaceId,
-    name: `${name}'s workspace`,
-    slug: slugify(`${name}-workspace`),
-    plan: "free",
-    subscriptionStatus: "inactive",
-    createdAt: created,
-  });
-  await db.insert(members).values({
-    id: id("mem"),
-    workspaceId,
-    userId,
-    role: "owner",
-    createdAt: created,
-  });
+  const workspace = { id: workspaceId, name: `${name}'s workspace`, slug: slugify(`${name}-workspace`), createdAt: created };
+  // At once, so that nobody finds a workspace without its owner or its team.
+  await db.batch([
+    db.insert(workspaces).values({ ...workspace, plan: "free", subscriptionStatus: "inactive" }),
+    db.insert(members).values({ id: id("mem"), workspaceId, userId, role: "owner", createdAt: created }),
+    ...firstTeamWrites(db, workspace, [userId]),
+  ]);
   await db.insert(contextPages).values({
     id: id("ctx"),
     workspaceId,
@@ -470,13 +464,17 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       .where(and(eq(members.workspaceId, invite.workspaceId), eq(members.userId, auth.user.id)))
       .get();
     if (!existing) {
-      await db.insert(members).values({
-        id: id("mem"),
-        workspaceId: invite.workspaceId,
-        userId: auth.user.id,
-        role: "member",
-        createdAt: now(),
-      });
+      const [team] = await teamsOf(db, invite.workspaceId);
+      await db.batch([
+        db.insert(members).values({
+          id: id("mem"),
+          workspaceId: invite.workspaceId,
+          userId: auth.user.id,
+          role: "member",
+          createdAt: now(),
+        }),
+        joinTeam(db, invite.workspaceId, team.id, auth.user.id),
+      ]);
     }
     await db.delete(invites).where(eq(invites.id, invite.id));
     return json(
@@ -855,17 +853,19 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
   if (route === "work" && method === "POST") {
     const body = await readJson<Parameters<typeof createWorkItem>[3]>(request);
-    return writeAs(async () =>
-      json(publicWork(await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, body)), 201),
-    );
+    return writeAs(async () => {
+      const item = await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, body);
+      return json(publicWork((await numbering(db, user.workspaceId))(item)), 201);
+    });
   }
 
   const workMatch = route.match(/^work\/([^/]+)(?:\/(.*))?$/);
   if (workMatch) {
+    const workId = (await ticketId(db, user.workspaceId, workMatch[1])) ?? "";
     const item = await db
       .select()
       .from(workItems)
-      .where(and(eq(workItems.id, workMatch[1]), eq(workItems.workspaceId, user.workspaceId)))
+      .where(and(eq(workItems.id, workId), eq(workItems.workspaceId, user.workspaceId)))
       .get();
     if (!item) return json({ error: "Work item not found" }, 404);
     const rest = workMatch[2] || "";
@@ -921,7 +921,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       const lastSession = await getLastSession(db, item.id);
       const brief = await getWorkspaceBrief(db, user.workspaceId, item.projectId);
       return json({
-        item: publicWork(item),
+        item: publicWork((await numbering(db, user.workspaceId))(item)),
         latestHandoff,
         lastSession,
         resume: resumePacket(latestHandoff),

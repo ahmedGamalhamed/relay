@@ -21,6 +21,7 @@ export const TOPICS_BRIEF_BUDGET = 3000;
 
 type Item = {
   id: string;
+  number: string | null;
   projectId: string;
   type: string;
   title: string;
@@ -71,6 +72,7 @@ export function listReply(
   const end = (filter.offset ?? 0) + LIST_LIMIT;
   const work = rows.slice(end - LIST_LIMIT, end).map((item) => ({
     id: item.id,
+    number: item.number,
     title: item.title,
     type: item.type,
     status: item.status,
@@ -125,10 +127,10 @@ function resume(handoff: Handoff) {
   });
 }
 
-/** `session` is the claim's id. The plugin's script reads it from the reply to link its run to the task. */
+/** `session` is the claim's id. The plugin's script reads it and `work.id` from the reply to link its run to the task. */
 export function startReply(item: Item, handoff: Handoff | null, brief: WorkspaceBrief, session: string) {
   return {
-    work: { id: item.id, title: item.title, type: item.type, body: item.body },
+    work: { id: item.id, number: item.number, title: item.title, type: item.type, body: item.body },
     session,
     ...(handoff ? { resume: resume(handoff) } : {}),
     ...briefReply(brief),
@@ -140,7 +142,7 @@ export function workReply(item: Item, comments: Comment[], handoff: Handoff | nu
   const older = Math.max(0, end - COMMENT_LIMIT);
   const shown = [...comments].sort((a, b) => a.createdAt - b.createdAt).slice(older, end);
   return {
-    work: { id: item.id, title: item.title, type: item.type, status: item.status, priority: item.priority, body: item.body },
+    work: { id: item.id, number: item.number, title: item.title, type: item.type, status: item.status, priority: item.priority, body: item.body },
     comments: shown.map((comment) => ({ by: comment.authorName, body: comment.body })),
     ...(older ? { olderComments: older } : {}),
     ...(handoff ? { resume: resume(handoff) } : {}),

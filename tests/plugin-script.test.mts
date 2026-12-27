@@ -723,6 +723,46 @@ describe("the script", { concurrency: TOGETHER }, () => {
     assert.deepEqual(await all({ CLAUDE_PLUGIN_OPTION_TOKEN: "rly_other" }), [false, false, true]);
   });
 
+  test("a status check goes out for a task that is named by its number, or by a link with it", async (t) => {
+    const w = await world(t);
+    await w.claim();
+    for (const id of ["ENG-42", "eng-42"]) {
+      assert.equal(await vouches(w, id), true, id);
+      assert.equal(await vouches(w, id, {}, { tool_input: { id: `https://versolle.com/app/work/${id}?from=home` } }), true, id);
+      assert.equal(await vouches(w, id, {}, { tool_input: { id: ` ${id} ` } }), true, id);
+    }
+    const from = w.reports().length;
+    for (const id of ["ENG-0", "ENG42", "TOOLONGKEY-1", "ENG-1234567890", "https://versolle.com/app/projects/app-1"]) await w.markBuilt({ tool_input: { id } });
+    assert.equal(w.reports().length, from);
+  });
+
+  test("a lost failure holds its task back under its number too", async (t) => {
+    const w = await world(t);
+    await w.claim();
+    w.self.answer = ({ body }) => (body.checks ? REFUSED : undefined);
+    await w.command("bash-fail");
+    w.self.answer = () => undefined;
+    assert.deepEqual([await vouches(w), await vouches(w, "ENG-42")], [false, false]);
+    // Nobody here knows ENG-43's id, but only the task that the session holds can be proven.
+    await w.claim({}, other);
+    assert.equal(await vouches(w, "ENG-43"), true);
+    // Of a session that went on, nobody here knows which one that is.
+    await w.hook("session-start-resume");
+    await w.settled();
+    assert.deepEqual([await vouches(w, other.work), await vouches(w, "ENG-43")], [true, false]);
+  });
+
+  test("another session's unsent failure holds the task back under its number too", async (t) => {
+    const w = await world(t);
+    await w.claim({ session_id: "s2" });
+    w.self.answer = ({ body }) => (body.checks ? DOWN : undefined);
+    await w.command("bash-fail", { over: { session_id: "s2" } });
+    await w.claim();
+    assert.deepEqual([await vouches(w), await vouches(w, "ENG-42")], [false, false]);
+    w.self.answer = () => undefined;
+    assert.equal(await vouches(w, "ENG-42"), true);
+  });
+
   test("which tasks a session claimed is known for 90 days", async (t) => {
     const w = await world(t);
     await w.claim();
@@ -2173,6 +2213,20 @@ describe("with the real API", { concurrency: false }, () => {
     await run("session-end-exit");
     assert.equal((relay.sqlite.prepare("SELECT stopped FROM agent_runs").get() as Json).stopped, "ended");
     assert.ok(w.calls.every((call) => !call.raw.includes("SECRET")));
+  });
+
+  test("a task finished by its number, or a link with it, is Verified", async (t) => {
+    const { relay, start, tool, command, run, task } = await real(t);
+    assert.equal((await relay.api("projects/app", { method: "PATCH", body: { requireProof: true } })).status, 200);
+    await start("session-start-startup", "s1");
+    await run("user-prompt");
+    for (const [title, id] of [["Search", "LOC-1"], ["Filters", "https://relay.test/app/work/loc-2"]]) {
+      await task(title);
+      await tool("claim_work", { id });
+      await command("bash-pass");
+      await tool("leave_handoff", { id, summary: "Done", nextAction: "None" });
+      assert.equal((await tool("mark_built", { id })).proof, "Verified. Checks passed on the current code.", id);
+    }
   });
 
   /** Marks a task built after a handoff, and gives the verdict. */

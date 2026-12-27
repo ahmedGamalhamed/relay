@@ -11,6 +11,7 @@ import { id, now } from "./ids";
 import { person, shortTitle } from "./plain-text";
 import { matchProject, projectsByAge, type ProjectRow } from "./projects";
 import type { CheckRow } from "./proof";
+import { ticketId } from "./teams";
 
 /**
  * `made` is only on a commit that was made in the session's folder: when, on the computer's clock, and on which branch.
@@ -27,7 +28,7 @@ export type Report = {
   v: string; agent: string; session: string; agentId?: string; machine?: string; folder?: string; project?: string;
   sentAt: number; state?: State; checks?: Array<CheckRow & { toolUseId: string }>;
   claimed?: { work: string; session: string };
-  before?: string;
+  before?: string; // the id or number of the ticket whose status is about to change
   stopped?: "limit" | "error" | "ended";
   open?: boolean; // with "ended": the last turn was still open, or its report wasn't confirmed
 };
@@ -560,6 +561,7 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   // A helper in another folder, such as its own worktree, says nothing about the folder this run works in.
   const elsewhere = borrowed && (report.folder || null) !== run.folderHash;
   const state = elsewhere ? undefined : report.state;
+  const vouchesFor = report.before && ((await ticketId(db, workspaceId, report.before)) ?? report.before);
   // Our clock minus the computer's. A delayed report makes it too big, so the smallest one seen is the closest.
   const offset = received - sentAt;
   // Git didn't answer in time, so only the content id says anything.
@@ -684,8 +686,8 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
         }),
       }),
       clockOffset: smallestOffset(offset),
-      statusCheckAt: report.before
-        ? sql`CASE WHEN ${state ? latest : sql`1`} AND ${idAt} <= ${sentAt} AND ${agentRuns.workItemId} = ${report.before}
+      statusCheckAt: vouchesFor
+        ? sql`CASE WHEN ${state ? latest : sql`1`} AND ${idAt} <= ${sentAt} AND ${agentRuns.workItemId} = ${vouchesFor}
             THEN ${readAt} ELSE ${movedCheck(offset)} END`
         : movedCheck(offset),
     })

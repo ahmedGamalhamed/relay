@@ -13,9 +13,10 @@ import type { WorkRow } from "./work";
 
 /**
  * Whoever is signed in with a token is an agent. Only the signed-in app is a person. A merge on GitHub is neither: it has
- * the pull request, if there was one, and that one's last commit, if it is known.
+ * the pull request, if there was one, and that one's last commit, if it is known. `byNumber` says that the call named the
+ * task by its number.
  */
-export type By = { type: "agent" | "human"; name: string } | { type: "merge"; name: string; pr: number | null; head?: string };
+export type By = { type: "agent" | "human"; name: string; byNumber?: boolean } | { type: "merge"; name: string; pr: number | null; head?: string };
 type Change = Partial<Omit<typeof workItems.$inferInsert, "id" | "status" | "proof" | "builtBy">>;
 
 /** The item is no longer as the caller read it, so nothing was written. */
@@ -23,6 +24,7 @@ export class WorkChanged extends Error {}
 
 export const DONE = ["built", "released"];
 const FRESH_FOR = 60_000;
+const BEFORE_NUMBERS = "0.1.0"; // the one version of the plugin that sends its status check only for an id
 const NONE: Proof = { verdict: "none", reason: "No proof recorded.", rerun: null, checks: [] };
 
 /** All that a status change is decided from and that another call can change. It is written only while this is the same. */
@@ -106,6 +108,17 @@ const judgedRun = ({ item, runs }: Task): TaskRun | undefined =>
     .filter((entry) => entry.workItemId === item.id)
     .sort((a, b) => (b.statusCheckAt ?? 0) - (a.statusCheckAt ?? 0) || b.lastSeenAt - a.lastSeenAt)[0];
 
+/**
+ * What to tell an agent that finished a task by its number, unless its plugin knows numbers. An older one sent no status
+ * check for this call, so one that is there was for another.
+ */
+function useId(task: Task, by: By): string {
+  if (by.type !== "agent" || !by.byNumber) return "";
+  const version = judgedRun(task)?.scriptVersion;
+  if (version && version !== BEFORE_NUMBERS) return "";
+  return `Name the task by its id, ${task.item.id}: an older Versolle plugin sends proof for that, but not for a number.`;
+}
+
 function judge(task: Task, by: By): Proof {
   const { item, project, runs } = task;
   if (!runs.length) return NONE;
@@ -128,7 +141,7 @@ function judge(task: Task, by: By): Proof {
     return decideLast({ checks, contentId, read: run?.read, agentId: run?.agentId ?? "", required });
   }
   const run = judgedRun(task);
-  return decideProof({ checks, contentId: run?.state?.contentId ?? null, read: run?.read, required, fresh: run !== undefined && isFresh(task, run) });
+  return decideProof({ checks, contentId: run?.state?.contentId ?? null, read: run?.read, required, fresh: run !== undefined && !useId(task, by) && isFresh(task, run) });
 }
 
 /**
@@ -218,7 +231,7 @@ function decide(task: Task, status: string, by: By, instead: string): { proof: P
     const why = unclaimed
       ? [noReport(task), claimFirst(then), askPerson(status, kept)]
       : [proof.reason, howTo(task, proof, then, kept), `If you can't, ask a person to ${status === "built" ? "mark it built" : "release it"}.`];
-    return { proof: before, keep: true, refused: refusal(status, ...why, instead) };
+    return { proof: before, keep: true, refused: refusal(status, ...why, useId(task, by), instead) };
   }
   const again = status === "built" ? "mark it built again" : "mark it built again and release it";
   const lead = proof.verdict === "none" ? "" : `${noReport(task)} `;
@@ -228,7 +241,7 @@ function decide(task: Task, status: string, by: By, instead: string): { proof: P
   const how = unclaimed ? lead + claimFirst(again) : howTo(task, proof, thenAgain, kept) + stays;
   // Marking a built task again without new facts says nothing against what was found before.
   const keep = kept || (nothingNew && item.status === "built" && status === "built");
-  return { proof: keep ? before : proof, keep, says: says(status, proof, how, kept) };
+  return { proof: keep ? before : proof, keep, says: says(status, proof, [how, useId(task, by)].filter(Boolean).join(" "), kept) };
 }
 
 /**
