@@ -1,8 +1,8 @@
 import { env } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
-import { MCP_TOOLS, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
+import { MCP_TOOLS, OPEN_STATUSES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import { getDb, type Db } from "../db";
-import { apiTokens, comments, projects, sessions, workItems } from "../db/schema";
+import { apiTokens, comments, projects, workItems } from "../db/schema";
 import { READ_ONLY_REFUSAL, isReadOnly, mayCall } from "./access";
 import { getTokenWorkspace } from "./auth";
 import { recordActivity } from "./activity";
@@ -13,6 +13,7 @@ import {
   getLastSession,
   getLatestHandoff,
   insertIf,
+  openSessions,
   startSession,
 } from "./handoff";
 import { id, now } from "./ids";
@@ -35,7 +36,7 @@ import type { Proof } from "./proof";
 import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
 import { appLink, numbering, teamsOf, ticketFrom, written } from "./teams";
 import { getTopicByName, listTopicNames, listTopics, liveTopic, saveTopic } from "./topics";
-import { assertAllowed, createWorkItem, updateWorkItem } from "./work";
+import { assertAllowed, countWork, createWorkItem, readWork, total, updateWorkItem } from "./work";
 import { leaveHandoff, setStatus, type By } from "./work-status";
 import { siteName } from "./site";
 import { resourceMetadataUrl } from "./oauth";
@@ -138,6 +139,11 @@ async function createWork(
   return { ...reply, ...(item.proof && { proof: (JSON.parse(item.proof) as Proof).reason }) };
 }
 
+async function inFlight(db: Db, workspaceId: string, projectId?: string) {
+  const open = await openSessions(db, workspaceId, projectId);
+  return open.map(({ workItemId, workItem, actorName, machine }) => ({ workItemId, number: workItem?.number ?? null, actorName, machine }));
+}
+
 // Added to the reply when a ticket is finished.
 async function unfiled(db: Db, workspaceId: string, workItemId: string, remaining: string[]) {
   const found = leftovers(remaining, await followUpsOf(db, workspaceId, workItemId), workItemId);
@@ -186,12 +192,8 @@ async function callTool(
     const opened = readOnly ? await findProjectToOpen(db, workspaceId, wanted) : await openProject(db, workspaceId, wanted, who);
     if ("choose" in opened) return { choose: opened.choose, next: howToChoose(opened.choose.length > 0, readOnly) };
     const { project, created } = opened;
-    const items = await db.select().from(workItems).where(eq(workItems.projectId, project.id));
-    const open = items.filter((item) => ["active", "next", "blocked"].includes(item.status));
-    const activeSessions = await db
-      .select()
-      .from(sessions)
-      .where(and(eq(sessions.projectId, project.id), eq(sessions.status, "active")));
+    const open = await readWork(db, workspaceId, ["active", "next", "blocked"], { projectId: project.id });
+    const waiting = await countWork(db, workspaceId, ["inbox", "backlog"], { projectId: project.id });
     const handoffs: Record<string, NonNullable<Awaited<ReturnType<typeof getLatestHandoff>>>> = {};
     for (const item of open.filter((entry) => entry.status === "active")) {
       const latest = await getLatestHandoff(db, item.id);
@@ -204,8 +206,9 @@ async function callTool(
       notes: notesForBrief(await listNotes(db, workspaceId, project.id)),
       topics: topicsForBrief(await listTopicNames(db, workspaceId)),
       work: open.map(await numbering(db, workspaceId)),
-      inbox: items.filter((item) => item.status === "inbox").length,
-      inFlight: activeSessions.map(({ workItemId, actorName, machine }) => ({ workItemId, actorName, machine })),
+      inbox: total(waiting, "inbox"),
+      backlog: total(waiting, "backlog"),
+      inFlight: await inFlight(db, workspaceId, project.id),
       handoffs,
     });
   }
@@ -317,33 +320,31 @@ async function callTool(
     return rows.map(({ slug, name, repoUrl }) => ({ slug, name, repoUrl }));
   }
   if (name === "get_now") {
-    const rows = await db.select().from(workItems).where(eq(workItems.workspaceId, workspaceId));
+    const rows = await readWork(db, workspaceId, ["blocked", "built", "next", "active"]);
     const items = rows.map(await numbering(db, workspaceId));
-    const activeSessions = await db
-      .select()
-      .from(sessions)
-      .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active")));
+    const backlog = total(await countWork(db, workspaceId, ["backlog"]));
     const refs = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
     return {
       needsYou: listReply(items.filter((item) => item.status === "blocked" || item.status === "built"), refs),
-      inFlight: activeSessions.map(({ workItemId, actorName, machine }) => ({ workItemId, actorName, machine })),
+      inFlight: await inFlight(db, workspaceId),
       next: listReply(items, refs, { status: "next" }),
       active: listReply(items, refs, { status: "active" }),
+      ...(backlog ? { backlog } : {}),
     };
   }
   if (name === "list_work") {
     // An empty list would read as "no work", so a filter that can't match anything is an error.
     assertAllowed("status", args.status, WORK_STATUSES);
     assertAllowed("type", args.type, WORK_TYPES);
-    const rows = await db.select().from(workItems).where(eq(workItems.workspaceId, workspaceId));
     const refs = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
     const key = args.project ? String(args.project) : null;
     const project = key ? refs.find((row) => row.id === key || row.slug === key) : null;
     if (key && !project) throw new Error("Project not found");
+    const status = args.status ? String(args.status) : undefined;
+    const where = { projectId: project?.id, type: args.type ? String(args.type) : undefined };
+    const rows = await readWork(db, workspaceId, status ? [status] : OPEN_STATUSES, where);
     return listReply(rows.map(await numbering(db, workspaceId)), refs, {
-      project: project?.id,
-      status: args.status ? String(args.status) : undefined,
-      type: args.type ? String(args.type) : undefined,
+      status,
       query: typeof args.query === "string" ? args.query : undefined,
       offset: count(args.offset),
     });

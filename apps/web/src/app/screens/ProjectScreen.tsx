@@ -1,5 +1,5 @@
-import { PRIORITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
-import { ExternalLink } from "lucide-react";
+import { CLOSED_STATUSES, COLUMN_NAMES, PRIORITIES, WORK_STATUSES, WORK_TYPES, type WorkStatus } from "@relay/shared";
+import { ExternalLink, Plus } from "lucide-react";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router";
 import { Button, LinkButton } from "../../components/ui/Button";
@@ -8,9 +8,9 @@ import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { siteName } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
 import FormDialog from "../FormDialog";
-import { agentName, ago, capitalize, changedFields, count, mergeLabel, moved } from "../logic";
+import { agentName, ago, capitalize, changedFields, count, latestOf, mergeLabel, moved, workPath } from "../logic";
 import { CaptureDialog } from "../Overlays";
-import { Checks, Missing, PageHead, Panel, Status, useKeptFocus, useWho, Verdict, WorkList } from "../parts";
+import { Checks, Missing, Named, PageHead, Panel, Status, useKeptFocus, useWho, Verdict, WorkList } from "../parts";
 import type { GithubData, Project, ProjectData, Untracked, WorkItem } from "../types";
 import { ContextAndRules } from "./ContextScreen";
 import { NotesPanel } from "./NotesPanel";
@@ -33,7 +33,7 @@ function ProjectView({ slug }: { slug: string }) {
   const [params, setParams] = useSearchParams();
   const tab = tabs.find((name) => name === params.get("tab")) || "board";
   const [editing, setEditing] = useState(false);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<WorkStatus | null>(null); // The column it goes to.
   const [filter, setFilter] = useState<Filter>({ type: "", priority: "", assignee: "" });
   const move = useAction();
   const [tick, setTick] = useState(0);
@@ -47,6 +47,13 @@ function ProjectView({ slug }: { slug: string }) {
     (issuesOnly ? item.type === "issue" : !filter.type || item.type === filter.type) &&
     (!filter.priority || item.priority === filter.priority || item.severity === filter.priority) &&
     (!filter.assignee || (filter.assignee === "none" ? !item.assigneeId : item.assigneeId === filter.assignee)));
+
+  /** What to say of a status that the page has only the latest tickets of. */
+  const latest = (status: WorkStatus) => {
+    const many = (some: WorkItem[]) => some.filter((item) => item.status === status).length;
+    const all = status === "released" || status === "dropped" ? data.closed[status] : 0;
+    return latestOf({ shown: many(items), loaded: many(data.items), all });
+  };
 
   async function moveTo(id: string, status: string) {
     setData({ ...data!, items: data!.items.map((item) => (item.id === id ? moved(item, status) : item)) });
@@ -79,10 +86,15 @@ function ProjectView({ slug }: { slug: string }) {
       {(tab === "board" || tab === "list" || issuesOnly) && (
         <>
           <Filters filter={filter} onChange={setFilter} issuesOnly={issuesOnly}>
-            <Button className="ml-auto" onClick={() => setAdding(true)}>{issuesOnly ? "Add issue" : "Add work"}</Button>
+            <Button className="ml-auto" onClick={() => setAdding("backlog")}>{issuesOnly ? "Add issue" : "Add work"}</Button>
           </Filters>
           <ErrorNote message={move.error && `That wasn't moved. ${move.error}`} className="mb-5" />
-          {tab === "board" ? <Board items={items} dragging={dragging} onDrag={setDragging} onMove={moveTo} /> : <WorkList items={items} empty={data.items.length ? "Nothing matches" : "Nothing here yet"} />}
+          {tab === "board" ? <Board items={items} latest={latest} dragging={dragging} onDrag={setDragging} onMove={moveTo} onAdd={setAdding} /> : (
+            <>
+              <WorkList items={items} empty={data.items.length ? "Nothing matches" : "Nothing here yet"} />
+              {CLOSED_STATUSES.map((status) => latest(status) && <p key={status} className="mt-3 text-[13px] text-muted">{COLUMN_NAMES[status]}: {latest(status)}</p>)}
+            </>
+          )}
           {tab === "board" && !!data.untracked.length && <UntrackedSessions sessions={data.untracked} />}
         </>
       )}
@@ -94,7 +106,7 @@ function ProjectView({ slug }: { slug: string }) {
       ))}
       {tab === "context" && <><ContextAndRules projectId={project.id} refresh={tick} onChanged={changed} /><RecentChanges projectId={project.id} refresh={tick} onChanged={changed} /></>}
       {tab === "notes" && <><NotesPanel projectId={project.id} refresh={tick} onChanged={changed} /><RecentChanges projectId={project.id} refresh={tick} onChanged={changed} /></>}
-      {adding && <CaptureDialog adding={issuesOnly ? "issue" : "work"} projectId={project.id} onClose={() => setAdding(false)} />}
+      {adding && <CaptureDialog adding={issuesOnly ? "issue" : "work"} projectId={project.id} status={adding} onClose={() => setAdding(null)} />}
       {editing && <EditProject project={project} onClose={() => setEditing(false)} />}
     </>
   );
@@ -187,9 +199,16 @@ function EditProject({ project, onClose }: { project: Project; onClose: () => vo
   );
 }
 
-type BoardProps = { items: WorkItem[]; dragging: string | null; onDrag: (id: string | null) => void; onMove: (id: string, status: string) => void };
+type BoardProps = {
+  items: WorkItem[];
+  latest: (status: WorkStatus) => string | null;
+  dragging: string | null;
+  onDrag: (id: string | null) => void;
+  onMove: (id: string, status: string) => void;
+  onAdd: (status: WorkStatus) => void;
+};
 
-function Board({ items, dragging, onDrag, onMove }: BoardProps) {
+function Board({ items, latest, dragging, onDrag, onMove, onAdd }: BoardProps) {
   const who = useWho();
   const [over, setOver] = useState<string | null>(null);
   const stop = () => {
@@ -203,6 +222,7 @@ function Board({ items, dragging, onDrag, onMove }: BoardProps) {
       <div className="grid min-h-[420px] w-max min-w-full auto-cols-[minmax(232px,1fr)] grid-flow-col divide-x divide-line rounded-xl border border-line bg-surface">
         {WORK_STATUSES.map((status) => {
           const column = items.filter((item) => item.status === status);
+          const partly = latest(status);
           return (
             <section
               key={status}
@@ -222,12 +242,16 @@ function Board({ items, dragging, onDrag, onMove }: BoardProps) {
                 if (item && item.status !== status) onMove(item.id, status);
               }}
             >
-              <h2 className="flex items-center gap-2 px-1 font-medium"><Status status={status} /><span className="text-sm font-normal text-faint">{column.length}</span></h2>
-              <div className="mt-3 grid gap-2">
+              <div className="flex items-center justify-between gap-2 pl-1">
+                <h2 className="flex items-center gap-2 font-medium"><Status status={status} /><span className="text-sm font-normal text-faint">{column.length}</span></h2>
+                <button type="button" aria-label={`Add work to ${COLUMN_NAMES[status]}`} onClick={() => onAdd(status)} className="flex size-9 cursor-pointer items-center justify-center rounded-lg text-faint transition-colors hover:bg-raised hover:text-fg"><Plus aria-hidden className="size-4" /></button>
+              </div>
+              {partly && <p className="px-1 text-xs text-faint">{capitalize(partly)}</p>}
+              <div className="mt-2 grid gap-2">
                 {column.map((item) => (
                   <Link
                     key={item.id}
-                    to={`/app/work/${item.id}`}
+                    to={workPath(item)}
                     draggable
                     onDragStart={(event) => {
                       event.dataTransfer.setData("text/plain", item.id);
@@ -238,7 +262,7 @@ function Board({ items, dragging, onDrag, onMove }: BoardProps) {
                     className={`block min-w-0 cursor-grab rounded-lg border border-line bg-raised p-3 transition hover:border-faint ${dragging === item.id ? "opacity-50" : ""}`}
                   >
                     <span className="block text-xs break-words text-faint">{[capitalize(item.type), item.priority || item.severity || "medium", mergeLabel(item)].filter(Boolean).join(" · ")}</span>
-                    <span className="mt-1 block text-sm leading-snug font-medium break-words">{item.title}</span>
+                    <span className="mt-1 block text-sm leading-snug font-medium break-words"><Named item={item} /></span>
                     <Verdict item={item} className="mt-1 block text-xs" />
                     {item.latestHandoff && <span className="mt-2 line-clamp-3 text-[13px] leading-snug break-words text-muted">{item.latestHandoff.nextAction ? `Next: ${item.latestHandoff.nextAction}` : item.latestHandoff.summary}</span>}
                     <span className="mt-2.5 block truncate text-xs text-faint">{[who(item), item.lastSession?.machine].filter(Boolean).join(" · ")}</span>

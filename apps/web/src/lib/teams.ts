@@ -128,7 +128,10 @@ export async function ticketFrom(db: Db, workspaceId: string, given: string): Pr
 }
 
 /** A ticket's number as people write it. An old Worker's ticket has none until the next start. */
-export const written = (key: string | undefined, number: number | null) => (key && number !== null ? `${key}-${number}` : null);
+export const written = (key: string | null | undefined, number: number | null) => (key && number !== null ? `${key}-${number}` : null);
+
+/** Joins their team's key of today to a query's tickets, for `written`. The index for it needs a plain 1, not a bound value. */
+export const keyOfTicket = and(eq(teamKeys.teamId, workItems.teamId), sql`${teamKeys.current} = 1`);
 
 /** Gives tickets their number as people write it, with their team's key of today. Reads the workspace's keys once. */
 export async function numbering(db: Db, workspaceId: string) {

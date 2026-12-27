@@ -30,13 +30,13 @@ const routine: [string, string, string[]][] = [
   ["When it learns something", "Saves one fact a later session would need, corrects an old note, or searches the ones already there.", ["save_note", "search_notes", "write_context"]],
   ["When the lesson fits your other projects", "Files it under a topic such as SEO or performance, so agents on every project read it before they start similar work.", ["list_topics", "read_topic", "save_topic", "save_note"]],
   ["When it needs you", "Marks the task blocked and says what it's waiting for.", ["block_work"]],
-  ["When it leaves work undone", "Files each piece of real work, left over or found along the way, as its own task in your Inbox.", ["create_work"]],
+  ["When it leaves work undone", "Files each piece of real work, left over or found along the way, as its own task in Triage.", ["create_work"]],
   ["Before it stops", "Leaves what changed, what remains and the next action, then marks the task built if it's finished.", ["leave_handoff", "mark_built"]],
 ];
 
 // What moves or files tasks without anyone updating them. Matches src/lib/follow-ups.ts and src/lib/merges.ts.
 const upkeep: [string, ReactNode][] = [
-  ["Leftover work waits for your yes", "Your agent is asked to file real work it leaves undone, or finds along the way, as a new task linked to the one it came from. In your Inbox, press Accept to move it to Next, or Drop. Steps only a person can do stay in the handoff."],
+  ["Leftover work waits for your yes", "Your agent is asked to file real work it leaves undone, or finds along the way, as a new task linked to the one it came from. In Triage, press Accept to move it to Next, or Drop. Steps only a person can do stay in the handoff."],
   ["Merged work moves on", <>When a pull request from a task's branch merges into the default branch, the task shows <InlineCode>{"Merged\u00a0·\u00a0PR\u00a034"}</InlineCode>. A finished task, one whose last handoff lists nothing left, moves to Built, or to Released if merging to main releases the project. Work committed directly on main, without a pull request, is noticed for Built tasks, which show <InlineCode>On main</InlineCode>.</>],
   ["You decide what a merge releases", "Until you've answered, the page of a merged task in Built asks whether merging to main releases the project. Say yes, and merged tasks in Built move to Released, even if their last handoff still lists work. You can change the answer in the project's Edit dialog, under When a pull request is merged."],
   ["What stays where it is", "An active task that has work left, or whose last session ended without a handoff from the agent. Also a blocked task, or one an agent still holds. If you move a task back, the same merge doesn't move it again. When Versolle can't tell that a merge was this task's work, the task doesn't move."],

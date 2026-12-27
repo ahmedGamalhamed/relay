@@ -1,5 +1,5 @@
-import { and, eq, type SQL } from "drizzle-orm";
-import { PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
+import { and, count, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { COLUMN_NAMES, PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES, type WorkStatus } from "@relay/shared";
 import type { Db } from "../db";
 import { activity, members, projects, users, workItems } from "../db/schema";
 import { recordActivity } from "./activity";
@@ -36,6 +36,37 @@ export function assertAllowed(field: string, value: unknown, allowed: readonly s
     throw new Error(`Invalid ${field}: ${String(value)}. Use one of ${allowed.join(", ")}`);
   }
 }
+
+type Where = { projectId?: string; type?: string };
+const having = (workspaceId: string, statuses: readonly string[], { projectId, type }: Where) =>
+  and(
+    eq(workItems.workspaceId, workspaceId),
+    projectId === undefined ? undefined : eq(workItems.projectId, projectId),
+    inArray(workItems.status, statuses as string[]),
+    type === undefined ? undefined : eq(workItems.type, type),
+  );
+
+/**
+ * The tickets with one of these statuses, for the app's lists and the tools'. The statuses have to be given: finished
+ * tickets only grow in number, and one that is read to be left out costs as much as one that is shown.
+ */
+export const readWork = (db: Db, workspaceId: string, statuses: readonly string[], where: Where = {}) =>
+  db.select().from(workItems).where(having(workspaceId, statuses, where));
+
+/** The order they were added in. With the plus, SQLite doesn't take an index that has this order but not the status. */
+export const asAdded = sql`+${workItems}.rowid`;
+
+/** How many there are, for each project and status that has any. */
+export const countWork = (db: Db, workspaceId: string, statuses: readonly string[], where: Where = {}) =>
+  db
+    .select({ projectId: workItems.projectId, status: workItems.status, many: count() })
+    .from(workItems)
+    .where(having(workspaceId, statuses, where))
+    .groupBy(workItems.projectId, workItems.status);
+
+/** All that countWork found, or those with one status. */
+export const total = (counts: Array<{ status: string; many: number }>, status?: string) =>
+  counts.reduce((sum, row) => (status === undefined || row.status === status ? sum + row.many : sum), 0);
 
 async function assertAssignee(db: Db, workspaceId: string, userId: string | null | undefined) {
   if (!userId) return;
@@ -161,7 +192,7 @@ export async function updateWorkItem(
         fields,
         onlyIf: merge?.onlyIf,
         also: (still, { status: from }, status) => ({
-          adds: status === from ? [] : [insertIf(db, activity, activityRow(item, actor.name, "status", `Moved to ${status}`), still)],
+          adds: status === from ? [] : [insertIf(db, activity, activityRow(item, actor.name, "status", `Moved to ${COLUMN_NAMES[status as WorkStatus].toLowerCase()}`), still)],
         }),
       })
     : (await db.update(workItems).set({ ...fields, updatedAt: now() }).where(eq(workItems.id, item.id)).returning({ status: workItems.status }))[0];

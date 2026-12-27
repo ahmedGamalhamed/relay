@@ -64,6 +64,17 @@ export function errorText(reply: string, status: number) {
 
 export const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
+/** Where a ticket's page is. An old Worker's ticket has no number until the next start. */
+export const workPath = ({ id, number }: { id: string; number: string | null }) => `/app/work/${number ?? id}`;
+
+/**
+ * What a list says when it was sent only the latest tickets of a finished status. `shown` are those that the filters
+ * leave, and older ones could match them too.
+ */
+export function latestOf({ shown, loaded, all }: { shown: number; loaded: number; all: number }) {
+  return all > loaded ? `${shown < loaded ? "from the" : "the"} latest ${loaded} of ${all}` : null;
+}
+
 export const isDone = (status: string) => status === "built" || status === "released";
 
 const VERDICTS = { verified: "Verified", unverified: "Unverified", none: "No proof recorded" };

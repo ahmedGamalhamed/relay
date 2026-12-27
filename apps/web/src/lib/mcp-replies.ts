@@ -1,6 +1,6 @@
 // What agents read back from the MCP tools. Every field here stays in the agent's context for the
 // rest of its session, so send what it needs to act on and nothing else.
-import type { WorkspaceBrief } from "@relay/shared";
+import { OPEN_STATUSES, type WorkspaceBrief, type WorkStatus } from "@relay/shared";
 import type { Facts } from "./facts";
 import { checkWords } from "./proof.ts";
 import { matchesWords } from "./text-match.ts";
@@ -8,7 +8,6 @@ import { matchesWords } from "./text-match.ts";
 const LIST_LIMIT = 30;
 const COMMENT_LIMIT = 5;
 const FACT_LIMIT = 20; // Entries in each list of a handoff's facts.
-const CLOSED = ["released", "dropped"];
 // A topic holds up to 300 notes of 8,000 characters, so a reply carries only some of them in full.
 export const TOPIC_BUDGET = 8000;
 export const TOPIC_TITLES = 100;
@@ -61,12 +60,10 @@ export function replyText(data: unknown): string {
 export function listReply(
   items: Item[],
   projects: ProjectRef[],
-  filter: { project?: string; status?: string; type?: string; query?: string; offset?: number } = {},
+  filter: { status?: string; query?: string; offset?: number } = {},
 ) {
   const rows = items
-    .filter((item) => (filter.status ? item.status === filter.status : !CLOSED.includes(item.status)))
-    .filter((item) => !filter.type || item.type === filter.type)
-    .filter((item) => !filter.project || item.projectId === filter.project)
+    .filter((item) => (filter.status ? item.status === filter.status : OPEN_STATUSES.includes(item.status as WorkStatus)))
     .filter((item) => !filter.query || matchesWords(filter.query, `${item.title}\n${item.body}`))
     .sort((a, b) => b.updatedAt - a.updatedAt);
   const end = (filter.offset ?? 0) + LIST_LIMIT;
@@ -158,10 +155,11 @@ export function openReply(input: {
   topics: Array<{ name: string; description?: string }>;
   work: Item[];
   inbox: number;
-  inFlight: Array<{ workItemId: string | null; actorName: string; machine: string | null }>;
+  backlog: number;
+  inFlight: Array<{ workItemId: string | null; number: string | null; actorName: string; machine: string | null }>;
   handoffs: Record<string, Handoff>;
 }) {
-  const { project, created, brief, notes, topics, work, inbox, inFlight, handoffs } = input;
+  const { project, created, brief, notes, topics, work, inbox, backlog, inFlight, handoffs } = input;
   const resumes = Object.fromEntries(Object.entries(handoffs).map(([itemId, handoff]) => [itemId, resume(handoff)]));
   return {
     project: { slug: project.slug, name: project.name, repoUrl: project.repoUrl },
@@ -171,6 +169,7 @@ export function openReply(input: {
     topics,
     ...listReply(work, []),
     ...(inbox ? { inbox } : {}),
+    ...(backlog ? { backlog } : {}),
     ...(inFlight.length ? { inFlight } : {}),
     ...(Object.keys(resumes).length ? { handoffs: resumes } : {}),
     ...(created ? { next: `New project: replace its context page (write_context id=${brief.context.find((page) => page.scope === "project")?.id ?? "<ctx id>"}) with what you learn from the README and the stack.` } : {}),

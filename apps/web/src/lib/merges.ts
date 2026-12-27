@@ -11,7 +11,7 @@ import { parseGithubRepo } from "./github-url";
 import { inBatches, now, parseJsonArray } from "./ids";
 import { hostedBillingEnabled } from "./paddle";
 import type { ProjectRow } from "./projects";
-import { updateWorkItem, type WorkRow } from "./work";
+import { asAdded, updateWorkItem, type WorkRow } from "./work";
 import { WorkChanged, type By } from "./work-status";
 
 const TURN = 2 * 60_000;
@@ -88,10 +88,9 @@ function logFailure(where: string, error: unknown) {
 /** The projects' active and built tickets that have a branch or commit, the longest unchecked first. */
 async function readTickets(db: Db, workspaceId: string, projectIds: string[]): Promise<Ticket[]> {
   const batches = inBatches(projectIds);
-  const rows = (
-    await Promise.all(batches.map((ids) => db.select().from(workItems).where(inArray(workItems.projectId, ids))))
+  const candidates = (
+    await Promise.all(batches.map((ids) => db.select().from(workItems).where(and(inArray(workItems.projectId, ids), inArray(workItems.status, ["active", "built"]))).orderBy(asAdded)))
   ).flat();
-  const candidates = rows.filter((row) => row.status === "active" || row.status === "built");
   if (!candidates.length) return [];
 
   const handedOff = Promise.all(

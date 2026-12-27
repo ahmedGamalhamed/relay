@@ -2,13 +2,14 @@ import { and, desc, eq, getTableColumns, inArray, isNotNull, isNull, sql, type S
 import type { BatchItem } from "drizzle-orm/batch";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import type { Db } from "../db";
-import { activity, agentRuns, checkpoints, handoffs, projects, sessions, workItems } from "../db/schema";
+import { activity, agentRuns, checkpoints, handoffs, projects, sessions, teamKeys, workItems } from "../db/schema";
 import { addCommit, claimRefusal, FILE_LIMIT, gitDetails, latestGit, pickSession, recoveredHandoff, type Checkpoint, type Commit, type Left } from "./checkpoint";
 import { broughtNothing, factReads, readFacts, stoppedNow, withLate, type Facts } from "./facts";
 import { repoKey } from "./github-url";
 import { id, now, parseJsonArray } from "./ids";
 import { givenStatus } from "./given-status";
 import type { SeenCommit, State } from "./runs";
+import { keyOfTicket, written } from "./teams";
 
 type SessionRow = typeof sessions.$inferSelect;
 
@@ -79,6 +80,28 @@ export const readSessions = (db: Db, which: SQL | undefined) =>
     .leftJoin(agentRuns, and(eq(agentRuns.workItemId, sessions.workItemId), eq(agentRuns.sessionId, sessions.id)))
     .leftJoin(checkpoints, eq(checkpoints.sessionId, sessions.id))
     .where(which);
+
+/** The open sessions of a workspace, or of one project, newest first. Each comes with the ticket it holds, whatever its status. */
+export async function openSessions(db: Db, workspaceId: string, projectId?: string) {
+  const inProject = projectId === undefined ? undefined : eq(sessions.projectId, projectId);
+  const found = await db
+    .select({
+      session: sessions,
+      title: workItems.title,
+      status: sql<string>`${workItems.status}`.as("work_status"), // or it would have the same name as the session's
+      number: workItems.number,
+      key: teamKeys.key,
+    })
+    .from(sessions)
+    .leftJoin(workItems, eq(workItems.id, sessions.workItemId))
+    .leftJoin(teamKeys, keyOfTicket)
+    .where(and(eq(sessions.workspaceId, workspaceId), inProject, eq(sessions.status, "active")))
+    .orderBy(desc(sessions.startedAt));
+  return found.map(({ session, title, status, number, key }) => ({
+    ...session,
+    workItem: title === null ? null : { number: written(key, number), title, status },
+  }));
+}
 
 async function refusal(db: Db, session: SessionRow) {
   const [seen] = await readSessions(db, eq(sessions.id, session.id));

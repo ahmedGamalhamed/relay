@@ -166,22 +166,42 @@ test("the brief lists the topics, since the agent doesn't call open_project, and
   assert.doesNotMatch((await start((await relay.token()).token)).text, /Topics|seo/);
 });
 
-test("the brief says how many tasks wait in Inbox, and gives none of them as open work", async () => {
+test("the brief says how many tasks wait in Triage, and gives none of them as open work", async () => {
   const { relay, token } = await setup();
   const brief = async () => (await start(token, { session: "s9" })).text;
-  assert.doesNotMatch(await brief(), /Inbox/);
+  assert.doesNotMatch(await brief(), /Triage/);
   const { work } = await claim(relay, token, "Add PDF export");
   await must(relay, token, "leave_handoff", { id: work, summary: "Done" });
   const follow = (title: string) => must(relay, token, "create_work", { project: "app", type: "task", title, followsId: work });
   await follow("Fix the typecheck");
-  assert.match(await brief(), /## Open work\n1 task waits in Inbox for a person's yes\.\n- /);
+  assert.match(await brief(), /## Open work\n1 task waits in Triage for a person's yes\.\n- /);
   await follow("Write the docs");
   const text = await brief();
-  assert.match(text, /## Open work\n2 tasks wait in Inbox for a person's yes\.\n- /);
+  assert.match(text, /## Open work\n2 tasks wait in Triage for a person's yes\.\n- /);
   assert.doesNotMatch(text, /typecheck|Write the docs/);
   // Also when nothing else is open.
   assert.equal((await relay.api(`work/${work}`, { method: "PATCH", body: { status: "dropped" } })).status, 200);
-  assert.match(await brief(), /## Open work\n2 tasks wait in Inbox for a person's yes\./);
+  assert.match(await brief(), /## Open work\n2 tasks wait in Triage for a person's yes\./);
+});
+
+test("the brief says how many tasks are in Backlog, and gives none of them as open work", async () => {
+  const { relay, token } = await setup();
+  const brief = async () => (await start(token, { session: "s9" })).text;
+  const add = (title: string, status: string) => must(relay, token, "create_work", { project: "app", type: "task", title, status });
+  assert.doesNotMatch(await brief(), /Backlog/);
+  await add("Dark mode", "backlog");
+  // Also when nothing else is open.
+  assert.match(await brief(), /## Open work\n1 task is in Backlog\./);
+  await add("Import from Trello", "backlog");
+  await add("Found on the way", "inbox");
+  await add("Search", "next");
+  const text = await brief();
+  assert.match(text, /## Open work\n1 task waits in Triage for a person's yes\.\n2 tasks are in Backlog\.\n- Search /);
+  assert.doesNotMatch(text, /Dark mode|Trello|Found on the way/);
+  // Another project's are its own.
+  await must(relay, token, "create_project", { name: "Docs" });
+  await must(relay, token, "create_work", { project: "docs", type: "task", title: "Theirs", status: "backlog" });
+  assert.match(await brief(), /\n2 tasks are in Backlog\./);
 });
 
 test("a handoff's files are listed once", async () => {

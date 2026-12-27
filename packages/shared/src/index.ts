@@ -12,6 +12,8 @@ export const WORK_STATUSES = [
   "dropped",
 ] as const;
 export type WorkStatus = (typeof WORK_STATUSES)[number];
+export const CLOSED_STATUSES: WorkStatus[] = ["released", "dropped"];
+export const OPEN_STATUSES = WORK_STATUSES.filter((status) => !CLOSED_STATUSES.includes(status));
 
 /** What a new team calls its first column of each status. */
 export const COLUMN_NAMES: Record<WorkStatus, string> = {
