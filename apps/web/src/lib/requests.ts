@@ -238,9 +238,11 @@ export async function heldRequest(db: Db, workspaceId: string, requestId: string
 
 export async function takeBackVote(db: Db, workspaceId: string, requestId: string): Promise<void> {
   const { row, targetId, known } = await follow(db, workspaceId, requestId);
+  // Both ids of a merged request: a vote that landed while it was merged stayed on the one asked about.
+  const ids = [requestId, targetId];
   const [reports, answers] = await db.batch([
-    db.delete(requestReports).where(and(eq(requestReports.requestId, targetId), eq(requestReports.workspaceId, workspaceId))).returning({ id: requestReports.id }),
-    db.delete(requestAnswers).where(and(eq(requestAnswers.requestId, targetId), eq(requestAnswers.workspaceId, workspaceId))).returning({ id: requestAnswers.id }),
+    db.delete(requestReports).where(and(inArray(requestReports.requestId, ids), eq(requestReports.workspaceId, workspaceId))).returning({ id: requestReports.id }),
+    db.delete(requestAnswers).where(and(inArray(requestAnswers.requestId, ids), eq(requestAnswers.workspaceId, workspaceId))).returning({ id: requestAnswers.id }),
   ]);
   // A workspace can take back what it backed, published or not. With nothing to take, a hidden request isn't there.
   if (!reports.length && !answers.length && !(known && row && isVisible(row, workspaceId))) throw new Error(NOT_FOUND);

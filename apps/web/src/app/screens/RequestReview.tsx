@@ -314,7 +314,14 @@ export default function RequestReview() {
   }, [loaded]);
 
   const send = async ({ request, card }: Asking, body: ReviewAction, message: string) => {
-    await api(`requests/${request.id}/review`, { method: "POST", body });
+    try {
+      await api(`requests/${request.id}/review`, { method: "POST", body });
+    } catch (refusal) {
+      // The list behind the dialog is out of date and would offer the same button again. Not waited for, and a failed
+      // load shows on the page, so the dialog says why at once.
+      void reload();
+      throw refusal;
+    }
     setSavedId(request.id);
     setSaved(message);
     await reload();
@@ -351,7 +358,11 @@ export default function RequestReview() {
           request={asking.request}
           list={data ?? []}
           send={(body, message) => send(asking, body, message)}
-          onClose={() => setAsking(null)}
+          onClose={() => {
+            setAsking(null);
+            // After a refusal, the button that opened the dialog may be gone. Focus then goes to its card.
+            setTimeout(() => document.activeElement === document.body && focusAfterSave(asking.card));
+          }}
         />
       )}
     </div>

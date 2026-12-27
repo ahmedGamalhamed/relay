@@ -115,3 +115,20 @@ test("the switch turns agents off and on, for owners only", async () => {
   assert.deepEqual(await refused.json(), { error: "Only owners can change this" });
   assert.equal(await access(relay, wsId), "on");
 });
+
+test("settings that aren't an object, or a switch that isn't true or false, are refused", async () => {
+  const { relay, wsId } = await board();
+  const answered = async (body: unknown) => {
+    const res = await settings(relay, body);
+    return [res.status, ((await res.json()) as any).error];
+  };
+  // The helper sends no body for a plain null, so this one is written out as null.
+  for (const body of [{ toJSON: () => null }, 5, "off", [], undefined]) {
+    assert.deepEqual(await answered(body), [400, "Invalid settings: send an object"], JSON.stringify(body));
+  }
+  for (const agentsMaySend of ["false", 0, null]) {
+    assert.deepEqual(await answered({ agentsMaySend, closeNotice: true }), [400, "Invalid agentsMaySend: send true or false"], JSON.stringify(agentsMaySend));
+  }
+  // Nothing was stored: the notice is still open.
+  assert.equal(await access(relay, wsId), "waiting");
+});

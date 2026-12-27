@@ -144,7 +144,10 @@ export function releaseNote(answer: "yes" | "no", item: { status: string }, proj
   return `Merged tickets now move to Released by themselves.${moving ? " This one moves in a moment." : ""}`;
 }
 
-/** What a reviewer can do with a request, in the order of its buttons. The server has the last word. */
+/**
+ * What a reviewer can do with a request, in the order of its buttons. Mirrors the server's table, ACTIONS in
+ * lib/request-review.ts, which has the last word.
+ */
 export function reviewActions({ status, publishedBefore }: { status: string; publishedBefore: boolean }) {
   const fresh = status === "new";
   const waiting = fresh || status === "open";
@@ -155,8 +158,7 @@ export function reviewActions({ status, publishedBefore }: { status: string; pub
     decline: waiting,
     reopen: status === "shipped",
     edit: true,
-    // Published now. A New one with a date was unpublished already.
-    unpublish: publishedBefore && !fresh,
+    unpublish: publishedBefore,
   };
   return (Object.keys(offered) as (keyof typeof offered)[]).filter((action) => offered[action]);
 }

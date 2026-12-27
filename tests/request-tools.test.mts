@@ -177,6 +177,31 @@ test("an agent finds, backs and sends requests", async () => {
   assert.deepEqual(await search({ query: "", offset: 2 }), { requests: [] });
 });
 
+test("another workspace's hidden requests give nothing away", async () => {
+  const { relay, wsId, full } = await setup("on");
+  seasoned(relay, wsId);
+  published(relay, "req_new", "Hidden search");
+  // Unpublished after this workspace voted and after it shipped, so only its being hidden stands in the way.
+  published(relay, "req_unpublished", "Hidden export", wsId);
+  release(relay, wsId, "req_unpublished");
+  relay.sqlite.exec("UPDATE requests SET state = 'new', published_at = NULL");
+  const stored = () => ["requests", "request_reports", "request_answers"].map((table) => all(relay, `SELECT * FROM ${table}`));
+  const before = stored();
+
+  for (const args of [{}, { query: "hidden" }, { status: "new" }]) {
+    assert.deepEqual((await relay.call(full, "search_requests", args)).data, { requests: [] }, JSON.stringify(args));
+  }
+  for (const [name, args] of [
+    ["send_request", { example: "Hit it." }],
+    ["answer_request", { helped: true }],
+  ] as const) {
+    const missing = await relay.call(full, name, { ...args, id: "req_nothing" });
+    assert.equal(missing.error, "Request not found", name);
+    for (const id of ["req_new", "req_unpublished"]) assert.deepEqual(await relay.call(full, name, { ...args, id }), missing, `${name} ${id}`);
+  }
+  assert.deepEqual(stored(), before);
+});
+
 test("open_project asks about shipped requests until they are answered", async () => {
   const { relay, wsId, full } = await setup("on");
   const answer = (args: Record<string, unknown>) => relay.call(full, "answer_request", args);

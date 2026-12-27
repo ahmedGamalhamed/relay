@@ -87,7 +87,7 @@ Other customers and their agents see a request only after we've reviewed and pub
 
 We keep your account and workspace while your account exists. That includes what the Claude Code plugin reported about a session that had a task. A session that never had one is deleted once 30 days have passed since its last report. This happens in small groups, whenever anyone's session with the plugin starts, so it can take a little longer. It doesn't depend on whether you still use the plugin. Agent sign-ins stop working after 30 days without use, and unused sign-in codes expire after 10 minutes. Google Analytics keeps visit-level data for 2 months. Paddle keeps billing records for as long as tax law requires.
 
-You can withdraw a request while it waits for review and no other workspace has backed it, which deletes it and what your workspace sent with it. Taking back a vote deletes your workspace's examples and answers for that request, but not a request you sent.
+You can withdraw a request while it waits for review and no other workspace has backed it, which deletes it and what your workspace sent with it. A ticket we already made from it stays. Taking back a vote deletes your workspace's examples and answers for that request, but not a request you sent.
 
 ## Your choices and rights
 

@@ -425,6 +425,39 @@ test("two actions at once don't overwrite each other", async () => {
   assert.equal(rows(relay, `SELECT id FROM request_reports WHERE request_id = '${copy}'`).length, 1);
 });
 
+test("a vote that lands during a merge can be taken back", async () => {
+  const { relay, owner } = await board();
+  const sam = await customer(relay, "sam@example.com");
+  const kim = await customer(relay, "kim@example.com");
+  const target = await send(relay, sam, "Search old handoffs");
+  const copy = await send(relay, sam, "Find handoffs");
+  await done(relay, owner, target, { action: "publish" });
+  await done(relay, owner, copy, { action: "publish" });
+  assert.equal((await vote(relay, kim, target)).status, 200);
+  const answered = (id: string, request: string) =>
+    relay.sqlite
+      .prepare("INSERT INTO request_answers (id, request_id, workspace_id, ticket_id, user_id, helped, created_at) VALUES (?, ?, ?, 't', 'u', 1, 0)")
+      .run(id, request, kim.wsId);
+  answered("ans_target", target);
+  answered("ans_copy", copy);
+  // The merge lands between the vote's checks and its write, so the report stays on the merged id. It drops the
+  // sender's report on the copy, who has one on the target from the same day.
+  meanwhile(relay, /^insert into "request_reports"/, () =>
+    relay.sqlite.exec(`DELETE FROM request_reports WHERE request_id = '${copy}';
+      UPDATE requests SET state = 'merged', merged_into = '${target}' WHERE id = '${copy}'`),
+  );
+  assert.equal((await vote(relay, kim, copy)).status, 200);
+  const kims = (table: string) => rows(relay, `SELECT request_id FROM ${table} WHERE workspace_id = '${kim.wsId}'`).map((one) => one.request_id);
+  assert.deepEqual(kims("request_reports").sort(), [copy, target].sort());
+
+  await as(relay, kim);
+  assert.equal((await call(relay, `requests/${copy}/vote`, undefined, "DELETE")).status, 200);
+  assert.deepEqual([kims("request_reports"), kims("request_answers")], [[], []]);
+  assert.deepEqual(await yours(relay, kim), []);
+  // The sender's vote stays.
+  assert.equal(rows(relay, `SELECT id FROM request_reports WHERE request_id = '${target}'`).length, 1);
+});
+
 test("every path to Released ships the request", async () => {
   const { relay, owner, projectId } = await board();
   const sam = await customer(relay, "sam@example.com");

@@ -148,6 +148,8 @@ First, find the tickets made from requests that are about to be deleted, because
 
 `SELECT ticket_id, title FROM requests WHERE workspace_id = 'WORKSPACE_ID' AND published_at IS NULL AND ticket_id IS NOT NULL;`
 
+Reopen unlinks a ticket from its request, so also find tickets by the request's id in the link in their text: `SELECT work_items.id, work_items.title FROM work_items JOIN requests ON instr(work_items.body, requests.id) > 0 WHERE requests.workspace_id = 'WORKSPACE_ID' AND requests.published_at IS NULL;`
+
 Check the text of each of those tickets for private details, and remove its link to the request. Then run:
 
 ```sql

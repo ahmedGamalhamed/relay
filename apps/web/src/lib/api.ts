@@ -569,8 +569,12 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "requests/settings" && method === "PATCH") {
     if (!boardWorkspaceId()) return json({ error: "Requests not found" }, 404);
     if (user.role !== "owner") return json({ error: "Only owners can change this" }, 403);
-    const body = await readJson<{ agentsMaySend?: boolean; closeNotice?: true }>(request);
-    if (typeof body.agentsMaySend === "boolean") await setAgentsMaySend(db, user.workspaceId, body.agentsMaySend);
+    const body = await readJson<{ agentsMaySend?: boolean; closeNotice?: true } | null>(request).catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "Invalid settings: send an object" }, 400);
+    if (body.agentsMaySend !== undefined && typeof body.agentsMaySend !== "boolean") {
+      return json({ error: "Invalid agentsMaySend: send true or false" }, 400);
+    }
+    if (body.agentsMaySend !== undefined) await setAgentsMaySend(db, user.workspaceId, body.agentsMaySend);
     if (body.closeNotice === true) await closeNotice(db, user.workspaceId);
     return json({ ok: true });
   }
