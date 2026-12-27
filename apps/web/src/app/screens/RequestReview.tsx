@@ -7,7 +7,7 @@ import { Button } from "../../components/ui/Button";
 import { Field, Input, Select, Textarea } from "../../components/ui/controls";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import type { ReviewAction, ReviewRequest } from "../../lib/request-review";
-import { api, useApi, useWorkspace } from "../api";
+import { api, ApiError, useApi, useWorkspace } from "../api";
 import FormDialog from "../FormDialog";
 import { capitalize, changedFields, mergeTargets, reviewActions, shownTicket } from "../logic";
 import { passFocusTo } from "../parts";
@@ -318,8 +318,9 @@ export default function RequestReview() {
       await api(`requests/${request.id}/review`, { method: "POST", body });
     } catch (refusal) {
       // The list behind the dialog is out of date and would offer the same button again. Not waited for, and a failed
-      // load shows on the page, so the dialog says why at once.
-      void reload();
+      // load shows on the page, so the dialog says why at once. Not when signed out: loading then goes to sign-in, and
+      // what was typed would be lost.
+      if (!(refusal instanceof ApiError && refusal.status === 401)) void reload();
       throw refusal;
     }
     setSavedId(request.id);
