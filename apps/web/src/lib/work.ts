@@ -102,6 +102,10 @@ export async function createWorkItem(
     mergeCheckedAt: null,
     createdAt: created,
     updatedAt: created,
+    teamId: null,
+    number: null,
+    columnId: null,
+    repoChangedAt: null,
     ...firstVerdict(project, status, actor),
   };
   await db.insert(workItems).values(item);

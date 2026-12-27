@@ -58,6 +58,50 @@ export const projects = sqliteTable("projects", {
   createdAt: integer("created_at").notNull(),
   requiredChecks: text("required_checks").notNull().default("[]"), // JSON array of commands
   requireProof: integer("require_proof").notNull().default(0),
+  teamId: text("team_id"),
+});
+
+export const teams = sqliteTable("teams", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  name: text("name").notNull(),
+  position: integer("position").notNull(),
+  triage: integer("triage", { mode: "boolean" }).notNull().default(true),
+  shipsCode: integer("ships_code", { mode: "boolean" }).notNull().default(true),
+  lastNumber: integer("last_number").notNull().default(0), // the newest ticket's number, also after that ticket is gone
+  createdAt: integer("created_at").notNull(),
+});
+
+// The key a team has now and those it had, since numbers with an old key keep working.
+export const teamKeys = sqliteTable("team_keys", {
+  workspaceId: text("workspace_id").notNull(),
+  teamId: text("team_id").notNull(),
+  key: text("key").notNull(), // in capitals
+  current: integer("current", { mode: "boolean" }).notNull(),
+});
+
+export const teamMembers = sqliteTable("team_members", {
+  workspaceId: text("workspace_id").notNull(),
+  teamId: text("team_id").notNull(),
+  userId: text("user_id").notNull(),
+});
+
+export const boardColumns = sqliteTable("board_columns", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  teamId: text("team_id").notNull(),
+  name: text("name").notNull(),
+  status: text("status").notNull(),
+  position: integer("position").notNull(), // orders the team's columns of the same status
+  hidden: integer("hidden", { mode: "boolean" }).notNull().default(false),
+});
+
+// The numbers a ticket had in teams it has left.
+export const formerNumbers = sqliteTable("former_numbers", {
+  workspaceId: text("workspace_id").notNull(),
+  teamId: text("team_id").notNull(),
+  number: integer("number").notNull(),
+  workItemId: text("work_item_id").notNull(),
 });
 
 export const contextPages = sqliteTable("context_pages", {
@@ -82,6 +126,7 @@ export const rules = sqliteTable("rules", {
 export const workItems = sqliteTable("work_items", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
+  // The database takes null, for a ticket without a repo. The app makes none yet and counts on there being one.
   projectId: text("project_id").notNull(),
   parentId: text("parent_id"),
   type: text("type").notNull(),
@@ -107,6 +152,11 @@ export const workItems = sqliteTable("work_items", {
   updatedAt: integer("updated_at").notNull(),
   proof: text("proof"), // JSON, the verdict from when the item was marked built. Null means none recorded.
   builtBy: text("built_by"), // the person who marked it built, null when an agent did
+  // Null only until the next start, on a ticket that a Worker from before teams added. See migrate.ts.
+  teamId: text("team_id"),
+  number: integer("number"),
+  columnId: text("column_id"),
+  repoChangedAt: integer("repo_changed_at"),
 });
 
 export const comments = sqliteTable("comments", {

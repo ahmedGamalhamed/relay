@@ -80,6 +80,7 @@ export function Panel({ title, children, className = "" }: { title?: ReactNode; 
 
 const dots: Record<string, string> = {
   inbox: "border border-dashed border-faint",
+  backlog: "border border-line",
   next: "border border-faint",
   active: "bg-handoff",
   blocked: "bg-bad",
