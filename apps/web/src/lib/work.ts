@@ -211,6 +211,9 @@ export async function createWorkItem(
   return saved;
 }
 
+/** What the history says of a change of status. */
+export const movedTo = (status: string) => `Moved to ${COLUMN_NAMES[status as WorkStatus].toLowerCase()}`;
+
 type Saving = {
   status?: string; // left out, the ticket keeps its own, unless `column` has another one
   team?: Pick<Team, "id">;
@@ -249,9 +252,9 @@ export async function saveChange(
     repo,
     onlyIf,
     read,
-    also: (still, { status: from }, status) => ({
+    also: (still, { status: from }, status, at) => ({
       adds: [
-        ...(status === from ? [] : [insertIf(db, activity, activityRow(item, by.name, "status", `Moved to ${COLUMN_NAMES[status as WorkStatus].toLowerCase()}`), still)]),
+        ...(status === from ? [] : [insertIf(db, activity, { ...activityRow(item, by.name, "status", movedTo(status)), createdAt: at }, still)]),
         ...assigned(still),
       ],
     }),

@@ -1,53 +1,32 @@
 // One change to several tickets at once, and taking it back. Only for people signed in to the app: nothing here refuses
 // for missing proof, it asks. Each ticket succeeds or fails alone.
-import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
-import { OPEN_STATUSES, PRIORITIES, WORK_STATUSES, type WorkStatus } from "@relay/shared";
+import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { OPEN_STATUSES, type WorkStatus } from "@relay/shared";
 import type { Db } from "../db";
-import { members, users, workItems } from "../db/schema";
+import { activity, members, users, workItems } from "../db/schema";
 import { TRIES } from "./as-read";
+import { noticesFor } from "./change-notices";
+import { readChange, readUndo, type Asks, type Change, type Undo } from "./change-request";
 import { columnOf, columnsOf, findColumn, landing, type Column } from "./columns";
 import { idList } from "./ids";
-import { notifyUsers, type Notice } from "./notify";
+import { notifyUsers } from "./notify";
 import { neighboursOf, placeFor, setPlace, type Neighbours, type Spot } from "./place";
 import { readProof } from "./proof";
 import type { RepoRow } from "./repos";
 import { teamsOf, ticketIds, written, type Team } from "./teams";
 import { clearsWhatIsKnown, repoOf } from "./ticket-repo";
-import { alsoInWorkspace, assertAllowed, findAssignee, saveChange, type WorkRow } from "./work";
+import { alsoInWorkspace, findAssignee, movedTo, saveChange, type WorkRow } from "./work";
 import { DONE, keepsVerdict, readTasks, WorkChanged, type By, type Left, type Task } from "./work-status";
 
-export type Change = {
-  ids: string[]; // 1 to 100, ids or numbers, in the order they should end up
-  columnId?: string; // or status, where a board has no team columns
-  status?: WorkStatus;
-  at?: Neighbours; // only with columnId, or without either to reorder. A finished column has no order, so there it says nothing
-  assigneeId?: string | null;
-  priority?: string;
-  repoId?: string | null;
-  agreed?: boolean; // the person said yes to what `asks` said
-};
 type Failed = { id: string; number: string; why: string };
 export type Changed = {
   done: string[]; // ids
   failed: Failed[];
-  asks?: { verified: string[]; repo: string[] }; // numbers. Then nothing was changed
+  asks?: Asks; // then nothing was changed
   undo?: Undo[]; // only the tickets it is allowed for, from the top down, which is the order to send them back in
-};
-export type Undo = {
-  id: string;
-  updatedAt: number; // as the change left it, and so is `place`
-  place: number | null;
-  before: {
-    columnId: string | null;
-    at?: Neighbours; // the tickets directly above and below it. Left out when the change left it in its place
-    assigneeId: string | null;
-    priority: string | null;
-    blockedReason?: string | null;
-  };
 };
 type Actor = By & { userId: string };
 
-const MOST = 100;
 const NOT_FOUND = "Ticket not found";
 const OTHER_TEAM = "That column belongs to another team.";
 const MEANWHILE = "Someone changed it at the same moment.";
@@ -55,50 +34,6 @@ const SINCE = "Someone changed it since.";
 const ONE_WAY = "This change can't be undone.";
 
 const isOpen = (status: string) => OPEN_STATUSES.includes(status as WorkStatus);
-const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-
-function readNeighbours(given: unknown): Neighbours | undefined {
-  if (given === undefined) return;
-  const wrong = !isObject(given) || [given.after, given.before].some((id) => id !== undefined && !isText(id));
-  if (wrong) throw new Error("Invalid at: give the id of the ticket above it as after, or of the one below it as before");
-  return { after: given.after as string | undefined, before: given.before as string | undefined };
-}
-
-/** What a request asks for, if it can be one. A ticket that is named twice counts once. */
-function readChange(given: unknown): Change {
-  if (!isObject(given)) throw new Error("Invalid change: say which tickets and what to change");
-  const { ids, columnId, status, assigneeId, priority, repoId, agreed } = given;
-  if (!Array.isArray(ids) || !ids.every(isText)) throw new Error("Invalid ids: give a list of tickets");
-  const named = [...new Set(ids)];
-  if (!named.length || named.length > MOST) throw new Error(`Invalid ids: give 1 to ${MOST} tickets`);
-  if (columnId !== undefined && !isText(columnId)) throw new Error("Invalid columnId: it has to be a column's id");
-  if (columnId !== undefined && status !== undefined) throw new Error("Invalid change: give a column or a status, not both");
-  if (status !== undefined && !WORK_STATUSES.includes(status as WorkStatus)) throw new Error(`Invalid status: ${String(status)}. Use one of ${WORK_STATUSES.join(", ")}`);
-  if (priority !== undefined && !PRIORITIES.includes(priority as never)) throw new Error(`Invalid priority: ${String(priority)}. Use one of ${PRIORITIES.join(", ")}`);
-  for (const [name, value] of Object.entries({ assigneeId, repoId })) {
-    if (value !== undefined && value !== null && typeof value !== "string") throw new Error(`Invalid ${name}: it has to be an id, or null for none`);
-  }
-  const at = readNeighbours(given.at);
-  if (at && status !== undefined) throw new Error("Invalid at: a status has no order. Give a column");
-  if ([columnId, status, at, assigneeId, priority, repoId].every((value) => value === undefined)) throw new Error("Invalid change: say what to change");
-  return { ids: named, columnId, status, at, assigneeId, priority, repoId, agreed: agreed === true } as Change;
-}
-
-function readUndo(given: unknown): Undo[] {
-  if (!Array.isArray(given) || !given.length || given.length > MOST) throw new Error(`Invalid undo: give 1 to ${MOST} tickets`);
-  const orNull = (value: unknown) => value === null || typeof value === "string";
-  const entries = given.map((entry: unknown): Undo => {
-    const { id, updatedAt, place, before } = isObject(entry) ? entry : {};
-    const isWhole = isText(id) && typeof updatedAt === "number" && (place === null || typeof place === "number") && isObject(before);
-    if (!isWhole || ![before.columnId, before.assigneeId, before.priority, before.blockedReason ?? null].every(orNull)) {
-      throw new Error("Invalid undo: send back what the change gave");
-    }
-    assertAllowed("priority", before.priority, PRIORITIES);
-    return { id, updatedAt, place, before: { ...(before as Undo["before"]), at: readNeighbours(before.at) } };
-  });
-  return [...new Map(entries.reverse().map((entry) => [entry.id, entry])).values()].reverse();
-}
 
 /** The tickets with these ids, and their workspace's teams and columns. */
 async function readBoard(db: Db, workspaceId: string, ids: string[]) {
@@ -167,12 +102,43 @@ const losesVerified = ({ item, status }: Plan) =>
  */
 const canGoBack = (item: WorkRow, from: string, to: string) => from === to || !(DONE.includes(from) || (DONE.includes(to) && item.mergedAt !== null));
 
+/**
+ * Which of these tickets got the Verified verdict they have from this person's move, as their last change. Only then does Undo clear
+ * it, and what the client says can't tell. The history's line has the time of the change it was saved with. A ticket that
+ * went from Built to Released, or back, had one before.
+ */
+async function gotVerifiedFrom(db: Db, by: By, all: WorkRow[]): Promise<Set<string>> {
+  const items = all.filter((item) => DONE.includes(item.status) && readProof(item.proof)?.verdict === "verified");
+  if (!items.length) return new Set();
+  const moves = await db
+    .select({ workItemId: activity.workItemId, actorName: activity.actorName, body: activity.body, createdAt: activity.createdAt })
+    .from(activity)
+    .where(and(inArray(activity.workItemId, idList(items.map(({ id }) => id))), eq(activity.kind, "status")))
+    .orderBy(desc(activity.createdAt), sql`${activity}.rowid DESC`);
+  const finished = DONE.map(movedTo);
+  const isIts = (item: WorkRow) => {
+    const [last, before] = moves.filter(({ workItemId }) => workItemId === item.id);
+    const isLast = last?.createdAt === item.updatedAt && last.actorName === by.name && last.body === movedTo(item.status);
+    return isLast && item.builtBy === by.name && !(before && before.body !== last.body && finished.includes(before.body));
+  };
+  return new Set(items.filter(isIts).map(({ id }) => id));
+}
+
 /** Writes a plan while the ticket is as it was read and `holds` does. Otherwise this throws WorkChanged. */
 async function carryOut(db: Db, by: By, plan: Plan, place: number | undefined, holds: SQL | undefined, read: Task | undefined): Promise<Left> {
   const { item, to, status, moves, placed, fields, assignee, repo, blockedReason } = plan;
   // Without its column, the ticket would go to another one.
   const isThere = moves && to ? sql`EXISTS (SELECT 1 FROM board_columns WHERE id = ${to.id})` : undefined;
-  const asRead = and(eq(workItems.updatedAt, item.updatedAt), eq(workItems.status, item.status), isThere, holds)!;
+  // A merge, or a repo that a claim fills in, is recorded without a new updated_at.
+  const asRead = and(
+    eq(workItems.updatedAt, item.updatedAt),
+    eq(workItems.status, item.status),
+    sql`${workItems.mergedAt} IS ${item.mergedAt}`,
+    sql`${workItems.repoId} IS ${item.repoId}`,
+    sql`${workItems.proof} IS ${item.proof}`,
+    isThere,
+    holds,
+  )!;
   const isEdited = repo !== undefined || Object.values(fields).some((value) => value !== undefined);
   if (!moves && !isEdited) {
     if (place === undefined) return { updatedAt: item.updatedAt, place: item.place };
@@ -227,7 +193,7 @@ const outcome = (entries: Entry[]) => ({
   failed: entries.flatMap(({ id, number, why }) => (why === undefined ? [] : [{ id, number, why }])),
 });
 
-/** Changes 1 to 100 tickets. When a verdict or a merge would be lost, it says so and changes nothing, until the person agreed. */
+/** Changes 1 to 100 tickets. When a verdict or a merge would be lost that the person didn't agree to, it says so and changes nothing. */
 export async function changeWork(db: Db, workspaceId: string, by: Actor, given: Change): Promise<Changed> {
   const change = readChange(given);
   const ids = await ticketIds(db, workspaceId, change.ids);
@@ -253,13 +219,14 @@ export async function changeWork(db: Db, workspaceId: string, by: Actor, given: 
     verified: planned.filter(({ plan }) => losesVerified(plan)).map(({ number }) => number),
     repo: planned.filter(({ plan }) => losesRepo(plan)).map(({ number }) => number),
   };
-  if (!change.agreed && asks.verified.length + asks.repo.length) return { done: [], failed: [], asks };
+  const isNew = (kind: keyof Asks, number: string) => !change.agreed?.[kind].includes(number);
+  if (asks.verified.some((number) => isNew("verified", number)) || asks.repo.some((number) => isNew("repo", number))) return { done: [], failed: [], asks };
 
   await readNeighboursBefore(db, planned);
   const judged = planned.filter(({ plan }) => plan.status !== plan.item.status).map(({ id }) => id);
   const tasks = judged.length ? await readTasks(db, judged, by, repo) : new Map<string, Task>();
 
-  /** Reads a ticket again that changed on the way. The change goes on unless it moved or would now lose something. */
+  /** Reads a ticket again that changed on the way. The change goes on unless it moved or would now lose something else. */
   const lookAgain = async (entry: Planned) => {
     const { item, from } = entry.plan;
     const now = await readAgain(db, item);
@@ -267,7 +234,7 @@ export async function changeWork(db: Db, workspaceId: string, by: Actor, given: 
     const plan = planFor(board, now, wanted);
     if (typeof plan === "string") return plan;
     const moved = now.status !== item.status || plan.from?.id !== from?.id;
-    if (moved || (!change.agreed && (losesVerified(plan) || losesRepo(plan)))) return MEANWHILE;
+    if (moved || (losesVerified(plan) && isNew("verified", entry.number)) || (losesRepo(plan) && isNew("repo", entry.number))) return MEANWHILE;
     entry.plan = plan;
     tasks.delete(entry.id);
   };
@@ -300,7 +267,7 @@ export async function changeWork(db: Db, workspaceId: string, by: Actor, given: 
 
   const changed = planned.filter((entry) => entry.left);
   try {
-    await notifyUsers(db, workspaceId, noticesFor(changed, planned.length === 1, by.userId, board));
+    await notifyUsers(db, workspaceId, noticesFor(changed, planned.length === 1, by.userId, board.teamOf));
   } catch (error) {
     console.error("Notices not saved:", error);
   }
@@ -348,39 +315,6 @@ function undoOf(entries: Planned[], { columns }: Board): Undo[] {
     }));
 }
 
-/**
- * Who is told what. For a single ticket it is what updateWorkItem tells. For several each person gets one notice, and a
- * person whom only one of them concerns gets that one's.
- */
-function noticesFor(entries: Planned[], single: boolean, actorId: string, { teamOf }: Board): Notice[] {
-  const people = new Map<string, { assigned: Planned[]; blocked: Planned[] }>();
-  const about = (userId: string) => people.get(userId) ?? people.set(userId, { assigned: [], blocked: [] }).get(userId)!;
-  for (const entry of entries) {
-    const { fields } = entry.plan;
-    if (fields.assigneeId) about(fields.assigneeId).assigned.push(entry);
-  }
-  for (const entry of entries) {
-    const { item, status } = entry.plan;
-    if (status === "blocked" && item.status !== "blocked") about(item.assigneeId || actorId).blocked.push(entry);
-  }
-  const one = (title: string, { plan: { item } }: Planned) => ({ title, body: item.title, href: `/app/work/${item.id}` });
-  const numbers = (tickets: Planned[]) => tickets.map(({ number }) => number).join(", ");
-  return [...people].flatMap(([userId, { assigned, blocked }]) => {
-    if (single || assigned.length + blocked.length === 1) {
-      return [...assigned.map((entry) => one("Assigned to you", entry)), ...blocked.map((entry) => one("Work blocked", entry))].map((notice) => ({ userId, ...notice }));
-    }
-    const many = assigned.length || blocked.length;
-    const teams = new Set([...assigned, ...blocked].map(({ plan }) => teamOf(plan.item)?.key));
-    const [key] = teams;
-    return {
-      userId,
-      title: `${many} ${many === 1 ? "ticket" : "tickets"} ${assigned.length ? "assigned to you" : "blocked"}`,
-      body: assigned.length ? `${numbers(assigned)}${blocked.length ? `\nBlocked: ${numbers(blocked)}` : ""}` : numbers(blocked),
-      href: teams.size === 1 && key ? `/app/team/${key}` : "/app",
-    };
-  });
-}
-
 /** The nearest ticket on that side that is where it was, past those in `away`, which aren't back. */
 function backInPlace(side: "after" | "before", at: Neighbours, away: Map<string, Neighbours>): string | undefined {
   const passed = new Set<string>();
@@ -392,6 +326,10 @@ function backInPlace(side: "after" | "before", at: Neighbours, away: Map<string,
   }
   return id;
 }
+
+/** Whether two tickets go back into one column with `lower` directly below `upper`. */
+const isNextTo = (upper: Planned, lower: Planned) =>
+  upper.plan.placed && lower.plan.placed && isOpen(lower.plan.status) && upper.plan.to!.id === lower.plan.to!.id && upper.at?.before === lower.id && lower.at?.after === upper.id;
 
 /**
  * Takes a change back, for the tickets that nobody changed since. They go back one after the other, each beside the
@@ -406,43 +344,59 @@ export async function undoWork(db: Db, workspaceId: string, by: Actor, given: Un
     .innerJoin(users, eq(users.id, members.userId))
     .where(and(eq(members.workspaceId, workspaceId), inArray(users.id, idList(undo.flatMap(({ before }) => before.assigneeId ?? [])))));
 
-  const entryFor = ({ id, updatedAt, place, before }: Undo): Entry => {
+  /** The plan that takes a ticket back, or why there is none. */
+  const planBack = (item: WorkRow, { columnId, at, assigneeId, priority, blockedReason }: Undo["before"], verified: Set<string>) => {
+    const column = board.columns.find((one) => one.id === columnId);
+    if (columnId !== null && !column) return "Column not found";
+    const assignee = people.find((person) => person.id === assigneeId) ?? null;
+    if (assigneeId !== item.assigneeId && assigneeId !== null && !assignee) return "Assignee not found";
+    const plan = planFor(board, item, { column, at, fields: { assigneeId, priority }, assignee, blockedReason: blockedReason ?? undefined });
+    if (typeof plan === "string") return plan;
+    const isAllowed = canGoBack(item, plan.status, item.status) && (!losesVerified(plan) || verified.has(item.id));
+    return isAllowed ? plan : ONE_WAY;
+  };
+  const verified = await gotVerifiedFrom(db, by, [...board.items.values()]);
+  const all = undo.map(({ id, updatedAt, place, before }): Entry => {
     const item = board.items.get(id);
     if (!item) return { id, number: id, why: NOT_FOUND };
-    const entry = { id, number: board.numberOf(item) };
-    if (item.updatedAt !== updatedAt || item.place !== place) return { ...entry, why: SINCE };
-    const column = board.columns.find((one) => one.id === before.columnId);
-    if (before.columnId !== null && !column) return { ...entry, why: "Column not found" };
-    const assignee = people.find((person) => person.id === before.assigneeId) ?? null;
-    if (before.assigneeId !== item.assigneeId && before.assigneeId !== null && !assignee) return { ...entry, why: "Assignee not found" };
-    const { assigneeId, priority, at, blockedReason } = before;
-    const plan = planFor(board, item, { column, at, fields: { assigneeId, priority }, assignee, blockedReason: blockedReason ?? undefined });
-    if (typeof plan === "string") return { ...entry, why: plan };
-    return canGoBack(item, plan.status, item.status) ? { ...entry, plan, at } : { ...entry, why: ONE_WAY };
-  };
-  const all = undo.map(entryFor);
+    const plan = item.updatedAt === updatedAt && item.place === place ? planBack(item, before, verified) : SINCE;
+    return { id, number: board.numberOf(item), ...(typeof plan === "string" ? { why: plan } : { plan, at: before.at }) };
+  });
   const planned = all.filter(isPlanned);
   const judged = planned.filter(({ plan }) => plan.status !== plan.item.status).map(({ id }) => id);
   const tasks = judged.length ? await readTasks(db, judged, by) : new Map<string, Task>();
 
+  const befores = new Map(undo.map(({ id, before }) => [id, before]));
   // A ticket next to it that isn't back yet, or won't be, is somewhere else.
   const away = new Map(undo.flatMap(({ id, before }) => (before.at ? [[id, before.at] as const] : [])));
+  // Tickets that go back next to each other get their places together, as finding a place reads the whole column.
+  let spot: (Spot & { from: number }) | undefined;
   for (const [i, entry] of planned.entries()) {
-    const { placed, to, status } = entry.plan;
+    if (i && !isNextTo(planned[i - 1], entry)) spot = undefined;
     const rest = planned.slice(i);
-    const at = entry.at && isOpen(status) ? { after: backInPlace("after", entry.at, away), before: backInPlace("before", entry.at, away) } : {};
+    const findSpot = async (): Promise<Spot & { from: number }> => {
+      const { at, plan } = entry;
+      const beside = at && isOpen(plan.status) ? { after: backInPlace("after", at, away), before: backInPlace("before", at, away) } : {};
+      const end = rest.findIndex((one, n) => n > 0 && !isNextTo(rest[n - 1], one));
+      const found = await placeFor(db, plan.to!.id, beside, end < 0 ? rest.length : end, rest.map(({ id }) => id));
+      if (found.renumbered) await readPlaces(db, rest);
+      return { ...found, from: i };
+    };
     const saved = await untilSaved(
       async () => {
-        const spot = placed ? await placeFor(db, to!.id, at, 1, rest.map(({ id }) => id)) : undefined;
-        if (spot?.renumbered) await readPlaces(db, rest);
-        const { item } = entry.plan;
-        return carryOut(db, by, entry.plan, spot?.places[0], and(sql`${workItems.place} IS ${item.place}`, spot?.holds), tasks.get(entry.id));
+        if (entry.plan.placed) spot ??= await findSpot();
+        const holds = and(sql`${workItems.place} IS ${entry.plan.item.place}`, spot?.holds);
+        return carryOut(db, by, entry.plan, spot?.places[i - spot.from], holds, tasks.get(entry.id));
       },
       async () => {
+        spot = undefined;
+        tasks.delete(entry.id);
         const { item } = entry.plan;
         const now = await readAgain(db, item);
-        tasks.delete(entry.id);
-        return now?.updatedAt === item.updatedAt && now.place === item.place ? undefined : SINCE;
+        if (now?.updatedAt !== item.updatedAt || now.place !== item.place) return SINCE;
+        const plan = planBack(now, befores.get(entry.id)!, await gotVerifiedFrom(db, by, [now]));
+        if (typeof plan === "string") return plan;
+        entry.plan = plan;
       },
     );
     if ("why" in saved) entry.why = saved.why;

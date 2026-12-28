@@ -377,8 +377,8 @@ type Options = {
   repo?: RepoRow | null; // the repo it gets with it, or null to take it out of its repo
   onlyIf?: SQL; // one more condition on the item for writing it. When it doesn't hold, this throws WorkChanged.
   stays?: string; // an item that has this status by then keeps it, and nothing is written
-  // What to save with it, prepared again on every try. `status` is the one it really gets.
-  also?: (still: SQL, item: WorkRow, status: string) => Writes | Promise<Writes>;
+  // What to save with it, prepared again on every try. `status` is the one it really gets, and `at` its new updated_at.
+  also?: (still: SQL, item: WorkRow, status: string, at: number) => Writes | Promise<Writes>;
   instead?: string; // for a refusal: what the agent can still do
   read?: Task; // what readTasks just gave for it, by the same person and with the same repo and team, to go by at first
 };
@@ -418,10 +418,10 @@ export async function setStatus(
     }
     const unchanged = and(sql`${asRead(item.id)} IS ${task.was}`, move?.holds)!;
     const still = onlyIf ? sql`(${unchanged} AND EXISTS (SELECT 1 FROM work_items WHERE id = ${item.id} AND ${onlyIf}))` : unchanged;
-    const more: Writes = (await also?.(still, task.item, status)) ?? { adds: [] };
+    const updatedAt = now();
+    const more: Writes = (await also?.(still, task.item, status, updatedAt)) ?? { adds: [] };
     const adds = [...(move?.adds(still) ?? []), ...(change?.adds(still) ?? []), ...more.adds];
     const ends = [...(change?.ends ?? []), ...(more.ends ?? [])];
-    const updatedAt = now();
     // A merge that releases a built task leaves its verdict and only adds itself.
     const verdict = {
       ...((!keep || by.type === "merge") && { proof: proof && JSON.stringify(proof) }),

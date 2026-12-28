@@ -167,7 +167,7 @@ test("a Verified ticket isn't moved out of Built until the person agrees", async
   const first = await change({ ids: [A, B], columnId: column("active") });
   assert.deepEqual(first, { done: [], failed: [], asks: { verified: [number(A)], repo: [] } });
   assert.deepEqual([without(A), without(B)], before);
-  const second = await change({ ids: [A], columnId: column("active"), agreed: true });
+  const second = await change({ ids: [A], columnId: column("active"), agreed: first.asks });
   assert.equal(second.done.length, 1);
   assert.equal(second.undo?.length ?? 0, 0);
   assert.deepEqual([row(A).status, row(A).proof], ["active", null]);
@@ -182,6 +182,63 @@ test("a ticket that becomes Verified while the change is on its way isn't moved"
   ran();
   assert.deepEqual([done, failed.map((one: any) => [one.id, one.why])], [[B], [[A, "Someone changed it at the same moment."]]]);
   assert.deepEqual([row(A).status, row(A).proof, row(B).status], ["built", VERIFIED, "active"]);
+});
+
+test("what the person agreed to covers only the tickets the question named, and only what it said of them", async () => {
+  const { all, done, fill, change, column, row, number, setProof } = await setup();
+  const site = await done("repos", "POST", { name: "Site" });
+  const { A, B } = await fill(["A", "B"], { status: "built" });
+  setProof(A, VERIFIED);
+  const move = { ids: [A, B], columnId: column("active") };
+  const { asks } = await change(move);
+  assert.deepEqual(asks, { verified: [number(A)], repo: [] });
+  setProof(B, VERIFIED);
+  const again = await change({ ...move, agreed: asks });
+  assert.deepEqual(again, { done: [], failed: [], asks: { verified: [A, B].map(number), repo: [] } });
+  assert.deepEqual([row(A).status, row(B).status], ["built", "built"]);
+
+  // Yes to one loss is no yes to the other.
+  const both = { ...move, repoId: site.id };
+  const named = [A, B].map(number);
+  for (const agreed of [{ verified: named, repo: [] }, { verified: [], repo: named }]) {
+    assert.deepEqual(await change({ ...both, agreed }), { done: [], failed: [], asks: { verified: named, repo: named } });
+  }
+  assert.deepEqual((await change({ ...both, agreed: { verified: named, repo: named } })).done, [A, B]);
+  assert.equal(all("SELECT count(*) AS many FROM work_items WHERE project_id = ?", site.id)[0].many, 2);
+});
+
+test("a merge or a repo recorded while a change is on its way is asked about, though updated_at stays", async () => {
+  const { all, app, done, fill, change, row, rightBefore, setProof, column } = await setup();
+  const site = await done("repos", "POST", { name: "Site" });
+  const { M } = await fill(["M"]);
+  const { bare, free } = await fill(["bare", "free"], { status: "built", repoId: undefined, team: "SAM" });
+  setProof(bare, VERIFIED);
+  const merge = (id: string) => all("UPDATE work_items SET merged_at = 5, merged_pr = 34 WHERE id = ?", id);
+  const failure = async (id: string, statement: RegExp, meanwhile: () => void, body: object) => {
+    const ran = rightBefore(statement, meanwhile);
+    const reply = await change({ ids: [id], ...body });
+    ran();
+    assert.deepEqual([reply.done, reply.failed.map((one: any) => one.why)], [[], ["Someone changed it at the same moment."]]);
+  };
+  // Before the change reads the ticket for itself, and after.
+  for (const statement of [/"as_read"/, /^update "work_items"/]) {
+    all("UPDATE work_items SET merged_at = NULL, merged_pr = NULL WHERE id = ?", M);
+    await failure(M, statement, () => merge(M), { repoId: site.id });
+    assert.deepEqual([row(M).merged_at, row(M).project_id], [5, app]);
+
+    all("UPDATE work_items SET project_id = NULL WHERE id = ?", bare);
+    await failure(bare, statement, () => all("UPDATE work_items SET project_id = ? WHERE id = ?", app, bare), { repoId: site.id });
+    assert.deepEqual([JSON.parse(row(bare).proof).verdict, row(bare).project_id], ["verified", app]);
+  }
+  // The same for a verdict.
+  const { late } = await fill(["late"], { status: "built" });
+  await failure(late, /"as_read"/, () => setProof(late, VERIFIED), { columnId: column("next") });
+  assert.deepEqual([row(late).status, row(late).proof], ["built", VERIFIED]);
+  // Where nothing is lost it goes on, with what was recorded.
+  const ran = rightBefore(/^update "work_items"/, () => merge(free));
+  assert.deepEqual((await change({ ids: [free], columnId: column("released") })).done, [free]);
+  ran();
+  assert.deepEqual([row(free).status, row(free).merged_at], ["released", 5]);
 });
 
 test("Released to Built asks, Built to Released and Built to In QA don't", async () => {
@@ -221,7 +278,8 @@ test("a change of repo asks when it would clear a verdict or a merge", async () 
   assert.deepEqual((await change({ ids: [proven, merged], repoId: app })).done, [proven, merged]);
   assert.deepEqual(ids.map((id) => row(id).project_id), [app, app, app, app, null]);
 
-  const { done: changed, undo } = await change({ ids, repoId: site.id, agreed: true });
+  const { asks } = await change({ ids, repoId: site.id });
+  const { done: changed, undo } = await change({ ids, repoId: site.id, agreed: asks });
   assert.deepEqual([changed, undo], [ids, undefined]);
   assert.ok(ids.every((id) => row(id).project_id === site.id));
   assert.deepEqual([row(merged).merged_at, JSON.parse(row(proven).proof).verdict, JSON.parse(row(bare).proof).verdict], [null, "none", "verified"]);
@@ -348,6 +406,107 @@ test("an undo made up by a client for one of those is refused", async () => {
   assert.deepEqual((await undo([{ ...madeUp(A, "col_none") }])).failed[0].why, "Column not found");
 });
 
+test("undo of a move to Built that was judged Verified puts it back", async () => {
+  const { column, fill, change, undo, row, setProof } = await setup();
+  const { A, B } = await fill(["A", "B"]);
+  for (const to of ["built", "released"]) {
+    const { undo: entries } = await change({ ids: [A, B], columnId: column(to) });
+    // As it is judged when an agent's checks passed.
+    setProof(A, VERIFIED);
+    assert.deepEqual(await undo(entries), { done: [A, B], failed: [] });
+    assert.deepEqual([row(A).status, row(A).proof, row(A).built_by], ["next", null, null]);
+  }
+});
+
+test("an undo that would clear a Verified verdict is refused unless the person's last change gave it", async () => {
+  const { all, relay, workspace, column, fill, change, undo, row, number, setProof, teammate, without } = await setup();
+  teammate("usr_ana", "Ana");
+  const { A } = await fill(["A"], { status: "built" });
+  setProof(A, VERIFIED);
+  const refusedToNext = async (entry?: any) => {
+    const { updated_at: updatedAt, place, assignee_id: assigneeId, priority } = row(A);
+    const before = without(A);
+    const madeUp = entry ?? { id: A, updatedAt, place, before: { assigneeId, priority } };
+    const reply = await undo([{ ...madeUp, before: { ...madeUp.before, at: {}, columnId: column("next") } }]);
+    assert.deepEqual(reply, { done: [], failed: [{ id: A, number: number(A), why: "This change can't be undone." }] });
+    assert.deepEqual(without(A), before);
+  };
+  await refusedToNext();
+  // The real undo of an assignment, with another column written in it.
+  await refusedToNext((await change({ ids: [A], assigneeId: "usr_ana" })).undo[0]);
+  // The person's own move, but the verdict is from before it: an agent's, then one from the move to Built, then the other way.
+  all("UPDATE work_items SET built_by = NULL WHERE id = ?", A);
+  await change({ ids: [A], columnId: column("released") });
+  await refusedToNext();
+  const yes = { verified: [number(A)], repo: [] };
+  await change({ ids: [A], columnId: column("next"), agreed: yes });
+  await change({ ids: [A], columnId: column("built") });
+  setProof(A, VERIFIED);
+  await change({ ids: [A], columnId: column("released") });
+  await refusedToNext();
+  await change({ ids: [A], columnId: column("built"), agreed: yes });
+  setProof(A, VERIFIED);
+  await refusedToNext();
+  // The person's own move to Built, and then another change.
+  await change({ ids: [A], columnId: column("next"), agreed: yes });
+  await change({ ids: [A], columnId: column("built") });
+  setProof(A, VERIFIED);
+  await change({ ids: [A], priority: "low" });
+  await refusedToNext();
+  // A teammate's move.
+  await change({ ids: [A], columnId: column("next"), agreed: yes });
+  await relay.devSignIn("usr_ana@example.com", "Ana");
+  await relay.joinWorkspace(workspace);
+  await change({ ids: [A], columnId: column("built") });
+  setProof(A, VERIFIED);
+  await relay.devSignIn("sam@example.com", "Sam");
+  await refusedToNext();
+});
+
+test("a merge or a repo recorded while an undo is on its way counts, though updated_at stays", async () => {
+  const { all, app, column, fill, change, undo, row, rightBefore } = await setup();
+  const { M } = await fill(["M"]);
+  const { bare } = await fill(["bare"], { repoId: undefined, team: "SAM" });
+  for (const statement of [/"as_read"/, /^update "work_items"/]) {
+    all("UPDATE work_items SET merged_at = NULL, status = 'next', column_id = ? WHERE id = ?", column("next"), M);
+    const { undo: entries } = await change({ ids: [M], columnId: column("built") });
+    const ran = rightBefore(statement, () => all("UPDATE work_items SET merged_at = 5, merged_pr = 34 WHERE id = ?", M));
+    assert.equal((await undo(entries)).failed[0]?.why, "This change can't be undone.");
+    ran();
+    assert.deepEqual([row(M).status, row(M).merged_at, row(M).merge_basis], ["built", 5, null]);
+
+    all("UPDATE work_items SET project_id = NULL WHERE id = ?", bare);
+    const { undo: others } = await change({ ids: [bare], columnId: column("active") });
+    const filled = rightBefore(statement, () => all("UPDATE work_items SET project_id = ? WHERE id = ?", app, bare));
+    assert.deepEqual((await undo(others)).done, [bare]);
+    filled();
+    assert.deepEqual([row(bare).status, row(bare).project_id], ["next", app]);
+  }
+});
+
+test("undo reads the column once for tickets that go back next to each other", async () => {
+  const { all, relay, column, order, fill, change, undo, rightBefore } = await setup();
+  const titles = Array.from({ length: 12 }, (_, i) => `t${i}`);
+  const made = await fill(titles);
+  const pick = (...which: number[]) => which.map((i) => made[`t${i}`]);
+  // Two runs, 1 to 4 and 7 to 9.
+  const { undo: entries } = await change({ ids: pick(9, 2, 1, 8, 3, 7, 4), columnId: column("active") });
+  const from = relay.sql().length;
+  assert.equal((await undo(entries)).done.length, 7);
+  assert.equal(relay.sql().slice(from).filter((sql) => /OVER \(/.test(sql)).length, 2);
+  assert.deepEqual(await order(column("next")), titles);
+
+  // The one above them leaves when the first is back.
+  const { undo: again } = await change({ ids: pick(1, 2, 3), columnId: column("active") });
+  let ran = () => {};
+  rightBefore(/^update "work_items"/, () => {
+    ran = rightBefore(/^update "work_items"/, () => all("UPDATE work_items SET place = 5 WHERE id = ?", made.t0));
+  });
+  assert.equal((await undo(again)).done.length, 3);
+  ran();
+  assert.deepEqual(await order(column("next")), [...titles.slice(1), "t0"]);
+});
+
 test("undo leaves a ticket that changed since, and says so", async () => {
   const { all, done, column, order, fill, change, undo, number, row, rightBefore } = await setup();
   const { A, B, C, D } = await fill(["A", "B", "C", "D"]);
@@ -460,6 +619,9 @@ test("101 tickets, or none, are refused", async () => {
     { ids: [A], assigneeId: 5 },
     { ids: [A], repoId: 5 },
     { ids: [A] },
+    { ids: [A], columnId, agreed: true },
+    { ids: [A], columnId, agreed: { verified: [5], repo: [] } },
+    { ids: [A], columnId, agreed: { verified: [] } },
     [A],
   ]) {
     const [status, error] = await refused("work/change", "POST", body);
