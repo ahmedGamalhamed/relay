@@ -50,6 +50,8 @@ const inApp = (path: string) => /^\/app(\/|$)/.test(path);
 function appScreen(path: string) {
   const parts = path.split("/").slice(2);
   const [first = "", name, ...more] = parts;
+  // The owner's area names people and workspaces in its addresses, at any depth.
+  if (first === "admin") return { path: "/app/admin", title: "Admin" };
   if (!name && !more.length && screens.has(first)) return { path: first ? `/app/${first}` : "/app", title: screens.get(first)! };
   for (const [screen, title] of named) {
     const pattern = screen.split("/");

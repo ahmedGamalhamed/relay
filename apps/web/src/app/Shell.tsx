@@ -1,4 +1,4 @@
-import { Bell, BookOpen, CircleAlert, FileText, House, Inbox, Menu, Plug, Plus, Radio, Search, Settings, SquareKanban } from "lucide-react";
+import { Bell, BookOpen, CircleAlert, FileText, House, Inbox, Menu, Plug, Plus, Radio, Search, Settings, Shield, SquareKanban } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigationType } from "react-router";
 import Dialog from "../components/ui/Dialog";
@@ -10,6 +10,7 @@ import { siteName } from "../lib/site";
 import { api, useAction, WorkspaceContext, type ApiError } from "./api";
 import { boardPath, onScreen, opensCapture, readMe, teamGroups, yourTeams } from "./logic";
 import { MergeNotice } from "./MergeNotice";
+import { OwnerNotice } from "./OwnerNotice";
 import { CaptureDialog, SearchDialog } from "./Overlays";
 import type { Me } from "./types";
 
@@ -88,6 +89,7 @@ function Sidebar({ me, onSearch, onCapture }: { me: Me; onSearch: () => void; on
         {!me.repos.length && <p className="px-2.5 text-[13px] text-faint">None yet</p>}
       </nav>
       <div className="mt-auto grid gap-0.5">
+        {me.user.admin && <NavLink to="/app/admin" className={linkClass}><Shield aria-hidden className="size-4" />Admin</NavLink>}
         <NavLink to="/app/connect" className={linkClass}><Plug aria-hidden className="size-4" />Connect a computer</NavLink>
         <NavLink to="/app/settings" className={linkClass}><Settings aria-hidden className="size-4" />Settings</NavLink>
       </div>
@@ -182,6 +184,7 @@ export default function Shell() {
         </header>
         <main ref={main} tabIndex={-1} className="min-w-0 px-5 py-7 outline-none lg:px-9 lg:py-8">
           <MergeNotice user={me.user} onClose={() => main.current?.focus({ preventScroll: true })} />
+          {me.ownerNotice && !me.user.admin && <OwnerNotice userId={me.user.id} onClose={() => main.current?.focus({ preventScroll: true })} />}
           <Outlet />
         </main>
       </div>

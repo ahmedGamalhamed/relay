@@ -347,3 +347,7 @@ export function releaseNote(answer: "yes" | "no", item: { status: string }, repo
   const moving = item.status === "built" && !repo.mergesProblem;
   return `Merged tickets now move to Released by themselves.${moving ? " This one moves in a moment." : ""}`;
 }
+
+/** A date written as 2027-01-15, in words. It is a day and not a moment, so it's the same day everywhere. */
+export const longDay = (day: string, locale?: string) =>
+  new Date(day).toLocaleDateString(locale, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });

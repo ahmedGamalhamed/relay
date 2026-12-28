@@ -1,4 +1,7 @@
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router";
+import { Loading } from "../components/ui/feedback";
+import { useWorkspace } from "./api";
 import { repoAddress } from "./logic";
 import { Missing } from "./parts";
 import ConnectScreen from "./screens/ConnectScreen";
@@ -15,6 +18,16 @@ import WorkScreen from "./screens/WorkScreen";
 import Shell from "./Shell";
 
 const ToRepo = () => <Navigate replace to={repoAddress(useLocation())} />;
+
+// Loaded only for the site's owner.
+const AdminScreen = lazy(() => import("./screens/AdminScreen"));
+const nothingHere = <Missing title="There's nothing at this address" />;
+
+/** The server refuses everyone else by itself. This only keeps them from an empty screen. */
+function Admin() {
+  const { me } = useWorkspace();
+  return me.user.admin ? <Suspense fallback={<Loading what="admin" />}><AdminScreen /></Suspense> : nothingHere;
+}
 
 /** Sign-in, invites and the workspace. The addresses are in emails and notifications, so they must keep working. */
 export default function App() {
@@ -40,7 +53,8 @@ export default function App() {
           <Route path="repos/:slug" element={<RepoScreen />} />
           <Route path="projects/:slug" element={<ToRepo />} />
           <Route path="work/:id" element={<WorkScreen />} />
-          <Route path="*" element={<Missing title="There's nothing at this address" />} />
+          <Route path="admin/*" element={<Admin />} />
+          <Route path="*" element={nothingHere} />
         </Route>
       </Routes>
     </BrowserRouter>

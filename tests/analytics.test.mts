@@ -200,6 +200,10 @@ test("without a measurement id nothing is queued", () => {
   assert.deepEqual([page.received, page.tags], [[], []]);
 });
 
+test("the owner's area never tells Google which person or workspace is open", () => {
+  for (const path of ["/app/admin", "/app/admin/users/usr_1", "/app/admin/workspaces/ws_1"]) assert.equal(cleanAddress(site + path, site), `${site}/app/admin`);
+});
+
 test("every screen in the app has a name for Google Analytics", () => {
   const app = readFileSync(new URL("../apps/web/src/app/App.tsx", import.meta.url), "utf8");
   const inApp = app.slice(app.indexOf('path="/app"'));
