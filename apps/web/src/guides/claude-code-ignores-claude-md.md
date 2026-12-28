@@ -80,7 +80,7 @@ Most don't. A useful split:
 
 CLAUDE.md files and hooks live in one repo, or on one computer. If the rule you keep repeating applies to every project, you end up copying it into each repo and each agent's global file.
 
-[Versolle](/) keeps those rules in one place. Workspace rules apply to every project and project rules to one repo, and Claude Code and Codex both get them at the start of a session and again with each task they claim, on any computer you've connected ([docs](/docs)). Changes are versioned, so you can see who changed a rule and restore the old one.
+[Versolle](/) keeps those rules in one place. Workspace rules apply to every repo and repo rules to one, and Claude Code and Codex both get them at the start of a session and again with each task they claim, on any computer you've connected ([docs](/docs)). Changes are versioned, so you can see who changed a rule and restore the old one.
 
 To be clear about what that solves: Versolle makes sure the right rules reach every agent. Like CLAUDE.md, it can't force an agent to follow them. Keep hooks for the rules that must block.
 

@@ -1,6 +1,7 @@
 // Pieces several screens share.
+import { COLUMN_NAMES, type WorkStatus } from "@relay/shared";
 import { Check, Minus, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router";
 import { Empty, ErrorNote } from "../components/ui/feedback";
 import { Input, Textarea } from "../components/ui/controls";
@@ -8,7 +9,7 @@ import type { Facts } from "../lib/facts";
 import { checkWords, fewChecks, isClean, type Proof } from "../lib/proof";
 import { siteName } from "../lib/site";
 import { useAction, useWorkspace } from "./api";
-import { ago, capitalize, changedField, clock, count, mergeLabel, verdictWords } from "./logic";
+import { ago, capitalize, changedField, clock, count, mergeLabel, verdictWords, workPath } from "./logic";
 import type { Handoff, WorkItem } from "./types";
 
 export function usePageTitle(title: string) {
@@ -28,6 +29,17 @@ export function passFocusTo(heading: HTMLElement | null, first: HTMLElement[] = 
   });
 }
 
+/** When what holds focus leaves the page with this box, moves it to the heading, not to the top of the page. */
+export function useFocusLeaves(box: RefObject<HTMLElement | null>, done?: RefObject<boolean>) {
+  // A layout effect's cleanup runs while they're still in the page.
+  useLayoutEffect(() => {
+    const element = box.current;
+    return () => {
+      if (!done?.current && element?.contains(document.activeElement)) passFocusTo(document.querySelector("h1"));
+    };
+  }, []);
+}
+
 /** Keeps focus on a ticket's link when new data moves it to another list or column, which makes it a new element. */
 export function useKeptFocus() {
   const focused = document.activeElement; // Read while rendering: afterwards the old link is gone.
@@ -38,19 +50,35 @@ export function useKeptFocus() {
     opened.current = true;
     if (!gone) return;
     const links = Array.from(document.querySelectorAll<HTMLElement>("main a")).filter((link) => link.getAttribute("href") === focused.getAttribute("href"));
-    // An Inbox row that goes may have passed focus to its section's heading already, which is nearer.
+    // A Triage row that goes may have passed focus to its section's heading already, which is nearer.
     queueMicrotask(() => {
       if (links.length || document.activeElement === document.body) passFocusTo(document.querySelector("h1"), links);
     });
   });
 }
 
-export function PageHead({ title, note, children }: { title: string; note?: ReactNode; children?: ReactNode }) {
+/** The app has the columns from `me`, which doesn't refresh by itself. Loads it again when a ticket is in one it doesn't know. */
+export function useKnownColumns(items: WorkItem[] | undefined) {
+  const { me, refresh } = useWorkspace();
+  const unknown = items?.find(({ columnId }) => columnId && !me.columns.some((column) => column.id === columnId))?.columnId;
+  // Once for each column, so it asks no more when `me` still doesn't have it.
+  useEffect(() => {
+    if (unknown) void refresh();
+  }, [unknown]);
+}
+
+/** A ticket's title after its number, if it has one. */
+export function Named({ item: { number, title } }: { item: { number?: string | null; title: string } }) {
+  return <>{number && <span className="font-normal whitespace-nowrap text-muted">{number}</span>} {title}</>;
+}
+
+/** With `number`, the title is a ticket's. */
+export function PageHead({ title, number, note, children }: { title: string; number?: string | null; note?: ReactNode; children?: ReactNode }) {
   usePageTitle(title);
   return (
     <div className="mb-7 flex flex-wrap items-start justify-between gap-4">
       <div className="min-w-0">
-        <h1 className="text-2xl leading-tight font-medium tracking-[-0.025em] break-words">{title}</h1>
+        <h1 className="text-2xl leading-tight font-medium tracking-[-0.025em] break-words"><Named item={{ number, title }} /></h1>
         {note && <div className="mt-1.5 text-sm text-muted">{note}</div>}
       </div>
       {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
@@ -80,6 +108,8 @@ export function Panel({ title, children, className = "" }: { title?: ReactNode; 
 
 const dots: Record<string, string> = {
   inbox: "border border-dashed border-faint",
+  // A smaller dot than the filled ones, which stand for work that was started.
+  backlog: "border-2 border-transparent bg-muted bg-clip-padding",
   next: "border border-faint",
   active: "bg-handoff",
   blocked: "bg-bad",
@@ -88,11 +118,12 @@ const dots: Record<string, string> = {
   dropped: "bg-line",
 };
 
-export function Status({ status, hideLabel }: { status: string; hideLabel?: boolean }) {
+/** With `label`, the name of a column that has this status, which can be long. */
+export function Status({ status, hideLabel, label }: { status: string; hideLabel?: boolean; label?: string }) {
   return (
-    <span className="inline-flex shrink-0 items-center gap-2 text-sm">
+    <span className={`inline-flex items-center gap-2 text-sm ${label ? "min-w-0" : "shrink-0"}`}>
       <span aria-hidden className={`size-2 shrink-0 rounded-full ${dots[status] || "bg-faint"}`} />
-      <span className={hideLabel ? "sr-only" : ""}>{capitalize(status)}</span>
+      <span className={hideLabel ? "sr-only" : "min-w-0 break-words"}>{label ?? COLUMN_NAMES[status as WorkStatus] ?? status}</span>
     </span>
   );
 }
@@ -141,17 +172,17 @@ export function WorkList({ items, empty = "Nothing here", actions }: { items: Wo
   return (
     <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
       {items.map((item) => {
-        const project = me.projects.find((entry) => entry.id === item.projectId)?.name;
+        const repo = me.repos.find((entry) => entry.id === item.repoId)?.name;
         const handoff = item.latestHandoff;
         // The actions sit under the link on a phone and beside it on wider screens.
         return (
           <li key={item.id} className="flex flex-wrap items-center">
-            <Link to={`/app/work/${item.id}`} className="flex min-w-0 flex-1 basis-full gap-3 px-4 py-3 transition-colors hover:bg-raised focus-visible:-outline-offset-2 sm:basis-0">
+            <Link to={workPath(item)} className="flex min-w-0 flex-1 basis-full gap-3 px-4 py-3 transition-colors hover:bg-raised focus-visible:-outline-offset-2 sm:basis-0">
               <span className="flex h-5 items-center"><Status status={item.status} hideLabel /></span>
               <span className="min-w-0 flex-1">
-                <span className="block text-sm font-medium break-words">{item.title}</span>
-                <span className="mt-0.5 block text-[13px] break-words text-faint">{[project, capitalize(item.type), item.priority || item.severity, mergeLabel(item)].filter(Boolean).join(" · ")}{verdictWords(item) && <> · <Verdict item={item} /></>}</span>
-                {actions && item.follows && <span className="mt-1 block text-[13px] break-words text-muted">From: {item.follows.title}</span>}
+                <span className="block text-sm font-medium break-words"><Named item={item} /></span>
+                <span className="mt-0.5 block text-[13px] break-words text-faint">{[repo, capitalize(item.type), item.priority || item.severity, mergeLabel(item)].filter(Boolean).join(" · ")}{verdictWords(item) && <> · <Verdict item={item} /></>}</span>
+                {actions && item.follows && <span className="mt-1 block text-[13px] break-words text-muted">From: <Named item={item.follows} /></span>}
                 {handoff && <span className="mt-1 block text-[13px] break-words text-muted">{handoff.nextAction ? `Next: ${handoff.nextAction}` : handoff.summary}</span>}
               </span>
               <span className="hidden max-w-[150px] shrink-0 truncate text-[13px] text-faint sm:block">{who(item)}</span>

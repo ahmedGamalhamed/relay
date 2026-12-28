@@ -4,8 +4,9 @@ import { listReply, notesFound, replyText, startReply, topicReply, topicsForBrie
 
 const item = (over = {}) => ({
   id: "wrk_1",
+  number: "ENG-42",
   workspaceId: "wsp_1",
-  projectId: "prj_1",
+  repoId: "prj_1",
   type: "task",
   title: "Filter search",
   body: "A long description",
@@ -45,7 +46,7 @@ const brief = {
 
 test("a work list leaves out descriptions and bookkeeping fields", () => {
   assert.deepEqual(listReply([item()], projects), {
-    work: [{ id: "wrk_1", title: "Filter search", type: "task", status: "active", priority: "high", project: "relay" }],
+    work: [{ id: "wrk_1", number: "ENG-42", title: "Filter search", type: "task", status: "active", priority: "high", repo: "relay" }],
   });
 });
 
@@ -69,7 +70,7 @@ test("a long work list keeps the most recently updated items and counts the rest
 
 test("starting work returns the task, handoff, rules and context once each", () => {
   assert.deepEqual(startReply(item(), handoff, brief, "ses_1"), {
-    work: { id: "wrk_1", title: "Filter search", type: "task", body: "A long description" },
+    work: { id: "wrk_1", number: "ENG-42", title: "Filter search", type: "task", body: "A long description" },
     session: "ses_1",
     resume: {
       summary: "Search accepts an assignee",
@@ -261,12 +262,12 @@ test("the topic list keeps descriptions until its budget is used, then names onl
 });
 
 test("found notes keep today's shape, and topic notes stop carrying bodies past the budget", () => {
-  const row = (id: string, size: number, over: { projectId?: string | null; topicId?: string | null }) =>
-    ({ id, title: id, body: "x".repeat(size), projectId: null, topicId: null, ...over }) as Parameters<typeof notesFound>[0][number];
-  const rows = [row("a", 9000, { projectId: "prj_1" }), ...["b", "c", "d"].map((id) => row(id, 4000, { topicId: "top_1" }))];
+  const row = (id: string, size: number, over: { repoId?: string | null; topicId?: string | null }) =>
+    ({ id, title: id, body: "x".repeat(size), repoId: null, topicId: null, ...over }) as Parameters<typeof notesFound>[0][number];
+  const rows = [row("a", 9000, { repoId: "prj_1" }), ...["b", "c", "d"].map((id) => row(id, 4000, { topicId: "top_1" }))];
   const full = (id: string) => ({ id, title: id, body: "x".repeat(4000), scope: "topic", topic: "seo" });
   assert.deepEqual(notesFound(rows, new Map([["top_1", "seo"]])), [
-    { id: "a", title: "a", body: "x".repeat(9000), scope: "project" },
+    { id: "a", title: "a", body: "x".repeat(9000), scope: "repo" },
     full("b"),
     full("c"),
     { id: "d", title: "d", scope: "topic", topic: "seo" },

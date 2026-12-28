@@ -3,6 +3,7 @@ export type WorkType = (typeof WORK_TYPES)[number];
 
 export const WORK_STATUSES = [
   "inbox",
+  "backlog",
   "next",
   "active",
   "blocked",
@@ -11,6 +12,36 @@ export const WORK_STATUSES = [
   "dropped",
 ] as const;
 export type WorkStatus = (typeof WORK_STATUSES)[number];
+export const CLOSED_STATUSES: WorkStatus[] = ["released", "dropped"];
+export const OPEN_STATUSES = WORK_STATUSES.filter((status) => !CLOSED_STATUSES.includes(status));
+
+/** What a new team calls its first column of each status. */
+export const COLUMN_NAMES: Record<WorkStatus, string> = {
+  inbox: "Triage",
+  backlog: "Backlog",
+  next: "Next",
+  active: "Active",
+  blocked: "Blocked",
+  built: "Built",
+  released: "Released",
+  dropped: "Dropped",
+};
+
+export const TEAM_KEY = /^[A-Z][A-Z0-9]{0,6}$/;
+
+/** A key for a team with this name that isn't among those taken. migrate.ts makes a first team's key by the same rule. */
+export function suggestKey(name: string, taken: string[]): string {
+  const base = name.replace(/[^a-z0-9]/gi, "").replace(/^[0-9]+/, "").slice(0, 3).toUpperCase() || "TEAM";
+  let key = base;
+  for (let next = 2; taken.includes(key); next++) key = `${base}${next}`;
+  return key;
+}
+
+/** The parts of a ticket number such as ENG-42, or null when the text isn't one. */
+export function parseNumber(text: string): { key: string; number: number } | null {
+  const match = text.trim().match(/^([a-z][a-z0-9]{0,6})-([1-9][0-9]{0,8})$/i);
+  return match && { key: match[1].toUpperCase(), number: Number(match[2]) };
+}
 
 export const PRIORITIES = ["urgent", "high", "medium", "low"] as const;
 export type Priority = (typeof PRIORITIES)[number];
@@ -51,7 +82,7 @@ export type HandoffPayload = {
 
 export type WorkspaceBrief = {
   workspace: { id: string; name: string };
-  project?: { id: string; name: string; slug: string; description: string | null };
+  repo?: { id: string; name: string; slug: string; description: string | null };
   context: Array<{ id: string; title: string; body: string; scope: "workspace" | "project" }>;
   rules: Array<{
     id: string;
@@ -67,9 +98,11 @@ export const MCP_TOOLS = [
   "open_project",
   "create_project",
   "update_project",
+  "update_repo",
   "get_workspace_brief",
   "get_now",
   "list_projects",
+  "list_teams",
   "list_work",
   "get_work",
   "create_work",

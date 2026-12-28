@@ -8,7 +8,7 @@ import type { NoteRow, Revision } from "../types";
 const verbs = { create: "created", update: "changed", remove: "removed", restore: "restored" };
 const fields = ["title", "name", "body", "description", "guide", "repoUrl", "mergeReleases", "enforcement"];
 
-export function HistoryDialog({ entityType, entityId, place, onClose, onRestored }: { entityType: Revision["entityType"]; entityId: string; place?: Pick<NoteRow, "projectId" | "topicId">; onClose: () => void; onRestored?: () => void }) {
+export function HistoryDialog({ entityType, entityId, place, onClose, onRestored }: { entityType: Revision["entityType"]; entityId: string; place?: Pick<NoteRow, "repoId" | "topicId">; onClose: () => void; onRestored?: () => void }) {
   const { data, error, reload } = useApi<Revision[]>(`revisions?entityType=${entityType}&entityId=${entityId}`);
   const { refresh } = useWorkspace();
   const restore = useAction();
@@ -16,7 +16,7 @@ export function HistoryDialog({ entityType, entityId, place, onClose, onRestored
     restore.run(async () => {
       await api(`revisions/${id}/restore`, { method: "POST" });
       await reload();
-      if (entityType === "project") await refresh(); // The header and sidebar show the project's name.
+      if (entityType === "project") await refresh(); // The header and sidebar show the repo's name.
       onRestored?.();
     });
   return (

@@ -1,14 +1,9 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import { apply, beforePlugin, beforeTeams, columns, drizzle, FILES, live, objects, PLUGIN, REQUESTS, rows } from "./support/databases.mts";
 import { startRelay } from "./support/relay.mts";
 
-const columns = (sqlite: any, table: string) =>
-  (sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
-const objects = (sqlite: any, type: string) =>
-  (sqlite.prepare("SELECT name FROM sqlite_master WHERE type = ?").all(type) as Array<{ name: string }>).map((r) => r.name);
 type Relay = ReturnType<typeof startRelay>;
-const rows = (sqlite: any, sql: string) => sqlite.prepare(sql).all().map((row: object) => ({ ...row }));
 
 test("a database from the previous version gains the new columns and tables", async () => {
   const relay = startRelay((sqlite) => {
@@ -165,7 +160,9 @@ test("a database from the previous version gains the new columns and tables", as
   assert.deepEqual(rows(relay.sqlite, "SELECT summary, facts, automatic FROM handoffs WHERE id = 'h1'"), [
     { summary: "Old handoff", facts: null, automatic: 0 },
   ]);
-  for (const table of ["agent_runs", "run_checks"]) assert.ok(tables.includes(table), table);
+  for (const table of ["agent_runs", "run_checks", ...TEAM_TABLES]) assert.ok(tables.includes(table), table);
+  for (const column of ["team_id", "number", "column_id", "repo_changed_at"]) assert.ok(columns(relay.sqlite, "work_items").includes(column), column);
+  assert.ok(columns(relay.sqlite, "projects").includes("team_id"));
   const run = relay.sqlite.prepare(
     `INSERT INTO agent_runs (id, workspace_id, agent, agent_session_id, script_version, started_at, last_seen_at)
      VALUES (?, 'w1', 'claude-code', 's1', '1', 1, 1)`,
@@ -188,17 +185,8 @@ test("a database from the previous version gains the new columns and tables", as
   ]);
 });
 
-const DRIZZLE = new URL("../apps/web/drizzle/", import.meta.url);
-const FILES = readdirSync(DRIZZLE).filter((file) => file.endsWith(".sql")).sort();
-const apply = (sqlite: any, files: string[]) => files.forEach((file) => sqlite.exec(readFileSync(new URL(file, DRIZZLE), "utf8")));
-const drizzle = (sqlite: any, upTo: string) => apply(sqlite, FILES.filter((file) => file.slice(0, 4) <= upTo));
-// versolle.com had every other file, such as 0011, 0013 and 0014, before the plugin's 0010. The board's 0015 is newer than
-// all of them.
-const [PLUGIN, REQUESTS] = ["0010", "0015"].map((number) => FILES.find((file) => file.startsWith(number))!);
-const allBut = (...missing: string[]) => (sqlite: any) => apply(sqlite, FILES.filter((file) => !missing.includes(file)));
-const beforePlugin = allBut(PLUGIN, REQUESTS);
-const live = allBut(REQUESTS);
 const REQUEST_TABLES = ["requests", "request_reports", "request_answers", "request_board"];
+const TEAM_TABLES = ["teams", "team_keys", "team_members", "board_columns", "former_numbers"];
 
 // Columns and indexes by name, since an upgrade adds columns at the end.
 const shape = (sqlite: any, table: string) => ({
@@ -211,16 +199,18 @@ const shape = (sqlite: any, table: string) => ({
 test("every database ends with the same tables, whichever files it already had", async () => {
   const fresh = startRelay();
   await fresh.devSignIn();
-  const tables = objects(fresh.sqlite, "table").filter((table) => !table.startsWith("sqlite_"));
-  for (const table of ["agent_runs", "run_checks", "work_items", "projects", "handoffs", "sessions", "comments", "workspaces", ...REQUEST_TABLES]) assert.ok(tables.includes(table), table);
+  const tables = objects(fresh.sqlite, "table");
+  for (const table of ["agent_runs", "run_checks", "work_items", "projects", "handoffs", "sessions", "comments", "workspaces", ...REQUEST_TABLES, ...TEAM_TABLES]) assert.ok(tables.includes(table), table);
   const isSame = (name: string, { sqlite }: Relay) => {
     for (const table of tables) assert.deepEqual(shape(sqlite, table), shape(fresh.sqlite, table), `${name}: ${table}`);
   };
   const before: Record<string, (sqlite: any) => void> = {
     "from before both": (sqlite) => drizzle(sqlite, "0009"),
     "live, with all but 0015": live,
-    "without 0010 and 0015": beforePlugin,
-    "with 0015 but not 0010": allBut(PLUGIN),
+    "with all before 0016 but 0015": beforeTeams,
+    "with all before 0016": (sqlite) => drizzle(sqlite, "0015"),
+    "with all up to 0014 but 0010": beforePlugin,
+    "with 0015 but not 0010": (sqlite) => apply(sqlite, FILES.filter((file) => file !== PLUGIN && file <= REQUESTS)),
     "with 0010 but not 0011": (sqlite) => drizzle(sqlite, "0010"),
   };
   for (const [name, setup] of Object.entries(before)) {
@@ -228,12 +218,14 @@ test("every database ends with the same tables, whichever files it already had",
     await relay.devSignIn();
     isSame(name, relay);
   }
-  // The same through the files alone. The CLI runs those a database lacks, so one from before the plugin gets 0010 late.
+  // The same through the files alone. The CLI runs those a database lacks, so the live one got 0010 after 0014.
   isSame("all files in order", startRelay((sqlite) => apply(sqlite, FILES)));
-  isSame("0010 and 0015 last", startRelay((sqlite) => (beforePlugin(sqlite), apply(sqlite, [PLUGIN, REQUESTS]))));
+  isSame("0010 last", startRelay((sqlite) => (beforePlugin(sqlite), apply(sqlite, [PLUGIN, ...FILES.filter((file) => file.slice(0, 4) > "0014")]))));
+  isSame("0015 last", startRelay((sqlite) => (live(sqlite), apply(sqlite, [REQUESTS]))));
   const indexed = (table: string) => shape(fresh.sqlite, table).indexes.map((i: any) => `${i.unique ? "unique " : ""}${i.on.join(",")}`).sort();
   assert.deepEqual(indexed("agent_runs"), ["unique workspace_id,agent_session_id,agent_id", "work_item_id", "work_item_id,last_seen_at,id", "workspace_id,folder_hash,last_seen_at", "workspace_id,project_id,last_seen_at"]);
   assert.deepEqual(indexed("run_checks"), ["unique run_id,tool_use_id,check_id", "work_item_id,ran_at"]);
+  assert.deepEqual(indexed("work_items"), ["follows_id", "project_id", "project_id,status,updated_at", "team_id,status,updated_at", "unique team_id,number", "workspace_id,status"]);
 });
 
 test("the live database keeps its workspaces and what the plugin recorded when it gets the requests board", async () => {

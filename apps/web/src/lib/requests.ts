@@ -1,6 +1,6 @@
 // The requests board: what workspaces send, vote for, take back and answer, and what each of them may see of it.
 import { privateTextProblem, REQUEST_LIMITS } from "@relay/shared";
-import { and, count, eq, gte, inArray, isNotNull, isNull, lte, ne, notExists, or, sql } from "drizzle-orm";
+import { and, count, eq, exists, gte, inArray, isNotNull, isNull, lte, ne, notExists, or, sql } from "drizzle-orm";
 import type { Db } from "../db";
 import { handoffs, requestAnswers, requestReports, requests, workItems, workspaces } from "../db/schema";
 import { id, inBatches, now } from "./ids";
@@ -257,11 +257,15 @@ export async function recordShipped(db: Db): Promise<void> {
 
 // Not sent until it is awaited, so it can also go in a batch.
 function noteShipped(db: Db, board: string) {
-  const released = db.select({ id: workItems.id }).from(workItems).where(and(eq(workItems.workspaceId, board), eq(workItems.status, "released")));
+  // Asks each open request's ticket. The board's released tickets are many, and every customer's open_project runs this.
+  const released = db
+    .select({ id: workItems.id })
+    .from(workItems)
+    .where(and(eq(workItems.id, requests.ticketId), eq(workItems.workspaceId, board), eq(workItems.status, "released")));
   return db
     .update(requests)
     .set({ shippedAt: now() })
-    .where(and(isNull(requests.shippedAt), eq(requests.state, "open"), inArray(requests.ticketId, released)));
+    .where(and(isNull(requests.shippedAt), eq(requests.state, "open"), exists(released)));
 }
 
 // Only inserts, so that a tool can do it and be labelled as only adding.

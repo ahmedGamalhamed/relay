@@ -65,7 +65,7 @@ async function setup() {
   /** Someone opens the project, which looks for merges. */
   const look = async () => {
     relay.sqlite.exec("UPDATE projects SET merges_checked_at = NULL");
-    assert.equal((await relay.api("projects/app")).status, 200);
+    assert.equal((await relay.api("repos/app")).status, 200);
     await relay.settled();
   };
   const row = (work: string) => relay.sqlite.prepare("SELECT * FROM work_items WHERE id = ?").get(work) as any;
@@ -86,7 +86,7 @@ const YES = { mergeReleases: "yes" };
 test("an active task that a merge moves is Verified when its checks passed on what was merged", async () => {
   for (const [settings, status] of [[{}, "built"], [YES, "released"], [{ ...YES, requireProof: true }, "released"]] as const) {
     const { patch, finished, merge, verdict, page } = await setup();
-    if (Object.keys(settings).length) assert.equal(await patch("projects/app", settings), 200);
+    if (Object.keys(settings).length) assert.equal(await patch("repos/app", settings), 200);
     const work = await finished();
     await merge();
     assert.deepEqual(verdict(work), [status, "verified", null]);
@@ -107,7 +107,7 @@ test("a merge never makes a task Verified when the checks ran on anything else",
   for (const [name, [args, commits, reason]] of Object.entries(cases)) {
     for (const settings of [{}, { ...YES, requireProof: true }]) {
       const { patch, finished, merge, verdict, page } = await setup();
-      await patch("projects/app", { mergeReleases: null, ...settings });
+      await patch("repos/app", { mergeReleases: null, ...settings });
       const work = await finished(...args);
       await merge(commits);
       // Required proof holds agents back, not merges.
@@ -131,7 +131,7 @@ test("a folder that git only half described after its last commit doesn't count 
 test("a task without the plugin that a merge moves says that nothing was recorded, also where proof is required", async () => {
   for (const settings of [YES, { ...YES, requireProof: true }]) {
     const { relay, token, patch, handOff, merge, verdict, page } = await setup();
-    await patch("projects/app", settings);
+    await patch("repos/app", settings);
     const work = (await relay.call(token, "create_work", { project: "app", type: "task", title: "Search", status: "active" })).data.id;
     await handOff(work);
     await merge();
@@ -144,7 +144,7 @@ test("a merge that releases a built task keeps its verdict and who marked it", a
   for (const requireProof of [false, true]) {
     for (const ran of [() => [check()], () => [check({ result: "failed" })]]) {
       const { patch, finished, merge, row, verdict, page } = await setup();
-      await patch("projects/app", { ...YES, requireProof });
+      await patch("repos/app", { ...YES, requireProof });
       const work = await finished(ran);
       await patch(`work/${work}`, { status: "built" });
       const [, was, by] = verdict(work);
@@ -165,7 +165,7 @@ test("a merge that releases a built task keeps its verdict and who marked it", a
 
 test("a task built before verdicts existed is released by a merge without one", async () => {
   const { relay, patch, finished, merge, verdict, page } = await setup();
-  await patch("projects/app", YES);
+  await patch("repos/app", YES);
   const work = await finished();
   await patch(`work/${work}`, { status: "built" });
   relay.sqlite.exec("UPDATE work_items SET proof = NULL, built_by = NULL");
@@ -176,7 +176,7 @@ test("a task built before verdicts existed is released by a merge without one", 
 
 test("work on main itself keeps its verdict, and the page says what moved it", async () => {
   const { relay, patch, finished, look, verdict, page } = await setup();
-  await patch("projects/app", YES);
+  await patch("repos/app", YES);
   const work = await finished();
   relay.sqlite.exec("UPDATE handoffs SET git_branch = 'main'");
   await patch(`work/${work}`, { status: "built" });
@@ -235,7 +235,7 @@ const gitOf = (relay: any) => ({ ...(relay.sqlite.prepare("SELECT git_branch, gi
 test("a pulled commit doesn't release a task whose pull request is still open", async () => {
   for (const releases of ["yes", null]) {
     const { relay, token, send, patch, claim, merge, look, row, page } = await setup();
-    if (releases) await patch("projects/app", { mergeReleases: releases });
+    if (releases) await patch("repos/app", { mergeReleases: releases });
     const work = await claim();
     await send({ checks: [check()], state: state() });
     await send({ state: pulled() });
@@ -258,7 +258,7 @@ test("a pulled commit doesn't release a task whose pull request is still open", 
 test("a pulled commit doesn't release a task that has nothing committed", async () => {
   for (const branch of ["main", "feature"]) {
     const { relay, token, send, patch, claim, merge, look, row } = await setup();
-    await patch("projects/app", { mergeReleases: "yes" });
+    await patch("repos/app", { mergeReleases: "yes" });
     const work = await claim();
     await send({ state: pulled({ branch, uncommitted: ["a.ts"] }) });
     await relay.call(token, "leave_handoff", { id: work, summary: "Not committed", nextAction: "Commit", remaining: ["Commit it"], status: "built" });
@@ -316,7 +316,7 @@ test("a corrected handoff keeps the task's own branch and commit, unless it name
 
 test("a commit made in the folder before the claim is an earlier task's, however late it is seen", async () => {
   const { relay, token, send, patch, claim, look, row } = await setup();
-  await patch("projects/app", { mergeReleases: "yes" });
+  await patch("repos/app", { mergeReleases: "yes" });
   const before = { id: OTHER, subject: "The task before", made: madeOn("earlier") };
   const work = await claim();
   // Its pull request was merged with a merge commit, and a pull brings it back.
@@ -374,7 +374,7 @@ test("an older commit that nobody had seen yet doesn't replace the newer work ei
 
 test("work committed to main itself still counts once it is pushed", async () => {
   const { relay, token, send, patch, claim, look, row } = await setup();
-  await patch("projects/app", { mergeReleases: "yes" });
+  await patch("repos/app", { mergeReleases: "yes" });
   const work = await claim();
   await send({ checks: [check()], state: state({ branch: "main", commits: [{ id: HEAD, subject: "Add search", made: madeOn("main") }] }) });
   await relay.call(token, "leave_handoff", { id: work, summary: "Pushed", nextAction: "None", status: "built" });
@@ -389,7 +389,7 @@ const built = { summary: "Done", nextAction: "Merge the PR", remaining: [], stat
 
 test("a later session that commits nothing leaves the task its branch, also when its agent writes the handoff", async () => {
   const { relay, token, send, patch, claim, merge, row } = await setup();
-  await patch("projects/app", YES);
+  await patch("repos/app", YES);
   const work = await claim();
   await send({ state: state() });
   await relay.call(token, "leave_handoff", { id: work, ...built, status: "active", remaining: ["Test it"] });
@@ -467,7 +467,7 @@ test("an earlier task's commit that is replayed isn't this task's work", async (
   // Rebased on its own branch, or brought along to main by "git pull --rebase".
   for (const branch of ["feature", "main"]) {
     const { relay, token, send, patch, claim, merge, look, row } = await setup();
-    await patch("projects/app", YES);
+    await patch("repos/app", YES);
     const first = await claim();
     const wrote = tick();
     await send({ state: state({ commits: [own(HEAD, "feature", { at: wrote, wrote })] }) });
@@ -556,7 +556,7 @@ test("a second commit in the second in which the first was reported is the lates
 
 test("a follow-up filed as built waits in Inbox where proof is required, and a person can accept it", async () => {
   const { relay, token, patch, claim, verdict } = await setup();
-  await patch("projects/app", { requireProof: true });
+  await patch("repos/app", { requireProof: true });
   const origin = await claim();
   const { data, error } = await relay.call(token, "create_work", { project: "app", type: "task", title: "Fix the typecheck", followsId: origin, status: "built" });
   assert.equal(error, undefined);
@@ -568,7 +568,7 @@ test("a follow-up filed as built waits in Inbox where proof is required, and a p
 
 test("an agent that marks a merged task built hears how to prove it, and that way works", async () => {
   const { relay, token, send, patch, finished, merge, verdict } = await setup();
-  await patch("projects/app", YES);
+  await patch("repos/app", YES);
   const work = await finished(() => []);
   await merge();
   const { data } = await relay.call(token, "mark_built", { id: work });

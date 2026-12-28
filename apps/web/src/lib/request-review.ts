@@ -39,7 +39,7 @@ export type ReviewAction =
   | { action: "unpublish" }
   | { action: "merge"; into: string }
   | { action: "decline"; reason: string }
-  | { action: "build"; projectId: string; title?: string; problem?: string; ticketTitle?: string; ticketBody?: string }
+  | { action: "build"; repoId: string; title?: string; problem?: string; ticketTitle?: string; ticketBody?: string }
   | { action: "reopen" };
 
 type Action = ReviewAction["action"];
@@ -245,15 +245,15 @@ async function build(db: Db, reviewer: Reviewer, row: RequestRow, input: Extract
   const problem = edited("problem", input.problem);
   const ticketTitle = ticketText("ticket title", input.ticketTitle);
   const ticketBody = ticketText("ticket text", input.ticketBody);
-  if (typeof input.projectId !== "string") throw new Error("Project not found");
+  if (typeof input.repoId !== "string") throw new Error("Repo not found");
   const draft = ticketDraft(
     { id: row.id, title: title ?? row.title, problem: problem ?? row.problem, votes: await countedVotes(db, row.id) },
     appUrl(),
   );
 
-  // Refuses a project that isn't the board's before it writes anything.
+  // Refuses a repo that isn't the board's before it writes anything.
   const ticket = await createWorkItem(db, board, reviewer, {
-    projectId: input.projectId,
+    repoId: input.repoId,
     type: "feature",
     status: "next",
     title: ticketTitle ?? draft.title,

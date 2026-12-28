@@ -29,8 +29,8 @@ test("an agent's note records who wrote it and where", async () => {
   const { relay, token, json } = await setup();
   const saved = await saveProjectNote(relay, token);
   assert.deepEqual(saved, { id: saved.id, title: "Tests need migrations", scope: "project" });
-  const project = (await json(await relay.api("projects/app"))).project ?? (await json(await relay.api("projects/app")));
-  const list = await json(await relay.api(`notes?projectId=${project.id}`));
+  const project = (await json(await relay.api("repos/app"))).repo ?? (await json(await relay.api("repos/app")));
+  const list = await json(await relay.api(`notes?repoId=${project.id}`));
   const note = list.find((n: any) => n.id === saved.id);
   assert.equal(note.agent, "claude-code");
   assert.equal(note.machine, "laptop");
@@ -51,15 +51,15 @@ test("a removed note leaves the list and comes back on restore", async () => {
   const project = (await relay.sqlite.prepare("SELECT id FROM projects").get()) as any;
   const removed = await relay.call(token, "remove_note", { id: saved.id, reason: "Wrong" });
   assert.deepEqual(removed.data, { ok: true });
-  const live = await json(await relay.api(`notes?projectId=${project.id}`));
+  const live = await json(await relay.api(`notes?repoId=${project.id}`));
   assert.ok(!live.some((n: any) => n.id === saved.id));
-  const gone = await json(await relay.api(`notes?projectId=${project.id}&removed=1`));
+  const gone = await json(await relay.api(`notes?repoId=${project.id}&removed=1`));
   assert.ok(gone.some((n: any) => n.id === saved.id));
   const history = await json(await relay.api(`revisions?entityType=note&entityId=${saved.id}`));
   const removal = history.find((r: any) => r.action === "remove");
   assert.equal(removal.reason, "Wrong");
   await relay.api(`revisions/${removal.id}/restore`, { method: "POST" });
-  const back = await json(await relay.api(`notes?projectId=${project.id}`));
+  const back = await json(await relay.api(`notes?repoId=${project.id}`));
   assert.ok(back.some((n: any) => n.id === saved.id));
 });
 
@@ -68,7 +68,7 @@ test("search finds notes by body text, case-insensitive", async () => {
   const saved = await saveProjectNote(relay, token);
   const found = await relay.call(token, "search_notes", { query: "MIGRATE" });
   assert.deepEqual(found.data, [
-    { id: saved.id, title: "Tests need migrations", body: "Run pnpm db:migrate:local first", scope: "project" },
+    { id: saved.id, title: "Tests need migrations", body: "Run pnpm db:migrate:local first", scope: "repo" },
   ]);
 });
 
@@ -91,7 +91,7 @@ test("a project note needs a project", async () => {
 
 test("people write notes through the API", async () => {
   const { relay, json } = await setup();
-  const made = await json(await relay.api("notes", { method: "POST", body: { title: "Deploy", body: "Merge to main", projectId: null } }));
+  const made = await json(await relay.api("notes", { method: "POST", body: { title: "Deploy", body: "Merge to main", repoId: null } }));
   await relay.api(`notes/${made.id}`, { method: "PATCH", body: { body: "Merge to main only" } });
   const list = await json(await relay.api("notes"));
   assert.equal(list[0].body, "Merge to main only");
@@ -104,8 +104,8 @@ test("people write notes through the API", async () => {
 
 test("one note bigger than the budget doesn't crowd out the rest", async () => {
   const { notesForBrief } = await import("../apps/web/src/lib/notes.ts"); // after the relay support file sets up imports
-  const note = (id: string, size: number, projectId: string | null = "p", updatedAt = 1) => ({
-    id, workspaceId: "w", projectId, title: id, body: "x".repeat(size), createdByUserId: null,
+  const note = (id: string, size: number, repoId: string | null = "p", updatedAt = 1) => ({
+    id, workspaceId: "w", repoId, title: id, body: "x".repeat(size), createdByUserId: null,
     agent: null, machine: null, createdAt: 1, updatedAt, updatedBy: null, removedAt: null,
   });
   const brief = notesForBrief([note("big", 5000, "p", 3), note("mid", 300, "p", 2), note("small", 200, null, 1)]);
@@ -119,4 +119,20 @@ test("search finds a note by its words in any order, not only the exact phrase",
   await saveProjectNote(relay, token, { title: "Deploys", body: "Merge to main to run a build" });
   const found = await relay.call(token, "search_notes", { query: "tests run" });
   assert.deepEqual(found.data.map((n: any) => n.id), [saved.id]);
+});
+
+test("a tab opened before the rename still saves and reads in its repo, with projectId", async () => {
+  const { relay, json } = await setup();
+  const { repo } = await json(await relay.api("repos/app"));
+  for (const path of ["notes", "context", "rules"]) {
+    const made = await json(await relay.api(path, { method: "POST", body: { title: "Old tab", body: "x", projectId: repo.id } }));
+    assert.equal(made.repoId, repo.id, path);
+  }
+  const other = await json(await relay.api("repos", { method: "POST", body: { name: "Other" } }));
+  for (const [repoId, title] of [[repo.id, "Here"], [other.id, "There"]]) await relay.api("work", { method: "POST", body: { repoId, type: "task", title } });
+  // Each read answers the old name as it answers the new one, not as it answers neither.
+  for (const path of ["notes", "context", "rules", "changes", "work", "brief"]) {
+    const read = async (query: string) => json(await relay.api(`${path}${query}`));
+    assert.deepEqual(await read(`?projectId=${repo.id}`), await read(`?repoId=${repo.id}`), path);
+  }
 });

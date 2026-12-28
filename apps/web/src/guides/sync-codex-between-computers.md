@@ -55,10 +55,10 @@ Setup starts in the desktop app; you can't start it from the Codex CLI ([remote 
 
 The handoff file works until you forget to write it or push it. [Versolle](/) makes it part of every session. Connect Codex on each computer once, with one block in `config.toml` ([docs](/docs)), and then:
 
-- the first call of each session sends the repo's git remote, so both computers open the same project, with the same rules, notes and open tasks;
+- the first call of each session sends the repo's git remote, so both computers get the same rules, notes and open tasks;
 - before it stops, Codex leaves a handoff on the task, and the next session on either computer gets it;
 - one session holds a task at a time, so the desktop can't restart what the laptop is still doing;
-- Claude Code sees the same project, if you [use both agents](/guides/claude-code-and-codex).
+- Claude Code sees the same rules, notes and tasks, if you [use both agents](/guides/claude-code-and-codex).
 
 It doesn't copy your chats or sync `config.toml`, and your code still travels through git, so push before you leave. Using it alone is free.
 

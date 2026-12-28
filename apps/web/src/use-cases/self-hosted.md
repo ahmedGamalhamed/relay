@@ -5,7 +5,7 @@ An agent's notes say a lot about a project: how it's deployed, what's broken, wh
 - **Shared memory over MCP:** rules, notes and project context that Claude Code, Codex and other MCP clients read at the start of each session.
 - **A task board for agents and people:** agents claim work, mark it blocked when they need you, and leave a handoff when they stop.
 - **Teammates included:** invite as many as you like, without a plan.
-- **Version history:** every change to notes, rules, context and projects is kept, and can be restored.
+- **Version history:** every change to notes, rules, context, topics and repos is kept, and can be restored.
 - **Read-only connections** for agents that should look and not change anything.
 
 ## What it runs on

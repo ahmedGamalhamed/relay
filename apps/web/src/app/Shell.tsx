@@ -1,6 +1,6 @@
-import { Bell, BookOpen, CircleAlert, FileText, House, Inbox, Lightbulb, Menu, Plug, Plus, Radio, Search, Settings, Shield } from "lucide-react";
+import { Bell, BookOpen, CircleAlert, FileText, House, Inbox, Lightbulb, Menu, Plug, Plus, Radio, Search, Settings, Shield, SquareKanban } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, NavLink, Outlet, useLocation } from "react-router";
+import { Link, NavLink, Outlet, useLocation, useNavigationType } from "react-router";
 import Dialog from "../components/ui/Dialog";
 import { Select } from "../components/ui/controls";
 import { ErrorNote, Loading } from "../components/ui/feedback";
@@ -8,7 +8,7 @@ import { LogoMark } from "../components/ui/Logo";
 import { trackScreen, trackSignIn } from "../lib/analytics";
 import { siteName } from "../lib/site";
 import { api, useAction, WorkspaceContext, type ApiError } from "./api";
-import { opensCapture } from "./logic";
+import { boardPath, onScreen, opensCapture, readMe, teamGroups, yourTeams } from "./logic";
 import { MergeNotice } from "./MergeNotice";
 import { OwnerNotice } from "./OwnerNotice";
 import { CaptureDialog, SearchDialog } from "./Overlays";
@@ -17,7 +17,6 @@ import type { Me } from "./types";
 
 const screens = [
   { to: "/app", label: "Home", icon: House },
-  { to: "/app/inbox", label: "Inbox", icon: Inbox },
   { to: "/app/needs-you", label: "Needs you", icon: CircleAlert },
   { to: "/app/in-flight", label: "In flight", icon: Radio },
   { to: "/app/context", label: "Context and rules", icon: FileText },
@@ -26,6 +25,7 @@ const screens = [
   { to: "/app/notifications", label: "Notifications", icon: Bell },
 ];
 const row = "flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm transition-colors lg:min-h-8";
+const heading = "truncate px-2.5 pb-1 text-[13px] text-faint";
 const quiet = "text-muted hover:bg-raised hover:text-fg";
 const linkClass = ({ isActive }: { isActive: boolean }) => `${row} ${isActive ? "bg-raised text-fg" : quiet}`;
 
@@ -33,6 +33,28 @@ const linkClass = ({ isActive }: { isActive: boolean }) => `${row} ${isActive ? 
 function Count({ value, words }: { value: number | undefined; words: string }) {
   if (!value) return null;
   return <span className="ml-auto rounded-full bg-fg px-1.5 text-xs font-medium text-bg">{value}<span className="sr-only"> {words}</span></span>;
+}
+
+/** Triage and the board of each of your teams. With one team they are the workspace's, under "Tickets". */
+function Boards({ teams }: { teams: Me["teams"] }) {
+  const yours = yourTeams(teams);
+  return teamGroups(teams).map(({ heading: name, links }, i) => {
+    const team = yours[i] as Me["teams"][number] | undefined; // An old Worker sends none.
+    return (
+      <nav key={team?.id ?? name} aria-label={name} className="grid gap-0.5">
+        <p className={heading}>{name}</p>
+        {links.map((label) => label === "Board" ? (
+          <NavLink key={label} to={boardPath(team!)} end className={linkClass}><SquareKanban aria-hidden className="size-4" />Board</NavLink>
+        ) : (
+          // With one team, the address that emails and agents link to.
+          <NavLink key={label} to={teams.length > 1 ? `${boardPath(team!)}/triage` : "/app/inbox"} className={linkClass}>
+            <Inbox aria-hidden className="size-4" />Triage
+            {!!team?.inTriage && <span className="ml-auto text-[13px] text-faint">{team.inTriage}<span className="sr-only"> waiting</span></span>}
+          </NavLink>
+        ))}
+      </nav>
+    );
+  });
 }
 
 function Sidebar({ me, onSearch, onCapture }: { me: Me; onSearch: () => void; onCapture: () => void }) {
@@ -65,12 +87,13 @@ function Sidebar({ me, onSearch, onCapture }: { me: Me; onSearch: () => void; on
           </NavLink>
         ))}
       </nav>
-      <nav aria-label="Projects" className="grid gap-0.5">
-        <p className="px-2.5 pb-1 text-[13px] text-faint">Projects</p>
-        {me.projects.map((project) => (
-          <NavLink key={project.id} to={`/app/projects/${project.slug}`} className={linkClass}><span className="truncate">{project.name}</span></NavLink>
+      <Boards teams={me.teams} />
+      <nav aria-label="Repos" className="grid gap-0.5">
+        <p className={heading}>Repos</p>
+        {me.repos.map((repo) => (
+          <NavLink key={repo.id} to={`/app/repos/${repo.slug}`} className={linkClass}><span className="truncate">{repo.name}</span></NavLink>
         ))}
-        {!me.projects.length && <p className="px-2.5 text-[13px] text-faint">None yet</p>}
+        {!me.repos.length && <p className="px-2.5 text-[13px] text-faint">None yet</p>}
       </nav>
       <div className="mt-auto grid gap-0.5">
         {me.user.admin && <NavLink to="/app/admin" className={linkClass}><Shield aria-hidden className="size-4" />Admin</NavLink>}
@@ -91,14 +114,16 @@ export default function Shell() {
   const [failed, setFailed] = useState<ApiError | null>(null);
   const [version, setVersion] = useState(0);
   const [open, setOpen] = useState<"search" | "capture" | "menu" | null>(null);
-  const { pathname } = useLocation();
+  const { pathname, state } = useLocation();
+  // Its state stays with the address, so coming back to it later doesn't count.
+  const samePage = useNavigationType() === "REPLACE" && state?.samePage === true;
   const main = useRef<HTMLElement>(null);
   const shownPath = useRef(pathname);
 
   const load = useCallback(async () => {
     setFailed(null);
     try {
-      setMe(await api<Me>("me"));
+      setMe(readMe(await api("me")));
     } catch (error) {
       setFailed(error as ApiError);
     }
@@ -117,6 +142,11 @@ export default function Shell() {
   useEffect(() => {
     if (shownPath.current === pathname) return;
     shownPath.current = pathname;
+    if (samePage) {
+      // What is open and typed stays. Only what had the focus can be gone with the old address.
+      if (document.activeElement === document.body) main.current?.focus({ preventScroll: true });
+      return;
+    }
     trackScreen();
     setOpen(null);
     window.scrollTo({ top: 0, behavior: "instant" });
@@ -148,7 +178,6 @@ export default function Shell() {
   // Only close what's still open: the menu closes itself after it has opened Search.
   const close = (which: typeof open) => () => setOpen((now) => (now === which ? null : now));
   const sidebar = <Sidebar me={me} onSearch={() => setOpen("search")} onCapture={() => setOpen("capture")} />;
-  const projectId = me.projects.find((project) => pathname === `/app/projects/${project.slug}`)?.id;
   const iconButton = "flex size-11 cursor-pointer items-center justify-center rounded-lg hover:bg-raised";
   return (
     <WorkspaceContext.Provider value={{ me, version, refresh }}>
@@ -173,7 +202,7 @@ export default function Shell() {
       </div>
       {open === "menu" && <Dialog side title={siteName} onClose={close("menu")}>{sidebar}</Dialog>}
       {open === "search" && <SearchDialog onClose={close("search")} />}
-      {open === "capture" && <CaptureDialog projectId={projectId} onClose={close("capture")} />}
+      {open === "capture" && <CaptureDialog {...onScreen(pathname, me)} onClose={close("capture")} />}
     </WorkspaceContext.Provider>
   );
 }

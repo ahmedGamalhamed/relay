@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { guideImage, guidePath, guides, guidesHub, relatedGuides } from "../apps/web/src/lib/guides.ts";
 import { httpsRedirect } from "../apps/web/src/lib/https.ts";
 import { pricingOnSale, publicPages, shareImage, siteUrl, teamPrice } from "../apps/web/src/lib/site.ts";
-import { SERVER_INSTRUCTIONS } from "../apps/web/src/lib/mcp-tools.ts";
+import { SERVER_INSTRUCTIONS, TOOL_DEFS } from "../apps/web/src/lib/mcp-tools.ts";
 import { SENT } from "./support/sent-fields.mts";
 import { useCaseImage, useCasePath, useCases, useCasesHub } from "../apps/web/src/lib/use-cases.ts";
 
@@ -249,7 +249,7 @@ test("the privacy page says what stays on the computer, and for how long", () =>
   assert.match(saying(plugin, /30 days/), /a week.*30 days after the session was last active.*next Claude Code session that starts with the plugin/);
 });
 
-test("every page that says what the plugin sends also says what it sends from a repo without a project, and that Claude can add one", () => {
+test("every page that says what the plugin sends also says what it sends from a repo you haven't added, and that Claude can add one", () => {
   const plugin = section(repo("apps/web/src/legal/privacy.md"), "The Claude Code plugin");
   const start = saying(plugin, /Repositories you haven't added/);
   // What a start holds. The script's test checks that nothing else goes out.
@@ -322,17 +322,31 @@ test("the docs say what the plugin's words mean, which checks count and what it 
     assert.ok(docs.includes(words), words);
   }
   for (const id of ["plugin-privacy", "plugin-off"]) assert.ok(repo("apps/web/src/app/screens/ConnectScreen.tsx").includes(`href="/docs#${id}"`), `the Connect page links to ${id}`);
-  const project = repo("apps/web/src/app/screens/ProjectScreen.tsx");
-  for (const label of ["Checks that prove a task", "Require proof before a task is built"]) assert.ok(project.includes(label), label);
+  const settings = repo("apps/web/src/app/screens/RepoScreen.tsx");
+  for (const label of ["Checks that prove a task", "Require proof before a task is built"]) assert.ok(settings.includes(label), label);
 });
 
-test("the pages say that the plugin creates no project by itself, and how to add a repo", () => {
+test("the pages say that the plugin adds no repo by itself, and how to add a repo", () => {
   const connect = repo("apps/web/src/app/screens/ConnectScreen.tsx");
-  assert.ok(connect.includes("In a repo that Versolle doesn't know yet, ask Claude to track the work there, and it creates the project."));
-  assert.ok(connect.includes("A new repo gets its project when you ask Claude to track work there."));
+  assert.ok(connect.includes("In a repo that Versolle doesn't know yet, ask Claude to track the work there, and it adds the repo."));
+  assert.ok(connect.includes("A new repo is added when you ask Claude to track work there."));
   for (const file of ["README.md", "apps/web/src/components/site/DocsPage.tsx"]) {
-    assert.ok(repo(file).includes("In a repo without a project, the plugin creates nothing. Claude adds the repo when you ask it to track work there."), file);
+    assert.ok(repo(file).includes("In a repo that isn't in Versolle yet, the plugin adds nothing. Claude adds the repo when you ask it to track work there."), file);
   }
+});
+
+test("every tool that the docs, the README and the skill name exists, and every button and column that the docs name is in the app", () => {
+  const known = new Set(TOOL_DEFS.map((tool) => tool.name));
+  const docs = repo("apps/web/src/components/site/DocsPage.tsx");
+  const routine = docs.slice(docs.indexOf("const routine"), docs.indexOf("];", docs.indexOf("const routine")));
+  const named = [
+    ...[...routine.matchAll(/\[("[a-z_]+"(?:, "[a-z_]+")*)\]/g)].flatMap(([, list]) => JSON.parse(`[${list}]`) as string[]),
+    ...["README.md", "skills/relay/SKILL.md"].flatMap((file) => [...repo(file).matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)].map(([, name]) => name)).filter((name) => name !== "event_id"),
+  ];
+  assert.ok(named.length > 20);
+  for (const name of named) assert.ok(known.has(name), name);
+  const app = ["SettingsScreen", "TeamSettings", "TeamScreen", "RepoScreen"].map((file) => repo(`apps/web/src/app/screens/${file}.tsx`)).join("");
+  for (const label of ["Edit columns", "New team", "Team for new tickets"]) assert.ok(docs.includes(label) && app.includes(label), label);
 });
 
 test("no text says that a verdict is about the code as it is now", () => {
@@ -355,6 +369,9 @@ test("the skill starts a session the way the server's instructions do", () => {
   const unless = "unless a Versolle brief is already in this session";
   assert.ok(SERVER_INSTRUCTIONS.includes(unless));
   assert.ok(repo("skills/relay/SKILL.md").split("\n").find((line) => line.startsWith("1. "))!.includes(unless));
+  const search = "Search with list_work before create_work, so you don't add a duplicate.";
+  assert.ok(SERVER_INSTRUCTIONS.includes(search));
+  assert.ok(repo("skills/relay/SKILL.md").replaceAll("`", "").includes(search));
 });
 
 test("the steps to delete an account name every table that holds a workspace's data", () => {
@@ -367,6 +384,10 @@ test("the steps to delete an account name every table that holds a workspace's d
   const position = (name: string) => steps.indexOf(`\`${name}\``);
   for (const name of own.filter((name) => !["api_tokens", "oauth_codes"].includes(name))) assert.ok(position("api_tokens") < position(name), name);
   assert.ok(steps.includes("(#delete-a-workspaces-requests)"));
+  // An open board or a new Worker makes the first team again while its workspace is there, and an invite can add a member.
+  for (const gone of ["members", "invites", "workspaces"]) {
+    for (const name of ["teams", "team_keys", "team_members", "board_columns"]) assert.ok(position(gone) < position(name), `${gone} before ${name}`);
+  }
 });
 
 test("the app tells people their GitHub access is used to see merges", () => {

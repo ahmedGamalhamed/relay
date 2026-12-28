@@ -79,7 +79,7 @@ Before you start the new chat, ask for a handoff: what's done, what's left, any 
 A progress file covers one task on one computer. [Versolle](/) does the same job for all of them. Connect Codex once per computer ([docs](/docs)), and the task, its decisions and its latest handoff are kept outside the chat:
 
 - after a compaction, Codex can read the task again rather than rely on the summary;
-- in a new chat, `open_project` returns the project's rules, notes, open tasks and latest handoff;
+- in a new chat, `open_project` returns the repo's rules, notes, open tasks and latest handoff;
 - the same record is there in [Claude Code](/guides/claude-code-and-codex) and on your other computers.
 
 It doesn't change how or when Codex compacts. It gives Codex a record to go back to. Using it alone is free.

@@ -29,7 +29,7 @@ async function login(name, email) {
 await login("Local developer", "dev@relay.local");
 const owner = await req("/api/me");
 const teammate = owner.data.members.find((member) => member.user?.email === "browser-teammate@relay.local");
-const project = await req("/api/projects/harbor", {
+const project = await req("/api/repos/harbor", {
   method: "PATCH",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ repoUrl: "https://github.com/relay/harbor" }),
@@ -38,7 +38,7 @@ const work = await req("/api/work", {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({
-    projectId: (await req("/api/projects/harbor")).data.project.id,
+    repoId: (await req("/api/repos/harbor")).data.repo.id,
     type: "task",
     title: "Notify the teammate",
   }),
@@ -56,10 +56,10 @@ await req("/api/workspaces/switch", {
   body: JSON.stringify({ workspaceId: owner.data.workspace.id }),
 });
 const notes = await req("/api/notifications");
-const harbor = await req("/api/projects/harbor");
+const harbor = await req("/api/repos/harbor");
 
 console.log(JSON.stringify({
-  repoSaved: harbor.data.project.repoUrl === "https://github.com/relay/harbor",
+  repoSaved: harbor.data.repo.repoUrl === "https://github.com/relay/harbor",
   notified: notes.data.some((row) => row.title === "Assigned to you" && row.body === "Notify the teammate"),
   patchOk: project.res.ok,
 }, null, 2));

@@ -34,7 +34,7 @@ export const useCases: UseCase[] = [
     summary: "Every teammate's agent gets the same rules, notes and open work, and can carry on from a colleague's handoff.",
     guides: ["claude-code-multiple-agents", "claude-code-ignores-claude-md", "claude-code-task-management"],
     published: "2026-12-22",
-    checked: "2026-12-23",
+    checked: "2026-12-28",
   },
   {
     slug: "client-projects",
@@ -46,19 +46,19 @@ export const useCases: UseCase[] = [
     summary: "Each client's repo keeps its own rules, notes and last handoff, ready when you come back to it weeks later.",
     guides: ["claude-code-multiple-accounts", "claude-code-handoff", "claude-code-multiple-computers"],
     published: "2026-12-22",
-    checked: "2026-12-23",
+    checked: "2026-12-28",
   },
   {
     slug: "self-hosted",
     title: "Self-Hosted Memory and Tasks for Coding Agents | Versolle",
     description: "Keep your agents' notes, rules, tasks and handoffs in your own Cloudflare account. Every feature is included, the code is open source, and no plan is needed.",
     h1: "Self-host your coding agents' memory and task board",
-    lead: "Run the whole of Versolle on your own Cloudflare account. Your project notes, rules and handoffs stay in your database, every feature is included, and there's no plan to buy.",
+    lead: "Run the whole of Versolle on your own Cloudflare account. Your notes, rules and handoffs stay in your database, every feature is included, and there's no plan to buy.",
     short: "Self-hosting",
-    summary: "Run every feature on your own Cloudflare account, so project notes and handoffs stay in your database.",
+    summary: "Run every feature on your own Cloudflare account, so your notes and handoffs stay in your database.",
     guides: ["memory-mcp-for-claude-code-and-codex", "claude-code-and-codex", "vibe-kanban-alternatives"],
     published: "2026-12-22",
-    checked: "2026-12-22",
+    checked: "2026-12-28",
   },
 ];
 

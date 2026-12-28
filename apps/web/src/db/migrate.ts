@@ -51,7 +51,44 @@ CREATE TABLE IF NOT EXISTS projects (
   merges_problem TEXT,
   created_at INTEGER NOT NULL,
   required_checks TEXT NOT NULL DEFAULT '[]',
-  require_proof INTEGER NOT NULL DEFAULT 0
+  require_proof INTEGER NOT NULL DEFAULT 0,
+  team_id TEXT
+);
+CREATE TABLE IF NOT EXISTS teams (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  triage INTEGER NOT NULL DEFAULT 1,
+  ships_code INTEGER NOT NULL DEFAULT 1,
+  last_number INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS team_keys (
+  workspace_id TEXT NOT NULL,
+  team_id TEXT NOT NULL,
+  key TEXT NOT NULL,
+  current INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS team_members (
+  workspace_id TEXT NOT NULL,
+  team_id TEXT NOT NULL,
+  user_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS board_columns (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  team_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  status TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  hidden INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS former_numbers (
+  workspace_id TEXT NOT NULL,
+  team_id TEXT NOT NULL,
+  number INTEGER NOT NULL,
+  work_item_id TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS context_pages (
   id TEXT PRIMARY KEY,
@@ -73,7 +110,7 @@ CREATE TABLE IF NOT EXISTS rules (
 CREATE TABLE IF NOT EXISTS work_items (
   id TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL,
-  project_id TEXT NOT NULL,
+  project_id TEXT,
   parent_id TEXT,
   type TEXT NOT NULL,
   title TEXT NOT NULL,
@@ -93,7 +130,11 @@ CREATE TABLE IF NOT EXISTS work_items (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   proof TEXT,
-  built_by TEXT
+  built_by TEXT,
+  team_id TEXT,
+  number INTEGER,
+  column_id TEXT,
+  repo_changed_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS comments (
   id TEXT PRIMARY KEY,
@@ -374,6 +415,12 @@ CREATE INDEX IF NOT EXISTS idx_requests_workspace ON requests(workspace_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_request_reports_day ON request_reports(request_id, workspace_id, day);
 CREATE INDEX IF NOT EXISTS idx_request_reports_workspace ON request_reports(workspace_id, day);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_request_answers_ticket ON request_answers(request_id, workspace_id, ticket_id);
+CREATE INDEX IF NOT EXISTS idx_teams_workspace ON teams(workspace_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_team_keys_key ON team_keys(workspace_id, key);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_team_keys_current ON team_keys(team_id) WHERE current = 1;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_team_members_user ON team_members(team_id, user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_board_columns_name ON board_columns(team_id, name);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_former_numbers_number ON former_numbers(team_id, number);
 `;
 
 // Columns that databases created by an earlier version are missing, per table.
@@ -386,8 +433,8 @@ const ADDED_COLUMNS: Record<string, string[]> = {
     "github_refresh_lock_until INTEGER",
   ],
   workspaces: ["requests_off_at INTEGER", "requests_notice_closed_at INTEGER"],
-  projects: ["repo_key TEXT", "merge_releases TEXT", "merges_checked_at INTEGER", "merges_problem TEXT", "required_checks TEXT NOT NULL DEFAULT '[]'", "require_proof INTEGER NOT NULL DEFAULT 0"],
-  work_items: ["follows_id TEXT", "merged_at INTEGER", "merged_pr INTEGER", "merged_url TEXT", "merge_acted TEXT", "merge_basis TEXT", "merge_checked_at INTEGER", "proof TEXT", "built_by TEXT"],
+  projects: ["repo_key TEXT", "merge_releases TEXT", "merges_checked_at INTEGER", "merges_problem TEXT", "required_checks TEXT NOT NULL DEFAULT '[]'", "require_proof INTEGER NOT NULL DEFAULT 0", "team_id TEXT"],
+  work_items: ["follows_id TEXT", "merged_at INTEGER", "merged_pr INTEGER", "merged_url TEXT", "merge_acted TEXT", "merge_basis TEXT", "merge_checked_at INTEGER", "proof TEXT", "built_by TEXT", "team_id TEXT", "number INTEGER", "column_id TEXT", "repo_changed_at INTEGER"],
   sessions: ["run_id TEXT"],
   handoffs: ["facts TEXT", "automatic INTEGER NOT NULL DEFAULT 0"],
   api_tokens: ["client_name TEXT", "machine TEXT", "oauth_client_id TEXT", "refresh_hash TEXT", "expires_at INTEGER", "refresh_expires_at INTEGER", "access TEXT"],
@@ -403,21 +450,89 @@ const AFTER_ALTER_SQL = [
   "CREATE INDEX IF NOT EXISTS idx_oauth_clients_from ON oauth_clients(registered_from, created_at) WHERE registered_from IS NOT NULL",
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_repo_key ON projects(workspace_id, repo_key) WHERE repo_key IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS idx_notes_topic ON notes(topic_id) WHERE topic_id IS NOT NULL",
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_work_number ON work_items(team_id, number)",
+  "CREATE INDEX IF NOT EXISTS idx_work_team ON work_items(team_id, status, updated_at)",
+  "CREATE INDEX IF NOT EXISTS idx_work_project_status ON work_items(project_id, status, updated_at)",
   "CREATE INDEX IF NOT EXISTS idx_work_follows ON work_items(follows_id) WHERE follows_id IS NOT NULL",
 ];
 
-export async function ensureSchema(db: D1Database) {
-  const statements = INIT_SQL.split(";")
+const split = (sql: string) =>
+  sql
+    .split(";")
     .map((part) => part.trim())
     .filter(Boolean);
+const INIT = split(INIT_SQL);
+
+// Read from the text above, so work_items there has to keep one column per line, with no comments or table constraints.
+const WORK_TABLE = "CREATE TABLE IF NOT EXISTS work_items (";
+const WORK_COLUMNS = INIT.find((statement) => statement.startsWith(WORK_TABLE))!.slice(WORK_TABLE.length, -1);
+const WORK_NAMES = WORK_COLUMNS.trim().split("\n").map((line) => line.trim().split(" ")[0]);
+
+type Column = { name: string; type: string; notnull: number };
+
+// SQLite can only drop a NOT NULL by making the table again. Another request may have done that already and people may have
+// used the result, so this copies all of our columns, with the rowid, which orders tickets of the same moment. Columns that
+// someone added to their own copy by hand come along with their name, type and values.
+function loosenWork(found: Column[]) {
+  const quoted = (name: string) => `"${name.replaceAll('"', '""')}"`;
+  const added = found.filter((column) => !WORK_NAMES.includes(column.name.toLowerCase()));
+  const names = ["rowid", ...WORK_NAMES, ...added.map((column) => quoted(column.name))].join(", ");
+  return [
+    `CREATE TABLE work_items_next (${WORK_COLUMNS})`,
+    ...added.map((column) => `ALTER TABLE work_items_next ADD COLUMN ${quoted(column.name)} ${column.type}`),
+    `INSERT INTO work_items_next (${names}) SELECT ${names} FROM work_items`,
+    "DROP TABLE work_items",
+    "ALTER TABLE work_items_next RENAME TO work_items",
+    ...[...INIT, ...AFTER_ALTER_SQL].filter((statement) => statement.includes(" ON work_items(")),
+  ];
+}
+
+// Tickets of a deleted workspace stay without a team, or every start would try again.
+const UNPLACED_SQL = "SELECT 1 FROM work_items WHERE team_id IS NULL AND EXISTS (SELECT 1 FROM workspaces WHERE id = work_items.workspace_id) LIMIT 1";
+
+// Gives each workspace without a team its first one, then each ticket without a team a place in it. The team's own row comes
+// last, because the rows before it are only for a workspace that has no team: nobody who left a team is put back in it, and
+// no renamed column is made again. The key is made from the slug, which is the name and "-workspace", as suggestKey would.
+const PLACE_WORK = split(`
+INSERT OR IGNORE INTO team_keys (workspace_id, team_id, key, current)
+SELECT id, 'team_' || id, COALESCE(NULLIF(UPPER(SUBSTR(REPLACE(LTRIM(
+  CASE WHEN slug = 'workspace' THEN '' WHEN slug LIKE '%-workspace' THEN SUBSTR(slug, 1, LENGTH(slug) - 10) ELSE slug END,
+  '0123456789-'), '-', ''), 1, 3)), ''), 'TEAM'), 1
+FROM workspaces WHERE NOT EXISTS (SELECT 1 FROM teams WHERE workspace_id = workspaces.id);
+INSERT OR IGNORE INTO team_members (workspace_id, team_id, user_id)
+SELECT workspace_id, 'team_' || workspace_id, user_id
+FROM members WHERE workspace_id IN (SELECT id FROM workspaces) AND NOT EXISTS (SELECT 1 FROM teams WHERE workspace_id = members.workspace_id);
+WITH first (status, name, position) AS (
+  VALUES ('inbox', 'Triage', 0), ('backlog', 'Backlog', 1), ('next', 'Next', 2), ('active', 'Active', 3),
+    ('blocked', 'Blocked', 4), ('built', 'Built', 5), ('released', 'Released', 6), ('dropped', 'Dropped', 7)
+)
+INSERT OR IGNORE INTO board_columns (id, workspace_id, team_id, name, status, position)
+SELECT 'col_team_' || workspaces.id || '_' || first.status, workspaces.id, 'team_' || workspaces.id, first.name, first.status, first.position
+FROM workspaces CROSS JOIN first WHERE NOT EXISTS (SELECT 1 FROM teams WHERE workspace_id = workspaces.id);
+INSERT OR IGNORE INTO teams (id, workspace_id, name, position, created_at)
+SELECT 'team_' || id, id, name, 0, created_at
+FROM workspaces WHERE NOT EXISTS (SELECT 1 FROM teams WHERE workspace_id = workspaces.id);
+UPDATE work_items SET team_id = placed.team_id, number = placed.number, column_id = (
+  SELECT id FROM board_columns WHERE team_id = placed.team_id AND status = work_items.status ORDER BY position, id LIMIT 1
+)
+FROM (
+  SELECT work.id, teams.id AS team_id, teams.last_number + ROW_NUMBER() OVER (PARTITION BY work.workspace_id ORDER BY work.created_at, work.rowid) AS number
+  FROM work_items AS work JOIN teams ON teams.id = (SELECT id FROM teams WHERE workspace_id = work.workspace_id ORDER BY position, id LIMIT 1)
+  WHERE work.team_id IS NULL
+) AS placed
+WHERE work_items.id = placed.id;
+UPDATE teams SET last_number = (SELECT MAX(number) FROM work_items WHERE team_id = teams.id)
+WHERE last_number < (SELECT MAX(number) FROM work_items WHERE team_id = teams.id);
+`);
+
+export async function ensureSchema(db: D1Database) {
+  const run = (statements: string[]) => db.batch<Column>(statements.map((statement) => db.prepare(statement)));
   const tables = Object.keys(ADDED_COLUMNS);
   // Every Worker's first request waits for this, and the plugin's hooks give up after a few seconds, so it is all sent at
   // once. The columns are read too, so databases that are up to date skip the ALTER statements.
-  const results = await db.batch<{ name: string }>(
-    [...statements, ...tables.map((table) => `PRAGMA table_info(${table})`)].map((statement) => db.prepare(statement)),
-  );
-  const reads = results.slice(statements.length);
-  const existing = new Set(reads.flatMap((read, i) => read.results.map((row) => `${tables[i]}.${row.name}`)));
+  const results = await run([...INIT, ...tables.map((table) => `PRAGMA table_info(${table})`)]);
+  const reads = results.slice(INIT.length);
+  const existing = new Map<string, Column>(reads.flatMap((read, i) => read.results.map((row) => [`${tables[i]}.${row.name}`, row] as const)));
   for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
     for (const column of columns) {
       if (existing.has(`${table}.${column.split(" ")[0]}`)) continue;
@@ -429,5 +544,12 @@ export async function ensureSchema(db: D1Database) {
       }
     }
   }
-  await db.batch(AFTER_ALTER_SQL.map((statement) => db.prepare(statement)));
+  // In one transaction, because a workspace without tickets gets its team only here.
+  if (existing.get("work_items.project_id")?.notnull) {
+    const found = [...existing].filter(([key]) => key.startsWith("work_items.")).map(([, column]) => column);
+    await run([...loosenWork(found), ...PLACE_WORK]);
+  }
+  // A Worker from before teams can still add tickets during a deploy.
+  const unplaced = (await run([...AFTER_ALTER_SQL, UNPLACED_SQL])).at(-1)!;
+  if (unplaced.results.length) await run(PLACE_WORK);
 }

@@ -37,13 +37,13 @@ async function customer(relay: Relay, email: string): Promise<Who> {
   return { wsId, userId: seen.user.id, email, name };
 }
 
-// The board's owner, with a project for tickets.
+// The board's owner, with a repo for tickets.
 async function board() {
   const relay = startRelay();
   const owner = await customer(relay, "owner@example.com");
   relay.env.RELAY_REQUESTS_WORKSPACE = owner.wsId;
-  const projectId = ((await (await relay.addProject()).json()) as any).id as string;
-  return { relay, owner, projectId };
+  const repoId = ((await (await relay.addProject()).json()) as any).id as string;
+  return { relay, owner, repoId };
 }
 
 async function send(relay: Relay, who: Who, title: string) {
@@ -89,7 +89,7 @@ const yours = async (relay: Relay, who: Who) => {
 };
 
 test("only reviewers can read the queue or act on it", async () => {
-  const { relay, owner, projectId } = await board();
+  const { relay, owner, repoId } = await board();
   const sam = await customer(relay, "sam@example.com");
   const id = await send(relay, sam, "Search old handoffs");
   const routes = [
@@ -100,7 +100,7 @@ test("only reviewers can read the queue or act on it", async () => {
   const tried = async (headers?: Record<string, string>) => {
     const seen: unknown[] = [];
     for (const [method, path] of routes) {
-      const res = await relay.api(path, { method, headers, body: method === "POST" ? { action: "build", projectId } : undefined });
+      const res = await relay.api(path, { method, headers, body: method === "POST" ? { action: "build", repoId } : undefined });
       seen.push([res.status, ((await res.json()) as any).error]);
     }
     return seen;
@@ -162,7 +162,7 @@ test("publishing an edited request shows the edit, and the sender still sees wha
 });
 
 test("the queue puts waiting ones first and holds no workspace or person", async () => {
-  const { relay, owner, projectId } = await board();
+  const { relay, owner, repoId } = await board();
   const sam = await customer(relay, "sam@example.com");
   const kim = await customer(relay, "kim@example.com");
   const [older, popular, quiet, newer, gone, copy] = [
@@ -184,7 +184,7 @@ test("the queue puts waiting ones first and holds no workspace or person", async
     "INSERT INTO request_reports (id, request_id, workspace_id, user_id, agent, example, day, created_at) VALUES (?, ?, 'ws_new', 'u', 'Claude Code', ?, ?, ?)",
   );
   for (let n = 0; n < 24; n++) insert.run(`rpt_${n}`, popular, `Report ${n}`, `2000-01-${n + 1}`, Date.now() + n);
-  await done(relay, owner, popular, { action: "build", projectId });
+  await done(relay, owner, popular, { action: "build", repoId });
   const ticketId = row(relay, "requests", popular).ticket_id;
   const answer = relay.sqlite.prepare(
     "INSERT INTO request_answers (id, request_id, workspace_id, ticket_id, user_id, agent, helped, note, created_at) VALUES (?, ?, ?, ?, 'u', ?, ?, ?, ?)",
@@ -242,13 +242,13 @@ test("a declined request reaches only those it was published to", async () => {
 });
 
 test("unpublishing hides it from everyone else at once", async () => {
-  const { relay, owner, projectId } = await board();
+  const { relay, owner, repoId } = await board();
   const sam = await customer(relay, "sam@example.com");
   const kim = await customer(relay, "kim@example.com");
   const id = await send(relay, sam, "Private detail");
   await done(relay, owner, id, { action: "publish" });
   await vote(relay, kim, id);
-  const { ticketId } = await done(relay, owner, id, { action: "build", projectId });
+  const { ticketId } = await done(relay, owner, id, { action: "build", repoId });
   const before = row(relay, "work_items", ticketId);
 
   await done(relay, owner, id, { action: "unpublish" });
@@ -261,13 +261,13 @@ test("unpublishing hides it from everyone else at once", async () => {
   assert.equal(row(relay, "requests", id).ticket_id, ticketId);
   assert.deepEqual(await refused(relay, owner, id, { action: "unpublish" }), [400, "Invalid request: a new one can't be unpublished"]);
   // The ticket is still its ticket, so no second one is made.
-  assert.deepEqual(await refused(relay, owner, id, { action: "build", projectId }), [400, "Invalid request: it already has a ticket"]);
+  assert.deepEqual(await refused(relay, owner, id, { action: "build", repoId }), [400, "Invalid request: it already has a ticket"]);
   await done(relay, owner, id, { action: "publish" });
   assert.equal((await listed(relay, kim))[0].status, "planned");
 });
 
 test("merging moves votes and counts a workspace once", async () => {
-  const { relay, owner, projectId } = await board();
+  const { relay, owner, repoId } = await board();
   const one = await customer(relay, "one@example.com");
   const two = await customer(relay, "two@example.com");
   const three = await customer(relay, "three@example.com");
@@ -281,7 +281,7 @@ test("merging moves votes and counts a workspace once", async () => {
   await vote(relay, two, a);
   await vote(relay, two, b);
   await done(relay, owner, earlier, { action: "merge", into: a });
-  const built = await done(relay, owner, shipped, { action: "build", projectId });
+  const built = await done(relay, owner, shipped, { action: "build", repoId });
   relay.sqlite.prepare("UPDATE work_items SET status = 'released' WHERE id = ?").run(built.ticketId);
   const answer = relay.sqlite.prepare(
     "INSERT INTO request_answers (id, request_id, workspace_id, ticket_id, user_id, helped, created_at) VALUES (?, ?, ?, 't', 'u', 1, 0)",
@@ -318,7 +318,7 @@ test("merging moves votes and counts a workspace once", async () => {
 });
 
 test("build makes one ticket that says where it came from", async () => {
-  const { relay, owner, projectId } = await board();
+  const { relay, owner, repoId } = await board();
   const sam = await customer(relay, "sam@example.com");
   const kim = await customer(relay, "kim@example.com");
   const id = await send(relay, sam, "Search old handoffs");
@@ -332,11 +332,11 @@ test("build makes one ticket that says where it came from", async () => {
   // Everything is checked before a ticket is made.
   const tickets = () => rows(relay, "SELECT id FROM work_items WHERE type = 'feature'").length;
   for (const [given, status, error] of [
-    [{ projectId: "prj_gone" }, 404, "Project not found"],
-    [{}, 404, "Project not found"],
-    [{ projectId, title: " " }, 400, "Invalid title: it is empty"],
-    [{ projectId, ticketTitle: " " }, 400, "Invalid ticket title: it is empty"],
-    [{ projectId, ticketBody: 7 }, 400, "Invalid ticket text: send text"],
+    [{ repoId: "prj_gone" }, 404, "Repo not found"],
+    [{}, 404, "Repo not found"],
+    [{ repoId, title: " " }, 400, "Invalid title: it is empty"],
+    [{ repoId, ticketTitle: " " }, 400, "Invalid ticket title: it is empty"],
+    [{ repoId, ticketBody: 7 }, 400, "Invalid ticket text: send text"],
   ] as const) {
     assert.deepEqual(await refused(relay, owner, id, { action: "build", ...given }), [status, error]);
   }
@@ -344,11 +344,11 @@ test("build makes one ticket that says where it came from", async () => {
 
   await done(relay, owner, id, { action: "publish" });
   assert.equal((await vote(relay, kim, id)).status, 200);
-  const { ticketId } = await done(relay, owner, id, { action: "build", projectId, problem: "Handoffs can't be searched." });
+  const { ticketId } = await done(relay, owner, id, { action: "build", repoId, problem: "Handoffs can't be searched." });
   const ticket = row(relay, "work_items", ticketId);
   assert.deepEqual(
     [ticket.workspace_id, ticket.project_id, ticket.type, ticket.status, ticket.title, ticket.body],
-    [owner.wsId, projectId, "feature", "next", "Search old handoffs", body("2 workspaces", "Handoffs can't be searched.")],
+    [owner.wsId, repoId, "feature", "next", "Search old handoffs", body("2 workspaces", "Handoffs can't be searched.")],
   );
   assert.ok(!ticket.body.includes("Hit while doing"));
   assert.equal(tickets(), 1);
@@ -360,16 +360,16 @@ test("build makes one ticket that says where it came from", async () => {
   assert.deepEqual(await refused(relay, owner, id, { action: "decline", reason: "No." }), [400, "Invalid request: a planned one can't be declined"]);
 
   const other = await send(relay, sam, "Own words");
-  const own = await done(relay, owner, other, { action: "build", projectId, ticketTitle: "Do it", ticketBody: "Like this." });
+  const own = await done(relay, owner, other, { action: "build", repoId, ticketTitle: "Do it", ticketBody: "Like this." });
   assert.deepEqual([row(relay, "work_items", own.ticketId).title, row(relay, "work_items", own.ticketId).body], ["Do it", "Like this."]);
 });
 
 test("building twice makes one ticket", async () => {
-  const { relay, owner, projectId } = await board();
+  const { relay, owner, repoId } = await board();
   const sam = await customer(relay, "sam@example.com");
   const id = await send(relay, sam, "Twice");
   await as(relay, owner);
-  const both = await Promise.all([1, 2].map(() => call(relay, `requests/${id}/review`, { action: "build", projectId })));
+  const both = await Promise.all([1, 2].map(() => call(relay, `requests/${id}/review`, { action: "build", repoId })));
   assert.deepEqual(both.map((res) => res.status).sort(), [200, 400]);
   assert.equal(both.find((res) => res.status === 400)!.body.error, "Invalid request: it already has a ticket");
   const tickets = rows(relay, "SELECT id, status FROM work_items WHERE type = 'feature'");
@@ -392,7 +392,7 @@ function meanwhile(relay: Relay, statement: RegExp, change: () => void) {
 }
 
 test("two actions at once don't overwrite each other", async () => {
-  const { relay, owner, projectId } = await board();
+  const { relay, owner, repoId } = await board();
   const sam = await customer(relay, "sam@example.com");
   const sql = (text: string) => () => relay.sqlite.exec(text);
   const changedRefusal = [400, "Invalid request: it changed while you were reviewing it. Try again."];
@@ -410,9 +410,9 @@ test("two actions at once don't overwrite each other", async () => {
   const built = await send(relay, sam, "Built meanwhile");
   relay.sqlite
     .prepare("INSERT INTO work_items (id, workspace_id, project_id, type, title, created_at, updated_at) VALUES ('tkt_first', ?, ?, 'feature', 'First', 0, 0)")
-    .run(owner.wsId, projectId);
+    .run(owner.wsId, repoId);
   meanwhile(relay, /^update "requests"/, sql(`UPDATE requests SET state = 'open', published_at = 1, ticket_id = 'tkt_first' WHERE id = '${built}'`));
-  assert.deepEqual(await refused(relay, owner, built, { action: "build", projectId }), [400, "Invalid request: it already has a ticket"]);
+  assert.deepEqual(await refused(relay, owner, built, { action: "build", repoId }), [400, "Invalid request: it already has a ticket"]);
   assert.equal(row(relay, "requests", built).ticket_id, "tkt_first");
   assert.deepEqual(rows(relay, "SELECT status FROM work_items WHERE type = 'feature' AND id != 'tkt_first'").map((one) => one.status), ["dropped"]);
 
@@ -459,12 +459,12 @@ test("a vote that lands during a merge can be taken back", async () => {
 });
 
 test("every path to Released ships the request", async () => {
-  const { relay, owner, projectId } = await board();
+  const { relay, owner, repoId } = await board();
   const sam = await customer(relay, "sam@example.com");
   const kim = await customer(relay, "kim@example.com");
   const status = async () => (await listed(relay, kim))[0].status;
   const id = await send(relay, sam, "Ship it");
-  const { ticketId } = await done(relay, owner, id, { action: "build", projectId });
+  const { ticketId } = await done(relay, owner, id, { action: "build", repoId });
   const patch = async (to: string) => {
     await as(relay, owner);
     assert.equal((await relay.api(`work/${ticketId}`, { method: "PATCH", body: { status: to } })).status, 200);
@@ -488,25 +488,25 @@ test("every path to Released ships the request", async () => {
 
   await patch("dropped");
   assert.equal(await status(), "open");
-  const again = await done(relay, owner, id, { action: "build", projectId });
+  const again = await done(relay, owner, id, { action: "build", repoId });
   assert.notEqual(again.ticketId, ticketId);
   assert.equal(await status(), "planned");
 });
 
 test("reopen keeps the votes and the earlier answers", async () => {
-  const { relay, owner, projectId } = await board();
+  const { relay, owner, repoId } = await board();
   const sam = await customer(relay, "sam@example.com");
   const kim = await customer(relay, "kim@example.com");
   const id = await send(relay, sam, "Reopen me");
   await done(relay, owner, id, { action: "publish" });
   await vote(relay, kim, id);
-  const { ticketId } = await done(relay, owner, id, { action: "build", projectId });
+  const { ticketId } = await done(relay, owner, id, { action: "build", repoId });
   relay.sqlite.prepare("UPDATE work_items SET status = 'released' WHERE id = ?").run(ticketId);
   relay.sqlite.prepare("UPDATE requests SET shipped_at = 5 WHERE id = ?").run(id);
   relay.sqlite
     .prepare("INSERT INTO request_answers (id, request_id, workspace_id, ticket_id, user_id, helped, created_at) VALUES ('ans', ?, ?, ?, 'u', 0, 0)")
     .run(id, kim.wsId, ticketId);
-  assert.deepEqual(await refused(relay, owner, id, { action: "build", projectId }), [400, "Invalid request: it already has a ticket"]);
+  assert.deepEqual(await refused(relay, owner, id, { action: "build", repoId }), [400, "Invalid request: it already has a ticket"]);
 
   await done(relay, owner, id, { action: "reopen" });
   const found = row(relay, "requests", id);

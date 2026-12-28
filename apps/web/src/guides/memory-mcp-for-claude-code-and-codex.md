@@ -20,7 +20,7 @@ A memory server earns its place when the same memory has to reach **both agents*
 | Knowledge Graph Memory Server | Entities, relations, observations | One local JSONL file | Free | Trying memory on one computer |
 | Basic Memory | Markdown notes | `~/basic-memory`, optional cloud | Free locally; cloud from $19 a month | Notes you also read and edit yourself |
 | Mem0 | Memories extracted from conversations | Mem0's cloud, or self-hosted | Free tier, then usage-based | Memory the agent writes and recalls on its own |
-| Versolle | Rules, notes, context, tasks and handoffs per project | Hosted, or your own Cloudflare account | Free alone or self-hosted; teams $19 a month | Picking up the same project across agents and computers |
+| Versolle | Rules, notes, context, tasks and handoffs per repo | Hosted, or your own Cloudflare account | Free alone or self-hosted; teams $19 a month | Picking up the same project across agents and computers |
 
 ## Local memory for one computer
 
@@ -50,9 +50,9 @@ Strong when you want the agent to decide what's worth remembering. Less suited t
 
 ### Versolle
 
-[Versolle](/) is ours. It stores memory per project, matched by the repo's git remote, in the shapes a coding session needs:
+[Versolle](/) is ours. It stores memory per repo, matched by its git remote, in the shapes a coding session needs:
 
-- **Rules**, for the workspace and for each project, that every session gets;
+- **Rules**, for the workspace and for each repo, that every session gets;
 - **Notes**: single facts a later session needs and can't get from the code;
 - **Context**: a page describing the project, its stack and goals;
 - **Tasks and handoffs**: a board of issues, tasks, ideas and features, where a session claims a task and leaves a handoff (done, remaining, next action) before it stops.

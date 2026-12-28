@@ -1,15 +1,15 @@
 import { useState } from "react";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { useApi, useReloadOn } from "../api";
-import { ago } from "../logic";
+import { ago, repoQuery } from "../logic";
 import type { Revision } from "../types";
 import { HistoryDialog } from "./HistoryDialog";
 
 const verbs = { create: "created", update: "changed", remove: "removed", restore: "restored" };
-const things = { note: "note", context: "context page", rule: "rule", project: "project", topic: "topic" };
+const things = { note: "note", context: "context page", rule: "rule", project: "repo", topic: "topic" };
 
-export function RecentChanges({ projectId, refresh, onChanged }: { projectId?: string; refresh?: number; onChanged?: () => void }) {
-  const { data, error, reload } = useApi<Revision[]>(`changes${projectId ? `?projectId=${projectId}` : ""}`);
+export function RecentChanges({ repoId, refresh, onChanged }: { repoId?: string; refresh?: number; onChanged?: () => void }) {
+  const { data, error, reload } = useApi<Revision[]>(`changes${repoId ? `?${repoQuery(repoId)}` : ""}`);
   useReloadOn(refresh, reload);
   const [open, setOpen] = useState<Revision | null>(null);
   return (

@@ -8,7 +8,7 @@ type Relay = ReturnType<typeof startRelay>;
 const REPO = "https://github.com/acme/app.git";
 const [A, B] = ["a", "b"].map((letter) => letter.repeat(40));
 const DAY = 86_400_000;
-const NO_PROJECT = "No Versolle project for this repo. If the person wants work tracked, call open_project.";
+const NO_REPO = "This repo isn't in Versolle. If the person wants work tracked, call open_project.";
 
 // The script's times never repeat or go back within a session.
 let last = 0;
@@ -112,6 +112,23 @@ test("the brief says open_project has run, names the project, and asks for check
   assert.match(reply.text, /without pipes/);
   assert.deepEqual({ ...reply, text: "" }, { text: "", project: "app", checks: [] });
   assert.equal(all(relay, "SELECT id FROM projects").length, 1);
+});
+
+test("the brief says repo for a codebase, also in what it says to call for the rest", async () => {
+  const { relay, token } = await setup();
+  for (let i = 0; i < 12; i++) {
+    await rule(relay, token, `Rule ${i}`, "r".repeat(900));
+    await note(relay, token, `Note ${i}`, "n".repeat(900));
+    await page(relay, token, `Page ${i}`, "p".repeat(900));
+    for (const part of ["a", "b", "c"]) await task(relay, token, `Task ${i} ${part.repeat(100)}`);
+  }
+  await must(relay, token, "save_topic", { name: "seo", description: "What ranks." });
+  const texts = [await start(token), await start(token, { source: "compact" }), await start((await relay.token("reader", "read")).token)].map(({ text }) => text);
+  const [full] = texts;
+  for (const says of [`The repo's slug is "app".`, 'get_workspace_brief (repo: "app") has the text.', 'list_work (repo: "app") has them all.', 'search_notes (repo: "app") finds them.', "for any repo"]) {
+    assert.ok(full.includes(says), `${says}\n\n${full}`);
+  }
+  for (const text of texts) assert.doesNotMatch(text.replaceAll("open_project", ""), /project/i);
 });
 
 test("rules come first, then the latest handoff with its facts, open work, notes and context", async () => {
@@ -266,22 +283,50 @@ test("a request's title stays on its line, is cut when it is long, and is listed
   assert.doesNotMatch(text, /x{201}/);
 });
 
-test("the brief says how many tasks wait in Inbox, and gives none of them as open work", async () => {
+test("the brief says how many tasks wait in Triage, and gives none of them as open work", async () => {
   const { relay, token } = await setup();
   const brief = async () => (await start(token, { session: "s9" })).text;
-  assert.doesNotMatch(await brief(), /Inbox/);
+  assert.doesNotMatch(await brief(), /Triage/);
   const { work } = await claim(relay, token, "Add PDF export");
   await must(relay, token, "leave_handoff", { id: work, summary: "Done" });
   const follow = (title: string) => must(relay, token, "create_work", { project: "app", type: "task", title, followsId: work });
   await follow("Fix the typecheck");
-  assert.match(await brief(), /## Open work\n1 task waits in Inbox for a person's yes\.\n- /);
+  assert.match(await brief(), /## Open work\n1 task waits in Triage for a person's yes\.\n- /);
   await follow("Write the docs");
   const text = await brief();
-  assert.match(text, /## Open work\n2 tasks wait in Inbox for a person's yes\.\n- /);
+  assert.match(text, /## Open work\n2 tasks wait in Triage for a person's yes\.\n- /);
   assert.doesNotMatch(text, /typecheck|Write the docs/);
   // Also when nothing else is open.
   assert.equal((await relay.api(`work/${work}`, { method: "PATCH", body: { status: "dropped" } })).status, 200);
-  assert.match(await brief(), /## Open work\n2 tasks wait in Inbox for a person's yes\./);
+  assert.match(await brief(), /## Open work\n2 tasks wait in Triage for a person's yes\./);
+});
+
+test("the brief says how many tasks are in Backlog, and gives none of them as open work", async () => {
+  const { relay, token } = await setup();
+  const brief = async () => (await start(token, { session: "s9" })).text;
+  const add = (title: string, status: string) => must(relay, token, "create_work", { project: "app", type: "task", title, status });
+  assert.doesNotMatch(await brief(), /Backlog/);
+  await add("Dark mode", "backlog");
+  // Also when nothing else is open.
+  assert.match(await brief(), /## Open work\n1 task is in Backlog\./);
+  await add("Import from Trello", "backlog");
+  await add("Found on the way", "inbox");
+  await add("Search", "next");
+  const text = await brief();
+  assert.match(text, /## Open work\n1 task waits in Triage for a person's yes\.\n2 tasks are in Backlog\.\n- Search /);
+  assert.doesNotMatch(text, /Dark mode|Trello|Found on the way/);
+  // Another project's are its own.
+  await must(relay, token, "create_project", { name: "Docs" });
+  await must(relay, token, "create_work", { project: "docs", type: "task", title: "Theirs", status: "backlog" });
+  assert.match(await brief(), /\n2 tasks are in Backlog\./);
+});
+
+test("a task without a number has only its id in the brief", async () => {
+  const { relay, token } = await setup();
+  const { work } = await claim(relay, token, "Search", { state: state() });
+  relay.sqlite.exec("UPDATE work_items SET number = NULL");
+  assert.ok((await start(token)).text.includes(`- Search (${work}): active, claimed by this session`));
+  assert.ok((await start(token, { source: "compact" })).text.includes(`Search (${work}): active, claimed by this session.`));
 });
 
 test("a handoff's files are listed once", async () => {
@@ -310,7 +355,7 @@ test("an automatic handoff says so, and how the session stopped", async () => {
   assert.match(text, /Written automatically/);
   assert.match(text, /The session ended without a handoff/);
   assert.match(text, /No next step was recorded/);
-  assert.match(text, /Search \(wrk_\S+\): active, free/);
+  assert.match(text, /Search \(LOC-1, wrk_\S+\): active, free/);
 });
 
 const many = async (relay: Relay, token: string, body: string, count = 40) => {
@@ -486,7 +531,7 @@ test("a task held by a session that stopped at a limit, or went quiet, says so b
     const { work } = await claim(relay, token, "Search");
     await change(relay, token, work);
     const { text } = await start(token, { session: "s2" });
-    assert.ok(text.includes(`- Search (${work}): active, claimed by Claude Code on studio${says}\n`) || text.endsWith(`claimed by Claude Code on studio${says}`), `${name}\n${text}`);
+    assert.ok(text.includes(`- Search (LOC-1, ${work}): active, claimed by Claude Code on studio${says}\n`) || text.endsWith(`claimed by Claude Code on studio${says}`), `${name}\n${text}`);
     const { error } = await relay.call(token, "claim_work", { id: work });
     assert.equal(/Claim again with takeover/.test(error!), Boolean(says), name);
     // After a compaction, the one it was taken from reads the same.
@@ -501,9 +546,9 @@ test("after its own handoff, a session reads that it no longer holds the task", 
   const { work } = await claim(relay, token, "Search", { state: state() });
   await must(relay, token, "leave_handoff", { id: work, summary: "Half done" });
   const compact = async () => (await start(token, { source: "compact" })).text;
-  assert.ok((await compact()).includes(`Search (${work}): active, free. This session no longer holds it: claim_work takes it again.`));
+  assert.ok((await compact()).includes(`Search (LOC-1, ${work}): active, free. This session no longer holds it: claim_work takes it again.`));
   relay.sqlite.exec("UPDATE work_items SET status = 'built'");
-  assert.ok((await compact()).includes(`Search (${work}): built. This session no longer holds it.\n`));
+  assert.ok((await compact()).includes(`Search (LOC-1, ${work}): built. This session no longer holds it.\n`));
   const reader = (await relay.token("reader", "read")).token;
   assert.doesNotMatch((await start(reader, { source: "compact" })).text, /claim_work|longer holds/);
 });
@@ -523,7 +568,7 @@ test("after a compaction there are the rules, the claimed task and its facts, an
 
   // The same with a task somebody took over, and with none.
   await take(relay, token, work, { takeover: true, agent: "Codex", machine: "laptop" });
-  assert.match((await start(token, { source: "compact" })).text, /Add PDF export \(\S+\): active, claimed by Codex on laptop/);
+  assert.match((await start(token, { source: "compact" })).text, /Add PDF export \(LOC-2, wrk_\S+\): active, claimed by Codex on laptop/);
   assert.match((await start(token, { source: "compact", session: "s2" })).text, /Never npm\.[^]*This session has no task\./);
 
   // Nor what shipped, which the session's first brief listed.
@@ -549,9 +594,9 @@ test("an unknown repo gets one line, a run, and no project", async () => {
   const { relay, token } = await setup();
   const before = all(relay, "SELECT * FROM projects");
   for (const source of ["startup", "compact"]) {
-    assert.deepEqual(await start(token, { source, repo: "https://github.com/acme/other" }), { text: NO_PROJECT, project: null, checks: [] });
+    assert.deepEqual(await start(token, { source, repo: "https://github.com/acme/other" }), { text: NO_REPO, project: null, checks: [] });
   }
-  assert.deepEqual(await start(token, { repo: undefined, session: "s2" }), { text: NO_PROJECT, project: null, checks: [] });
+  assert.deepEqual(await start(token, { repo: undefined, session: "s2" }), { text: NO_REPO, project: null, checks: [] });
   assert.deepEqual(all(relay, "SELECT * FROM projects"), before);
   assert.deepEqual([run(relay).project_id, run(relay).folder_hash, run(relay).machine], [null, "f1", "studio"]);
 });
@@ -575,8 +620,8 @@ test("a start saves the run's folder, computer and project, and never changes th
 
 test("a project made by hand with the repo's name is found, and nothing on it changes", async () => {
   const { relay, token } = await setup();
-  await relay.api("projects", { method: "POST", body: { name: "Shop" } });
-  await relay.api("projects", { method: "POST", body: { name: "Named" } });
+  await relay.api("repos", { method: "POST", body: { name: "Shop" } });
+  await relay.api("repos", { method: "POST", body: { name: "Named" } });
   const before = all(relay, "SELECT * FROM projects");
   const repo = "https://github.com/acme/shop.git";
   assert.equal((await start(token, { repo })).project, "shop");
@@ -587,10 +632,33 @@ test("a project made by hand with the repo's name is found, and nothing on it ch
   assert.equal((await start((await relay.token("reader", "read")).token, { repo })).project, "shop");
   assert.deepEqual(all(relay, "SELECT * FROM projects"), before);
   // One that has the repo wins, also when it is newer or from before repo keys.
-  await relay.api("projects", { method: "POST", body: { name: "Webshop", repoUrl: repo } });
+  await relay.api("repos", { method: "POST", body: { name: "Webshop", repoUrl: repo } });
   assert.equal((await start(token, { repo, session: "s3" })).project, "webshop");
   relay.sqlite.exec("UPDATE projects SET repo_key = NULL");
   assert.equal((await start(token, { repo, session: "s4" })).project, "webshop");
+});
+
+test("the brief of a repo found by its name alone says that open_project gives it the address", async () => {
+  const { relay, token } = await setup();
+  await relay.api("repos", { method: "POST", body: { name: "Docs" } });
+  const repo = "https://github.com/acme/docs";
+  const RAN = "open_project has already run: don't call it again.";
+  const NO_ADDRESS =
+    "Versolle brief for Docs. It was found by its name alone, so it may be another repo. If it is this folder's, open_project with the folder's remote gives it that address; if you can't tell, ask the person. The repo's slug is \"docs\".";
+  for (const source of ["startup", "compact"]) {
+    const { text } = await start(token, { repo, source });
+    assert.ok(text.startsWith(NO_ADDRESS), text);
+    assert.ok(!text.includes(RAN));
+  }
+  // Named by its slug, without a remote, there is nothing that open_project could add. Nor can a read-only connection.
+  assert.match((await start(token, { repo: undefined, project: "docs", session: "s2" })).text, new RegExp(RAN));
+  assert.match((await start((await relay.token("reader", "read")).token, { repo })).text, new RegExp(RAN));
+  // A session that goes on in a repo nobody here knows is still in its own, which that address isn't for.
+  assert.match((await start(token, { repo: "https://github.com/acme/other", source: "compact" })).text, new RegExp(RAN));
+
+  const { project, created } = await must(relay, token, "open_project", { repoUrl: repo });
+  assert.deepEqual([project.slug, project.repoUrl, created], ["docs", repo, false]);
+  assert.ok((await start(token, { repo })).text.startsWith(`Versolle brief for Docs. ${RAN} The repo's slug is "docs".`));
 });
 
 test("later calls that don't name the computer still know it, as after open_project", async () => {
@@ -671,11 +739,11 @@ test("a resumed session claims its task again and sees it first, or hears who ha
   const mine = await start(token, { source: "resume" });
   assert.equal(mine.notice, undefined);
   assert.equal(active(relay, work).length, 1);
-  assert.ok(mine.text.split("\n\n")[0].includes(`This session holds its task again: Add PDF export (${work}).`), mine.text);
+  assert.ok(mine.text.split("\n\n")[0].includes(`This session holds its task again: Add PDF export (LOC-1, ${work}).`), mine.text);
   inOrder(mine.text.slice(mine.text.indexOf("Open work")), [
-    `Add PDF export (${work}): active, claimed by this session`, `Their task (${theirs.work}): active, claimed by Codex on laptop`,
+    `Add PDF export (LOC-1, ${work}): active, claimed by this session`, `Their task (LOC-3, ${theirs.work}): active, claimed by Codex on laptop`,
   ]);
-  assert.match(mine.text, new RegExp(`Newer task \\(${newer}\\): next`));
+  assert.match(mine.text, new RegExp(`Newer task \\(LOC-2, ${newer}\\): next`));
 
   await settle();
   await send(token, { stopped: "ended" });
@@ -757,13 +825,13 @@ test("a read-only token gets the brief and stores nothing", async () => {
   const before = contents(relay);
   const reply = await start(reader, { source: "resume" });
   assert.deepEqual([reply.project, reply.notice], ["app", undefined]);
-  inOrder(reply.text, ["open_project has already run", "read-only", "Never npm.", "Latest handoff", `Search (${work}): active, free`]);
+  inOrder(reply.text, ["open_project has already run", "read-only", "Never npm.", "Latest handoff", `Search (LOC-1, ${work}): active, free`]);
   assert.doesNotMatch(reply.text, /claim_work|leave_handoff|save_note|create_work|without pipes|this session/);
   const short = await start(reader, { source: "compact" });
   assert.match(short.text, /read-only[^]*Never npm\./);
   assert.doesNotMatch(short.text, /this session/i);
   const none = await start(reader, { repo: "https://github.com/acme/other" });
-  assert.equal(none.text, "No Versolle project for this repo, and this connection is read-only, so it can't create one.");
+  assert.equal(none.text, "This repo isn't in Versolle, and this connection is read-only, so it can't add it.");
   assert.deepEqual(contents(relay), before);
   // Its fields are checked all the same.
   assert.equal((await post(reader, "start", input({ sentAt: "now" }))).status, 400);

@@ -1,14 +1,17 @@
 import { and, desc, eq, getTableColumns, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
-import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import type { Db } from "../db";
-import { activity, agentRuns, checkpoints, handoffs, projects, sessions, workItems } from "../db/schema";
+import { activity, agentRuns, checkpoints, handoffs, repos, sessions, teamKeys, workItems } from "../db/schema";
 import { addCommit, claimRefusal, FILE_LIMIT, gitDetails, latestGit, pickSession, recoveredHandoff, type Checkpoint, type Commit, type Left } from "./checkpoint";
 import { broughtNothing, factReads, readFacts, stoppedNow, withLate, type Facts } from "./facts";
 import { repoKey } from "./github-url";
 import { id, now, parseJsonArray } from "./ids";
 import { givenStatus } from "./given-status";
+import { insertIf } from "./insert-if";
+import type { RepoRow } from "./repos";
 import type { SeenCommit, State } from "./runs";
+import { keyOfTicket, written } from "./teams";
+import { fillRepo } from "./ticket-repo";
 
 type SessionRow = typeof sessions.$inferSelect;
 
@@ -22,15 +25,6 @@ export function serializeHandoff(row: typeof handoffs.$inferSelect) {
     blockers: parseJsonArray(row.blockers),
     facts: row.facts ? (JSON.parse(row.facts) as Facts) : null,
   };
-}
-
-/**
- * An insert that does nothing unless the condition holds when it is written. Two requests at the same moment can both
- * read that a task is free, but only one of them can write it.
- */
-export function insertIf<T extends SQLiteTable>(db: Db, table: T, row: { [K in keyof T["$inferInsert"]]: T["$inferInsert"][K] | SQL }, condition: SQL) {
-  const values = Object.keys(getTableColumns(table)).map((name) => sql`${(row as Record<string, unknown>)[name] ?? null}`);
-  return db.insert(table).select(sql`SELECT ${sql.join(values, sql`, `)} WHERE ${condition}`);
 }
 
 export const activityRow = (item: { id: string; workspaceId: string }, actorName: string, kind: string, body: string) => ({
@@ -80,6 +74,29 @@ export const readSessions = (db: Db, which: SQL | undefined) =>
     .leftJoin(checkpoints, eq(checkpoints.sessionId, sessions.id))
     .where(which);
 
+/** The open sessions of a workspace, or on one repo's tickets, newest first. Each comes with the ticket it holds, whatever its status. */
+export async function openSessions(db: Db, workspaceId: string, repoId?: string) {
+  const found = await db
+    .select({
+      session: sessions,
+      ticketRepoId: sql<string | null>`${workItems.repoId}`.as("ticket_repo"), // not the session's, once the ticket has moved
+      title: workItems.title,
+      status: sql<string>`${workItems.status}`.as("work_status"), // or it would have the same name as the session's
+      number: workItems.number,
+      key: teamKeys.key,
+    })
+    .from(sessions)
+    .leftJoin(workItems, eq(workItems.id, sessions.workItemId))
+    .leftJoin(teamKeys, keyOfTicket)
+    .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active")))
+    .orderBy(desc(sessions.startedAt));
+  // Few are open at a time, so the repo's own are picked here.
+  return found.filter((row) => repoId === undefined || row.ticketRepoId === repoId).map(({ session, title, status, number, key }) => ({
+    ...session,
+    workItem: title === null ? null : { number: written(key, number), title, status },
+  }));
+}
+
 async function refusal(db: Db, session: SessionRow) {
   const [seen] = await readSessions(db, eq(sessions.id, session.id));
   return new Error(claimRefusal(session, seen.lastSeenAt, now(), seen.stopped));
@@ -88,7 +105,7 @@ async function refusal(db: Db, session: SessionRow) {
 /**
  * Starts a session on work that nobody holds. Null when somebody got there first. `also` adds writes to the same
  * batch, which must hold to the condition they are given: that the session was started. `only` is one more condition
- * for starting it, checked in the write.
+ * for starting it, checked in the write. `repo` is for a ticket that has none.
  */
 export async function openSession(
   db: Db,
@@ -96,13 +113,15 @@ export async function openSession(
   who: Who,
   log: { kind: string; body: string },
   status = "active",
-  also: (session: SessionRow, started: SQL) => BatchItem<"sqlite">[] = () => [],
+  also: (session: { id: string }, started: SQL) => BatchItem<"sqlite">[] = () => [],
   only: SQL = sql`1`,
+  repo?: RepoRow,
 ): Promise<SessionRow | null> {
   const session = {
     id: id("ses"),
     workspaceId: item.workspaceId,
-    projectId: item.projectId,
+    // The one the ticket has by then. The session's work counts only for that repo.
+    repoId: sql<string | null>`(SELECT project_id FROM work_items WHERE id = ${item.id})`,
     workItemId: item.id,
     ...who,
     status: "active",
@@ -112,18 +131,23 @@ export async function openSession(
   };
   const free = sql`NOT EXISTS (SELECT 1 FROM sessions WHERE workspace_id = ${item.workspaceId} AND status = 'active' AND work_item_id = ${item.id})`;
   const started = sql`EXISTS (SELECT 1 FROM sessions WHERE id = ${session.id})`;
-  const [opened] = await db.batch([
-    insertIf(db, sessions, session, sql`${free} AND ${only}`).returning({ id: sessions.id }),
+  const may = sql`${free} AND ${only}`;
+  // Before the session, which takes the ticket's repo.
+  const filled = repo ? fillRepo(db, item, repo, { name: who.actorName }, may) : [];
+  const writes = [
+    ...filled,
+    insertIf(db, sessions, session, may).returning(),
     // Work goes on, so an earlier verdict no longer holds.
     db.update(workItems).set({ ...givenStatus(status), proof: null, builtBy: null }).where(and(eq(workItems.id, item.id), started)),
     insertIf(db, activity, activityRow(item, who.actorName, log.kind, log.body), started),
     ...also(session, started),
-  ]);
-  return opened.length ? session : null;
+  ];
+  const [opened] = (await db.batch(writes as [BatchItem<"sqlite">]))[filled.length] as SessionRow[];
+  return opened ?? null;
 }
 
-/** Starts a session, or refuses while another one holds the work. A takeover ends that one first. */
-export async function startSession(db: Db, item: Item, who: Who, takeover: boolean) {
+/** Starts a session, or refuses while another one holds the work. A takeover ends that one first. `repo` as in openSession. */
+export async function startSession(db: Db, item: Item, who: Who, takeover: boolean, repo?: RepoRow) {
   const last = await getLastSession(db, item.id);
   let latest = await getLatestHandoff(db, item.id);
   // One that ended without a handoff of its own was only a look at finished work.
@@ -136,7 +160,7 @@ export async function startSession(db: Db, item: Item, who: Who, takeover: boole
   const session = await openSession(db, item, who, {
     kind: unfinished ? "takeover" : latest ? "resume" : "claim",
     body: `${unfinished ? `Took over from ${last.actorName}, now` : latest ? "Resumed" : "Claimed"} on ${who.machine || "unknown machine"}`,
-  });
+  }, "active", undefined, undefined, repo);
   if (!session) throw await refusal(db, (await getLastSession(db, item.id))!);
   return { session, latestHandoff: latest };
 }
@@ -174,8 +198,10 @@ function handoffRow(workItemId: string, sessionId: string | null, written: Writt
     gitCommit: written.gitCommit || null,
     machine: written.machine || null,
     agent: written.agent || null,
-    // Later than the task's others, so that the one written last is the latest, even within a millisecond.
-    createdAt: sql<number>`max(${t}, coalesce((SELECT max(created_at) + 1 FROM handoffs WHERE work_item_id = ${workItemId}), 0))`,
+    // Later than the task's others, so that the one written last is the latest, even within a millisecond. And later than
+    // the last change of its repo, as what came before that doesn't count.
+    createdAt: sql<number>`max(${t}, coalesce((SELECT max(created_at) + 1 FROM handoffs WHERE work_item_id = ${workItemId}), 0),
+      coalesce((SELECT repo_changed_at + 1 FROM work_items WHERE id = ${workItemId}), 0))`,
     facts: facts && JSON.stringify(facts),
     automatic,
   };
@@ -212,10 +238,11 @@ export async function getHandoff(db: Db, handoffId: string) {
  * What to write for a handoff: the handoff with the facts and git details recorded for its session, its activity, and
  * the end of the open session. For one batch, `adds` before `ends`. Nothing is written unless `only` holds.
  */
-export async function handoffWrites(db: Db, item: { id: string; workspaceId: string }, written: WrittenHandoff, only: SQL = sql`1`) {
+export async function handoffWrites(db: Db, item: Pick<Item, "id" | "workspaceId" | "repoId">, written: WrittenHandoff, only: SQL = sql`1`) {
   const last = await getLastSession(db, item.id);
   const open = last?.status === "active" ? last : null;
-  const known = last && (await readClaim(db, item.id, last.id));
+  // What a claim that is over did in another repo says nothing about this one.
+  const known = last && (open || last.repoId === item.repoId) ? await readClaim(db, item.id, last.id) : null;
   const named = gitDetails(written, open && known ? known.saved : null);
   // The claim can have ended already, as when an agent corrects its handoff.
   const own = known?.facts && !named.gitBranch && !named.gitCommit ? latestGit(known.saved, known.facts) : null;
@@ -295,20 +322,20 @@ export async function recoverClaim(db: Db, session: SessionRow, left: Left, runI
 
 /** Adds a commit to the open session it belongs to. Says why when it can't. */
 export async function recordCommit(db: Db, workspaceId: string, repo: string | null, commit: Commit) {
-  const inRepo = (await db.select().from(projects).where(eq(projects.workspaceId, workspaceId)))
-    .filter((project) => repo && repoKey(project.repoUrl) === repo)
-    .map((project) => project.id);
-  if (!inRepo.length && !commit.workId) return { recorded: false, reason: `No project in this workspace uses ${repo || "this repo"}` };
+  const inRepo = (await db.select().from(repos).where(eq(repos.workspaceId, workspaceId)))
+    .filter((row) => repo && repoKey(row.repoUrl) === repo)
+    .map((row) => row.id);
+  if (!inRepo.length && !commit.workId) return { recorded: false, reason: `No repo in Versolle has ${repo ? `the address ${repo}` : "this address"}` };
   const open = await db
-    .select({ id: sessions.id, workItemId: sessions.workItemId, actorName: sessions.actorName, projectId: sessions.projectId, machine: sessions.machine, branch: checkpoints.gitBranch })
+    .select({ id: sessions.id, workItemId: sessions.workItemId, actorName: sessions.actorName, repoId: sessions.repoId, machine: sessions.machine, branch: checkpoints.gitBranch })
     .from(sessions)
     .leftJoin(checkpoints, eq(checkpoints.sessionId, sessions.id))
     .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active")));
-  const fits = open.filter((session) => commit.workId || (session.projectId && inRepo.includes(session.projectId)));
+  const fits = open.filter((session) => commit.workId || (session.repoId && inRepo.includes(session.repoId)));
   const session = pickSession(fits, commit);
   if (!session?.workItemId) {
     const reason = fits.length > 1 && !commit.workId
-      ? "More than one session is open here. Name one with: git config relay.work <work item id>"
+      ? "More than one session is open here. Name one with: git config relay.work <work item id or number>"
       : "No open session for this repo";
     return { recorded: false, reason };
   }

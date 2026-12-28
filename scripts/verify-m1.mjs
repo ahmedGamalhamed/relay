@@ -24,7 +24,7 @@ await req("/api/auth/dev", {
   body: JSON.stringify({ name: "Local developer", email: "dev@relay.local" }),
 });
 const me = await req("/api/me");
-const project = await req("/api/projects/harbor");
+const project = await req("/api/repos/harbor");
 const item = project.items[0];
 await req(`/api/work/${item.id}`, {
   method: "PATCH",
@@ -33,7 +33,7 @@ await req(`/api/work/${item.id}`, {
 });
 const search = await req("/api/search?q=billing");
 const filtered = await req(`/api/work?assigneeId=${me.user.id}&priority=high`);
-const refreshed = await req("/api/projects/harbor");
+const refreshed = await req("/api/repos/harbor");
 console.log(JSON.stringify({
   assigned: refreshed.items.find((entry) => entry.id === item.id)?.assigneeId === me.user.id,
   handoffOnCard: Boolean(refreshed.items.find((entry) => entry.latestHandoff)?.latestHandoff?.summary),

@@ -4,7 +4,7 @@ import type { Db } from "../db";
 import { agentRuns, runChecks } from "../db/schema";
 import { QUIET_AFTER } from "./checkpoint";
 import { sha256 } from "./crypto";
-import { ownChecks } from "./projects";
+import { ownChecks } from "./repos";
 import { decideLast, decideProof, fewChecks, type Proof, type RanOn, type Read } from "./proof";
 import type { SeenCommit, State } from "./runs";
 
@@ -116,9 +116,9 @@ export function isOwn(made: SeenCommit["made"], claim: Claim, offset: number, st
   return (made.wrote > claim.at || stints.some(isBefore)) && !stints.some(isUnclear);
 }
 
-// The checks that the project of the run's task lists.
-const required = sql<string | null>`(SELECT required_checks FROM projects
-  WHERE id = coalesce((SELECT project_id FROM work_items WHERE id = agent_runs.work_item_id), agent_runs.project_id))`.as("required");
+// The checks that the repo of the run's task lists. A task without a repo has none.
+const required = sql<string | null>`(SELECT required_checks FROM projects WHERE id = CASE WHEN agent_runs.work_item_id IS NULL
+  THEN agent_runs.project_id ELSE (SELECT project_id FROM work_items WHERE id = agent_runs.work_item_id) END)`.as("required");
 const stints = stintsOf(sql`(SELECT json_extract(value, '$.work') FROM json_each(agent_runs.claims))`).as("stints");
 
 const findRuns = (db: Db, which: SQL | undefined, most = 1) =>
@@ -148,11 +148,11 @@ const didWork = sql`(EXISTS (SELECT 1 FROM run_checks WHERE run_id = agent_runs.
   AND (json_array_length(agent_runs.state, '$.commits') > 0 OR json_array_length(agent_runs.state, '$.uncommitted') > 0)))`;
 
 /**
- * The same reads for the last session of a project that ended without ever having a task, but did record something.
+ * The same reads for the last session of a repo that ended without ever having a task, but did record something.
  * `except` is a run's id.
  */
-export function tasklessReads(db: Db, workspaceId: string, projectId: string, except: string) {
-  const last = sql`(SELECT id FROM agent_runs WHERE workspace_id = ${workspaceId} AND project_id = ${projectId} AND agent_id = ''
+export function tasklessReads(db: Db, workspaceId: string, repoId: string, except: string) {
+  const last = sql`(SELECT id FROM agent_runs WHERE workspace_id = ${workspaceId} AND project_id = ${repoId} AND agent_id = ''
     AND work_item_id IS NULL AND stopped = 'ended' AND json_extract(state, '$.at') > 0 AND id <> ${except}
     AND ${didWork} ORDER BY last_seen_at DESC LIMIT 1)`;
   return [findRuns(db, eq(agentRuns.id, last)), db.select().from(runChecks).where(eq(runChecks.runId, last))] as const;
@@ -271,14 +271,14 @@ export async function factsForWork(db: Db, workItemId: string): Promise<Facts | 
 const MOST_UNTRACKED = 20;
 
 /**
- * The sessions of a project seen since a time that did some work but never had a task, newest first. One whose subagent
+ * The sessions of a repo seen since a time that did some work but never had a task, newest first. One whose subagent
  * has a task isn't one. A subagent only gets a run of its own with a claim, so each is the only run of its session and
  * its commits are its own.
  */
-export async function untrackedRuns(db: Db, workspaceId: string, projectId: string, since: number) {
+export async function untrackedRuns(db: Db, workspaceId: string, repoId: string, since: number) {
   const which = and(
     eq(agentRuns.workspaceId, workspaceId),
-    eq(agentRuns.projectId, projectId),
+    eq(agentRuns.repoId, repoId),
     isNull(agentRuns.workItemId),
     gt(agentRuns.lastSeenAt, since),
     sql`NOT EXISTS (SELECT 1 FROM agent_runs other WHERE other.workspace_id = agent_runs.workspace_id

@@ -45,7 +45,7 @@ Claude Code also does part of this itself now. `claude agents` shows your backgr
 
 **[Versolle](/)** is ours. It covers the board, and adds what a session needs to carry on where another stopped:
 
-- issues, tasks, ideas and features on one board, with statuses from Inbox to Released;
+- issues, tasks, ideas and features on one board, with statuses from Triage and Backlog to Released;
 - one session per task. A second agent that asks for it is told who has it;
 - a handoff on the task when a session stops, which the next agent gets, in Claude Code, Codex or another MCP client;
 - rules, notes and project context that every agent reads at the start.

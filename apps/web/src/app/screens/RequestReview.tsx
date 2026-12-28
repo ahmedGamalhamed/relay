@@ -211,24 +211,24 @@ type Ticket = { title: string; body: string };
 
 function BuildDialog({ request, send, onClose }: DialogProps) {
   const { me } = useWorkspace();
-  const key = `versolle.requestProject.${me.workspace.id}`;
+  const key = `versolle.requestRepo.${me.workspace.id}`;
   const draft = useApi<Ticket>(`requests/${request.id}/draft`);
   const [text, setText] = useState(() => textOf(request));
   const [typed, setTyped] = useState<Partial<Ticket>>({});
   const [chosen, setChosen] = useState(() => localStorage.getItem(key));
   const ticket = draft.data && shownTicket(draft.data, textOf(request), text, typed);
   // The last one may be gone since.
-  const projectId = (me.projects.find((project) => project.id === chosen) ?? me.projects[0])?.id;
+  const repoId = (me.repos.find((repo) => repo.id === chosen) ?? me.repos[0])?.id;
   return (
     <FormDialog
       title={`Build ${request.title}`}
-      action={ticket && projectId ? "Build" : null}
+      action={ticket && repoId ? "Build" : null}
       onClose={onClose}
       save={async () => {
         // Enter in a field submits even without the button.
-        if (!ticket || !projectId) throw new Error("The ticket isn't ready to be made yet.");
-        await send({ action: "build", projectId, ...changedFields(textOf(request), text), ticketTitle: ticket.title, ticketBody: ticket.body }, "Ticket made.");
-        localStorage.setItem(key, projectId);
+        if (!ticket || !repoId) throw new Error("The ticket isn't ready to be made yet.");
+        await send({ action: "build", repoId, ...changedFields(textOf(request), text), ticketTitle: ticket.title, ticketBody: ticket.body }, "Ticket made.");
+        localStorage.setItem(key, repoId);
       }}
     >
       <RequestText request={request} text={text} onChange={setText} />
@@ -245,13 +245,13 @@ function BuildDialog({ request, send, onClose }: DialogProps) {
           <p className={small}>A ticket field follows your edits to the request until you type in it.</p>
         </>
       )}
-      {projectId ? (
-        <Field label="Project">
-          <Select value={projectId} onChange={(event) => setChosen(event.target.value)}>
-            {me.projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+      {repoId ? (
+        <Field label="Repo">
+          <Select value={repoId} onChange={(event) => setChosen(event.target.value)}>
+            {me.repos.map((repo) => <option key={repo.id} value={repo.id}>{repo.name}</option>)}
           </Select>
         </Field>
-      ) : <p className={note}>There's no project for the ticket yet. Make one with New project on Home.</p>}
+      ) : <p className={note}>There's no repo for the ticket yet. Add one on Home.</p>}
     </FormDialog>
   );
 }

@@ -34,7 +34,7 @@ export function SignInScreen() {
   const none = config && !config.github && !firebase;
   return (
     <Card title="Open your workspace">
-      <p className="leading-relaxed text-muted">Sign in once to see the same projects, rules and agent handoffs on every computer.</p>
+      <p className="leading-relaxed text-muted">Sign in once to see the same repos, rules and agent handoffs on every computer.</p>
       <ErrorNote message={error?.message} retry={reload} />
       {!config && !error && <Loading what="sign-in" />}
       {(firebase || config?.github) && (
@@ -232,7 +232,7 @@ export function InviteScreen() {
         <p className="leading-relaxed break-words text-muted">This invite was sent to {invite.email}, and you're signed in as {email}. Sign in with the invited email to accept it.</p>
       ) : (
         <>
-          <p className="leading-relaxed break-words text-muted">You'll join as {invite.email} and share its projects, rules and handoffs.</p>
+          <p className="leading-relaxed break-words text-muted">You'll join as {invite.email} and share its repos, rules and handoffs.</p>
           {email
             ? <Button size="large" disabled={accept.busy} onClick={join}>Accept invite</Button>
             : <LinkButton href={`/login?next=${encodeURIComponent(`/invite/${token}`)}`}>Sign in to accept</LinkButton>}

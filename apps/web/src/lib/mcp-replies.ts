@@ -1,6 +1,6 @@
 // What agents read back from the MCP tools. Every field here stays in the agent's context for the
 // rest of its session, so send what it needs to act on and nothing else.
-import type { WorkspaceBrief } from "@relay/shared";
+import { OPEN_STATUSES, type WorkspaceBrief, type WorkStatus } from "@relay/shared";
 import type { Facts } from "./facts";
 import { checkWords } from "./proof.ts";
 import { matchesWords } from "./text-match.ts";
@@ -8,7 +8,6 @@ import { matchesWords } from "./text-match.ts";
 const LIST_LIMIT = 30;
 const COMMENT_LIMIT = 5;
 const FACT_LIMIT = 20; // Entries in each list of a handoff's facts.
-const CLOSED = ["released", "dropped"];
 // A topic holds up to 300 notes of 8,000 characters, so a reply carries only some of them in full.
 export const TOPIC_BUDGET = 8000;
 export const TOPIC_TITLES = 100;
@@ -21,13 +20,15 @@ export const TOPICS_BRIEF_BUDGET = 3000;
 
 type Item = {
   id: string;
-  projectId: string;
+  number: string | null;
+  repoId: string | null;
   type: string;
   title: string;
   body: string;
   status: string;
   priority: string | null;
   updatedAt: number;
+  column?: string; // only when its status doesn't say it
 };
 type Handoff = {
   summary: string;
@@ -45,7 +46,7 @@ type Handoff = {
 };
 type Session = { actorName: string; machine: string | null; status: string };
 type Comment = { authorName: string; body: string; createdAt: number };
-type ProjectRef = { id: string; slug: string };
+type RepoRef = { id: string; slug: string };
 
 function withoutEmpty<T extends object>(value: T): Partial<T> {
   return Object.fromEntries(
@@ -59,23 +60,26 @@ export function replyText(data: unknown): string {
 
 export function listReply(
   items: Item[],
-  projects: ProjectRef[],
-  filter: { project?: string; status?: string; type?: string; query?: string; offset?: number } = {},
+  repos: RepoRef[],
+  filter: { status?: string; query?: string; offset?: number } = {},
+  first?: Item,
 ) {
-  const rows = items
-    .filter((item) => (filter.status ? item.status === filter.status : !CLOSED.includes(item.status)))
-    .filter((item) => !filter.type || item.type === filter.type)
-    .filter((item) => !filter.project || item.projectId === filter.project)
+  const matches = items
+    .filter((item) => item.id !== first?.id)
+    .filter((item) => (filter.status ? item.status === filter.status : OPEN_STATUSES.includes(item.status as WorkStatus)))
     .filter((item) => !filter.query || matchesWords(filter.query, `${item.title}\n${item.body}`))
     .sort((a, b) => b.updatedAt - a.updatedAt);
+  const rows = first ? [first, ...matches] : matches;
   const end = (filter.offset ?? 0) + LIST_LIMIT;
   const work = rows.slice(end - LIST_LIMIT, end).map((item) => ({
     id: item.id,
+    number: item.number,
     title: item.title,
     type: item.type,
     status: item.status,
+    ...(item.column && { column: item.column }),
     priority: item.priority,
-    project: projects.find((project) => project.id === item.projectId)?.slug,
+    repo: repos.find((repo) => repo.id === item.repoId)?.slug,
   }));
   return rows.length > end ? { work, more: rows.length - end } : { work };
 }
@@ -125,10 +129,10 @@ function resume(handoff: Handoff) {
   });
 }
 
-/** `session` is the claim's id. The plugin's script reads it from the reply to link its run to the task. */
+/** `session` is the claim's id. The plugin's script reads it and `work.id` from the reply to link its run to the task. */
 export function startReply(item: Item, handoff: Handoff | null, brief: WorkspaceBrief, session: string) {
   return {
-    work: { id: item.id, title: item.title, type: item.type, body: item.body },
+    work: { id: item.id, number: item.number, title: item.title, type: item.type, body: item.body },
     session,
     ...(handoff ? { resume: resume(handoff) } : {}),
     ...briefReply(brief),
@@ -140,7 +144,7 @@ export function workReply(item: Item, comments: Comment[], handoff: Handoff | nu
   const older = Math.max(0, end - COMMENT_LIMIT);
   const shown = [...comments].sort((a, b) => a.createdAt - b.createdAt).slice(older, end);
   return {
-    work: { id: item.id, title: item.title, type: item.type, status: item.status, priority: item.priority, body: item.body },
+    work: { id: item.id, number: item.number, title: item.title, type: item.type, status: item.status, ...(item.column && { column: item.column }), priority: item.priority, body: item.body },
     comments: shown.map((comment) => ({ by: comment.authorName, body: comment.body })),
     ...(older ? { olderComments: older } : {}),
     ...(handoff ? { resume: resume(handoff) } : {}),
@@ -149,32 +153,38 @@ export function workReply(item: Item, comments: Comment[], handoff: Handoff | nu
 }
 
 export function openReply(input: {
-  project: { slug: string; name: string; repoUrl: string | null };
+  repo: { slug: string; name: string; repoUrl: string | null };
   created: boolean;
+  team?: string;
+  withoutRepo?: number; // the team's open tickets that have no repo
   brief: WorkspaceBrief;
   notes: unknown;
   topics: Array<{ name: string; description?: string }>;
   work: Item[];
   inbox: number;
-  inFlight: Array<{ workItemId: string | null; actorName: string; machine: string | null }>;
+  backlog: number;
+  inFlight: Array<{ workItemId: string | null; number: string | null; actorName: string; machine: string | null }>;
   handoffs: Record<string, Handoff>;
   // What shipped that the workspace voted for and hasn't answered.
   requests?: Array<{ id: string; title: string }>;
 }) {
-  const { project, created, brief, notes, topics, work, inbox, inFlight, handoffs, requests } = input;
+  const { repo, created, team, withoutRepo, brief, notes, topics, work, inbox, backlog, inFlight, handoffs, requests } = input;
   const resumes = Object.fromEntries(Object.entries(handoffs).map(([itemId, handoff]) => [itemId, resume(handoff)]));
   return {
-    project: { slug: project.slug, name: project.name, repoUrl: project.repoUrl },
+    project: { slug: repo.slug, name: repo.name, repoUrl: repo.repoUrl },
     created,
+    ...(team && { team }),
     ...briefReply(brief, true),
     notes,
     topics,
     ...listReply(work, []),
     ...(inbox ? { inbox } : {}),
+    ...(backlog ? { backlog } : {}),
+    ...(withoutRepo ? { withoutRepo } : {}),
     ...(inFlight.length ? { inFlight } : {}),
     ...(Object.keys(resumes).length ? { handoffs: resumes } : {}),
     ...(requests?.length ? { requests } : {}),
-    ...(created ? { next: `New project: replace its context page (write_context id=${brief.context.find((page) => page.scope === "project")?.id ?? "<ctx id>"}) with what you learn from the README and the stack.` } : {}),
+    ...(created ? { next: `New repo: replace its context page (write_context id=${brief.context.find((page) => page.scope === "project")?.id ?? "<ctx id>"}) with what you learn from the README and the stack.` } : {}),
   };
 }
 
@@ -186,13 +196,13 @@ export function topicsForBrief(topics: Array<{ name: string; description: string
   );
 }
 
-type FoundNote = { id: string; title: string; body: string; projectId: string | null; topicId: string | null };
+type FoundNote = { id: string; title: string; body: string; repoId: string | null; topicId: string | null };
 
-/** A search's notes. Topic notes are long and shared by every project, so only the first ones bring their text. */
+/** A search's notes. Topic notes are long and shared by every repo, so only the first ones bring their text. */
 export function notesFound(rows: FoundNote[], topicNames: Map<string, string>, budget = TOPIC_BUDGET): object[] {
   let used = 0;
-  return rows.map(({ id, title, body, projectId, topicId }) => {
-    if (!topicId) return { id, title, body, scope: projectId ? "project" : "workspace" };
+  return rows.map(({ id, title, body, repoId, topicId }) => {
+    if (!topicId) return { id, title, body, scope: repoId ? "repo" : "workspace" };
     const fits = (used += body.length) <= budget;
     return { id, title, ...(fits ? { body } : {}), scope: "topic", topic: topicNames.get(topicId) };
   });

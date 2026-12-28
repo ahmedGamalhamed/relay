@@ -4,18 +4,18 @@ import { Input } from "../../components/ui/controls";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useAction, useApi, useReloadOn } from "../api";
 import { matchesWords } from "../../lib/text-match";
-import { ago, noteByline } from "../logic";
+import { ago, noteByline, repoFields, repoQuery } from "../logic";
 import { EntryCard, EntryDialog } from "../entries";
 import type { NoteRow, Revision } from "../types";
 import { HistoryDialog } from "./HistoryDialog";
 
-/** A project's notes, the workspace's, or with `topicId` a topic's. */
-export function NotesPanel({ projectId, topicId, refresh, onChanged }: { projectId?: string; topicId?: string; refresh?: number; onChanged?: () => void }) {
+/** A repo's notes, the workspace's, or with `topicId` a topic's. */
+export function NotesPanel({ repoId, topicId, refresh, onChanged }: { repoId?: string; topicId?: string; refresh?: number; onChanged?: () => void }) {
   const [showRemoved, setShowRemoved] = useState(false);
   const [history, setHistory] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const query = `notes${topicId ? `?topicId=${topicId}` : projectId ? `?projectId=${projectId}` : ""}`;
-  const list = useApi<NoteRow[]>(showRemoved ? `${query}${topicId || projectId ? "&" : "?"}removed=1` : query);
+  const query = `notes${topicId ? `?topicId=${topicId}` : repoId ? `?${repoQuery(repoId)}` : ""}`;
+  const list = useApi<NoteRow[]>(showRemoved ? `${query}${topicId || repoId ? "&" : "?"}removed=1` : query);
   useReloadOn(refresh, list.reload);
   const action = useAction();
   // A topic can hold hundreds of notes. Without the box, what was typed in it no longer counts.
@@ -27,7 +27,7 @@ export function NotesPanel({ projectId, topicId, refresh, onChanged }: { project
   };
   const [editing, setEditing] = useState<NoteRow | "new" | null>(null);
   const save = async (change: Record<string, string>) => {
-    if (editing === "new") await api("notes", { method: "POST", body: topicId ? { ...change, topicId } : { ...change, projectId: projectId || null } });
+    if (editing === "new") await api("notes", { method: "POST", body: topicId ? { ...change, topicId } : { ...change, ...repoFields(repoId) } });
     else if (editing) await api(`notes/${editing.id}`, { method: "PATCH", body: change });
     setSearch(""); // The saved note may not match what was searched for, and hiding it would read as a failed save.
     if (showRemoved) setShowRemoved(false); // A new note wouldn't show among the removed ones. This loads the list too.
@@ -48,7 +48,7 @@ export function NotesPanel({ projectId, topicId, refresh, onChanged }: { project
   return (
     <section className="min-w-0">
       <div className="mb-4 flex items-start justify-between gap-4">
-        <div><h2 className="font-medium">Notes</h2><p className="mt-1 text-sm text-muted">{topicId ? "What agents and people learned about this subject." : `What agents and people wrote down ${projectId ? "in this project" : "for every project"}.`}</p></div>
+        <div><h2 className="font-medium">Notes</h2><p className="mt-1 text-sm text-muted">{topicId ? "What agents and people learned about this subject." : `What agents and people wrote down ${repoId ? "in this repo" : "for every repo"}.`}</p></div>
         <div className="flex gap-2">
           <Button kind="quiet" aria-pressed={showRemoved} onClick={() => setShowRemoved(!showRemoved)}>{showRemoved ? "Hide removed" : "Removed"}</Button>
           <Button kind="quiet" onClick={() => setEditing("new")}>Add note</Button>

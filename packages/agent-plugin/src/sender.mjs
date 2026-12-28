@@ -7,7 +7,7 @@ import { hostname } from "node:os";
 import { headCommit, projectFolder, readPlace, readState } from "./git.mjs";
 import { couldHideFailure, log, openStore, settings } from "./store.mjs";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.3.0";
 const LONGEST_BODY = 60_000; // The server takes 64 KB.
 const LONGEST_REPLY = 1_000_000;
 const PATHS = { start: "/api/agent/start", report: "/api/agent/report" };
@@ -338,10 +338,10 @@ export function openSender(env) {
   };
 
   /**
-   * The sessions with something of these kinds to send that is about this folder, can be about this task, or can't be
-   * read. Null if looking takes too long.
+   * The sessions with something of these kinds to send that is about this folder, can be about the task with this key, or
+   * can't be read. Null if looking takes too long.
    */
-  const waitingFor = (folder, kinds, until, work, id) => {
+  const waitingFor = (folder, kinds, until, key, id) => {
     const found = [];
     for (const session of store.sessions()) {
       // One without a project has nothing to send.
@@ -349,7 +349,7 @@ export function openSender(env) {
         if (performance.now() >= until) return null;
         if (!kinds.includes(item.kind)) continue;
         const { body, broken } = session.readItem(item);
-        const isOurs = body === undefined || broken || body?.folder === folder || (work && store.mayBeFor(session.name, item.task, work, id));
+        const isOurs = body === undefined || broken || body?.folder === folder || (key && store.mayBeFor(session.name, item.task, key, id));
         if (!isOurs) continue;
         found.push(session);
         break;

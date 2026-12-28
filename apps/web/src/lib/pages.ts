@@ -37,7 +37,7 @@ function applyEdits(body: string, edits: Edit[]): string {
 export async function writeContext(
   db: Db,
   workspaceId: string,
-  input: { id?: string; title?: string; body?: string; edits?: Edit[]; projectId?: string | null },
+  input: { id?: string; title?: string; body?: string; edits?: Edit[]; repoId?: string | null },
   who: Who,
 ): Promise<ContextRow> {
   // Saves only over the text it read. If another agent saved in between, it starts again from the new text.
@@ -59,7 +59,7 @@ export async function writeContext(
     if (!saved) continue;
     await recordRevision(db, {
       workspaceId,
-      projectId: old.projectId,
+      repoId: old.repoId,
       entityType: "context",
       entityId: old.id,
       action: "update",
@@ -73,7 +73,7 @@ export async function writeContext(
   const page: ContextRow = {
     id: id("ctx"),
     workspaceId,
-    projectId: input.projectId || null,
+    repoId: input.repoId || null,
     title: input.title,
     body: input.body ?? "",
     updatedAt: now(),
@@ -81,7 +81,7 @@ export async function writeContext(
   await db.insert(contextPages).values(page);
   await recordRevision(db, {
     workspaceId,
-    projectId: page.projectId,
+    repoId: page.repoId,
     entityType: "context",
     entityId: page.id,
     action: "create",
@@ -95,7 +95,7 @@ export async function writeContext(
 export async function writeRule(
   db: Db,
   workspaceId: string,
-  input: { id?: string; title?: string; body?: string; enforcement?: string | null; projectId?: string | null },
+  input: { id?: string; title?: string; body?: string; enforcement?: string | null; repoId?: string | null },
   who: Who,
 ): Promise<RuleRow> {
   if (input.id) {
@@ -113,7 +113,7 @@ export async function writeRule(
     };
     await recordRevision(db, {
       workspaceId,
-      projectId: old.projectId,
+      repoId: old.repoId,
       entityType: "rule",
       entityId: old.id,
       action: "update",
@@ -128,7 +128,7 @@ export async function writeRule(
   const rule: RuleRow = {
     id: id("rule"),
     workspaceId,
-    projectId: input.projectId || null,
+    repoId: input.repoId || null,
     title: input.title,
     body: input.body ?? "",
     enforcement: input.enforcement || null,
@@ -137,7 +137,7 @@ export async function writeRule(
   await db.insert(rules).values(rule);
   await recordRevision(db, {
     workspaceId,
-    projectId: rule.projectId,
+    repoId: rule.repoId,
     entityType: "rule",
     entityId: rule.id,
     action: "create",

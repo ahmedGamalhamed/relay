@@ -469,7 +469,7 @@ test("long lists stay within D1's 100 values a query", async () => {
 // Publishes a request, has another workspace back it, and builds it into a ticket, as the board's owner would.
 async function shippable(title = "Ship me") {
   const { relay, owner } = await board();
-  const projectId = ((await (await relay.addProject()).json()) as any).id as string;
+  const repoId = ((await (await relay.addProject()).json()) as any).id as string;
   const sam = await customer(relay, "sam@example.com");
   const id = await send(relay, title);
   const act = async (action: Record<string, unknown>, on = id) => {
@@ -479,7 +479,7 @@ async function shippable(title = "Ship me") {
     return res.body;
   };
   const set = (ticketId: string, status: string) => relay.sqlite.prepare("UPDATE work_items SET status = ? WHERE id = ?").run(status, ticketId);
-  const build = async () => (await act({ action: "build", projectId })).ticketId as string;
+  const build = async () => (await act({ action: "build", repoId })).ticketId as string;
   await act({ action: "publish" });
   const shippedAt = () => (relay.sqlite.prepare("SELECT shipped_at FROM requests WHERE id = ?").get(id) as any).shipped_at as number | null;
   return { relay, owner, sam, id, act, set, build, shippedAt };

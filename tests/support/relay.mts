@@ -36,8 +36,13 @@ const { handleOAuth } = await import("../../apps/web/src/lib/oauth.ts");
 
 function d1(sqlite: DatabaseSync) {
   const count = { trips: 0 }; // How many times D1 was asked something, a batch counting once.
+  const ran: string[] = [];
   const prepare = (sql: string, params: any[] = []) => {
-    const all = () => ({ success: true, results: sqlite.prepare(sql).all(...params) });
+    const statement = () => {
+      ran.push(sql);
+      return sqlite.prepare(sql);
+    };
+    const all = () => ({ success: true, results: statement().all(...params) });
     const trip = <T,>(work: () => T) => async () => {
       count.trips++;
       return work();
@@ -48,9 +53,9 @@ function d1(sqlite: DatabaseSync) {
         if (next.length > 100) throw new Error("D1_ERROR: too many SQL variables");
         return prepare(sql, next);
       },
-      run: trip(() => ({ success: true, meta: sqlite.prepare(sql).run(...params) })),
+      run: trip(() => ({ success: true, meta: statement().run(...params) })),
       all: trip(all),
-      raw: trip(() => sqlite.prepare(sql).all(...params).map((row) => Object.values(row))),
+      raw: trip(() => statement().all(...params).map((row) => Object.values(row))),
       batched: all,
     };
   };
@@ -67,7 +72,7 @@ function d1(sqlite: DatabaseSync) {
       throw error;
     }
   };
-  return { prepare, batch, count };
+  return { prepare, batch, count, ran };
 }
 
 const reply = (body: unknown, status = 200) =>
@@ -280,6 +285,8 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
     env,
     sqlite,
     trips: () => database.count.trips,
+    // Every statement that D1 ran, in order.
+    sql: () => database.ran,
     oauth,
     github,
     api,
@@ -314,9 +321,9 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
     mcp,
     call,
     addProject: (repo = "acme/app") =>
-      api("projects", { method: "POST", body: { name: "App", repoUrl: `https://github.com/${repo}` } }),
+      api("repos", { method: "POST", body: { name: "App", repoUrl: `https://github.com/${repo}` } }),
     sync: async () => {
-      const res = await api("projects/app/github");
+      const res = await api("repos/app/github");
       return { status: res.status, body: (await res.json()) as any };
     },
     user: () => sqlite.prepare("SELECT * FROM users").get() as Record<string, any>,

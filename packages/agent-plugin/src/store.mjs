@@ -143,11 +143,14 @@ export function openStore(env) {
   const sessionsOf = (home) => names(join(home, "sessions")).map((name) => openSession(home, name, hash, others));
   const homes = [home, ...others];
   /**
-   * Whether something of a session can be about a task. If its own task isn't known, that is so for the session that
-   * asks (`id`), and for one that ever claimed this task: the server gives a check only to a task its session claimed.
+   * Whether something of a session can be about the task with this key, which is UNSURE when nobody knows it. If its own
+   * task isn't known, that is so for the session that asks (`id`), and for one that ever claimed this task: the server
+   * gives a check only to a task its session claimed.
    */
-  const mayBeFor = (name, task, work, id) =>
-    TASK_KEY.test(task) ? task === keyOf(hash, work) : name === nameOf(id) || homes.some((home) => read(claimFile(home, keyOf(hash, work), name)) !== null);
+  const mayBeFor = (name, task, key, id) => {
+    if (key === UNSURE) return true;
+    return TASK_KEY.test(task) ? task === key : name === nameOf(id) || homes.some((home) => read(claimFile(home, key, name)) !== null);
+  };
 
   return {
     hash,
@@ -156,17 +159,17 @@ export function openStore(env) {
     sessions: () => sessionsOf(home),
     mayBeFor,
     /**
-     * Whether something that was lost, or hasn't been sent, could hide a failure of this task. Under another token or
-     * address it never will be sent. `until` is on performance.now(). In doubt it could.
+     * Whether something that was lost, or hasn't been sent, could hide a failure of the task with this key. Under another
+     * token or address it never will be sent. `until` is on performance.now(). In doubt it could.
      */
-    hidesFailure(work, id, until) {
+    hidesFailure(key, id, until) {
       const isOver = () => performance.now() >= until;
       return homes.some((home) => {
-        if (read(join(home, "lost", keyOf(hash, work))) !== null) return true;
+        if (key === UNSURE ? names(join(home, "lost")).length : read(join(home, "lost", key)) !== null) return true;
         return sessionsOf(home).some((session) => {
           // Asked once for each session, as one without a project can have many checks.
           let known;
-          const isFor = (task) => (TASK_KEY.test(task) ? mayBeFor(session.name, task, work, id) : (known ??= mayBeFor(session.name, UNSURE, work, id)));
+          const isFor = (task) => (TASK_KEY.test(task) ? mayBeFor(session.name, task, key, id) : (known ??= mayBeFor(session.name, UNSURE, key, id)));
           if (isOver() || (session.hasLost() && isFor(UNSURE))) return true;
           return session.items().some((item) => {
             if (isOver()) return true;
@@ -405,6 +408,14 @@ function openSession(home, name, hash, others) {
       const claimed = own || !agentId || !session.isContinued() ? session.get(`task-${agentKey(own)}`) : UNSURE;
       if (claimed === null) return session.isContinued() || session.hasTask(own) ? UNSURE : NONE;
       return TASK_KEY.test(claimed) ? claimed : UNSURE;
+    },
+    /**
+     * The key of the task that a number stands for in a status change. Nobody here can look a number up, but the server
+     * takes a status check only for the task that the agent holds. UNSURE where the server may know of another claim.
+     */
+    taskHeld(agentId) {
+      const task = session.isContinued() ? UNSURE : session.taskNow(agentId);
+      return task === NONE ? UNSURE : task;
     },
     /** Whether there may be claims from before that nobody here knows of. */
     isContinued: () => has(path("resumed")) || others.some((home) => attempt(() => statSync(join(home, "sessions", name)))),

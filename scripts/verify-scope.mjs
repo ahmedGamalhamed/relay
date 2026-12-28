@@ -23,7 +23,7 @@ await req("/api/auth/dev", {
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ name: "Local developer", email: "dev@relay.local" }),
 });
-const project = await req("/api/projects", {
+const project = await req("/api/repos", {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ name: "Scope Check" }),
@@ -31,11 +31,11 @@ const project = await req("/api/projects", {
 const page = await req("/api/context", {
   method: "POST",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ title: "Scoped", body: "project only", projectId: project.id }),
+  body: JSON.stringify({ title: "Scoped", body: "project only", repoId: project.id }),
 });
 const rule = await req("/api/rules", {
   method: "POST",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ title: "Scoped rule", body: "project only", projectId: project.id }),
+  body: JSON.stringify({ title: "Scoped rule", body: "project only", repoId: project.id }),
 });
-console.log(JSON.stringify({ projectId: project.id, pageProjectId: page.projectId, ruleProjectId: rule.projectId }, null, 2));
+console.log(JSON.stringify({ repoId: project.id, pageProjectId: page.repoId, ruleProjectId: rule.repoId }, null, 2));

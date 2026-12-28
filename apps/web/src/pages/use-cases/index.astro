@@ -12,7 +12,7 @@ const absolute = (to: string) => siteUrl(to, env.PUBLIC_APP_URL, Astro.url);
 const jobs = [
   { slug: "claude-code-and-codex", title: "Use Claude Code and Codex on one project", text: "Both agents read the same rules and notes, and each picks up the other's handoff." },
   { slug: "claude-code-usage-limit", title: "Keep going when you hit a usage limit", text: "Open the same task in another agent, and it starts from what the first one finished." },
-  { slug: "claude-code-multiple-computers", title: "Move between a laptop and a desktop", text: "Either computer opens the same project, with the last handoff from the other." },
+  { slug: "claude-code-multiple-computers", title: "Move between a laptop and a desktop", text: "Either computer opens the same repo in Versolle, with the last handoff from the other." },
   { slug: "claude-code-multiple-agents", title: "Run several agents without duplicate work", text: "Each agent claims a task first, so a second one can't start the same job." },
 ].filter((job) => guides.some((guide) => guide.slug === job.slug));
 const jsonLd = {
@@ -32,7 +32,7 @@ const groups = [
   <SiteFrame path={useCasesHub.path}>
     <div class={`${shell} pt-16 pb-32 sm:pt-24`}>
       <h1 class="max-w-[820px] text-[40px] leading-[1.06] font-medium tracking-[-0.035em] text-balance sm:text-[56px]">Keep work moving between agents, computers and people</h1>
-      <p class="mt-6 max-w-[640px] text-lg leading-relaxed text-pretty text-muted">Versolle holds the rules, notes, tasks and last handoff for each project, so whoever picks it up next doesn't need a briefing. Find the setup closest to yours.</p>
+      <p class="mt-6 max-w-[640px] text-lg leading-relaxed text-pretty text-muted">Versolle holds the rules, notes, tasks and last handoff for each repo, so whoever picks it up next doesn't need a briefing. Find the setup closest to yours.</p>
       {groups.map((group) => (
         <section class="mt-20">
           <h2 class="text-2xl font-medium tracking-[-0.025em]">{group.title}</h2>

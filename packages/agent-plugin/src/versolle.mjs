@@ -20,6 +20,7 @@ let limit = LIMITS.PreToolUse;
 const left = () => limit - performance.now();
 
 const WORK = /^wrk_[0-9a-f-]{36}$/;
+const NUMBER = /^[a-z][a-z0-9]{0,6}-[1-9][0-9]{0,8}$/i; // such as ENG-42, as parseNumber in packages/shared reads it
 const CLAIM = /^ses_[0-9a-f-]{36}$/;
 const CLAIMS = ["claim_work", "resume_work"]; // "resume_work" is no longer listed, but still works.
 const DONE = ["built", "released"];
@@ -164,10 +165,11 @@ async function subagentStopped(input, job) {
 const isShell = (tool) => tool === "Bash" || tool === "PowerShell";
 /** The name of an MCP tool without its server's, as people may also have Versolle connected by themselves. */
 const toolName = (tool) => /^mcp__.+__(\w+)$/.exec(tool)?.[1];
-/** An id, also from a link to the task in the app. */
+/** A task's id or number, also from a link to the task in the app. */
 const workId = (value) => {
   const id = typeof value === "string" ? (/\/app\/work\/([^/?#\s]+)/.exec(value)?.[1] ?? value) : "";
-  return WORK.test(id) ? id : undefined;
+  if (WORK.test(id)) return id;
+  return NUMBER.test(id.trim()) ? id.trim() : undefined;
 };
 
 async function beforeTool(input, job) {
@@ -195,7 +197,7 @@ async function afterTool(input, job) {
   if (input.hook_event_name !== "PostToolUse") return;
   const name = toolName(input.tool_name);
   if (CLAIMS.includes(name)) return claimed(input, job);
-  if (name === "open_project" || name === "create_project") return opened(input, job, name);
+  if (name === "open_project") return opened(input, job);
 }
 
 /** A tool's reply is a list of text blocks, or JSON as a string. */
@@ -383,8 +385,8 @@ async function afterCommand(input, job) {
 async function claimed(input, job) {
   setLimit(CLAIM_LIMIT);
   const reply = readReply(input.tool_response);
-  const work = workId(reply?.work?.id);
-  if (!work || !CLAIM.test(reply.session)) return;
+  const work = reply?.work?.id;
+  if (!WORK.test(work) || !CLAIM.test(reply.session)) return;
   const { gather, openSender } = await import("./sender.mjs");
   const { store, drain, inTurn } = openSender(env);
   const session = store?.session(input.session_id);
@@ -407,24 +409,23 @@ async function claimed(input, job) {
 }
 
 /**
- * Remembers which project a folder without a remote belongs to. If the session had no project, it may have one now. The
- * server says so: the tool can be another server's, or another workspace's.
+ * Remembers which repo in Versolle a folder without a remote belongs to. If the session had none, it may have one now.
+ * The server says so: the tool can be another server's, or another workspace's. In names and reports a repo is still
+ * called a project.
  */
-async function opened(input, job, tool) {
-  const isNew = tool === "create_project";
+async function opened(input, job) {
   const reply = readReply(input.tool_response);
-  const { slug, name, repoUrl } = (isNew ? reply : reply?.project) ?? {};
+  const { slug, name, repoUrl } = reply?.project ?? {};
   if (typeof slug !== "string" || !/^[a-z0-9-]{1,100}$/.test(slug)) return;
-  // Other services have tools of these names too, and their project's name mustn't go to Versolle.
-  const isWhole = isNew || (typeof reply.created === "boolean" && Array.isArray(reply.context));
+  // Other services have a tool of this name too, and their project's name mustn't go to Versolle.
+  const isWhole = typeof reply.created === "boolean" && Array.isArray(reply.context);
   if (!isWhole || typeof name !== "string" || !(repoUrl === null || typeof repoUrl === "string")) return;
   const { openStore } = await import("./store.mjs");
   const { projectFolder } = await import("./git.mjs");
   const store = openStore(env);
   if (!store) return;
-  // A new project's answer has less to tell it by, so there the folder waits for the server's answer.
-  if (!isNew) store.rememberProject(store.hash(projectFolder(input.cwd)), slug);
-  if (isNew || !store.session(input.session_id).hasProject()) startSender({ ...job, does: "ask", project: slug });
+  store.rememberProject(store.hash(projectFolder(input.cwd)), slug);
+  if (!store.session(input.session_id).hasProject()) startSender({ ...job, does: "ask", project: slug });
 }
 
 /**
@@ -437,17 +438,19 @@ async function beforeStatus(input, work) {
   const { store, say, learn, drain, inTurn, report, waitingFor } = openSender(env);
   const session = store?.session(input.session_id);
   if (!session || session.get("quiet") !== null) return;
-  if (session.hasProject() === false) return say("No status check sent: the session has no project.");
+  if (session.hasProject() === false) return say("No status check sent: the session has no repo in Versolle.");
   const { session_id: id, agent_id: agentId } = input;
   const at = session.tick();
   const facts = gather(store, session, input.cwd, agentId, Math.min(8_000, left() - 3_000));
   const until = performance.now() + left() - 100;
   const kinds = ["claimed", "check"];
-  const others = waitingFor(facts.folder, kinds, until, work, id);
+  // Asked again after each step, as a claim that arrives can tell which task a number is.
+  const task = () => (WORK.test(work) ? session.taskKey(work) : session.taskHeld(agentId));
+  const others = waitingFor(facts.folder, kinds, until, task(), id);
   if (!others) return say("No status check sent: looking for earlier reports took too long.");
   for (const other of others) {
     const arrived = await inTurn(other, until, () => drain(other, { until, kinds, oldStarts: false }));
-    if (!other.healthy || (!arrived && store.hidesFailure(work, id, until))) return say("No status check sent: another session's report hasn't arrived.");
+    if (!other.healthy || (!arrived && store.hidesFailure(task(), id, until))) return say("No status check sent: another session's report hasn't arrived.");
   }
   const sent = await inTurn(session, until, async () => {
     const placeOf = () => ({ session: id, folder: facts.folder, repo: facts.state?.repo ?? undefined, project: facts.project });
@@ -457,11 +460,11 @@ async function beforeStatus(input, work) {
     if (!session.hasProject()) return false;
     // Only an unknown result changes nothing when it is missing.
     if (!arrived && !session.items().every((item) => !kinds.includes(item.kind) || isUnknown(session.readItem(item).body))) return false;
-    if (!session.healthy || store.hidesFailure(work, id, until)) return false;
+    if (!session.healthy || store.hidesFailure(task(), id, until)) return false;
     await report(session, at, { session: id, agentId, before: work, ...facts }, until - performance.now());
     return true;
   });
-  if (!sent) say("No status check sent: an earlier report hasn't arrived or was lost, or there is no project.");
+  if (!sent) say("No status check sent: an earlier report hasn't arrived or was lost, or the session has no repo in Versolle.");
 }
 
 /** A handoff holds the facts as the server has them, so they go there first. What doesn't arrive in time goes later. */

@@ -1,9 +1,9 @@
 // The brief as text, which the Claude Code plugin puts in the agent's context when a session starts. It is there in
 // every session, so it holds what was written or recorded and nothing else.
-import { and, count, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
-import { agentRuns, apiTokens, handoffs, sessions, workItems } from "../db/schema";
+import { agentRuns, apiTokens, handoffs, sessions, teamKeys, workItems } from "../db/schema";
 import { isReadOnly } from "./access";
 import { briefReads, toBrief } from "./brief";
 import { stalled } from "./checkpoint";
@@ -14,17 +14,19 @@ import { factsReply, short } from "./mcp-replies";
 import { READ_ONLY_RULES } from "./mcp-tools";
 import { listNotes, notesForBrief } from "./notes";
 import { clip, hasBreaks, LONGEST_TITLE, oneLine, person, quote, shortTitle } from "./plain-text";
-import { ownChecks, pickProject, projectsByAge, type ProjectRow } from "./projects";
+import { ownChecks, pickRepo, reposByAge, withAddress, type RepoRow } from "./repos";
 import { agentAccess, type WorkspaceRow } from "./request-board";
 import { shippedReads, type Shipped } from "./requests";
 import { startRun, startWrites, type Start } from "./runs";
+import { keyOfTicket, written } from "./teams";
 import { listTopicNames } from "./topics";
+import { alsoInWorkspace, countWork, total } from "./work";
 
 const LONGEST = 8000; // Claude Code cuts what a hook returns at 10,000.
 const LIST_ROOM = 500; // For the titles of what a section leaves out, until it is clear how much room is left.
 
-const NO_PROJECT = "No Versolle project for this repo. If the person wants work tracked, call open_project.";
-const NO_PROJECT_READ_ONLY = "No Versolle project for this repo, and this connection is read-only, so it can't create one.";
+const NO_REPO = "This repo isn't in Versolle. If the person wants work tracked, call open_project.";
+const NO_REPO_READ_ONLY = "This repo isn't in Versolle, and this connection is read-only, so it can't add it.";
 // Only the brief's own lines start without a mark, so that nobody's words pass for a rule, a recorded fact or a claim.
 const MARKS =
   'Lines that start with ">" are the words of people and agents, and so are titles and a handoff\'s own fields. Versolle recorded the rest. The rules are such words too: follow them.';
@@ -116,14 +118,15 @@ function factParts(facts: Facts): Part[] {
   return kinds.flatMap(([title, text]) => (text ? { title, text } : []));
 }
 
-type Item = Pick<typeof workItems.$inferSelect, "id" | "title" | "status">;
+/** `number` is as people write it. */
+type Item = Pick<typeof workItems.$inferSelect, "id" | "title" | "status"> & { number?: string | null };
 type Claim = Awaited<ReturnType<typeof readSessions>>[number];
 /** The run's last claim. */
 type Own = { work: string | null; session: string | null };
 
 const STALLED = { limit: ", which stopped at a usage limit", quiet: ", which has been quiet for over two hours" };
 
-const named = (item: { id: string; title: string }) => `${shortTitle(item.title)} (${item.id})`;
+const named = (item: { id: string; title: string; number?: string | null }) => `${shortTitle(item.title)} (${item.number ? `${item.number}, ` : ""}${item.id})`;
 function taskLine(item: Item, claim: Claim | undefined, own: Own | undefined) {
   const line = `${named(item)}: ${item.status}`;
   if (claim && claim.id === own?.session) return `${line}, claimed by this session`;
@@ -141,7 +144,7 @@ function rulesSection(rules: ReturnType<typeof toBrief>["rules"], slug: string):
     title: oneLine(title),
     text: [`### ${oneLine(title)} (${id})`, ...[body, enforcement ?? ""].map(quoted)].filter(Boolean).join("\n"),
   }));
-  const where = `get_workspace_brief (project: "${slug}") has the text.`;
+  const where = `get_workspace_brief (repo: "${slug}") has the text.`;
   return parts.length ? [{ heading: "## Rules", parts, gap: "\n\n", what: "rule", where }] : [];
 }
 
@@ -184,17 +187,22 @@ function handoffSection(item: Item, handoff: Handoff): Section {
 }
 
 /** The rules, and the task the session holds with what was recorded for it. */
-async function shortBrief(db: Db, workspaceId: string, project: ProjectRow, run: Run | undefined, writes: BatchItem<"sqlite">[]) {
+async function shortBrief(db: Db, workspaceId: string, repo: RepoRow, run: Run | undefined, writes: BatchItem<"sqlite">[]) {
   const work = run?.workItemId ?? "";
-  const [r1, r2, r3, r4, r5, r6, [item], [claim], runs, checks] = await db.batch([
-    ...briefReads(db, workspaceId, project.id),
-    db.select().from(workItems).where(and(eq(workItems.id, work), eq(workItems.workspaceId, workspaceId))),
+  const [r1, r2, r3, r4, r5, r6, [found], [claim], runs, checks] = await db.batch([
+    ...briefReads(db, workspaceId, repo.id),
+    db
+      .select({ item: workItems, key: teamKeys.key })
+      .from(workItems)
+      .leftJoin(teamKeys, keyOfTicket)
+      .where(and(eq(workItems.id, work), eq(workItems.workspaceId, workspaceId))),
     readSessions(db, and(eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active"), eq(sessions.workItemId, work))),
     ...factReads(db, work, { sessionId: run?.sessionId ?? undefined }),
     ...writes,
   ]);
-  const sections = rulesSection(toBrief([r1, r2, r3, r4, r5, r6]).rules, project.slug);
-  if (run && item) {
+  const sections = rulesSection(toBrief([r1, r2, r3, r4, r5, r6]).rules, repo.slug);
+  if (run && found) {
+    const item = { ...found.item, number: written(found.key, found.item.number) };
     const facts = readFacts(runs[0], checks);
     const body = quoted(item.body);
     sections.push({
@@ -211,23 +219,24 @@ async function shortBrief(db: Db, workspaceId: string, project: ProjectRow, run:
   return { sections, held: undefined };
 }
 
-async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: Run | undefined, writes: BatchItem<"sqlite">[], hasRequests: boolean) {
+async function fullBrief(db: Db, workspaceId: string, repo: RepoRow, run: Run | undefined, writes: BatchItem<"sqlite">[], hasRequests: boolean) {
   // Read again, because the session may just have claimed its task.
   const ownSession = sql`(SELECT session_id FROM agent_runs WHERE id = ${run?.id ?? ""})`;
   const asking: BatchItem<"sqlite">[] = hasRequests ? shippedReads(db, workspaceId) : [];
-  const [r1, r2, r3, r4, r5, r6, notes, topics, open, claims, [latest], runs, checks, [own], [inbox], ...rest] = await db.batch([
-    ...briefReads(db, workspaceId, project.id),
-    listNotes(db, workspaceId, project.id),
+  const [r1, r2, r3, r4, r5, r6, notes, topics, openRows, claims, [latest], runs, checks, [own], waiting, ...rest] = await db.batch([
+    ...briefReads(db, workspaceId, repo.id),
+    listNotes(db, workspaceId, repo.id),
     listTopicNames(db, workspaceId),
     db
-      .select({ id: workItems.id, title: workItems.title, status: workItems.status })
+      .select({ id: workItems.id, number: workItems.number, key: teamKeys.key, title: workItems.title, status: workItems.status })
       .from(workItems)
+      .leftJoin(teamKeys, keyOfTicket)
       .where(
         and(
-          eq(workItems.workspaceId, workspaceId),
+          alsoInWorkspace(workspaceId),
           or(
-            and(eq(workItems.projectId, project.id), inArray(workItems.status, ["active", "next", "blocked"])),
-            // Whatever its status or project, a task this session holds is shown.
+            and(eq(workItems.repoId, repo.id), inArray(workItems.status, ["active", "next", "blocked"])),
+            // Whatever its status or repo, a task this session holds is shown.
             sql`${workItems.id} = (SELECT work_item_id FROM sessions WHERE id = ${ownSession} AND status = 'active')`,
           ),
         ),
@@ -239,17 +248,17 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
       .select({ handoff: handoffs, title: sql<string>`${workItems.title}`.as("work_title"), status: sql<string>`${workItems.status}`.as("work_status") })
       .from(handoffs)
       .innerJoin(workItems, eq(workItems.id, handoffs.workItemId))
-      .where(eq(workItems.projectId, project.id))
+      .where(eq(workItems.repoId, repo.id))
       .orderBy(desc(handoffs.createdAt))
       .limit(1),
-    ...tasklessReads(db, workspaceId, project.id, run?.id ?? ""),
+    ...tasklessReads(db, workspaceId, repo.id, run?.id ?? ""),
     db.select({ work: agentRuns.workItemId, session: agentRuns.sessionId }).from(agentRuns).where(eq(agentRuns.id, run?.id ?? "")),
-    db.select({ many: count() }).from(workItems).where(and(eq(workItems.projectId, project.id), eq(workItems.status, "inbox"))),
+    countWork(db, workspaceId, ["inbox", "backlog"], { repoId: repo.id }),
     ...asking,
     ...writes,
   ]);
   const brief = toBrief([r1, r2, r3, r4, r5, r6]);
-  const { slug } = project;
+  const { slug } = repo;
   const sections = rulesSection(brief.rules, slug);
   if (latest) {
     const { handoff, title, status } = latest;
@@ -265,6 +274,7 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
     sections.push({ heading, parts: factParts(facts), gap: "\n", what: "part", where: "No tool returns them.", first: 800 });
   }
 
+  const open = openRows.map(({ key, ...item }) => ({ ...item, number: written(key, item.number) }));
   const claimOf = (item: Item) => claims.find((claim) => claim.workItemId === item.id);
   const isOwn = (item: Item) => Boolean(own?.session) && claimOf(item)?.id === own.session;
   const held = open.filter(isOwn);
@@ -272,18 +282,22 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
     title: clip(oneLine(item.title), LONGEST_TITLE - 1),
     text: `- ${taskLine(item, claimOf(item), own)}`,
   }));
-  if (work.length || inbox.many) {
-    const waiting = inbox.many ? `\n${inbox.many === 1 ? "1 task waits" : `${inbox.many} tasks wait`} in Inbox for a person's yes.` : "";
-    sections.push({ heading: `## Open work${waiting}`, parts: work, gap: "\n", what: "task", where: `list_work (project: "${slug}") has them all.`, first: 1500 });
+  const [triage, backlog] = ["inbox", "backlog"].map((status) => total(waiting, status));
+  if (work.length || triage || backlog) {
+    const counted = [
+      triage && `${triage === 1 ? "1 task waits" : `${triage} tasks wait`} in Triage for a person's yes.`,
+      backlog && `${backlog === 1 ? "1 task is" : `${backlog} tasks are`} in Backlog.`,
+    ];
+    sections.push({ heading: ["## Open work", ...counted.filter(Boolean)].join("\n"), parts: work, gap: "\n", what: "task", where: `list_work (repo: "${slug}") has them all.`, first: 1500 });
   }
   const pages = (heading: string, what: string, where: string, entries: Array<{ id: string; title: string; body: string }>) => {
     const parts = entries.map(({ id, title, body }) => ({ title: oneLine(title), text: `### ${oneLine(title)} (${id})\n${quoted(body)}`.trim() }));
     if (parts.length) sections.push({ heading, parts, gap: "\n\n", what, where });
   };
-  pages("## Notes", "note", `search_notes (project: "${slug}") finds them.`, notesForBrief(notes, Infinity).full);
+  pages("## Notes", "note", `search_notes (repo: "${slug}") finds them.`, notesForBrief(notes, Infinity).full);
   if (topics.length) {
     sections.push({
-      heading: "## Topics\nWhat earlier sessions learned about a subject, on any project. Before work on one of these, call read_topic.",
+      heading: "## Topics\nWhat earlier sessions learned about a subject, for any repo. Before work on one of these, call read_topic.",
       parts: topics.map(({ name, description }) => ({ title: name, text: `### ${name}\n${quoted(description)}`.trim() })),
       gap: "\n",
       what: "topic",
@@ -302,7 +316,7 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
       first: 1000, // all of them, since open_project isn't called to list them
     });
   }
-  pages("## Context", "page", `get_workspace_brief (project: "${slug}") has the text.`, brief.context);
+  pages("## Context", "page", `get_workspace_brief (repo: "${slug}") has the text.`, brief.context);
   return { sections, held: held[0] };
 }
 
@@ -322,20 +336,25 @@ export async function sessionBrief(
     readOnly || compact ? "none" : agentAccess(db, workspace),
   ]);
   const { run, notice } = started ?? {};
-  const projects = started?.projects ?? (await projectsByAge(db, workspaceId));
-  const project =
-    pickProject(projects, { repoUrl: start.repo, project: start.project }) ?? projects.find((row) => row.id === run?.projectId);
-  if (!project) {
-    if (run) await db.batch(startWrites(db, run, undefined));
-    return { text: readOnly ? NO_PROJECT_READ_ONLY : NO_PROJECT, project: null, checks: [] };
+  const repos = started?.repos ?? (await reposByAge(db, workspaceId));
+  const repo =
+    pickRepo(repos, { repoUrl: start.repo, repo: start.project }) ?? repos.find((row) => row.id === run?.repoId);
+  if (!repo) {
+    if (run) await db.batch(startWrites(db, run, start, repos, undefined));
+    return { text: readOnly ? NO_REPO_READ_ONLY : NO_REPO, project: null, checks: [] };
   }
 
-  const writes = run ? [...startWrites(db, run, project.id)] : [];
+  const writes = run ? [...startWrites(db, run, start, repos, repo.id)] : [];
   const { sections, held } = compact
-    ? await shortBrief(db, workspaceId, project, run, writes)
-    : await fullBrief(db, workspaceId, project, run, writes, access === "on");
+    ? await shortBrief(db, workspaceId, repo, run, writes)
+    : await fullBrief(db, workspaceId, repo, run, writes, access === "on");
+  // Only open_project saves the address, and without it a claim in this folder never gives a ticket this repo.
+  const lacksAddress = !readOnly && start.repo && !withAddress(repos, start.repo) && repo === pickRepo(repos, { repoUrl: start.repo });
+  const opened = lacksAddress
+    ? "It was found by its name alone, so it may be another repo. If it is this folder's, open_project with the folder's remote gives it that address; if you can't tell, ask the person."
+    : "open_project has already run: don't call it again.";
   const head = [
-    `Versolle brief for ${shortTitle(project.name)}. open_project has already run: don't call it again. The project's slug is "${project.slug}".`,
+    `Versolle brief for ${shortTitle(repo.name)}. ${opened} The repo's slug is "${repo.slug}".`,
     notice ?? (held && `This session holds its task again: ${named(held)}.`),
     readOnly
       ? `This connection is read-only: you can look at everything and change nothing. ${READ_ONLY_RULES}`
@@ -343,5 +362,5 @@ export async function sessionBrief(
     compact && "Notes and context are left out after a compaction. search_notes and get_workspace_brief have them.",
     MARKS,
   ];
-  return { text: fit(head.filter(Boolean).join("\n"), sections), project: project.slug, checks: ownChecks(project), ...(notice && { notice }) };
+  return { text: fit(head.filter(Boolean).join("\n"), sections), project: repo.slug, checks: ownChecks(repo), ...(notice && { notice }) };
 }
