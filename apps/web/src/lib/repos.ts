@@ -267,7 +267,7 @@ type Choice = { slug: string; name: string; repoUrl: string | null };
 const choices = (rows: RepoRow[]): Choice[] => rows.map(({ slug, name, repoUrl }) => ({ slug, name, repoUrl }));
 
 /** The one that has this address. */
-function withAddress(rows: RepoRow[], repoUrl: string | undefined) {
+export function withAddress(rows: RepoRow[], repoUrl: string | undefined) {
   const key = repoKey(repoUrl);
   if (!key) return undefined;
   return rows.find((row) => row.repoKey === key) ?? rows.find((row) => !row.repoKey && repoKey(row.repoUrl) === key);

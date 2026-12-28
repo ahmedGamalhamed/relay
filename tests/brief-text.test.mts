@@ -533,6 +533,29 @@ test("a project made by hand with the repo's name is found, and nothing on it ch
   assert.equal((await start(token, { repo, session: "s4" })).project, "webshop");
 });
 
+test("the brief of a repo found by its name alone says that open_project gives it the address", async () => {
+  const { relay, token } = await setup();
+  await relay.api("repos", { method: "POST", body: { name: "Docs" } });
+  const repo = "https://github.com/acme/docs";
+  const RAN = "open_project has already run: don't call it again.";
+  const NO_ADDRESS =
+    "Versolle brief for Docs. It was found by its name alone: the repo here has no git address yet, and open_project with this folder's remote gives it one. The repo's slug is \"docs\".";
+  for (const source of ["startup", "compact"]) {
+    const { text } = await start(token, { repo, source });
+    assert.ok(text.startsWith(NO_ADDRESS), text);
+    assert.ok(!text.includes(RAN));
+  }
+  // Named by its slug, without a remote, there is nothing that open_project could add. Nor can a read-only connection.
+  assert.match((await start(token, { repo: undefined, project: "docs", session: "s2" })).text, new RegExp(RAN));
+  assert.match((await start((await relay.token("reader", "read")).token, { repo })).text, new RegExp(RAN));
+  // A session that goes on in a repo nobody here knows is still in its own, which that address isn't for.
+  assert.match((await start(token, { repo: "https://github.com/acme/other", source: "compact" })).text, new RegExp(RAN));
+
+  const { project, created } = await must(relay, token, "open_project", { repoUrl: repo });
+  assert.deepEqual([project.slug, project.repoUrl, created], ["docs", repo, false]);
+  assert.ok((await start(token, { repo })).text.startsWith(`Versolle brief for Docs. ${RAN} The repo's slug is "docs".`));
+});
+
 test("later calls that don't name the computer still know it, as after open_project", async () => {
   const { relay, token } = await setup();
   await start(token);

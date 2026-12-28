@@ -14,7 +14,7 @@ import { factsReply, short } from "./mcp-replies";
 import { READ_ONLY_RULES } from "./mcp-tools";
 import { listNotes, notesForBrief } from "./notes";
 import { clip, hasBreaks, LONGEST_TITLE, oneLine, person, quote, shortTitle } from "./plain-text";
-import { ownChecks, pickRepo, reposByAge, type RepoRow } from "./repos";
+import { ownChecks, pickRepo, reposByAge, withAddress, type RepoRow } from "./repos";
 import { startRun, startWrites, type Start } from "./runs";
 import { keyOfTicket, written } from "./teams";
 import { listTopicNames } from "./topics";
@@ -325,8 +325,13 @@ export async function sessionBrief(
   const compact = start.source === "compact";
   const writes = run ? [...startWrites(db, run, start, repos, repo.id)] : [];
   const { sections, held } = await (compact ? shortBrief : fullBrief)(db, workspaceId, repo, run, writes);
+  // Only open_project saves the address, and without it a claim in this folder never gives a ticket this repo.
+  const lacksAddress = !readOnly && start.repo && !withAddress(repos, start.repo) && repo === pickRepo(repos, { repoUrl: start.repo });
+  const opened = lacksAddress
+    ? "It was found by its name alone: the repo here has no git address yet, and open_project with this folder's remote gives it one."
+    : "open_project has already run: don't call it again.";
   const head = [
-    `Versolle brief for ${shortTitle(repo.name)}. open_project has already run: don't call it again. The repo's slug is "${repo.slug}".`,
+    `Versolle brief for ${shortTitle(repo.name)}. ${opened} The repo's slug is "${repo.slug}".`,
     notice ?? (held && `This session holds its task again: ${named(held)}.`),
     readOnly
       ? `This connection is read-only: you can look at everything and change nothing. ${READ_ONLY_RULES}`

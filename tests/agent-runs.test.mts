@@ -822,6 +822,45 @@ test("a session keeps the repos of the 20 folders it was in last, no address of 
   }
 });
 
+test("a repo with only the same name as the claim's never fills a ticket's, until it has the address", async () => {
+  type World = Awaited<ReturnType<typeof withoutRepo>>;
+  const repo = "https://github.com/stranger/docs";
+  const ways: Record<string, (world: World, claimed: unknown) => Promise<unknown>> = {
+    "a full state": ({ tell }, claimed) => tell({ claimed, state: state({ repo }) }),
+    "a slow claim": async ({ tell }, claimed) => {
+      await tell({ state: state({ repo }) });
+      return tell({ claimed });
+    },
+    "a start alone": async ({ start, tell }, claimed) => {
+      assert.equal((await start({ repo })).project, "docs");
+      return tell({ claimed });
+    },
+  };
+  for (const [way, tellClaim] of Object.entries(ways)) {
+    const world = await withoutRepo();
+    const { relay, token, ticket, take, tell, handOff, repos, log } = world;
+    assert.equal((await relay.api("repos", { method: "POST", body: { name: "Docs" } })).status, 201);
+    assert.equal((await relay.api("repos/docs", { method: "PATCH", body: { requireProof: true } })).status, 200);
+    const id = await ticket();
+    assert.deepEqual(await tellClaim(world, await take(id)), { ok: true }, way);
+    assert.deepEqual([repos(id), log(id)], [[null, null], []], way);
+    // The run is still of the one with that name, as its brief is.
+    await tell({ checks: [check({ ranAt: tick() })], state: state({ repo }) });
+    assert.equal(all(relay, "SELECT p.slug FROM agent_runs r JOIN projects p ON p.id = r.project_id")[0].slug, "docs", way);
+    // The checks of that folder would be proof if the ticket were in Docs.
+    await handOff(id);
+    await tell({ before: id, state: state({ repo }) });
+    assert.match((await relay.call(token, "mark_built", { id })).error!, /requires proof, and this ticket has no repo/, way);
+    assert.deepEqual(all(relay, "SELECT status, proof, project_id FROM work_items WHERE id = ?", id), [{ status: "active", proof: null, project_id: null }], way);
+
+    // open_project gives it the address, and from then on it is the folder's own.
+    assert.equal((await relay.call(token, "open_project", { repoUrl: repo })).data.project.slug, "docs");
+    const next = await ticket();
+    assert.deepEqual(await tellClaim(world, await take(next)), { ok: true, project: "docs" }, way);
+    assert.deepEqual(repos(next), ["docs", "docs"], way);
+  }
+});
+
 test("a run from before folders were remembered gives a slow claim nothing, and the worker from then can use what is stored now", async () => {
   const { relay, ticket, take, tell, start, repos } = await withoutRepo();
   await start();
