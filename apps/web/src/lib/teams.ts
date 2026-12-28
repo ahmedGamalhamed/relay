@@ -279,17 +279,27 @@ export async function insertNumbered(db: Db, item: NewTicket): Promise<number | 
  * The id of the ticket with this number, or null if the workspace has none. It can be a number the ticket had before, as
  * a key and a number never go to another one. Anything that isn't a number is taken for an id and comes back as it is.
  */
-export async function ticketId(db: Db, workspaceId: string, idOrNumber: string): Promise<string | null> {
-  const asked = parseNumber(idOrNumber);
-  if (!asked) return idOrNumber;
-  const found = await db
-    .select({ now: workItems.id, before: formerNumbers.workItemId })
-    .from(teamKeys)
-    .leftJoin(workItems, and(eq(workItems.teamId, teamKeys.teamId), eq(workItems.number, asked.number)))
-    .leftJoin(formerNumbers, and(eq(formerNumbers.teamId, teamKeys.teamId), eq(formerNumbers.number, asked.number)))
-    .where(and(eq(teamKeys.workspaceId, workspaceId), eq(teamKeys.key, asked.key)))
-    .get();
-  return found?.now ?? found?.before ?? null;
+export const ticketId = async (db: Db, workspaceId: string, idOrNumber: string): Promise<string | null> => (await ticketIds(db, workspaceId, [idOrNumber]))[0];
+
+/** The same for several, in their order. */
+export async function ticketIds(db: Db, workspaceId: string, idsOrNumbers: string[]): Promise<Array<string | null>> {
+  const lookUps = idsOrNumbers.map((given) => {
+    const asked = parseNumber(given);
+    if (!asked) return null;
+    return db
+      .select({ now: workItems.id, before: formerNumbers.workItemId })
+      .from(teamKeys)
+      .leftJoin(workItems, and(eq(workItems.teamId, teamKeys.teamId), eq(workItems.number, asked.number)))
+      .leftJoin(formerNumbers, and(eq(formerNumbers.teamId, teamKeys.teamId), eq(formerNumbers.number, asked.number)))
+      .where(and(eq(teamKeys.workspaceId, workspaceId), eq(teamKeys.key, asked.key)));
+  });
+  const [first, ...rest] = lookUps.filter((lookUp) => lookUp !== null);
+  const found = first ? await db.batch([first, ...rest]) : [];
+  return idsOrNumbers.map((given, i) => {
+    if (!lookUps[i]) return given;
+    const [ticket] = found.shift()!;
+    return ticket?.now ?? ticket?.before ?? null;
+  });
 }
 
 /** What a link to a ticket or a repo in the app leads to: the page, and the id, number or slug in it. */

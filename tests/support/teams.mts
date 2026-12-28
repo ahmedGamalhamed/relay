@@ -70,5 +70,5 @@ export async function samsTeams() {
   return { relay, token, app: app.id as string, workspace, first: `team_${workspace}`, db: createDb(relay.env.DB as any), all, send, done, refused, call, ok, ticket, row, place, history, rightBefore, plansOf };
 }
 
-/** Steps that go through a whole table. A subquery's rows and a row of constants are none. */
-export const scans = (plan: string[]) => plan.filter((step) => /^SCAN (?!CONSTANT|\(subquery|\d+ CONSTANT|(placed|moving|shown)$)/.test(step));
+/** Steps that go through a whole table. A subquery's rows, a row of constants and a list of ids are none. */
+export const scans = (plan: string[]) => plan.filter((step) => /^SCAN (?!CONSTANT|json_each|\(subquery|\d+ CONSTANT|(placed|moving|shown)$)/.test(step));

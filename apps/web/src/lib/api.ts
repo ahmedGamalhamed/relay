@@ -79,6 +79,7 @@ import {
   withdrawRequest,
 } from "./requests";
 import { matchesWords } from "./text-match";
+import { changeWork, undoWork } from "./change-work";
 import { asAdded, countWork, createWorkItem, publicWork, readWork, searchedNumber, total, totalBy, updateWorkItem } from "./work";
 import { checksSoFar, DONE, leaveHandoff, type By } from "./work-status";
 import { sessionBrief } from "./brief-text";
@@ -1079,6 +1080,17 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       const item = await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, { ...body, repoId: sentRepoId(body) });
       return json(publicWork((await numbering(db, user.workspaceId))(item)), 201);
     });
+  }
+
+  // Before the routes of one ticket, which would take these words for its id.
+  if (route === "work/change" && method === "POST") {
+    const body = await readJson<Parameters<typeof changeWork>[3]>(request);
+    return writeAs(async () => json(await changeWork(db, user.workspaceId, { ...person(user), userId: user.id }, body)));
+  }
+
+  if (route === "work/undo" && method === "POST") {
+    const body = await readJson<{ undo: Parameters<typeof undoWork>[3] } | null>(request);
+    return writeAs(async () => json(await undoWork(db, user.workspaceId, { ...person(user), userId: user.id }, body?.undo ?? [])));
   }
 
   const workMatch = route.match(/^work\/([^/]+)(?:\/(.*))?$/);

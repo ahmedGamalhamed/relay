@@ -685,7 +685,7 @@ test("only a change of status without a repo looks for a repo that requires proo
   assert.equal(asked.length, 1);
   const plan = all(`EXPLAIN QUERY PLAN ${asked[0]}`, ...Array.from(asked[0].matchAll(/\?/g), () => "x")).map((step) => step.detail as string);
   assert.ok(plan.some((step) => /^SEARCH projects USING INDEX idx_projects_workspace \(workspace_id=\?\)/.test(step)), plan.join("\n"));
-  assert.deepEqual(plan.filter((step) => /^SCAN (?!CONSTANT)/.test(step)), []);
+  assert.deepEqual(plan.filter((step) => /^SCAN (?!CONSTANT|json_each)/.test(step)), []);
   // SQLite only runs the branch of a CASE that it takes.
   assert.match(asked[0], /CASE WHEN .* IS NULL\s+THEN EXISTS/s);
 });

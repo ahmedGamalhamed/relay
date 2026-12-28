@@ -1,37 +1,29 @@
 import { env } from "cloudflare:workers";
-import { eq } from "drizzle-orm";
+import { inArray } from "drizzle-orm";
 import type { Db } from "../db";
 import { notifications, users } from "../db/schema";
 import { sendEmail } from "./email";
-import { id, now } from "./ids";
+import { id, idList, now } from "./ids";
 
-export async function notifyUser(
-  db: Db,
-  input: {
-    workspaceId: string;
-    userId: string | null | undefined;
-    title: string;
-    body: string;
-    href: string;
-  },
-) {
-  if (!input.userId) return;
-  await db.insert(notifications).values({
-    id: id("ntf"),
-    workspaceId: input.workspaceId,
-    userId: input.userId,
-    title: input.title,
-    body: input.body,
-    href: input.href,
-    readAt: null,
-    createdAt: now(),
-  });
-  const user = await db.select().from(users).where(eq(users.id, input.userId)).get();
-  if (!user?.email) return;
+export type Notice = { userId: string; title: string; body: string; href: string };
+
+/** Saves these notices and emails each to its person. An email that can't be sent changes nothing else: see sendEmail. */
+export async function notifyUsers(db: Db, workspaceId: string, notices: Notice[]) {
+  if (!notices.length) return;
+  const rows = notices.map((notice) => ({ ...notice, id: id("ntf"), workspaceId, readAt: null, createdAt: now() }));
+  const [people] = await db.batch([
+    db.select({ id: users.id, email: users.email }).from(users).where(inArray(users.id, idList(notices.map((notice) => notice.userId)))),
+    ...rows.map((row) => db.insert(notifications).values(row)),
+  ]);
   const origin = env.PUBLIC_APP_URL || "";
-  await sendEmail({
-    to: user.email,
-    subject: input.title,
-    text: `${input.body}\n\n${origin}${input.href}`,
-  });
+  await Promise.all(
+    notices.map(async ({ userId, title, body, href }) => {
+      const to = people.find((person) => person.id === userId)?.email;
+      if (to) await sendEmail({ to, subject: title, text: `${body}\n\n${origin}${href}` });
+    }),
+  );
+}
+
+export async function notifyUser(db: Db, { workspaceId, userId, ...notice }: Omit<Notice, "userId"> & { workspaceId: string; userId: string | null | undefined }) {
+  if (userId) await notifyUsers(db, workspaceId, [{ userId, ...notice }]);
 }

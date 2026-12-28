@@ -6,7 +6,7 @@ import { activity, repos, sessions, workItems } from "../db/schema";
 import { activityRow } from "./handoff";
 import { now } from "./ids";
 import { insertIf } from "./insert-if";
-import { NO_PROOF } from "./proof";
+import { NO_PROOF, readProof } from "./proof";
 import { ownChecks, type RepoRow } from "./repos";
 import type { WorkRow } from "./work";
 import type { By } from "./work-status";
@@ -102,4 +102,11 @@ export function repoChange(db: Db, item: WorkRow, repo: RepoRow | null, by: By):
   // Handoffs written within a millisecond are dated later than they were. None of those from before may look newer.
   const repoChangedAt = sql`max(${fields.repoChangedAt}, coalesce((SELECT max(created_at) FROM handoffs WHERE work_item_id = ${item.id}), 0))`;
   return { fields, set: { ...fields, repoChangedAt }, adds: adds(repo ? `Repo changed to ${repo.name}` : "Repo removed"), ends: [] };
+}
+
+/** Whether a verdict or a merge that the ticket has would be cleared when it goes to this repo, or to none. */
+export function clearsWhatIsKnown(db: Db, item: WorkRow, repo: RepoRow | null, by: By): boolean {
+  const after = repoChange(db, item, repo, by)?.fields ?? {};
+  const hasVerdict = (readProof(item.proof)?.verdict ?? "none") !== "none";
+  return ("proof" in after && hasVerdict) || ("mergedAt" in after && item.mergedAt !== null);
 }

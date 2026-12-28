@@ -35,7 +35,7 @@ async function setup() {
   const read = async (id: string) => (await db.select().from(workItems).where(eq(workItems.id, id)).get())!;
   /** Moves a ticket to a place in Next, as the board will. */
   const drop = async (id: string, at: At) => {
-    const [place] = await placeFor(db, column("next"), at);
+    const { places: [place] } = await placeFor(db, column("next"), at);
     const item = await read(id);
     if (item.columnId === column("next")) await setPlace(db, item, place);
     else await setStatus(db, item, "next", SAM, { column: column("next"), place });
@@ -161,7 +161,7 @@ test("with the first neighbour gone it uses the other, and with both gone the to
   assert.deepEqual(await order(column("next")), ["X", "B", "D"]);
   // Nothing is read to go to the top.
   const trips = relay.trips();
-  const [top] = await placeFor(db, column("next"), {});
+  const { places: [top] } = await placeFor(db, column("next"), {});
   assert.equal(relay.trips(), trips);
   assert.equal(top, -clock);
 });
@@ -188,7 +188,7 @@ test("several tickets at once keep their order, wherever they go", async () => {
   const ids = await fill(["A", "B", "C"]);
   const many = await fill(["x", "y", "z"], { status: "backlog" });
   const move = async (at: At) => {
-    const places = await placeFor(db, column("next"), at, 3);
+    const { places } = await placeFor(db, column("next"), at, 3);
     for (const [i, id] of Object.keys(many).reverse().entries()) await setStatus(db, await read(many[id]), "next", SAM, { column: column("next"), place: places[i] });
     return order(column("next"));
   };
@@ -226,14 +226,14 @@ test("changing the place leaves updated_at, activity, proof and merge fields", a
   assert.ok(row(X).proof);
   const before = without(X, "place");
   const lines = history(X);
-  const spot = async () => (await placeFor(db, column("active"), { after: A }))[0];
+  const spot = async () => (await placeFor(db, column("active"), { after: A })).places[0];
   await setPlace(db, await read(X), await spot());
   assert.deepEqual(await order(column("active")), ["A", "X", "B"]);
   assert.deepEqual([without(X, "place"), history(X)], [before, lines]);
 
   // The same as a change to the column it is in.
   const active = (await columnsOf(db, row(X).workspace_id)).find((one) => one.id === column("active"))!;
-  const [top] = await placeFor(db, column("active"), {});
+  const { places: [top] } = await placeFor(db, column("active"), {});
   await changeTicket(db, { id: X }, { column: active, place: top }, SAM);
   assert.deepEqual(await order(column("active")), ["X", "A", "B"]);
   assert.deepEqual([without(X, "place"), history(X)], [before, lines]);
@@ -243,10 +243,10 @@ test("a place for the column a ticket was in isn't used once it has moved on", a
   const { db, ok, column, order, read, fill } = await setup();
   const { B, C } = await fill(["A", "B", "C"]);
   await fill(["D"], { status: "active" });
-  const [place] = await placeFor(db, column("next"), { after: B });
+  const { places: [place] } = await placeFor(db, column("next"), { after: B });
   const item = await read(C);
   await ok("claim_work", { id: C });
-  await setPlace(db, item, place);
+  assert.equal(await setPlace(db, item, place), false);
   assert.deepEqual(await order(column("active")), ["C", "D"]);
 });
 
@@ -257,7 +257,7 @@ test("a ticket gets the place it is given when it changes column or team", async
   const { X, Y } = await fill(["X", "Y"], { columnId: "col_soon", status: undefined });
   const columns = await columnsOf(db, (await read(X)).workspaceId);
   const next = columns.find((one) => one.id === column("next"))!;
-  await changeTicket(db, { id: X }, { column: next, place: (await placeFor(db, next.id, { after: A }))[0] }, SAM);
+  await changeTicket(db, { id: X }, { column: next, place: (await placeFor(db, next.id, { after: A })).places[0] }, SAM);
   assert.deepEqual(await order(next.id), ["A", "X", "B"]);
   assert.deepEqual(await order("col_soon"), ["Y"]);
 
@@ -307,7 +307,7 @@ test("tickets that lose their column, team or Triage go to the top of the next o
   await fill(["A", "B"]);
   const soon = await fill(["s1", "s2", "s3"], { columnId: "col_soon", status: undefined });
   const updated = () => all("SELECT id, updated_at FROM work_items ORDER BY id");
-  const spot = await placeFor(db, "col_soon", { after: soon.s3 });
+  const { places: spot } = await placeFor(db, "col_soon", { after: soon.s3 });
   all("UPDATE work_items SET place = ? WHERE id = ?", spot[0], soon.s1);
   let before = updated();
   await done("columns/col_soon", "DELETE");
@@ -409,7 +409,7 @@ test("a repo's own team comes first, and without a repo the teams go by position
   const { d2 } = await fill(["d1", "d2"], { team: "DES", repoId: site.id });
   await fill(["u1"], { team: "SUP", repoId: site.id });
   await fill(["s1", "s2"], { team: "SAM", repoId: site.id });
-  await setPlace(db, await read(d2), (await placeFor(db, column("next", design.id), {}))[0]);
+  await setPlace(db, await read(d2), (await placeFor(db, column("next", design.id), {})).places[0]);
 
   const own = ["d2", "d1", "s1", "s2", "u1"];
   const byPosition = ["s1", "s2", "d2", "d1", "u1"];
