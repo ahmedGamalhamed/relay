@@ -153,8 +153,8 @@ export type TriageData = Pick<TeamData, "team" | "items">;
 
 /** The one line on a card about its state: the first of these that applies. */
 export type CardState =
-  | { kind: "agent"; agent: string; since: number } // the open claim of an agent, which may have stopped without a word
-  | { kind: "blocked"; reason: string | null }
+  | { kind: "blocked"; reason: string | null; claimed?: true } // claimed: an agent's claim is still open, for the filter
+  | { kind: "agent"; agent: string; since: number } // the open claim of an agent on an open ticket. It may have stopped without a word
   | { kind: "proof"; verdict: Proof["verdict"]; pr: number | null }; // of a built or released ticket. No pr: not merged, or not by one
 
 /** A ticket as a board shows it. */

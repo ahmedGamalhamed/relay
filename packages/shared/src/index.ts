@@ -55,13 +55,13 @@ export type Severity = (typeof SEVERITIES)[number];
  * own, as in ?type=issue&type=task&person=none&agent=true. A repo's page has no repo filter.
  */
 export type Filter = {
-  /** Words that are all in the title, or the ticket's number. */
+  /** Words that are all in the title, or the ticket's number: "ENG-42", or "42" for that of any team. */
   find?: string;
   type?: string[];
   priority?: string[];
   person?: string[];
   repo?: string[];
-  /** Only tickets that an agent is on. */
+  /** Only open tickets with an agent's claim, blocked ones too. */
   agent?: boolean;
 };
 /** The filters with choices, by their name in an address. */

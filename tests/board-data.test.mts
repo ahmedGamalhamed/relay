@@ -64,7 +64,7 @@ test("a card has what it shows and nothing else", async () => {
   assert.deepEqual(await card(id, "repo=app"), expected);
 });
 
-test("the state line: agent before blocked before proof", async () => {
+test("the state line: blocked before agent before proof", async () => {
   const { ticket, session, set, card, all } = await setup();
   const { id } = await ticket("Search", { status: "built" });
   set(id, { proof: VERIFIED, merged_at: 1, merged_pr: 34 });
@@ -73,7 +73,7 @@ test("the state line: agent before blocked before proof", async () => {
   session("ses_now", id, { actor_name: "claude-code" });
   assert.deepEqual((await card(id)).state, { kind: "agent", agent: "Claude Code", since: 5000 });
   set(id, { status: "blocked", blocked_reason: "Needs a key", proof: null });
-  assert.equal((await card(id)).state.kind, "agent");
+  assert.deepEqual((await card(id)).state, { kind: "blocked", reason: "Needs a key", claimed: true });
   all("UPDATE sessions SET status = 'ended'");
   assert.deepEqual((await card(id)).state, { kind: "blocked", reason: "Needs a key" });
   set(id, { status: "active", blocked_reason: null });
@@ -91,13 +91,37 @@ test("a claim without a plugin has no activity, and it is gone after the handoff
 });
 
 test("a person who claims a ticket isn't an agent", async () => {
-  const { insert, ticket, session, card, done, released } = await setup();
+  const { ticket, card, done } = await setup();
   const { id } = await ticket();
   await done(`work/${id}/claim`, "POST", { machine: "web app" });
   assert.equal((await card(id)).state, null);
-  insert(1);
-  session("ses_1", "wrk_1001", { actor_type: "human", actor_name: "Sam" });
-  assert.deepEqual(await released("agent=true"), [[], 0]);
+  await done(`work/${id}`, "PATCH", { status: "blocked" });
+  assert.deepEqual((await card(id)).state, { kind: "blocked", reason: null });
+});
+
+test("a ticket that an agent claims and then blocks shows the reason, and still counts as an agent's", async () => {
+  const { ok, ticket, card, all } = await setup();
+  const { id } = await ticket();
+  await ok("claim_work", { id, agent: "Codex" });
+  await ok("block_work", { id, reason: "Which plan is it for?" });
+  assert.equal(all("SELECT status FROM sessions")[0].status, "active");
+  assert.deepEqual((await card(id)).state, { kind: "blocked", reason: "Which plan is it for?", claimed: true });
+});
+
+test("a closed ticket shows no claim, though one is still open", async () => {
+  const { ok, ticket, card, closed, column, done, released, all } = await setup();
+  const { id } = await ticket();
+  await ok("claim_work", { id, agent: "Codex" });
+  await done(`work/${id}`, "PATCH", { status: "built" });
+  assert.equal((await card(id)).state.kind, "agent", "built isn't closed");
+  await done(`work/${id}`, "PATCH", { status: "released" });
+  assert.equal(all("SELECT status FROM sessions")[0].status, "active");
+  const verdict = { kind: "proof", verdict: "none", pr: null };
+  assert.deepEqual((await card(id)).state, verdict);
+  assert.deepEqual((await closed(`column=${column("released")}`)).cards[0].state, verdict);
+  assert.deepEqual(await released("agent=true"), [[], 0], "nor is an agent on it for the filter");
+  await done(`work/${id}`, "PATCH", { status: "dropped" });
+  assert.equal((await card(id)).state, null);
 });
 
 test("a blocked card has block_work's reason, and a person's block has none", async () => {
@@ -191,11 +215,10 @@ test("open cards come in the order of their places, and closed ones latest first
 });
 
 test("closed tickets come 50 at a time with the true total", async () => {
-  const { insert, session, set, closed, column, board, row } = await setup();
+  const { insert, set, closed, column, board, row } = await setup();
   insert(120);
   insert(3, { status: "dropped" });
   set("wrk_1120", { proof: VERIFIED, merged_pr: 9, merged_at: 1 });
-  session("ses_1", "wrk_1119");
   const pages = [];
   for (const skip of [0, 50, 100, 150]) pages.push(await closed(`column=${column("released")}&skip=${skip}`));
   assert.deepEqual(pages.map(({ cards, total }) => [cards.length, total]), [[50, 120], [50, 120], [20, 120], [0, 120]]);
@@ -205,7 +228,6 @@ test("closed tickets come 50 at a time with the true total", async () => {
     id: "wrk_1120", number: "SAM-1120", type: "task", title: "Old 119", priority: "medium", status: "released", columnId: column("released"), place: -1120,
     assigneeId: null, repoId: row("wrk_1120").project_id, createdAt: 998880, updatedAt: 998880, state: { kind: "proof", verdict: "verified", pr: 9 },
   });
-  assert.deepEqual(last.at(-2).state, { kind: "agent", agent: "Codex", since: 5000 });
   const { cards } = await board();
   assert.deepEqual([cards.length, cards.slice(0, 50)], [53, pages[0].cards], "the board has the first page of each");
 });
@@ -255,8 +277,10 @@ test("find takes %, _ and ' as plain characters, and eng-42", async () => {
   assert.deepEqual(await found("sam's"), ["Sam's page"]);
   assert.deepEqual(await found("c:\\t"), ["C:\\temp"]);
   assert.deepEqual(await found('"'), []);
-  assert.deepEqual(await found("42"), ["Search 42"], "a plain number is a word");
-  assert.deepEqual(await found("1009"), ["See ENG-1009 first"]);
+  assert.deepEqual(await found("42"), ["Search 42"]);
+  assert.deepEqual(await found("1009"), ["See ENG-1009 first", "The ninth"]);
+  assert.deepEqual(await found("100"), ["100 done", "100% done", "See ENG-1009 first"], "the whole number, or a part of the title");
+  assert.deepEqual(await found("1009 ninth"), [], "with other words it is a word");
   assert.deepEqual(await found(" eng-1009 "), ["See ENG-1009 first", "The ninth"]);
   assert.deepEqual(await found("SAM-1009"), ["The ninth"], "a key that the team had before");
   assert.deepEqual(await found("ENG-7"), []);
@@ -268,6 +292,19 @@ test("find takes %, _ and ' as plain characters, and eng-42", async () => {
   await ok("update_work", { id: moved.id, team: "ENG" });
   assert.equal(all("SELECT count(*) AS many FROM former_numbers")[0].many, 1);
   assert.deepEqual(await found("des-1"), ["Moved"]);
+});
+
+test("find with only digits finds every team's ticket with that number", async () => {
+  const { insert, set, done, closed } = await setup();
+  const design = await done("teams", "POST", { name: "Design" });
+  insert(1, { title: "Ours" });
+  insert(1, { title: "Theirs", team_id: design.id, column_id: null });
+  insert(1, { title: "Another" });
+  set("wrk_1002", { number: 1001 });
+  for (const [find, titles] of [["1001", ["Ours", "Theirs"]], [" 1003 ", ["Another"]], ["0", []], ["99999999999999999999", []]] as const) {
+    const { cards, total } = await closed(`status=released&find=${encodeURIComponent(find)}`, "repo=app");
+    assert.deepEqual([cards.map((one: any) => one.title), total], [titles, titles.length], find);
+  }
 });
 
 test("find takes any letter case in other alphabets too, and words of any length", async () => {
@@ -285,19 +322,17 @@ test("find takes any letter case in other alphabets too, and words of any length
 });
 
 test("several choices in one filter mean any of them, and different filters must all match", async () => {
-  const { insert, set, session, released, closed, column, done, app, all, workspace } = await setup();
+  const { insert, set, released, closed, column, done, app, all, workspace } = await setup();
   const [{ user_id: sam }] = all("SELECT user_id FROM members WHERE workspace_id = ?", workspace);
   const site = await done("repos", "POST", { name: "Site" });
   insert(4);
   const values = { a: { type: "issue", priority: "high", assignee_id: sam }, b: { type: "idea", priority: "low", project_id: site.id }, c: { project_id: null, assignee_id: sam }, d: { priority: null, assignee_id: "" } };
   Object.entries(values).forEach(([title, over], n) => set(`wrk_${1001 + n}`, { title, ...over }));
-  session("ses_1", "wrk_1002");
-  session("ses_2", "wrk_1003", { status: "ended" });
   const cases: [string, string][] = [
     ["", "abcd"], ["type=issue", "a"], ["type=issue&type=idea", "ab"], ["type=issue&priority=low", ""], ["type=issue&priority=low&priority=high", "a"],
     [`person=${sam}`, "ac"], ["person=none", "bd"], [`person=none&person=${sam}`, "abcd"], [`person=${sam}&type=task`, "c"],
     [`repo=none`, "c"], [`repo=${site.id}`, "b"], [`repo=${site.id}&repo=none`, "bc"], [`repo=${app}`, "ad"],
-    ["agent=true", "b"], ["agent=true&type=issue", ""], ["agent=false", "abcd"], ["type=", "abcd"],
+    ["agent=false", "abcd"], ["type=", "abcd"],
     // What isn't there, or isn't there any more, matches nothing.
     ["person=usr_left", ""], ["repo=prj_gone", ""], ["type=epic", ""], ["priority=none", ""], ["person=usr_left&person=none", "bd"],
   ];
@@ -313,7 +348,7 @@ test("a filter with many choices works, and one with too many is refused", async
   const many = (name: string, count: number) => Array.from({ length: count }, (_, n) => `${name}=x${n}`).join("&");
   const full = ["type", "priority", "person", "repo"].map((name) => `${many(name, 99)}&${name}=${name === "type" ? "task" : name === "priority" ? "medium" : "none"}`).join("&");
   const words = Array.from({ length: 20 }, (_, n) => encodeURIComponent(`é${n}`)).join("+");
-  assert.deepEqual(await released(`${full}&find=${words}&agent=true`), [[], 0]);
+  assert.deepEqual(await released(`${full}&find=${words}`), [[], 0]);
   assert.deepEqual((await released(full.replace(/&repo=x\d+|&repo=none/g, "").replace("repo=x0", "")))[1], 2);
   const at = `board/closed?team=SAM&column=${column("released")}`;
   for (const name of ["type", "priority", "person", "repo"]) {
@@ -343,7 +378,8 @@ test("the board never counts, and reads no closed ticket beyond the 100", async 
     const tickets = plans.filter(({ sql }) => /from "work_items"/.test(sql));
     assert.equal(tickets.length, 3);
     for (const { sql, plan } of tickets) assert.deepEqual(plan.filter((step) => /work_items/.test(step)), [`SEARCH work_items USING INDEX ${index}`], sql);
-    // The two with closed tickets stop after 50, as the index has them in order already.
+    // The two with closed tickets stop after 50, and any that were updated at the same moment as the 50th: the index has
+    // them by that time, so only those of one moment are sorted.
     const latest = tickets.filter(({ sql }) => / limit /.test(sql));
     assert.equal(latest.length, 2);
     for (const { sql, plan } of latest) assert.ok(!plan.includes("USE TEMP B-TREE FOR ORDER BY"), `${sql}\n${plan.join("\n")}`);
@@ -352,7 +388,7 @@ test("the board never counts, and reads no closed ticket beyond the 100", async 
     assert.equal((await board(page)).cards.length, 130);
   }
 
-  const filters = ["", "find=old", "find=SAM-1100", "type=task&type=issue", "person=none", "person=x&person=none", "repo=none", "repo=x&repo=none", "agent=true"];
+  const filters = ["", "find=old", "find=SAM-1100", "find=1100", "type=task&type=issue", "person=none", "person=x&person=none", "repo=none", "repo=x&repo=none", "agent=true"];
   for (const filter of filters) {
     for (const { sql, plan } of await plansOf(() => closed(`column=${column("released")}&${filter}`))) {
       const wide = plan.filter((step) => /work_items/.test(step) && !/\(team_id=\? AND (status|number)=\?\)|\(id=\?\)/.test(step));

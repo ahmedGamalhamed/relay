@@ -1,5 +1,5 @@
 // What a board gets: its columns, and of each ticket only what its card shows.
-import { and, asc, count, desc, eq, inArray, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { and, asc, count, desc, eq, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { agentName, CLOSED_STATUSES, FILTER_CHOICES, FILTER_LIMITS, OPEN_STATUSES, parseNumber, type Filter, type WorkStatus } from "@relay/shared";
 import type { BoardData, Card, CardState, ClosedData } from "../app/types";
 import type { Db } from "../db";
@@ -24,6 +24,8 @@ const { id, number, teamId, type, title, priority, status, columnId, place, assi
 const cardFields = { id, number, teamId, type, title, priority, status, columnId, place, assigneeId, repoId, createdAt, updatedAt, proof, mergedPr, blockedReason };
 type Row = Pick<typeof workItems.$inferSelect, keyof typeof cardFields>;
 type Claim = { workItemId: string | null; agent: string; since: number };
+
+const isClosed = (value: string) => CLOSED_STATUSES.some((one) => one === value);
 
 /** The tickets for one page, which only the workspace that has it can open. */
 async function openPage(db: Db, workspaceId: string, page: Page): Promise<{ teams: Team[]; where: Where }> {
@@ -58,14 +60,15 @@ const readClaims = (db: Db, workspaceId: string) =>
     .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active"), eq(sessions.actorType, "agent")))
     .orderBy(asc(sessions.startedAt), asc(sessions.id));
 
+/** block_work, and a person who closes a ticket, leave its claim open. So a claim comes after a reason, and says nothing on a closed one. */
 function stateOf(item: Row, claim: Claim | undefined): CardState | null {
-  if (claim) return { kind: "agent", agent: agentName(claim.agent), since: claim.since };
-  if (item.status === "blocked") return { kind: "blocked", reason: item.blockedReason };
+  if (item.status === "blocked") return { kind: "blocked", reason: item.blockedReason, ...(claim && { claimed: true }) };
+  if (claim && !isClosed(item.status)) return { kind: "agent", agent: agentName(claim.agent), since: claim.since };
   if (item.status !== "built" && item.status !== "released") return null;
   return { kind: "proof", verdict: readProof(item.proof)?.verdict ?? "none", pr: item.mergedPr };
 }
 
-function toCards(items: Row[], teams: Team[], columns: BoardColumn[], claims: Claim[]): Card[] {
+function toCards(items: Row[], teams: Team[], columns: BoardColumn[], claims: Claim[] = []): Card[] {
   const keys = new Map(teams.map((team) => [team.id, team.key]));
   const claimed = new Map(claims.map((claim) => [claim.workItemId, claim]));
   return items.map((item) => ({
@@ -102,15 +105,14 @@ export async function readBoard(db: Db, workspaceId: string, page: Page): Promis
 
 /** The column that a list of closed tickets is about. */
 function closedColumn(columns: BoardColumn[], shared: boolean, list: ClosedList): BoardColumn {
-  const isClosed = (column: BoardColumn) => CLOSED_STATUSES.includes(column.status);
   if (!shared) {
-    const column = columns.find((one) => one.id === list.status && isClosed(one));
+    const column = columns.find((one) => one.id === list.status && isClosed(one.status));
     if (!column) throw new Error(`Invalid status: use ${CLOSED_STATUSES.join(" or ")}`);
     return column;
   }
   const column = columns.find((one) => one.id === list.column);
   if (list.column && !column) throw new Error("Column not found");
-  if (!column || !isClosed(column)) throw new Error("Invalid column: name one of this board's closed columns");
+  if (!column || !isClosed(column.status)) throw new Error("Invalid column: name one of this board's closed columns");
   return column;
 }
 
@@ -138,20 +140,25 @@ function inTitle(word: string): SQL {
 
 const wordsOf = (find: string) => [...new Set(find.trim().split(/\s+/).filter(Boolean))];
 
-/** The conditions of a filter. What a choice names can be gone by now, and then it matches nothing. */
-async function matching(db: Db, workspaceId: string, { find = "", agent, ...choices }: Filter, claims: Claim[]): Promise<SQL | undefined> {
+/** The tickets that a number names: "ENG-42" one, and "42" that of every team. */
+async function numbered(db: Db, workspaceId: string, find: string): Promise<SQL | undefined> {
+  if (/^\s*\d+\s*$/.test(find)) return eq(workItems.number, Number(find));
+  const named = parseNumber(find) && (await ticketId(db, workspaceId, find));
+  return named ? eq(workItems.id, named) : undefined;
+}
+
+/** The conditions of a filter for closed tickets. What a choice names can be gone by now, and then it matches nothing. */
+async function matching(db: Db, workspaceId: string, { find = "", ...choices }: Filter): Promise<SQL | undefined> {
   const words = wordsOf(find);
-  const named = parseNumber(find) ? await ticketId(db, workspaceId, find) : null;
   const oneOf = (value: SQLWrapper, chosen: string[] | undefined) => (chosen?.length ? sql`${value} IN ${idList(chosen)}` : undefined);
   // Nobody can be saved as an empty text. For the repo it also keeps SQLite from its index, which has all customers' tickets without one.
   const orNone = (column: SQLWrapper) => sql`(CASE WHEN coalesce(${column}, '') = '' THEN 'none' ELSE ${column} END)`;
   return and(
-    words.length ? or(and(...words.map(inTitle)), named ? eq(workItems.id, named) : undefined) : undefined,
+    words.length ? or(and(...words.map(inTitle)), await numbered(db, workspaceId, find)) : undefined,
     oneOf(workItems.type, choices.type),
     oneOf(workItems.priority, choices.priority),
     oneOf(orNone(workItems.assigneeId), choices.person),
     oneOf(orNone(workItems.repoId), choices.repo),
-    agent ? inArray(workItems.id, idList(claims.flatMap((claim) => claim.workItemId ?? []))) : undefined,
   );
 }
 
@@ -159,14 +166,15 @@ async function matching(db: Db, workspaceId: string, { find = "", agent, ...choi
 export async function readClosed(db: Db, workspaceId: string, page: Page, list: ClosedList, filter: Filter, skip: number): Promise<ClosedData> {
   if (!Number.isSafeInteger(skip) || skip < 0) throw new Error("Invalid skip: use a whole number, 0 for the first");
   const { teams, where } = await openPage(db, workspaceId, page);
-  const [columns, claims] = await Promise.all([columnsFor(db, workspaceId, teams), readClaims(db, workspaceId)]);
+  const columns = await columnsFor(db, workspaceId, teams);
   const column = closedColumn(columns, teams.length === 1, list);
-  const which = and(shownIn(column, columns), await matching(db, workspaceId, filter, claims));
+  if (filter.agent) return { cards: [], total: 0 }; // an agent is only on open tickets
+  const which = and(shownIn(column, columns), await matching(db, workspaceId, filter));
   const [items, [{ many }]] = await db.batch([
     latest(db, workspaceId, column.status, where, which).offset(skip),
     db.select({ many: count() }).from(workItems).where(and(having(workspaceId, [column.status], where), which)),
   ]);
-  return { cards: toCards(items, teams, columns, claims), total: many };
+  return { cards: toCards(items, teams, columns), total: many };
 }
 
 /** The page that an address names. With a team, `repo` is one of its filters. */
