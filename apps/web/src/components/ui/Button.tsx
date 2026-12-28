@@ -19,6 +19,9 @@ export const buttonClass = (kind: Kind = "main", size: Size = "large") =>
 /** For a button with aria-disabled. It keeps focus, which a disabled one loses. */
 export const dimmed = "aria-disabled:cursor-default aria-disabled:opacity-50";
 
+/** Makes a small button big enough for a finger on a phone. */
+export const touch = "min-h-11 lg:min-h-9";
+
 export function LinkButton({ href, kind, size, children }: { href: string; kind?: Kind; size?: Size; children: ReactNode }) {
   return <a href={href} className={buttonClass(kind, size)}>{children}</a>;
 }

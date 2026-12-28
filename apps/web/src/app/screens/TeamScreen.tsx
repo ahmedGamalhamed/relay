@@ -1,7 +1,7 @@
 // A team's board and its Triage. With one team these are the workspace's own, so then neither says "team".
 import { useEffect, useState } from "react";
 import { Link, Navigate, useLocation, useParams } from "react-router";
-import { Button, buttonClass } from "../../components/ui/Button";
+import { Button, buttonClass, touch } from "../../components/ui/Button";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { useApi, useWorkspace } from "../api";
 import { Board, Filters, NO_FILTER, passes, useBoard } from "../Board";
@@ -51,7 +51,7 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
   return (
     <>
       <PageHead title={me.teams.length > 1 ? team.name : "Board"}>
-        <Link to={`/app/settings/teams/${team.key}`} className={buttonClass("quiet", "small")}>Edit columns</Link>
+        <Link to={`/app/settings/teams/${team.key}`} className={`${buttonClass("quiet", "small")} ${touch}`}>Edit columns</Link>
       </PageHead>
       <ErrorNote message={error?.message} retry={reload} className="mb-6" />
       <Filters filter={filter} onChange={setFilter}>

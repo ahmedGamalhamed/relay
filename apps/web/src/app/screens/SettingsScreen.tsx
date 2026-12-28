@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import { Button, dimmed } from "../../components/ui/Button";
+import { Button, dimmed, touch } from "../../components/ui/Button";
 import { CopyButton } from "../../components/ui/CodeBox";
 import Dialog from "../../components/ui/Dialog";
 import { Field, Input, Select } from "../../components/ui/controls";
@@ -228,13 +228,13 @@ function Teams() {
             {several && (
               <div className="flex items-center gap-2">
                 <Movers name={name} at={at} last={me.teams.length - 1} busy={busy} onMove={(position) => send(id, { method: "PATCH", body: { position } })} />
-                <Button kind="quiet" className={dimmed} aria-disabled={busy} aria-label={`${mine ? "Leave" : "Join"} ${name}`} onClick={() => send(`${id}/members/me`, { method: mine ? "DELETE" : "POST" })}>{mine ? "Leave" : "Join"}</Button>
+                <Button kind="quiet" className={`${dimmed} ${touch}`} aria-disabled={busy} aria-label={`${mine ? "Leave" : "Join"} ${name}`} onClick={() => send(`${id}/members/me`, { method: mine ? "DELETE" : "POST" })}>{mine ? "Leave" : "Join"}</Button>
               </div>
             )}
           </li>
         ))}
       </ul>
-      <Button className="mt-4" onClick={() => setCreating(true)}>New team</Button>
+      <Button className={`mt-4 ${touch}`} onClick={() => setCreating(true)}>New team</Button>
       {creating && <NewTeamDialog onClose={() => setCreating(false)} />}
     </Panel>
   );

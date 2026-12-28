@@ -3,14 +3,14 @@ import { COLUMN_NAMES, suggestKey, WORK_STATUSES } from "@relay/shared";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { Button, buttonClass, dimmed } from "../../components/ui/Button";
+import { Button, buttonClass, dimmed, touch } from "../../components/ui/Button";
 import Dialog from "../../components/ui/Dialog";
 import { Field, Input, Select } from "../../components/ui/controls";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useAction, useApi, useWorkspace } from "../api";
 import FormDialog from "../FormDialog";
 import { boardPath, changedFields, columnAfter, isMissing } from "../logic";
-import { Missing, PageHead, Panel, Status, usePageTitle } from "../parts";
+import { Missing, PageHead, Panel, passFocusTo, Status, usePageTitle } from "../parts";
 import type { Column, Team, TriageData } from "../types";
 import { ToKey } from "./TeamScreen";
 
@@ -123,9 +123,9 @@ function Settings({ team }: { team: Team }) {
   const columns = me.columns.filter((column) => column.teamId === team.id);
   return (
     <div className="max-w-[760px]">
-      <PageHead title={team.name} note={<><Link to="/app/settings" className="hover:text-fg">Settings</Link> · Key {team.key}</>}>
-        <Link to={boardPath(team)} className={buttonClass("quiet", "small")}>Open board</Link>
-        <Button kind="quiet" onClick={() => setEditing(true)}>Edit</Button>
+      <PageHead title={team.name} note={<><Link to="/app/settings" className="inline-flex min-h-11 items-center hover:text-fg lg:min-h-0">Settings</Link> · Key {team.key}</>}>
+        <Link to={boardPath(team)} className={`${buttonClass("quiet", "small")} ${touch}`}>Open board</Link>
+        <Button className={touch} kind="quiet" onClick={() => setEditing(true)}>Edit</Button>
       </PageHead>
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
         <Columns team={team} columns={columns} />
@@ -174,6 +174,10 @@ function Columns({ team, columns }: { team: Team; columns: Column[] }) {
       await api(`columns/${column.id}`, body ? { method: "PATCH", body } : { method: "DELETE" });
       await refresh();
     });
+  // The button that was pressed goes with its column, so focus moves to the heading, unless the person has moved on.
+  const remove = async (column: Column) => {
+    if ((await change(column)) && document.activeElement === document.body) passFocusTo(document.querySelector("h1"));
+  };
   const next = deleting && columns.some(({ id }) => id === deleting.id) ? columnAfter(columns, deleting.id) : undefined;
   return (
     <Panel title="Columns">
@@ -192,19 +196,19 @@ function Columns({ team, columns }: { team: Team; columns: Column[] }) {
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {same.length > 1 && <Movers name={column.name} at={same.indexOf(column)} last={same.length - 1} busy={busy} onMove={(position) => void change(column, { position })} />}
-                {!off && <Button kind="quiet" className={dimmed} aria-disabled={busy} aria-label={`${column.hidden ? "Show" : "Hide"} ${column.name}`} onClick={() => { if (!busy) void change(column, { hidden: !column.hidden }); }}>{column.hidden ? "Show" : "Hide"}</Button>}
-                <Button kind="quiet" disabled={busy} aria-label={`Rename ${column.name}`} onClick={() => setRenaming(column)}>Rename</Button>
-                {same.length > 1 && <Button kind="danger" disabled={busy} aria-label={`Delete ${column.name}`} onClick={() => setDeleting(column)}>Delete</Button>}
+                {!off && <Button kind="quiet" className={`${dimmed} ${touch}`} aria-disabled={busy} aria-label={`${column.hidden ? "Show" : "Hide"} ${column.name}`} onClick={() => { if (!busy) void change(column, { hidden: !column.hidden }); }}>{column.hidden ? "Show" : "Hide"}</Button>}
+                <Button className={touch} kind="quiet" disabled={busy} aria-label={`Rename ${column.name}`} onClick={() => setRenaming(column)}>Rename</Button>
+                {same.length > 1 && <Button className={touch} kind="danger" disabled={busy} aria-label={`Delete ${column.name}`} onClick={() => setDeleting(column)}>Delete</Button>}
               </div>
             </li>
           );
         })}
       </ul>
-      <Button className="mt-4" onClick={() => setAdding(true)}>Add column</Button>
+      <Button className={`mt-4 ${touch}`} onClick={() => setAdding(true)}>Add column</Button>
       {adding && <AddColumn team={team} onClose={() => setAdding(false)} />}
       {renaming && <RenameColumn column={renaming} onClose={() => setRenaming(null)} />}
       {deleting && next && (
-        <Ask title={`Delete ${deleting.name}?`} action="Delete column" onYes={() => void change(deleting)} onClose={() => setDeleting(null)}>
+        <Ask title={`Delete ${deleting.name}?`} action="Delete column" onYes={() => void remove(deleting)} onClose={() => setDeleting(null)}>
           Its tickets move to {next.name}, which also counts as {COLUMN_NAMES[deleting.status]}.
         </Ask>
       )}
@@ -271,7 +275,7 @@ function Triage({ team, backlog }: { team: Team; backlog: string }) {
   return (
     <Panel title="Triage">
       <p className="text-sm leading-relaxed text-muted">{team.triage ? "New work from agents waits in Triage until someone sorts it." : `Triage is off. New work from agents goes to ${backlog}.`}</p>
-      <Button kind="quiet" className={`mt-4 ${dimmed}`} aria-disabled={busy} onClick={() => { if (!busy) team.triage ? setAsking(true) : void turn(true); }}>{team.triage ? "Turn off Triage" : "Turn on Triage"}</Button>
+      <Button kind="quiet" className={`mt-4 ${dimmed} ${touch}`} aria-disabled={busy} onClick={() => { if (!busy) team.triage ? setAsking(true) : void turn(true); }}>{team.triage ? "Turn off Triage" : "Turn on Triage"}</Button>
       <ErrorNote message={error} className="mt-4" />
       {asking && (
         <Ask title="Turn off Triage?" action="Turn off" onYes={() => void turn(false)} onClose={() => setAsking(false)}>
@@ -290,7 +294,7 @@ function Delete({ team }: { team: Team }) {
   return (
     <Panel title="Delete team">
       <p className="text-sm leading-relaxed text-muted">{only ? "This is the only team, so it can't be deleted." : owner ? "You choose the team that gets its tickets and repos." : "Only an owner can delete a team."}</p>
-      {!only && owner && <Button kind="danger" className="mt-4" onClick={() => setDeleting(true)}>Delete team</Button>}
+      {!only && owner && <Button kind="danger" className={`mt-4 ${touch}`} onClick={() => setDeleting(true)}>Delete team</Button>}
       {deleting && <DeleteTeam team={team} onClose={() => setDeleting(false)} />}
     </Panel>
   );
