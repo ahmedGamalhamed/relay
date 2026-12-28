@@ -53,7 +53,7 @@ function NoteList({ kind, hint, repoId, refresh, onChanged }: { kind: keyof type
 }
 
 export function ContextAndRules({ repoId, refresh, onChanged }: { repoId?: string; refresh?: number; onChanged?: () => void }) {
-  const where = repoId ? "this project" : "every project";
+  const where = repoId ? "this repo" : "every repo";
   return (
     <div className="grid items-start gap-10 xl:grid-cols-2">
       <NoteList kind="context" hint={`What agents should know about ${where}.`} repoId={repoId} refresh={refresh} onChanged={onChanged} />
@@ -67,7 +67,7 @@ export default function ContextScreen() {
   const changed = () => setTick((n) => n + 1);
   return (
     <>
-      <PageHead title="Context and rules" note="Every agent gets these with its task, in all your projects." />
+      <PageHead title="Context and rules" note="Every agent gets these with its task, in all your repos." />
       <ContextAndRules refresh={tick} onChanged={changed} />
       <div className="mt-10"><NotesPanel refresh={tick} onChanged={changed} /></div>
       <RecentChanges refresh={tick} onChanged={changed} />

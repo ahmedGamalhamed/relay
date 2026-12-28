@@ -8,7 +8,7 @@ import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { siteName } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
 import FormDialog from "../FormDialog";
-import { agentName, ago, capitalize, changedFields, closedIn, count, latestOf, mergeLabel, moved, workPath } from "../logic";
+import { agentName, ago, capitalize, changedFields, closedIn, count, isMissing, latestOf, mergeLabel, moved, workPath } from "../logic";
 import { CaptureDialog } from "../Overlays";
 import { Checks, Missing, Named, PageHead, Panel, Status, useKeptFocus, useWho, Verdict, WorkList } from "../parts";
 import type { GithubData, Repo, RepoData, Untracked, WorkItem } from "../types";
@@ -19,12 +19,12 @@ import { RecentChanges } from "./RecentChanges";
 const tabs = ["board", "list", "issues", "github", "context", "notes"] as const;
 const tabNames = { board: "Board", list: "List", issues: "Issues", github: "GitHub", context: "Context", notes: "Notes" };
 
-export default function ProjectScreen() {
+export default function RepoScreen() {
   const { slug = "" } = useParams();
-  return <ProjectView key={slug} slug={slug} />;
+  return <RepoView key={slug} slug={slug} />;
 }
 
-function ProjectView({ slug }: { slug: string }) {
+function RepoView({ slug }: { slug: string }) {
   const { refresh } = useWorkspace();
   const [dragging, setDragging] = useState<string | null>(null);
   const [saving, setSaving] = useState(0); // Moves on their way. A second card can be dropped before the first is saved.
@@ -38,8 +38,8 @@ function ProjectView({ slug }: { slug: string }) {
   const move = useAction();
   const [tick, setTick] = useState(0);
   const changed = () => setTick((n) => n + 1);
-  if (error?.status === 404) return <Missing title="This project doesn't exist"><p>It may be in another workspace.</p></Missing>;
-  if (!data) return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="project" />;
+  if (isMissing(error)) return <Missing title="This repo doesn't exist"><p>It may be in another workspace.</p></Missing>;
+  if (!data) return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="repo" />;
 
   const { repo } = data;
   const issuesOnly = tab === "issues";
@@ -76,7 +76,7 @@ function ProjectView({ slug }: { slug: string }) {
           <div className="mt-4"><GithubSignIn /></div>
         </Panel>
       )}
-      <nav aria-label="Project" className="-mx-5 mb-6 flex overflow-x-auto border-b border-line px-5 lg:-mx-9 lg:px-9">
+      <nav aria-label="Repo" className="-mx-5 mb-6 flex overflow-x-auto border-b border-line px-5 lg:-mx-9 lg:px-9">
         {tabs.map((name) => (
           <button key={name} type="button" aria-current={tab === name ? "page" : undefined} onClick={() => setParams(name === "board" ? {} : { tab: name })}
             className={`min-h-11 shrink-0 cursor-pointer border-b px-3 text-sm transition-colors focus-visible:-outline-offset-2 ${tab === name ? "border-fg text-fg" : "border-transparent text-muted hover:text-fg"}`}>{tabNames[name]}</button>
@@ -100,13 +100,13 @@ function ProjectView({ slug }: { slug: string }) {
       {tab === "github" && (repo.repoUrl ? <Github slug={slug} /> : (
         <Empty title="Connect a GitHub repo">
           <p>Add the repo's address to see its branches, pull requests and issues here.</p>
-          <Button className="mt-5" onClick={() => setEditing(true)}>Add repo</Button>
+          <Button className="mt-5" onClick={() => setEditing(true)}>Add address</Button>
         </Empty>
       ))}
       {tab === "context" && <><ContextAndRules repoId={repo.id} refresh={tick} onChanged={changed} /><RecentChanges repoId={repo.id} refresh={tick} onChanged={changed} /></>}
       {tab === "notes" && <><NotesPanel repoId={repo.id} refresh={tick} onChanged={changed} /><RecentChanges repoId={repo.id} refresh={tick} onChanged={changed} /></>}
       {adding && <CaptureDialog adding={issuesOnly ? "issue" : "work"} repoId={repo.id} status={adding} onClose={() => setAdding(null)} />}
-      {editing && <EditProject repo={repo} onClose={() => setEditing(false)} />}
+      {editing && <EditRepo repo={repo} onClose={() => setEditing(false)} />}
     </>
   );
 }
@@ -137,7 +137,7 @@ function Filters({ filter, onChange, issuesOnly, children }: { filter: Filter; o
   );
 }
 
-function EditProject({ repo, onClose }: { repo: Repo; onClose: () => void }) {
+function EditRepo({ repo, onClose }: { repo: Repo; onClose: () => void }) {
   const { refresh } = useWorkspace();
   // As the dialog opened. Only what changed is sent: "yes" starts a check on GitHub, the page can be a moment old, and
   // nobody else's change since is undone.
@@ -158,7 +158,7 @@ function EditProject({ repo, onClose }: { repo: Repo; onClose: () => void }) {
   return (
     <FormDialog
       title={`Edit ${repo.name}`}
-      action="Save project"
+      action="Save repo"
       onClose={onClose}
       save={async () => {
         const change = changedFields(before, now);

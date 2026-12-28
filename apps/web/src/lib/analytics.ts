@@ -34,14 +34,15 @@ const screens = new Map([
   ["settings", "Settings"],
 ]);
 const named = new Map([
-  ["projects", "Project"],
+  ["repos", "Repo"],
+  ["projects", "Repo"], // its address from before, which leads to the one above
   ["work", "Ticket"],
   ["topics", "Topic"],
 ]);
 
 const inApp = (path: string) => /^\/app(\/|$)/.test(path);
 
-/** An app screen without the ticket, project or topic it shows. An address we don't know may hold anything, so none of it is kept. */
+/** An app screen without the ticket, repo or topic it shows. An address we don't know may hold anything, so none of it is kept. */
 function appScreen(path: string) {
   const [first = "", name, ...more] = path.split("/").slice(2);
   if (!name && !more.length && screens.has(first)) return { path: first ? `/app/${first}` : "/app", title: screens.get(first)! };

@@ -56,7 +56,7 @@ export function CaptureDialog({ repoId: first, adding, status: column = "backlog
   if (!me.repos.length) {
     return (
       <Dialog title="Capture work" onClose={onClose}>
-        <p className="text-sm text-muted">There's no project to save it in yet. Your agent creates one the first time it opens a repo, or you can make one with New project on Home.</p>
+        <p className="text-sm text-muted">There's no repo to save it in yet. Your agent adds one the first time it opens it, or you can add one with Add repo on Home.</p>
       </Dialog>
     );
   }
@@ -74,7 +74,7 @@ export function CaptureDialog({ repoId: first, adding, status: column = "backlog
       <Field label="What needs to happen?"><Input required value={title} onChange={(event) => setTitle(event.target.value)} /></Field>
       <div className="grid gap-4 sm:grid-cols-2">
         {!adding && (
-          <Field label="Project">
+          <Field label="Repo">
             <Select value={repoId} onChange={(event) => setChosen(event.target.value)}>
               {me.repos.map((repo) => <option key={repo.id} value={repo.id}>{repo.name}</option>)}
             </Select>
@@ -97,19 +97,19 @@ export function CaptureDialog({ repoId: first, adding, status: column = "backlog
   );
 }
 
-export function NewProjectDialog({ onClose }: { onClose: () => void }) {
+export function AddRepoDialog({ onClose }: { onClose: () => void }) {
   const { refresh } = useWorkspace();
   const navigate = useNavigate();
   const [name, setName] = useState("");
   return (
     <FormDialog
-      title="New project"
-      action="Create project"
+      title="Add repo"
+      action="Add repo"
       onClose={onClose}
       save={async () => {
         const repo = await api<Repo>("repos", { method: "POST", body: { name } });
         await refresh();
-        navigate(`/app/projects/${repo.slug}`);
+        navigate(`/app/repos/${repo.slug}`);
       }}
     >
       <Field label="Name"><Input required value={name} onChange={(event) => setName(event.target.value)} /></Field>

@@ -1,15 +1,18 @@
-import { BrowserRouter, Route, Routes } from "react-router";
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router";
+import { repoAddress } from "./logic";
 import { Missing } from "./parts";
 import ConnectScreen from "./screens/ConnectScreen";
 import ContextScreen from "./screens/ContextScreen";
 import { InviteScreen, SignInScreen } from "./screens/entry";
 import { HomeScreen, InboxScreen, InFlightScreen, NeedsYouScreen, NotificationsScreen } from "./screens/lists";
-import ProjectScreen from "./screens/ProjectScreen";
+import RepoScreen from "./screens/RepoScreen";
 import SettingsScreen from "./screens/SettingsScreen";
 import TopicScreen from "./screens/TopicScreen";
 import TopicsScreen from "./screens/TopicsScreen";
 import WorkScreen from "./screens/WorkScreen";
 import Shell from "./Shell";
+
+const ToRepo = () => <Navigate replace to={repoAddress(useLocation())} />;
 
 /** Sign-in, invites and the workspace. The addresses are in emails and notifications, so they must keep working. */
 export default function App() {
@@ -29,7 +32,8 @@ export default function App() {
           <Route path="notifications" element={<NotificationsScreen />} />
           <Route path="connect" element={<ConnectScreen />} />
           <Route path="settings" element={<SettingsScreen />} />
-          <Route path="projects/:slug" element={<ProjectScreen />} />
+          <Route path="repos/:slug" element={<RepoScreen />} />
+          <Route path="projects/:slug" element={<ToRepo />} />
           <Route path="work/:id" element={<WorkScreen />} />
           <Route path="*" element={<Missing title="There's nothing at this address" />} />
         </Route>

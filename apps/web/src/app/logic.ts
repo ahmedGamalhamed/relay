@@ -1,5 +1,6 @@
 // The app's rules that need no browser, so the tests can run them.
 import { PASSED, readProof, type Proof } from "../lib/proof.ts";
+import type { HomeData, Me } from "./types.ts";
 
 /** Where to send someone whose session ended, so they come back to the same screen. */
 export function signInPath({ pathname, search }: { pathname: string; search: string }) {
@@ -60,6 +61,23 @@ export function errorText(reply: string, status: number) {
     // Not from our API.
   }
   return `Something went wrong (error ${status}). Try again.`;
+}
+
+/** The page a repo has now, for its address from when repos were called projects. */
+export const repoAddress = ({ pathname, search, hash }: { pathname: string; search: string; hash: string }) =>
+  pathname.replace("/app/projects/", "/app/repos/") + search + hash;
+
+/** Whether what was asked for isn't there. An old Worker answers "Not found" for an address it doesn't know. */
+export const isMissing = (error: { status: number; message: string } | null) => error?.status === 404 && error.message !== "Not found";
+
+type OldReply = Record<string, unknown>;
+/** The reply of `me`. An old Worker, which a new page can get during a deploy, calls repos projects and has no teams. */
+export function readMe({ projects, ...me }: OldReply): Me {
+  return { ...me, repos: me.repos ?? projects ?? [], teams: me.teams ?? [], columns: me.columns ?? [] } as Me;
+}
+/** The same for Home's. */
+export function readHome({ projects, backlogByProject, ...home }: OldReply): HomeData {
+  return { ...home, repos: home.repos ?? projects ?? [], ...(backlogByProject !== undefined && { backlogByRepo: backlogByProject }) } as HomeData;
 }
 
 export const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);

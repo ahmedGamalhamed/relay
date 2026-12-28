@@ -8,7 +8,7 @@ import { LogoMark } from "../components/ui/Logo";
 import { trackScreen, trackSignIn } from "../lib/analytics";
 import { siteName } from "../lib/site";
 import { api, useAction, WorkspaceContext, type ApiError } from "./api";
-import { opensCapture } from "./logic";
+import { opensCapture, readMe } from "./logic";
 import { MergeNotice } from "./MergeNotice";
 import { CaptureDialog, SearchDialog } from "./Overlays";
 import type { Me } from "./types";
@@ -57,10 +57,10 @@ function Sidebar({ me, onSearch, onCapture }: { me: Me; onSearch: () => void; on
           </NavLink>
         ))}
       </nav>
-      <nav aria-label="Projects" className="grid gap-0.5">
-        <p className="px-2.5 pb-1 text-[13px] text-faint">Projects</p>
+      <nav aria-label="Repos" className="grid gap-0.5">
+        <p className="px-2.5 pb-1 text-[13px] text-faint">Repos</p>
         {me.repos.map((repo) => (
-          <NavLink key={repo.id} to={`/app/projects/${repo.slug}`} className={linkClass}><span className="truncate">{repo.name}</span></NavLink>
+          <NavLink key={repo.id} to={`/app/repos/${repo.slug}`} className={linkClass}><span className="truncate">{repo.name}</span></NavLink>
         ))}
         {!me.repos.length && <p className="px-2.5 text-[13px] text-faint">None yet</p>}
       </nav>
@@ -89,7 +89,7 @@ export default function Shell() {
   const load = useCallback(async () => {
     setFailed(null);
     try {
-      setMe(await api<Me>("me"));
+      setMe(readMe(await api("me")));
     } catch (error) {
       setFailed(error as ApiError);
     }
@@ -139,7 +139,7 @@ export default function Shell() {
   // Only close what's still open: the menu closes itself after it has opened Search.
   const close = (which: typeof open) => () => setOpen((now) => (now === which ? null : now));
   const sidebar = <Sidebar me={me} onSearch={() => setOpen("search")} onCapture={() => setOpen("capture")} />;
-  const repoId = me.repos.find((repo) => pathname === `/app/projects/${repo.slug}`)?.id;
+  const repoId = me.repos.find((repo) => pathname === `/app/repos/${repo.slug}`)?.id;
   const iconButton = "flex size-11 cursor-pointer items-center justify-center rounded-lg hover:bg-raised";
   return (
     <WorkspaceContext.Provider value={{ me, version, refresh }}>

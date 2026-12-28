@@ -121,7 +121,7 @@ export default function TopicsScreen() {
   };
   return (
     <>
-      <PageHead title="Topics" note="What your agents learned about a subject, for every project.">
+      <PageHead title="Topics" note="What your agents learned about a subject, for every repo.">
         <Button kind="quiet" aria-pressed={showRemoved} onClick={() => setShowRemoved(!showRemoved)}>{showRemoved ? "Hide removed" : "Removed"}</Button>
         <Button onClick={() => {
           void removed.reload();
@@ -132,7 +132,7 @@ export default function TopicsScreen() {
       {/* The removed list counts too: without it, adding can't offer to restore a name. */}
       <ErrorNote message={(live.error ?? removed.error)?.message} retry={reload} className="mb-4" />
       {!list.data && !list.error && <Loading what="topics" />}
-      {list.data && !list.data.length && <p className="rounded-xl border border-dashed border-line px-4 py-5 text-sm text-faint">{showRemoved ? "No removed topics" : "No topics yet. Your agents add one when they learn something another project could use."}</p>}
+      {list.data && !list.data.length && <p className="rounded-xl border border-dashed border-line px-4 py-5 text-sm text-faint">{showRemoved ? "No removed topics" : "No topics yet. Your agents add one when they learn something another repo could use."}</p>}
       <div className="grid gap-4">
         {list.data?.map((topic) => showRemoved ? (
           <article key={topic.id} className={card}>

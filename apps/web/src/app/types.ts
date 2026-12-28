@@ -1,3 +1,4 @@
+import type { WorkStatus } from "@relay/shared";
 import type { Facts } from "../lib/facts";
 import type { Proof } from "../lib/proof";
 
@@ -13,6 +14,21 @@ export type Repo = {
   requiredChecks: string[];
   requireProof: boolean;
 };
+
+export type Team = {
+  id: string;
+  name: string;
+  key: string;
+  triage: boolean;
+  position: number;
+  /** Whether this person is in it. */
+  mine: boolean;
+  /** Tickets in Triage. Counted only for the teams in the sidebar. */
+  inTriage: number;
+};
+
+/** A column of a team's board. Its status is what agents and merges go by. */
+export type Column = { id: string; teamId: string; name: string; status: WorkStatus; position: number; hidden: boolean };
 
 export type Handoff = {
   id: string;
@@ -78,9 +94,10 @@ export type HomeData = {
   next: WorkItem[];
   inbox: WorkItem[];
   inFlight: (Session & { workItem: { number: string | null; title: string; status: string } | null })[];
-  /** Only counted, here and by repo id. Not in an old Worker's reply, which a new page can get during a deploy. */
+  /** Only counted, here and by the id of the repo and of the team. Not in an old Worker's reply, which a new page can get during a deploy. */
   backlog?: number;
   backlogByRepo?: Record<string, number>;
+  backlogByTeam?: Record<string, number>;
 };
 
 export type Page = { id: string; title: string; body: string; enforcement?: string | null };
@@ -135,6 +152,8 @@ export type Me = {
   user: { id: string; name: string; email: string; role: string; githubLinked: boolean };
   workspace: { id: string; name: string; plan: string; subscriptionStatus: string };
   repos: Repo[];
+  teams: Team[];
+  columns: Column[];
   members: { id: string; role: string; user: { id: string; name: string; email: string } | null }[];
   workspaces: { id: string; name: string; role: string }[];
   paddle: { enabled: boolean; clientToken: string | null; environment: "production" | "sandbox"; prices: { monthly: string | null; yearly: string | null } };

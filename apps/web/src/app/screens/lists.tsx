@@ -1,11 +1,11 @@
 // Home and the screens that are one list.
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Link } from "react-router";
 import { Button, buttonClass, dimmed } from "../../components/ui/Button";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { ago, backlogOf, backlogWithoutRepo, count, reposKey, tooSoonAfterChange, workPath } from "../logic";
-import { NewProjectDialog } from "../Overlays";
+import { ago, backlogOf, backlogWithoutRepo, count, readHome, reposKey, tooSoonAfterChange, workPath } from "../logic";
+import { AddRepoDialog } from "../Overlays";
 import { Named, PageHead, Panel, passFocusTo, useKeptFocus, WorkList } from "../parts";
 import ConnectScreen from "./ConnectScreen";
 import type { HomeData, Notification, WorkItem } from "../types";
@@ -52,7 +52,8 @@ function passFocusOn(box: HTMLElement, decided: boolean) {
 /** Home's data, for the screens that show it. */
 function useHome() {
   const { me, refresh } = useWorkspace();
-  const home = useApi<HomeData>("home", { live: true });
+  const reply = useApi<Record<string, unknown>>("home", { live: true });
+  const home = { ...reply, data: useMemo(() => reply.data && readHome(reply.data), [reply.data]) };
   useKeptFocus();
   // The sidebar and the lists take repos from `me`, which doesn't refresh by itself. Runs only when Home's repos
   // change, so it asks once even if `me` still differs afterwards.
@@ -134,7 +135,7 @@ function Backlog({ home }: { home: HomeData }) {
         <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
           {having.map(({ repo, many }) => (
             <li key={repo.id}>
-              <Link to={`/app/projects/${repo.slug}`} className="flex min-h-11 items-center justify-between gap-4 px-4 py-2 text-sm transition-colors hover:bg-raised focus-visible:-outline-offset-2">
+              <Link to={`/app/repos/${repo.slug}`} className="flex min-h-11 items-center justify-between gap-4 px-4 py-2 text-sm transition-colors hover:bg-raised focus-visible:-outline-offset-2">
                 <span className="min-w-0 break-words">{repo.name}</span>
                 <span className="shrink-0 text-muted">{count(many, "ticket")}</span>
               </Link>
@@ -159,16 +160,16 @@ function Dashboard() {
   const groups: [string, WorkItem[], typeof followUpActions?][] = data ? [["Needs you", data.needsYou], ["Active", data.active], ["Next", data.next], ["Triage", data.inbox, followUpActions]] : [];
   return (
     <>
-      <PageHead title="What needs attention" note="Projects, blocked work, and sessions on every computer.">
-        <Button onClick={() => setCreating(true)}>New project</Button>
+      <PageHead title="What needs attention" note="Repos, blocked work, and sessions on every computer.">
+        <Button onClick={() => setCreating(true)}>Add repo</Button>
       </PageHead>
       <ErrorNote message={error?.message} retry={reload} className="mb-6" />
       {!data && !error && <Loading what="your work" />}
       {data && !me.repos.length && (
-        <Empty title="Your projects appear here">
+        <Empty title="Your repos appear here">
           {me.agentConnected
-            ? <p>Start a session in a repo. In a repo that Versolle doesn't know yet, ask your agent to track the work there, and it creates the project, with the rules, context, notes and tasks your agents share.</p>
-            : <p>Connect your coding agent and it creates a project for each repo it works in, with the rules, context, notes and tasks your agents share.</p>}
+            ? <p>Start a session in a repo. In a repo that Versolle doesn't know yet, ask your agent to track the work there, and it adds the repo, with the rules, context, notes and tasks your agents share.</p>
+            : <p>Connect your coding agent and it adds each repo it works in, with the rules, context, notes and tasks your agents share.</p>}
           {!me.agentConnected && <Link to="/app/connect" className={`mt-5 ${buttonClass("main", "small")}`}>Connect your coding agent</Link>}
         </Empty>
       )}
@@ -188,7 +189,7 @@ function Dashboard() {
           </Panel>
         </div>
       )}
-      {creating && <NewProjectDialog onClose={() => setCreating(false)} />}
+      {creating && <AddRepoDialog onClose={() => setCreating(false)} />}
     </>
   );
 }

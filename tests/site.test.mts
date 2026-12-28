@@ -319,14 +319,14 @@ test("the docs say what the plugin's words mean, which checks count and what it 
     assert.ok(docs.includes(words), words);
   }
   for (const id of ["plugin-privacy", "plugin-off"]) assert.ok(repo("apps/web/src/app/screens/ConnectScreen.tsx").includes(`href="/docs#${id}"`), `the Connect page links to ${id}`);
-  const project = repo("apps/web/src/app/screens/ProjectScreen.tsx");
-  for (const label of ["Checks that prove a task", "Require proof before a task is built"]) assert.ok(project.includes(label), label);
+  const settings = repo("apps/web/src/app/screens/RepoScreen.tsx");
+  for (const label of ["Checks that prove a task", "Require proof before a task is built"]) assert.ok(settings.includes(label), label);
 });
 
 test("the pages say that the plugin creates no project by itself, and how to add a repo", () => {
   const connect = repo("apps/web/src/app/screens/ConnectScreen.tsx");
-  assert.ok(connect.includes("In a repo that Versolle doesn't know yet, ask Claude to track the work there, and it creates the project."));
-  assert.ok(connect.includes("A new repo gets its project when you ask Claude to track work there."));
+  assert.ok(connect.includes("In a repo that Versolle doesn't know yet, ask Claude to track the work there, and it adds the repo."));
+  assert.ok(connect.includes("A new repo is added when you ask Claude to track work there."));
   for (const file of ["README.md", "apps/web/src/components/site/DocsPage.tsx"]) {
     assert.ok(repo(file).includes("In a repo without a project, the plugin creates nothing. Claude adds the repo when you ask it to track work there."), file);
   }

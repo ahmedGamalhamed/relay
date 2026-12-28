@@ -77,7 +77,7 @@ function WorkView({ id }: { id: string }) {
         note={
           <>
             <span className="flex flex-wrap gap-x-2 gap-y-1">
-              {repo && <><Link to={`/app/projects/${repo.slug}`} className="min-w-0 break-words hover:text-fg">{repo.name}</Link><span aria-hidden>·</span></>}
+              {repo && <><Link to={`/app/repos/${repo.slug}`} className="min-w-0 break-words hover:text-fg">{repo.name}</Link><span aria-hidden>·</span></>}
               <span>{capitalize(item.type)}</span>
               {repo?.repoUrl && <><span aria-hidden>·</span><a href={branch ? `${repo.repoUrl.replace(/\/$/, "")}/tree/${branch}` : repo.repoUrl} target="_blank" rel="noreferrer" className="min-w-0 break-words hover:text-fg">{branch ? `Branch ${branch}` : "Open repo"}</a></>}
               {merged && <><span aria-hidden>·</span>{item.mergedUrl ? <a href={item.mergedUrl} target="_blank" rel="noreferrer" className="hover:text-fg">{merged}</a> : <span>{merged}</span>}</>}
@@ -244,8 +244,8 @@ function AskAboutReleases({ slug, onAnswer }: { slug: string; onAnswer: (answer:
   };
   return (
     <Panel>
-      <h2 className="text-sm font-medium">Does merging to main release this project?</h2>
-      <p className="mt-1 text-[13px] text-muted">You can change this in the project's settings.</p>
+      <h2 className="text-sm font-medium">Does merging to main release this repo?</h2>
+      <p className="mt-1 text-[13px] text-muted">You can change this under Edit on the repo's page.</p>
       <div ref={buttons} className="mt-4 flex flex-wrap gap-2">
         <Button className={dimmed} aria-disabled={busy} onClick={() => send("yes")}>Yes, release merged tickets</Button>
         <Button kind="quiet" className={dimmed} aria-disabled={busy} onClick={() => send("no")}>No</Button>

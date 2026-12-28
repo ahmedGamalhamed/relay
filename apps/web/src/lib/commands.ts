@@ -62,17 +62,17 @@ export function connectPrompts(mcpUrl: string, token: string) {
     ]);
   const prompt = (agent: string, install: string, closing = `From the next session on, every repo on this computer uses Versolle on its own.`) =>
     [
-      `Connect this computer to Versolle, the shared memory and task tracker for my coding agents, and set up this repo's project in it. Do every step yourself; I won't do anything by hand.`,
+      `Connect this computer to Versolle, the shared memory and task tracker for my coding agents, and add this repo to it. Do every step yourself; I won't do anything by hand.`,
       ``,
       `1. Install it for every repo on this computer. ${install}`,
       ``,
-      `2. Set up this repo's project now. The new tools only load in your next session, so send one HTTP POST to ${mcpUrl} with the headers "Authorization: Bearer ${token}" and "Content-Type: application/json", and this body with the <...> values filled in:`,
+      `2. Add this repo now. The new tools only load in your next session, so send one HTTP POST to ${mcpUrl} with the headers "Authorization: Bearer ${token}" and "Content-Type: application/json", and this body with the <...> values filled in:`,
       body(agent),
-      `If this repo has no git remote, leave out repoUrl and add "create": true to the arguments. If this folder isn't a git repo at all, skip steps 2 and 3: the project is created the first time you work in a repo.`,
+      `If this repo has no git remote, leave out repoUrl and add "create": true to the arguments. If this folder isn't a git repo at all, skip steps 2 and 3: a repo is added the first time you work in it.`,
       ``,
-      `3. Follow the reply. If it says the project is new, call write_context the same way (method "tools/call", name "write_context", with the id it gives) to replace the context page with what you learn from the README and the stack.`,
+      `3. Follow the reply. If it says "New repo", call write_context the same way (method "tools/call", name "write_context", with the id it gives) to replace the context page with what you learn from the README and the stack.`,
       ``,
-      `Then tell me the project's name. ${closing}`,
+      `Then tell me the repo's name in Versolle. ${closing}`,
     ].join("\n");
   const plugin = [
     `Use the Versolle plugin for Claude Code. With it, my next session, on any computer, picks up where this one stopped, even after a crash or a usage limit, and finished work shows whether my checks passed on the code as it was when it was marked built.`,
@@ -92,7 +92,7 @@ export function connectPrompts(mcpUrl: string, token: string) {
     claude: prompt(
       "Claude Code",
       plugin,
-      `Only if b or e worked, also tell me that from the next session on, every repo that has a project in Versolle starts with its brief, and that I can ask you to add any other repo. Only if b worked, also tell me how to get fixes and improvements without reinstalling: type /plugin in Claude Code, open the Marketplaces tab, choose versolle and turn on auto-update.`,
+      `Only if b or e worked, also tell me that from the next session on, every repo that is in Versolle starts with its brief, and that I can ask you to add any other repo. Only if b worked, also tell me how to get fixes and improvements without reinstalling: type /plugin in Claude Code, open the Marketplaces tab, choose versolle and turn on auto-update.`,
     ),
     codex: prompt("Codex", `Add this block to ~/.codex/config.toml (create the file if it doesn't exist, and replace any [mcp_servers.relay] block already there):\n${commands.codex}`),
   };

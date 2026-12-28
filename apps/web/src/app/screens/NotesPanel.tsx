@@ -48,7 +48,7 @@ export function NotesPanel({ repoId, topicId, refresh, onChanged }: { repoId?: s
   return (
     <section className="min-w-0">
       <div className="mb-4 flex items-start justify-between gap-4">
-        <div><h2 className="font-medium">Notes</h2><p className="mt-1 text-sm text-muted">{topicId ? "What agents and people learned about this subject." : `What agents and people wrote down ${repoId ? "in this project" : "for every project"}.`}</p></div>
+        <div><h2 className="font-medium">Notes</h2><p className="mt-1 text-sm text-muted">{topicId ? "What agents and people learned about this subject." : `What agents and people wrote down ${repoId ? "in this repo" : "for every repo"}.`}</p></div>
         <div className="flex gap-2">
           <Button kind="quiet" aria-pressed={showRemoved} onClick={() => setShowRemoved(!showRemoved)}>{showRemoved ? "Hide removed" : "Removed"}</Button>
           <Button kind="quiet" onClick={() => setEditing("new")}>Add note</Button>
