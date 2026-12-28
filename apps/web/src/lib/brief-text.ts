@@ -14,8 +14,8 @@ import { factsReply, short } from "./mcp-replies";
 import { READ_ONLY_RULES } from "./mcp-tools";
 import { listNotes, notesForBrief } from "./notes";
 import { clip, hasBreaks, LONGEST_TITLE, oneLine, person, quote, shortTitle } from "./plain-text";
-import { ownChecks, reposByAge, type RepoRow } from "./repos";
-import { repoOfStart, startRun, startWrites, type Start } from "./runs";
+import { ownChecks, pickRepo, reposByAge, type RepoRow } from "./repos";
+import { startRun, startWrites, type Start } from "./runs";
 import { keyOfTicket, written } from "./teams";
 import { listTopicNames } from "./topics";
 import { alsoInWorkspace, countWork, total } from "./work";
@@ -315,7 +315,8 @@ export async function sessionBrief(
   const started = readOnly ? undefined : await startRun(db, workspaceId, start, token);
   const { run, notice } = started ?? {};
   const repos = started?.repos ?? (await reposByAge(db, workspaceId));
-  const repo = repoOfStart(repos, start, run);
+  const repo =
+    pickRepo(repos, { repoUrl: start.repo, repo: start.project }) ?? repos.find((row) => row.id === run?.repoId);
   if (!repo) {
     if (run) await db.batch(startWrites(db, run, undefined));
     return { text: readOnly ? NO_REPO_READ_ONLY : NO_REPO, project: null, checks: [] };

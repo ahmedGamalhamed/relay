@@ -438,7 +438,7 @@ async function beforeStatus(input, work) {
   const { store, say, learn, drain, inTurn, report, waitingFor } = openSender(env);
   const session = store?.session(input.session_id);
   if (!session || session.get("quiet") !== null) return;
-  if (session.hasProject() === false) return say("No status check sent: the session has no project.");
+  if (session.hasProject() === false) return say("No status check sent: the session has no repo in Versolle.");
   const { session_id: id, agent_id: agentId } = input;
   const at = session.tick();
   const facts = gather(store, session, input.cwd, agentId, Math.min(8_000, left() - 3_000));
@@ -464,7 +464,7 @@ async function beforeStatus(input, work) {
     await report(session, at, { session: id, agentId, before: work, ...facts }, until - performance.now());
     return true;
   });
-  if (!sent) say("No status check sent: an earlier report hasn't arrived or was lost, or there is no project.");
+  if (!sent) say("No status check sent: an earlier report hasn't arrived or was lost, or the session has no repo in Versolle.");
 }
 
 /** A handoff holds the facts as the server has them, so they go there first. What doesn't arrive in time goes later. */

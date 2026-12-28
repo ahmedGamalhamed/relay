@@ -9,10 +9,10 @@ import { canonicalRepoUrl } from "./github-url";
 import { addCommits, moveCommits, nameCommits, openSession, recoverClaim } from "./handoff";
 import { id, now } from "./ids";
 import { person, shortTitle } from "./plain-text";
-import { matchRepo, pickRepo, reposByAge, type RepoRow } from "./repos";
+import { matchRepo, reposByAge, type RepoRow } from "./repos";
 import type { CheckRow } from "./proof";
 import { ticketId } from "./teams";
-import { fillRepo, repoOf } from "./ticket-repo";
+import { fillRepo } from "./ticket-repo";
 
 /**
  * `made` is only on a commit that was made in the session's folder: when, on the computer's clock, and on which branch.
@@ -292,15 +292,28 @@ const markEnded = (db: Db, runs: SQL | undefined, at: number | SQL) =>
       ),
     );
 
+/** The main run's "ends" with one more value. The greatest of each key stays, so two reports can come in any order. */
+const endsWith = (key: string, value: number | string) => sql`(SELECT json_group_object(key, at) FROM (SELECT key, max(value) AS at FROM (
+  SELECT key, value FROM json_each(${agentRuns.ends}) UNION ALL SELECT ${key}, ${value}) GROUP BY key))`;
+
+/**
+ * Where the session's folders are: for each the address of its remote, or the repo it was opened with, or nothing if git
+ * said that it has neither. With the time in front, so that the newest is the greatest. It is kept beside the ends, as a
+ * worker from before this leaves alone there what it doesn't know. In the state, that one would take it for a change.
+ */
+const placeKey = (folder: string) => `in:${folder}`;
+const withPlace = (folder: string, place: string, at: number) => endsWith(placeKey(folder), `${String(at).padStart(15, "0")} ${place}`);
+function placeOf(main: Run, folder: string | undefined): string | undefined {
+  const known: unknown = folder && main.ends ? JSON.parse(main.ends)[placeKey(folder)] : undefined;
+  return typeof known === "string" ? known.slice(16) : undefined;
+}
+
 /** Writes down an agent's end. A main session takes its subagents with it, also one whose claim arrives later. */
 function writeEnd(db: Db, agent: Agent, at: number) {
   const everyRun = and(eq(agentRuns.workspaceId, agent.workspaceId), eq(agentRuns.agentSessionId, agent.agentSessionId));
   const remember = db
     .update(agentRuns)
-    .set({
-      ends: sql`(SELECT json_group_object(key, at) FROM (SELECT key, max(value) AS at FROM (
-        SELECT key, value FROM json_each(${agentRuns.ends}) UNION ALL SELECT ${agent.agentId}, ${at}) GROUP BY key))`,
-    })
+    .set({ ends: endsWith(agent.agentId, at) })
     .where(runOf(agent, ""));
   return [remember, markEnded(db, agent.agentId ? runOf(agent, agent.agentId) : everyRun, at)] as const;
 }
@@ -381,10 +394,10 @@ const CLOSED = ["built", "released", "dropped"];
 
 /**
  * Claims a resumed session's task again if it is open and free, or says who has it. The claim is dated from the start,
- * so that an end counts by its time: one from before leaves the claim alone, and a later one prevents or ends it. `repo`
- * is the one it started in, for a task without one.
+ * so that an end counts by its time: one from before leaves the claim alone, and a later one prevents or ends it. A task
+ * without a repo stays without one: nobody has said that it belongs where the session goes on.
  */
-export async function resumeRun(db: Db, run: Run, repo?: RepoRow | null): Promise<{ held?: string }> {
+export async function resumeRun(db: Db, run: Run): Promise<{ held?: string }> {
   const { workItemId, sessionId } = run;
   if (!workItemId || !sessionId) return {};
   const look = async () => {
@@ -431,8 +444,6 @@ export async function resumeRun(db: Db, run: Run, repo?: RepoRow | null): Promis
       ];
     },
     running,
-    // Had the last claim a repo, then a person has taken the task out of it since.
-    (previous.repoId === null && repo) || undefined,
   );
   return claimed ? {} : (await look()).held;
 }
@@ -466,10 +477,6 @@ function moveChecks(db: Db, runId: string | SQL, offset: number) {
     .where(and(sql`${runChecks.runId} = ${runId}`, sql`${runOffset} > ${offset}`));
 }
 
-/** The repo that a session started in, or else the one its run is about. */
-export const repoOfStart = (repos: RepoRow[], start: Start, run: Run | undefined) =>
-  pickRepo(repos, { repoUrl: start.repo, repo: start.project }) ?? repos.find((repo) => repo.id === run?.repoId);
-
 /**
  * Saves that a session started, and unless it only went on after a compaction, claims its task again. Also returns the
  * workspace's repos, read on the way.
@@ -481,7 +488,8 @@ export async function startRun(
   token: { id: string; machine: string | null },
 ): Promise<{ run: Run; repos: RepoRow[]; notice?: string }> {
   const received = now();
-  const { sentAt, machine } = start;
+  const { sentAt, machine, folder } = start;
+  const place = start.repo ?? start.project;
   const offset = received - sentAt;
   const { ifLatest, known } = newestWins(sentAt);
   const main = runOf({ workspaceId, agentSessionId: start.session, agentId: "" }, "");
@@ -507,7 +515,8 @@ export async function startRun(
       .set({
         lastSeenAt: received,
         machine: known(agentRuns.machine, machine),
-        folderHash: known(agentRuns.folderHash, start.folder),
+        folderHash: known(agentRuns.folderHash, folder),
+        ...(folder && place && { ends: withPlace(folder, place, sentAt) }),
         scriptVersion: ifLatest(agentRuns.scriptVersion, start.v),
         clockOffset: smallestOffset(offset),
         statusCheckAt: movedCheck(offset),
@@ -526,7 +535,7 @@ export async function startRun(
   ]);
   // It can have ended again before its start got here.
   if (goesOn || run.stopped === "ended") return { run, repos };
-  return { run, repos, notice: (await resumeRun(db, run, repoOfStart(repos, start, run))).held };
+  return { run, repos, notice: (await resumeRun(db, run)).held };
 }
 
 export const FORGET_AFTER = 30 * 24 * 60 * 60 * 1000;
@@ -581,17 +590,15 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   // claim_work doesn't know which repo the session is in, so a ticket without one gets it here.
   const fills = claim?.status === "active" && claim.repoId === null;
   const asks = fills || !(run.repoId || elsewhere || claim?.repoId);
-  // Git is often too slow for a claim. Then the folder is where it was before, if the session hasn't moved to another.
-  const sameFolder = !report.folder || report.folder === (run.folderHash ?? main.folderHash);
-  const isSilent = fills && (!state || (partial && !state.repo)) && sameFolder;
-  const last: State | null = isSilent ? JSON.parse(run.state ?? main.state ?? "null") : null;
-  const repoUrl = state?.repo ?? last?.repo ?? undefined;
-  const here =
-    asks && (repoUrl || report.project)
-      ? await matchRepo(db, workspaceId, { repoUrl, repo: report.project })
-      : isSilent
-        ? await repoOf(db, workspaceId, run.repoId ?? main.repoId)
-        : null;
+  const noted = placeOf(main, report.folder);
+  // Without an address the plugin sends the repo that the folder used last, which can be that of a ticket claimed there.
+  // So what the folder was known for before that counts first.
+  const named = state?.repo ?? (report.project && (noted ?? report.project));
+  const place = named ?? (state && !partial ? "" : undefined);
+  // Git is often too slow for a claim. Then only what is known about the claim's own folder counts: an agent can't
+  // correct a wrong repo.
+  const from = place ?? (fills ? noted : undefined);
+  const here = asks && from ? await matchRepo(db, workspaceId, { repoUrl: from, repo: from }) : null;
   const repo = run.repoId || elsewhere ? null : claim?.repoId ? { id: claim.repoId } : here;
 
   // Before the state is stored: if this fails, the next report finds the commits still new.
@@ -752,7 +759,11 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   const isOpen = sql`EXISTS (SELECT 1 FROM sessions WHERE id = ${claim?.id ?? ""} AND status = 'active' AND project_id IS NULL)`;
   const filled =
     claim && fills && here ? fillRepo(db, { id: claim.workItemId!, workspaceId }, here, { name: claim.actorName }, isOpen) : [];
-  const before = [moveChecks(db, run.id, offset), update, ...filled, ...(link ?? []), ...(unsure ? [cannotTell(db, run.id, sentAt)] : []), ...(isOpenEnd ? [endedOpen(db, run, sentAt)] : [])] as const;
+  const placed =
+    report.folder && place !== undefined && place !== noted
+      ? [db.update(agentRuns).set({ ends: withPlace(report.folder, place, sentAt) }).where(eq(agentRuns.id, main.id))]
+      : [];
+  const before = [moveChecks(db, run.id, offset), update, ...placed, ...filled, ...(link ?? []), ...(unsure ? [cannotTell(db, run.id, sentAt)] : []), ...(isOpenEnd ? [endedOpen(db, run, sentAt)] : [])] as const;
   const results: unknown[] = await db.batch([
     ...before,
     ...inserts,

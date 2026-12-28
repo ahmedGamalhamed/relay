@@ -368,7 +368,7 @@ export const agentRuns = sqliteTable("agent_runs", {
   stopped: text("stopped", { enum: ["limit", "error", "ended"] }),
   endedAt: integer("ended_at"), // on the computer's clock
   resumedAt: integer("resumed_at"), // when the session last started again, on the computer's clock
-  ends: text("ends"), // on the main run: JSON {agent id: its last end}, because a subagent's can arrive before its claim
+  ends: text("ends"), // on the main run: JSON {agent id: its last end}, because a subagent's can arrive before its claim. Also where its folders are: see placeOf in lib/runs.ts
   scriptVersion: text("script_version").notNull(),
   startedAt: integer("started_at").notNull(),
   lastSeenAt: integer("last_seen_at").notNull(),
