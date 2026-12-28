@@ -225,7 +225,7 @@ test("a repo and a status given together are both saved or neither, and judged b
   const { db, make, row, all, verdict, agent, human, app, old, workspaceId, settings, worked, send } = await setup();
   await settings("app", { requireProof: true });
   const id = await make();
-  assert.match(await error(updateWorkItem(db, workspaceId, id, agent, { repoId: app, status: "built" })), /this project requires proof/);
+  assert.match(await error(updateWorkItem(db, workspaceId, id, agent, { repoId: app, status: "built" })), /this repo requires proof/);
   assert.deepEqual([row(id).project_id, row(id).status], [null, "next"]);
   assert.equal(all("SELECT 1 FROM activity WHERE kind = 'repo'").length, 0);
   // What its sessions did before it had a repo counts.
@@ -397,6 +397,19 @@ test("a refused change of repo uses up the status check that came with it", asyn
   assert.deepEqual([row(id).project_id, row(id).status], [app, "active"]);
   // With one of its own it goes through.
   assert.equal((await markBuilt(id)).error, undefined);
+});
+
+test("a refused repo uses up the check too when a column says the status", async () => {
+  const { db, make, row, all, agent, app, old, workspaceId, settings, worked, send } = await setup();
+  await settings("app", { requireProof: true });
+  const id = await make(app);
+  await worked(id);
+  await send({ before: id, state: state() });
+  assert.ok(all("SELECT status_check_at FROM agent_runs")[0].status_check_at);
+  const columnId = `col_team_${workspaceId}_built`;
+  assert.equal(await error(updateWorkItem(db, workspaceId, id, agent, { repoId: old, columnId })), ONLY_A_PERSON);
+  assert.equal(all("SELECT status_check_at FROM agent_runs")[0].status_check_at, null);
+  assert.deepEqual([row(id).project_id, row(id).status], [app, "active"]);
 });
 
 test("one session that claimed the ticket in both repos proves it only with the checks of the second", async () => {

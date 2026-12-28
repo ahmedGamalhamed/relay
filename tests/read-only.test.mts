@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { MCP_TOOLS } from "../packages/shared/src/index.ts";
 import { startRelay } from "./support/relay.mts";
 
-const READERS = ["open_project", "get_workspace_brief", "get_now", "list_projects", "list_work", "get_work", "search_notes", "list_topics", "read_topic"];
+const READERS = ["open_project", "get_workspace_brief", "get_now", "list_projects", "list_teams", "list_work", "get_work", "search_notes", "list_topics", "read_topic"];
 const UNLISTED = ["create_issue", "create_task", "capture_idea", "resume_work", "update_progress"];
 const REFUSED = "This connection is read-only. Ask the person to connect with full access if you need to change something.";
 
@@ -74,7 +74,7 @@ test("a token is created with full access unless read-only is asked for", async 
 test("opening a repo through a read-only connection never creates a project", async () => {
   const { relay, reader } = await setup();
   const before = contents(relay);
-  const refusal = "No project for this repo yet, and this connection is read-only so it can't create one.";
+  const refusal = "This repo isn't in Versolle yet, and this connection is read-only so it can't add it.";
   assert.equal((await relay.call(reader, "open_project", { repoUrl: "https://github.com/acme/new.git" })).error, refusal);
   assert.equal((await relay.call(reader, "open_project", { folder: "new", create: true })).error, refusal);
   assert.deepEqual(contents(relay), before);
@@ -108,7 +108,7 @@ test("with no projects at all, a read-only connection is told it can't make one"
   const { token } = await relay.token("reader", "read");
   const out = await relay.call(token, "open_project", {});
   assert.deepEqual(out.data.choose, []);
-  assert.match(out.data.next, /no projects yet/);
+  assert.match(out.data.next, /no repos yet/);
   assert.doesNotMatch(out.data.next, /one of these|create: true/);
 });
 

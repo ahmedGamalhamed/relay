@@ -11,7 +11,7 @@ type Relay = ReturnType<typeof startRelay>;
 type Row = Record<string, any>;
 const REPO = "https://github.com/acme/app.git";
 const A = "a".repeat(40);
-const REFUSED = /^Nothing was saved: this project requires proof before an agent sets a task to (built|released)\./;
+const REFUSED = /^Nothing was saved: this repo requires proof before an agent sets a task to (built|released)\./;
 const NO_SESSION = "No claim on this task from a session with the Versolle plugin has reached Versolle.";
 const LAST_CLAIM = "The last claim on this task didn't come from a session with the Versolle plugin, or its report hasn't reached Versolle.";
 const claimFirst = (then: string) => `If this session started with a Versolle brief, claim the task with claim_work, run its checks${then}.`;
@@ -198,7 +198,7 @@ test("after a pass in another worktree the reply doesn't ask for the same again"
   const refused = await worked(relay, token, () => [elsewhere()]);
   assert.equal(
     (await markBuilt(relay, token, refused)).error,
-    `Nothing was saved: this project requires proof before an agent sets a task to built. ${ELSEWHERE} ${START_THERE} Then try again. If you can't, ask a person to mark it built.`,
+    `Nothing was saved: this repo requires proof before an agent sets a task to built. ${ELSEWHERE} ${START_THERE} Then try again. If you can't, ask a person to mark it built.`,
   );
 });
 
@@ -239,7 +239,7 @@ test("a task no run ever worked on has no proof recorded", async () => {
 test("all four tools give the verdict, and nothing else in their replies changes", async () => {
   const { relay, token } = await setup();
   const made = await relay.call(token, "create_work", { project: "app", type: "task", title: "Old", status: "built" });
-  assert.deepEqual(Object.keys(made.data), ["id", "number", "status", "team", "proof"]);
+  assert.deepEqual(Object.keys(made.data), ["id", "number", "status", "team", "repo", "proof"]);
   assert.equal(made.data.proof, "No proof recorded.");
   assert.deepEqual(verdict(relay, made.data.id), ["built", "none", null]);
 
@@ -348,7 +348,7 @@ test("a session that forgot to claim gets to Verified by following the refusal",
   for (const [work, session, lead] of [[fresh, "s2", NO_SESSION], [later, "s3", LAST_CLAIM]]) {
     await send(token, { session, checks: [check()], state: state() });
     const refused = await markBuilt(relay, token, work, "content-1", { session });
-    assert.equal(refused.error, `Nothing was saved: this project requires proof before an agent sets a task to built. ${lead} ${claimFirst(" and try again")}${ASK}`);
+    assert.equal(refused.error, `Nothing was saved: this repo requires proof before an agent sets a task to built. ${lead} ${claimFirst(" and try again")}${ASK}`);
     await claim(relay, token, { session }, work);
     await send(token, { session, checks: [check()], state: state() });
     assert.equal((await markBuilt(relay, token, work, "content-1", { session })).data.proof, "Verified. Checks passed on the current code.");
@@ -671,7 +671,7 @@ test("with proof required, an agent releases only a Verified task, and the refus
   const { error } = await relay.call(token, "update_work", { id: work, status: "released" });
   assert.equal(
     error,
-    "Nothing was saved: this project requires proof before an agent sets a task to released. No test ran. To prove it, claim it with claim_work if this session hasn't, run all the project's tests on their own, without a pipe. Then mark it built again and release it. If you can't, ask a person to release it.",
+    "Nothing was saved: this repo requires proof before an agent sets a task to released. No test ran. To prove it, claim it with claim_work if this session hasn't, run all the project's tests on their own, without a pipe. Then mark it built again and release it. If you can't, ask a person to release it.",
   );
   assert.deepEqual(everything(relay), before);
   await send(token, { checks: [check()], state: state() });
@@ -944,7 +944,7 @@ test("a reply about a task that was built anyway never asks for a person", async
   await requireProof(relay);
   assert.equal(
     (await release()).error,
-    `Nothing was saved: this project requires proof before an agent sets a task to released. ${LAST_CLAIM} ${claimFirst(", mark it built again and release it")} Otherwise ask a person to release it.`,
+    `Nothing was saved: this repo requires proof before an agent sets a task to released. ${LAST_CLAIM} ${claimFirst(", mark it built again and release it")} Otherwise ask a person to release it.`,
   );
   await patch(relay, "repos/app", { requireProof: false });
   assert.equal((await release()).data.proof, `Released, but Unverified. The latest facts didn't arrive. ${LAST_CLAIM} ${claimFirst(", mark it built again and release it")}`);

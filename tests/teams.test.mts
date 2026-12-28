@@ -156,9 +156,9 @@ test("a number is never used again, and a ticket that isn't saved uses none", as
 test("every reply about a ticket has its number, and a new one's names the team", async () => {
   const { relay, ok, ticket } = await setup();
   const made = await ticket("Search");
-  assert.deepEqual(made, { id: made.id, number: "SAM-1", status: "inbox", team: "Sam's workspace" });
+  assert.deepEqual(made, { id: made.id, number: "SAM-1", status: "inbox", team: "Sam's workspace", repo: "app" });
   const follow = await ticket("Filters", { followsId: made.id });
-  assert.deepEqual(follow, { id: follow.id, number: "SAM-2", status: "inbox", team: "Sam's workspace" });
+  assert.deepEqual(follow, { id: follow.id, number: "SAM-2", status: "inbox", team: "Sam's workspace", repo: "app" });
   assert.deepEqual(await ticket("Filters", { followsId: made.id }), { ...follow, existing: true });
 
   assert.deepEqual((await ok("list_work", {})).work.map((item: any) => [item.id, item.number]).sort(), [[made.id, "SAM-1"], [follow.id, "SAM-2"]].sort());
@@ -443,7 +443,7 @@ test("with a plugin from before this version, a finish by number that needs proo
     for (const number of ["SAM-1", `${LINK}SAM-1`]) {
       const { relay, token, id, report, ok, stored } = await tested(OLD);
       const { error } = await relay.call(token, tool, { id: number, ...args });
-      assert.match(error!, /^Nothing was saved: this project requires proof/, tool);
+      assert.match(error!, /^Nothing was saved: this repo requires proof/, tool);
       assert.ok(error!.includes(`Name the task by its id, ${id}`), error);
       assert.notEqual(stored().status, "built");
       // By the id it goes as before.
@@ -883,7 +883,7 @@ test("a team's page has its columns, its open tickets of every repo, the 50 late
   const { done, ticket, all } = await samsTeams();
   await done("teams", "POST", { name: "Design" });
   const site = await done("repos", "POST", { name: "Site" });
-  const open = [(await ticket("One")).id, (await ticket("Two", { repoId: site.id, status: "inbox" })).id, (await ticket("Three", { repoId: null })).id];
+  const open = [(await ticket("One")).id, (await ticket("Two", { repoId: site.id, status: "inbox" })).id, (await ticket("Three", { repoId: null, team: "SAM" })).id];
   const released: string[] = [];
   for (let n = 0; n < 55; n++) released.push((await ticket(`Released ${n}`, { status: "released" })).id);
   released.forEach((id, n) => all("UPDATE work_items SET updated_at = ? WHERE id = ?", n, id));

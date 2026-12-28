@@ -128,7 +128,8 @@ test("a tab opened before the rename still saves and reads in its repo, with pro
     const made = await json(await relay.api(path, { method: "POST", body: { title: "Old tab", body: "x", projectId: repo.id } }));
     assert.equal(made.repoId, repo.id, path);
   }
-  await relay.api("work", { method: "POST", body: { repoId: repo.id, type: "task", title: "Here" } });
+  const other = await json(await relay.api("repos", { method: "POST", body: { name: "Other" } }));
+  for (const [repoId, title] of [[repo.id, "Here"], [other.id, "There"]]) await relay.api("work", { method: "POST", body: { repoId, type: "task", title } });
   // Each read answers the old name as it answers the new one, not as it answers neither.
   for (const path of ["notes", "context", "rules", "changes", "work", "brief"]) {
     const read = async (query: string) => json(await relay.api(`${path}${query}`));

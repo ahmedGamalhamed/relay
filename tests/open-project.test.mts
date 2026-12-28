@@ -78,7 +78,7 @@ test("with no repo and no projects, the reply says so and how to make one", asyn
   const { open } = await setup();
   const asked = await open({});
   assert.deepEqual(asked.choose, []);
-  assert.match(asked.next, /no projects yet.*folder.*create: true/s);
+  assert.match(asked.next, /no repos yet.*folder.*create: true/s);
   assert.doesNotMatch(asked.next, /one of these/);
 });
 

@@ -47,6 +47,23 @@ export const sessionsFollow = (db: Db, workItemId: string) =>
     .set({ repoId: sql`(SELECT project_id FROM work_items WHERE id = ${workItemId})` })
     .where(and(eq(sessions.workItemId, workItemId), isNull(sessions.repoId)));
 
+/**
+ * Gives a ticket that has no repo this one, in the batch of a claim and before it. Nothing is written unless `only` holds
+ * and the ticket still has none by then. What goes with it is as in repoChange.
+ */
+export function fillRepo(db: Db, item: { id: string; workspaceId: string }, repo: RepoRow, by: { name: string }, only: SQL): BatchItem<"sqlite">[] {
+  const none = sql`EXISTS (SELECT 1 FROM work_items WHERE id = ${item.id} AND project_id IS NULL)`;
+  const noVerdict = sql`CASE WHEN ${workItems.status} IN ('built', 'released') THEN ${JSON.stringify(NO_PROOF)} ELSE ${workItems.proof} END`;
+  return [
+    insertIf(db, activity, activityRow(item, by.name, "repo", `Repo set to ${repo.name}`), sql`${only} AND ${none}`),
+    db
+      .update(workItems)
+      .set({ repoId: repo.id, ...(ownChecks(repo).length > 0 && { proof: noVerdict }) })
+      .where(and(eq(workItems.id, item.id), isNull(workItems.repoId), only)),
+    sessionsFollow(db, item.id),
+  ];
+}
+
 type RepoChange = {
   fields: Partial<WorkRow>; // what the ticket has after it
   set: { [K in keyof WorkRow]?: WorkRow[K] | SQL }; // the same, for the write

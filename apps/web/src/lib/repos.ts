@@ -4,8 +4,9 @@ import { contextPages, repos } from "../db/schema";
 import { runsBetweenGitChanges } from "./git-changes";
 import { canonicalRepoUrl, repoKey } from "./github-url";
 import { id, now, slugify } from "./ids";
-import { isRepoConflict } from "./repo-conflict";
+import { ADDRESS_TAKEN, isRepoConflict } from "./repo-conflict";
 import { NEVER_CHECKED, recordRevision, type Who } from "./revisions";
+import { appLink, teamForRepo, teamNamed } from "./teams";
 
 export type RepoRow = typeof repos.$inferSelect;
 
@@ -65,7 +66,7 @@ function whyNever(check: string): string | undefined {
 function parseRequiredChecks(value: unknown): string {
   if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string")) throw new Error("Invalid requiredChecks: it must be a list of commands");
   const checks = [...new Set(value.map((entry) => entry.trim()).filter(Boolean))];
-  if (checks.length > MOST_CHECKS) throw new Error(`Invalid requiredChecks: a project can list at most ${MOST_CHECKS} checks`);
+  if (checks.length > MOST_CHECKS) throw new Error(`Invalid requiredChecks: a repo can list at most ${MOST_CHECKS} checks`);
   for (const check of checks) {
     const name = `Invalid check "${check.length > 60 ? `${check.slice(0, 59)}…` : check}"`;
     if (check.length > LONGEST_CHECK) throw new Error(`${name}: a check can be at most ${LONGEST_CHECK} characters. ${SCRIPT}`);
@@ -79,8 +80,6 @@ function parseRequireProof(value: unknown): number {
   if (typeof value !== "boolean") throw new Error("Invalid requireProof: it must be true or false");
   return Number(value);
 }
-
-const TAKEN = "Another project already uses this repo";
 
 export async function uniqueSlug(db: Db, workspaceId: string, name: string) {
   const base = slugify(name);
@@ -103,6 +102,7 @@ export async function createRepo(
   workspaceId: string,
   input: { name: string; description?: string; repoUrl?: string | null },
   who: Who,
+  userId: string,
 ): Promise<RepoRow> {
   const name = input.name?.trim();
   if (!name) throw new Error("Name is required");
@@ -122,12 +122,12 @@ export async function createRepo(
     createdAt: now(),
     requiredChecks: "[]",
     requireProof: 0,
-    teamId: null,
+    teamId: await teamForRepo(db, workspaceId, userId),
   };
   try {
     await db.insert(repos).values(repo);
   } catch (error) {
-    if (isRepoConflict(error)) throw new Error(TAKEN);
+    if (isRepoConflict(error)) throw new Error(ADDRESS_TAKEN);
     throw error;
   }
   await db.insert(contextPages).values({
@@ -158,6 +158,7 @@ export type RepoChange = {
   mergeReleases?: "yes" | "no" | null;
   requiredChecks?: unknown;
   requireProof?: unknown;
+  team?: string; // a key, a name or an id
 };
 
 // Fields left out keep their value. A null or empty repoUrl clears the repo. Agents can't set mergeReleases or the proof
@@ -175,7 +176,8 @@ export async function updateRepo(
     .from(repos)
     .where(and(eq(repos.id, repoId), eq(repos.workspaceId, workspaceId)))
     .get();
-  if (!old) throw new Error("Project not found");
+  if (!old) throw new Error("Repo not found");
+  const team = change.team ? await teamNamed(db, workspaceId, String(change.team)) : undefined;
   const repoUrl = change.repoUrl === undefined ? old.repoUrl : canonicalRepoUrl(change.repoUrl);
   if (repoUrl) await backfillRepoKeys(db, workspaceId);
   const next = {
@@ -186,21 +188,22 @@ export async function updateRepo(
     ...(change.mergeReleases !== undefined && { mergeReleases: change.mergeReleases }),
     ...(change.requiredChecks !== undefined && { requiredChecks: parseRequiredChecks(change.requiredChecks) }),
     ...(change.requireProof !== undefined && { requireProof: parseRequireProof(change.requireProof) }),
+    ...(team && { teamId: team.id }),
     ...(repoUrl !== old.repoUrl && NEVER_CHECKED),
   };
   if (next.repoKey && next.repoKey !== old.repoKey) {
     const owner = await byKey(db, workspaceId, next.repoKey);
-    if (owner && owner.id !== old.id) throw new Error(TAKEN);
+    if (owner && owner.id !== old.id) throw new Error(ADDRESS_TAKEN);
   }
   try {
     await db.update(repos).set(next).where(eq(repos.id, old.id));
   } catch (error) {
-    if (isRepoConflict(error)) throw new Error(TAKEN);
+    if (isRepoConflict(error)) throw new Error(ADDRESS_TAKEN);
     throw error;
   }
-  // Revisions don't keep the proof settings, so a change of only those makes none.
+  // A restore leaves the proof settings and the team alone, so a change of only those makes no revision.
   const versioned = [change.name, change.description, change.repoUrl, change.mergeReleases].some((value) => value !== undefined);
-  if (!versioned && (change.requiredChecks !== undefined || change.requireProof !== undefined)) return { ...old, ...next };
+  if (!versioned && [change.requiredChecks, change.requireProof, team].some((value) => value !== undefined)) return { ...old, ...next };
   // After the write, so a refused change leaves no revision behind.
   await recordRevision(db, {
     workspaceId,
@@ -283,6 +286,21 @@ export async function matchRepo(
   return pickRepo(await reposByAge(db, workspaceId), input);
 }
 
+/** The repo that someone means by its slug, its id, a link to its page or its git address. */
+export function repoMeant(rows: RepoRow[], given: string): RepoRow | undefined {
+  const text = given.trim();
+  const link = appLink(text);
+  if (link?.page === "work") return undefined;
+  const key = link?.key ?? text;
+  return rows.find((row) => row.id === key || row.slug === key) ?? (link ? undefined : forRepo(rows, text));
+}
+
+export async function repoNamed(db: Db, workspaceId: string, given: string): Promise<RepoRow> {
+  const repo = repoMeant(await reposByAge(db, workspaceId), given);
+  if (!repo) throw new Error("Repo not found");
+  return repo;
+}
+
 export function pickRepo(rows: RepoRow[], input: { repoUrl?: string; repo?: string }): RepoRow | null {
   const named = input.repo ? rows.find((row) => row.id === input.repo || row.slug === input.repo) : undefined;
   return named ?? forRepo(rows, input.repoUrl) ?? null;
@@ -296,13 +314,13 @@ export async function findRepoToOpen(
 ): Promise<{ repo: RepoRow; created: boolean } | { choose: Choice[] }> {
   const rows = await reposByAge(db, workspaceId);
   if (input.repo) {
-    const found = rows.find((row) => row.id === input.repo || row.slug === input.repo);
-    if (!found) throw new Error("Project not found");
+    const found = repoMeant(rows, input.repo);
+    if (!found) throw new Error("Repo not found");
     return { repo: found, created: false };
   }
   const match = forRepo(rows, input.repoUrl);
   if (match) return { repo: match, created: false };
-  if (repoKey(input.repoUrl) || input.create) throw new Error("No project for this repo yet, and this connection is read-only so it can't create one.");
+  if (repoKey(input.repoUrl) || input.create) throw new Error("This repo isn't in Versolle yet, and this connection is read-only so it can't add it.");
   return { choose: choices(rows) };
 }
 
@@ -311,14 +329,11 @@ export async function openRepo(
   workspaceId: string,
   input: { repoUrl?: string; folder?: string; repo?: string; create?: boolean },
   who: Who,
+  userId: string,
 ): Promise<{ repo: RepoRow; created: boolean } | { choose: Choice[] }> {
   const all = () => reposByAge(db, workspaceId);
 
-  if (input.repo) {
-    const found = (await all()).find((row) => row.id === input.repo || row.slug === input.repo);
-    if (!found) throw new Error("Project not found");
-    return { repo: found, created: false };
-  }
+  if (input.repo) return { repo: await repoNamed(db, workspaceId, input.repo), created: false };
 
   const key = repoKey(input.repoUrl);
   if (input.repoUrl && key) {
@@ -333,9 +348,9 @@ export async function openRepo(
       return { repo: await updateRepo(db, workspaceId, adoptable.id, { repoUrl: canonical }, who), created: false };
     }
     try {
-      return { repo: await createRepo(db, workspaceId, { name, repoUrl: canonical }, who), created: true };
+      return { repo: await createRepo(db, workspaceId, { name, repoUrl: canonical }, who, userId), created: true };
     } catch (error) {
-      const winner = error instanceof Error && error.message === TAKEN ? await byKey(db, workspaceId, key) : null;
+      const winner = error instanceof Error && error.message === ADDRESS_TAKEN ? await byKey(db, workspaceId, key) : null;
       if (winner) return { repo: winner, created: false };
       throw error;
     }
@@ -343,8 +358,8 @@ export async function openRepo(
 
   if (input.create) {
     const name = input.folder?.trim();
-    if (!name) throw new Error("folder is required to create a project");
-    return { repo: await createRepo(db, workspaceId, { name }, who), created: true };
+    if (!name) throw new Error("folder is required to add a repo");
+    return { repo: await createRepo(db, workspaceId, { name }, who, userId), created: true };
   }
   return { choose: choices(await all()) };
 }

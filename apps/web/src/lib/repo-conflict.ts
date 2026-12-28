@@ -7,3 +7,5 @@ export function isConflict(error: unknown, column: string): boolean {
 
 /** Another repo in the workspace has the repo key. */
 export const isRepoConflict = (error: unknown) => isConflict(error, "repo_key");
+
+export const ADDRESS_TAKEN = "Another repo in Versolle already has this address";

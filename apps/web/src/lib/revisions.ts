@@ -2,7 +2,7 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Db } from "../db";
 import { contextPages, notes, repos, revisions, rules, topics } from "../db/schema";
 import { canonicalRepoUrl, repoKey } from "./github-url";
-import { isRepoConflict } from "./repo-conflict";
+import { ADDRESS_TAKEN, isRepoConflict } from "./repo-conflict";
 import { id, now } from "./ids";
 import { TOPIC_LIMITS } from "@relay/shared";
 import { assertNameFree, assertRoomForTopic } from "./topics";
@@ -208,7 +208,7 @@ export async function restoreRevision(
       .from(repos)
       .where(and(eq(repos.id, entityId), eq(repos.workspaceId, workspaceId)))
       .get();
-    if (!current) throw new Error("Project not found");
+    if (!current) throw new Error("Repo not found");
     const repoUrl = canonicalRepoUrl(snapshot.repoUrl);
     try {
       await db
@@ -225,7 +225,7 @@ export async function restoreRevision(
         .where(eq(repos.id, entityId));
     } catch (error) {
       if (isRepoConflict(error)) {
-        throw new Error("Another project already uses this repo");
+        throw new Error(ADDRESS_TAKEN);
       }
       throw error;
     }

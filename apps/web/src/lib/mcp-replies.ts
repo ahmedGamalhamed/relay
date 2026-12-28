@@ -28,6 +28,7 @@ type Item = {
   status: string;
   priority: string | null;
   updatedAt: number;
+  column?: string; // only when its status doesn't say it
 };
 type Handoff = {
   summary: string;
@@ -76,6 +77,7 @@ export function listReply(
     title: item.title,
     type: item.type,
     status: item.status,
+    ...(item.column && { column: item.column }),
     priority: item.priority,
     project: repos.find((repo) => repo.id === item.repoId)?.slug,
   }));
@@ -142,7 +144,7 @@ export function workReply(item: Item, comments: Comment[], handoff: Handoff | nu
   const older = Math.max(0, end - COMMENT_LIMIT);
   const shown = [...comments].sort((a, b) => a.createdAt - b.createdAt).slice(older, end);
   return {
-    work: { id: item.id, number: item.number, title: item.title, type: item.type, status: item.status, priority: item.priority, body: item.body },
+    work: { id: item.id, number: item.number, title: item.title, type: item.type, status: item.status, ...(item.column && { column: item.column }), priority: item.priority, body: item.body },
     comments: shown.map((comment) => ({ by: comment.authorName, body: comment.body })),
     ...(older ? { olderComments: older } : {}),
     ...(handoff ? { resume: resume(handoff) } : {}),
@@ -153,6 +155,8 @@ export function workReply(item: Item, comments: Comment[], handoff: Handoff | nu
 export function openReply(input: {
   repo: { slug: string; name: string; repoUrl: string | null };
   created: boolean;
+  team?: string;
+  withoutRepo?: number; // the team's open tickets that have no repo
   brief: WorkspaceBrief;
   notes: unknown;
   topics: Array<{ name: string; description?: string }>;
@@ -162,20 +166,22 @@ export function openReply(input: {
   inFlight: Array<{ workItemId: string | null; number: string | null; actorName: string; machine: string | null }>;
   handoffs: Record<string, Handoff>;
 }) {
-  const { repo, created, brief, notes, topics, work, inbox, backlog, inFlight, handoffs } = input;
+  const { repo, created, team, withoutRepo, brief, notes, topics, work, inbox, backlog, inFlight, handoffs } = input;
   const resumes = Object.fromEntries(Object.entries(handoffs).map(([itemId, handoff]) => [itemId, resume(handoff)]));
   return {
     project: { slug: repo.slug, name: repo.name, repoUrl: repo.repoUrl },
     created,
+    ...(team && { team }),
     ...briefReply(brief, true),
     notes,
     topics,
     ...listReply(work, []),
     ...(inbox ? { inbox } : {}),
     ...(backlog ? { backlog } : {}),
+    ...(withoutRepo ? { withoutRepo } : {}),
     ...(inFlight.length ? { inFlight } : {}),
     ...(Object.keys(resumes).length ? { handoffs: resumes } : {}),
-    ...(created ? { next: `New project: replace its context page (write_context id=${brief.context.find((page) => page.scope === "project")?.id ?? "<ctx id>"}) with what you learn from the README and the stack.` } : {}),
+    ...(created ? { next: `New repo: replace its context page (write_context id=${brief.context.find((page) => page.scope === "project")?.id ?? "<ctx id>"}) with what you learn from the README and the stack.` } : {}),
   };
 }
 

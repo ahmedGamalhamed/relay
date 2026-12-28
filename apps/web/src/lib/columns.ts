@@ -39,6 +39,16 @@ export function columnOf(item: { columnId: string | null; status: string; teamId
 export const firstColumn = (teamId: SQLWrapper | string, status: SQLWrapper | string) =>
   sql<string | null>`(SELECT id FROM board_columns WHERE team_id = ${teamId} AND status = ${status} ORDER BY position, id LIMIT 1)`;
 
+/** The same, or `chosen` when that is a column of the team with this status by then. */
+export const columnFor = (chosen: SQLWrapper | string | null | undefined, teamId: SQLWrapper | string, status: SQLWrapper | string) =>
+  sql<string | null>`coalesce((SELECT id FROM board_columns WHERE id = ${chosen ?? null} AND team_id = ${teamId} AND status = ${status}), ${firstColumn(teamId, status)})`;
+
+/** What a reply to an agent says of a ticket's column: its name, when that isn't what its status is called anyway. */
+export function columnInReply(item: Parameters<typeof columnOf>[0], columns: Column[]): { column?: string } {
+  const name = columnOf(item, columns)?.name;
+  return name && name !== COLUMN_NAMES[item.status as WorkStatus] ? { column: name } : {};
+}
+
 /** The status that a ticket of this team really gets. Without triage, what is sent there goes to Backlog. */
 export const landing = (team: Pick<Team, "triage">, status: string) => (status === "inbox" && !team.triage ? "backlog" : status);
 

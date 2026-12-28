@@ -62,6 +62,7 @@ import { json, jsonWithTag, readJson, readText, redirect } from "./http";
 import { id, inBatches, now, slugify } from "./ids";
 import { checkMerges } from "./merges";
 import { createRepo, publicRepo, updateRepo, type RepoChange } from "./repos";
+import { ADDRESS_TAKEN } from "./repo-conflict";
 import { matchesWords } from "./text-match";
 import { asAdded, countWork, createWorkItem, publicWork, readWork, searchedNumber, total, updateWorkItem } from "./work";
 import { checksSoFar, DONE, leaveHandoff, type By } from "./work-status";
@@ -199,7 +200,7 @@ async function writeAs(run: () => Promise<Response>): Promise<Response> {
     const message = error instanceof Error ? error.message : "Request failed";
     if (message.endsWith("not found")) return json({ error: message }, 404);
     if (message.startsWith("Invalid ") || [TOPICS_FULL, TOPIC_REMOVED, TOPIC_FULL].includes(message)) return json({ error: message }, 400);
-    if (message === "Another project already uses this repo") return json({ error: message }, 409);
+    if (message === ADDRESS_TAKEN) return json({ error: message }, 409);
     if (message.startsWith("Nothing was saved: ")) return json({ error: message }, 409);
     if (message === "Nothing to restore" || message === "Title is required") return json({ error: message }, 400);
     throw error;
@@ -644,7 +645,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "repos" && method === "POST") {
     const body = await readJson<{ name: string; description?: string; repoUrl?: string }>(request);
     if (!body.name?.trim()) return json({ error: "Name is required" }, 400);
-    return writeAs(async () => json(publicRepo(await createRepo(db, user.workspaceId, body, who(user))), 201));
+    return writeAs(async () => json(publicRepo(await createRepo(db, user.workspaceId, body, who(user), user.id)), 201));
   }
 
   const repoMatch = route.match(/^repos\/([^/]+)(?:\/(.*))?$/);
@@ -656,7 +657,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       .from(repos)
       .where(and(eq(repos.workspaceId, user.workspaceId), eq(repos.slug, slug)))
       .get();
-    if (!repo) return json({ error: "Project not found" }, 404);
+    if (!repo) return json({ error: "Repo not found" }, 404);
 
     if (!rest && method === "GET") {
       const { items, closed } = await pageItems(db, user.workspaceId, { repoId: repo.id });

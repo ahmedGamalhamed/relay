@@ -4,7 +4,7 @@ import type { BatchItem } from "drizzle-orm/batch";
 import { COLUMN_NAMES, parseNumber, suggestKey, TEAM_KEY, WORK_STATUSES } from "@relay/shared";
 import type { Db } from "../db";
 import { activity, boardColumns, formerNumbers, members, repos, teamKeys, teamMembers, teams, workItems, workspaces } from "../db/schema";
-import { firstColumn, landingIn } from "./columns";
+import { columnFor, firstColumn, landingIn } from "./columns";
 import { id, inBatches, now } from "./ids";
 import { insertIf } from "./insert-if";
 import { isConflict } from "./repo-conflict";
@@ -77,16 +77,55 @@ export async function teamsOf(db: Db, workspaceId: string): Promise<Team[]> {
 
 const NOT_FOUND = "Team not found";
 
-/** The team with this id, or this key in any case. A key it had before finds it too, so old addresses keep opening. */
-export async function findTeam(db: Db, workspaceId: string, given: string): Promise<Team> {
+async function byKey(db: Db, workspaceId: string, found: Team[], given: string): Promise<Team | undefined> {
   const key = given.trim().toUpperCase();
-  const found = await teamsOf(db, workspaceId);
   const named = found.find((team) => team.key === key || team.id === given.trim());
   if (named) return named;
   const former = await db.select({ teamId: teamKeys.teamId }).from(teamKeys).where(and(eq(teamKeys.workspaceId, workspaceId), eq(teamKeys.key, key))).get();
-  const team = found.find((one) => one.id === former?.teamId);
+  return found.find((one) => one.id === former?.teamId);
+}
+
+/** The team with this id, or this key in any case. A key it had before finds it too, so old addresses keep opening. */
+export async function findTeam(db: Db, workspaceId: string, given: string): Promise<Team> {
+  const team = await byKey(db, workspaceId, await teamsOf(db, workspaceId), given);
   if (!team) throw new Error(NOT_FOUND);
   return team;
+}
+
+const LISTED = 20;
+
+/** For whoever named no team, or one that isn't there: the teams to choose from. */
+export function whichTeam(found: Team[]): Error {
+  const more = found.length - LISTED;
+  const listed = found.slice(0, LISTED).map(({ key, name }) => `${key} (${name})`).join(", ");
+  return new Error(`Invalid team: this workspace has ${listed}${more > 0 ? ` and ${more} more` : ""}. Say which one.`);
+}
+
+/** As findTeam, but it also takes the team's name, unless two teams have it. */
+export async function teamNamed(db: Db, workspaceId: string, given: string, found?: Team[]): Promise<Team> {
+  found ??= await teamsOf(db, workspaceId);
+  const team = await byKey(db, workspaceId, found, given);
+  if (team) return team;
+  const called = found.filter(({ name }) => name.toLowerCase() === given.trim().toLowerCase());
+  if (called.length !== 1) throw whichTeam(found);
+  return called[0];
+}
+
+/** A repo's team, from those that teamsOf gave. A repo without one has the first. */
+export const teamOfRepo = (found: Team[], repo: { teamId: string | null }): Team => found.find((team) => team.id === repo.teamId) ?? found[0];
+
+/** The ids of the workspace's teams that someone is in. */
+async function teamsWith(db: Db, workspaceId: string, userId: string): Promise<string[]> {
+  const itsTeams = db.select({ id: teams.id }).from(teams).where(and(eq(teams.workspaceId, workspaceId), isLive));
+  const joined = await db.select({ id: teamMembers.teamId }).from(teamMembers).where(and(inArray(teamMembers.teamId, itsTeams), eq(teamMembers.userId, userId)));
+  return joined.map((row) => row.id);
+}
+
+/** The team that a repo starts in: the only one of whoever creates it, else the first, which is null. */
+export async function teamForRepo(db: Db, workspaceId: string, userId: string): Promise<string | null> {
+  const [first] = await teamsOf(db, workspaceId);
+  const own = await teamsWith(db, workspaceId, userId);
+  return own.length === 1 && own[0] !== first.id ? own[0] : null;
 }
 
 /**
@@ -95,9 +134,7 @@ export async function findTeam(db: Db, workspaceId: string, given: string): Prom
  */
 export async function teamsFor(db: Db, workspaceId: string, userId: string) {
   const found = await teamsOf(db, workspaceId);
-  const itsTeams = db.select({ id: teams.id }).from(teams).where(and(eq(teams.workspaceId, workspaceId), isLive));
-  const joined = await db.select({ id: teamMembers.teamId }).from(teamMembers).where(and(inArray(teamMembers.teamId, itsTeams), eq(teamMembers.userId, userId)));
-  const mine = new Set(joined.map((row) => row.id));
+  const mine = new Set(await teamsWith(db, workspaceId, userId));
   const shown = found.filter((team) => team.triage && (mine.has(team.id) || !mine.size)).map((team) => team.id);
   const waiting = (
     await Promise.all(
@@ -217,17 +254,17 @@ export async function updateTeam(
   return findTeam(db, workspaceId, teamId);
 }
 
-type NewTicket = Omit<typeof workItems.$inferInsert, "number" | "columnId"> & { teamId: string; status: string };
+type NewTicket = Omit<typeof workItems.$inferInsert, "number"> & { teamId: string; status: string };
 
 /**
- * Saves a ticket in its team's first column of its status, with the team's next number. In one batch, so that two tickets
- * at once can't get the same one. A ticket for Triage goes to Backlog if the team has turned it off by then. Null when the
- * team has been deleted since it was read, and then nothing is saved.
+ * Saves a ticket with its team's next number, in `columnId` or else in the team's first column of its status. In one batch,
+ * so that two tickets at once can't get the same number. A ticket for Triage goes to Backlog if the team has turned it off
+ * by then. Null when the team has been deleted since it was read, and then nothing is saved.
  */
 export async function insertNumbered(db: Db, item: NewTicket): Promise<number | null> {
   const team = and(eq(teams.id, item.teamId), isLive)!;
   const status = item.status === "inbox" ? landingIn(teams.triage, "inbox") : item.status;
-  const row = { ...item, number: sql`${teams.lastNumber}`, status, columnId: firstColumn(item.teamId, status) };
+  const row = { ...item, number: sql`${teams.lastNumber}`, status, columnId: columnFor(item.columnId, item.teamId, status) };
   const [, [made]] = await db.batch([
     db.update(teams).set({ lastNumber: sql`${teams.lastNumber} + 1` }).where(team),
     insertIf(db, workItems, row, team, teams).returning({ number: workItems.number }),
@@ -254,14 +291,14 @@ export async function ticketId(db: Db, workspaceId: string, idOrNumber: string):
 
 /** What a link to a ticket or a repo in the app leads to: the page, and the id, number or slug in it. */
 export function appLink(text: string) {
-  const [, page, key] = text.match(/\/app\/(work|projects)\/([^/?#\s]+)/) ?? [];
+  const [, page, key] = text.match(/\/app\/(work|repos|projects)\/([^/?#\s]+)/) ?? [];
   return page ? { page, key } : null;
 }
 
 /** As ticketId, but it also takes a link to the ticket. A repo's slug can look like a number, so its link is none. */
 export async function ticketFrom(db: Db, workspaceId: string, given: string): Promise<string | null> {
   const link = appLink(given);
-  return link?.page === "projects" ? null : ticketId(db, workspaceId, link?.key ?? given);
+  return link && link.page !== "work" ? null : ticketId(db, workspaceId, link?.key ?? given);
 }
 
 /** A ticket's number as people write it. An old Worker's ticket has none until the next start. */

@@ -8,8 +8,10 @@ import { repoKey } from "./github-url";
 import { id, now, parseJsonArray } from "./ids";
 import { givenStatus } from "./given-status";
 import { insertIf } from "./insert-if";
+import type { RepoRow } from "./repos";
 import type { SeenCommit, State } from "./runs";
 import { keyOfTicket, written } from "./teams";
+import { fillRepo } from "./ticket-repo";
 
 type SessionRow = typeof sessions.$inferSelect;
 
@@ -103,7 +105,7 @@ async function refusal(db: Db, session: SessionRow) {
 /**
  * Starts a session on work that nobody holds. Null when somebody got there first. `also` adds writes to the same
  * batch, which must hold to the condition they are given: that the session was started. `only` is one more condition
- * for starting it, checked in the write.
+ * for starting it, checked in the write. `repo` is for a ticket that has none.
  */
 export async function openSession(
   db: Db,
@@ -113,6 +115,7 @@ export async function openSession(
   status = "active",
   also: (session: { id: string }, started: SQL) => BatchItem<"sqlite">[] = () => [],
   only: SQL = sql`1`,
+  repo?: RepoRow,
 ): Promise<SessionRow | null> {
   const session = {
     id: id("ses"),
@@ -128,18 +131,23 @@ export async function openSession(
   };
   const free = sql`NOT EXISTS (SELECT 1 FROM sessions WHERE workspace_id = ${item.workspaceId} AND status = 'active' AND work_item_id = ${item.id})`;
   const started = sql`EXISTS (SELECT 1 FROM sessions WHERE id = ${session.id})`;
-  const [opened] = await db.batch([
-    insertIf(db, sessions, session, sql`${free} AND ${only}`).returning(),
+  const may = sql`${free} AND ${only}`;
+  // Before the session, which takes the ticket's repo.
+  const filled = repo ? fillRepo(db, item, repo, { name: who.actorName }, may) : [];
+  const writes = [
+    ...filled,
+    insertIf(db, sessions, session, may).returning(),
     // Work goes on, so an earlier verdict no longer holds.
     db.update(workItems).set({ ...givenStatus(status), proof: null, builtBy: null }).where(and(eq(workItems.id, item.id), started)),
     insertIf(db, activity, activityRow(item, who.actorName, log.kind, log.body), started),
     ...also(session, started),
-  ]);
-  return opened[0] ?? null;
+  ];
+  const [opened] = (await db.batch(writes as [BatchItem<"sqlite">]))[filled.length] as SessionRow[];
+  return opened ?? null;
 }
 
-/** Starts a session, or refuses while another one holds the work. A takeover ends that one first. */
-export async function startSession(db: Db, item: Item, who: Who, takeover: boolean) {
+/** Starts a session, or refuses while another one holds the work. A takeover ends that one first. `repo` as in openSession. */
+export async function startSession(db: Db, item: Item, who: Who, takeover: boolean, repo?: RepoRow) {
   const last = await getLastSession(db, item.id);
   let latest = await getLatestHandoff(db, item.id);
   // One that ended without a handoff of its own was only a look at finished work.
@@ -152,7 +160,7 @@ export async function startSession(db: Db, item: Item, who: Who, takeover: boole
   const session = await openSession(db, item, who, {
     kind: unfinished ? "takeover" : latest ? "resume" : "claim",
     body: `${unfinished ? `Took over from ${last.actorName}, now` : latest ? "Resumed" : "Claimed"} on ${who.machine || "unknown machine"}`,
-  });
+  }, "active", undefined, undefined, repo);
   if (!session) throw await refusal(db, (await getLastSession(db, item.id))!);
   return { session, latestHandoff: latest };
 }
@@ -317,7 +325,7 @@ export async function recordCommit(db: Db, workspaceId: string, repo: string | n
   const inRepo = (await db.select().from(repos).where(eq(repos.workspaceId, workspaceId)))
     .filter((row) => repo && repoKey(row.repoUrl) === repo)
     .map((row) => row.id);
-  if (!inRepo.length && !commit.workId) return { recorded: false, reason: `No project in this workspace uses ${repo || "this repo"}` };
+  if (!inRepo.length && !commit.workId) return { recorded: false, reason: `No repo in Versolle has ${repo ? `the address ${repo}` : "this address"}` };
   const open = await db
     .select({ id: sessions.id, workItemId: sessions.workItemId, actorName: sessions.actorName, repoId: sessions.repoId, machine: sessions.machine, branch: checkpoints.gitBranch })
     .from(sessions)

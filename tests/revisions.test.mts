@@ -84,7 +84,7 @@ test("restoring a remove revision brings a note back, and a project's repo confl
     .run(ws.id);
   const res = await relay.api("revisions/rev_p/restore", { method: "POST" });
   assert.equal(res.status, 409);
-  assert.equal((await json(res)).error, "Another project already uses this repo");
+  assert.equal((await json(res)).error, "Another repo in Versolle already has this address");
 });
 
 test("a note removed before the rename returns to its repo", async () => {

@@ -770,6 +770,25 @@ test("a query for one project's tickets looks them up by project, not among the 
   }
 });
 
+test("a query for one team's tickets looks them up by team, and never reads finished ones", async () => {
+  const { relay, add } = await workspace();
+  const { token } = await relay.token();
+  await relay.api("teams", { method: "POST", body: { name: "Design" } });
+  for (const status of ["next", "released", "dropped"]) {
+    await add(status, status);
+    await relay.api("work", { method: "POST", body: { team: "DES", type: "task", title: status, status } });
+  }
+  for (const [name, args] of [["list_work", { team: "DES" }], ["open_project", { project: "app" }]] as const) {
+    const from = relay.sql().length;
+    assert.equal((await relay.call(token, name, args)).error, undefined);
+    const queries = relay.sql().slice(from).filter((query) => /"work_items"\."team_id" = \?/.test(query));
+    assert.equal(queries.length, 1, name);
+    const plan = relay.sqlite.prepare(`EXPLAIN QUERY PLAN ${queries[0]}`).all().map((row) => String(row.detail));
+    const lookups = plan.filter((step) => /work_items/.test(step));
+    assert.ok(lookups.length && lookups.every((step) => /idx_work_team \(team_id=\? AND status=\?\)/.test(step)), `${name}\n${plan.join("\n")}`);
+  }
+});
+
 test("a new ticket and a new member never go through every workspace's teams", async () => {
   const { relay, add } = await workspace();
   const { token } = await relay.token();

@@ -23,9 +23,9 @@ type Changes = {
 };
 
 /**
- * Saves all of this at once or nothing, and only while the ticket is as it was read. `number` is the one it has in `team`,
- * if that is given. Null, with nothing written, when `column` isn't one of the team and status it has, or is gone: that is
- * a change of status.
+ * Saves all of this at once or nothing, and only while the ticket is as it was read, unless it is only fields. `number` is
+ * the one it has in `team`, if that is given. Null, with nothing written, when `column` isn't one of the team and status it
+ * has, or is gone: that is a change of status.
  */
 export async function changeTicket(db: Db, { id }: Pick<WorkRow, "id">, { team, repo, column, fields }: Changes, by: By): Promise<{ status: string; number?: string } | null> {
   const columnIsThere = sql`EXISTS (SELECT 1 FROM board_columns WHERE id = ${column?.id ?? null})`;
@@ -39,14 +39,17 @@ export async function changeTicket(db: Db, { id }: Pick<WorkRow, "id">, { team, 
     if (team && !target) throw new Error("Team not found");
     const { item } = found;
     const move = target ? teamChange(db, item, found.key, target, by) : null;
-    const change = repo === undefined ? null : repoChange(db, item, repo, by);
     const teamId = move ? target.id : item.teamId;
     const status = move ? landing(target, item.status) : item.status;
     const number = target && written(target.key, item.number)!;
-    if (!move && !change && !column && !fields) return { status, number };
+    // Before the repo, which can be refused: a change of status uses up the status check with that.
     if (column && !(chosen && column.teamId === teamId && column.status === status)) return null;
+    const change = repo === undefined ? null : repoChange(db, item, repo, by);
+    if (!move && !change && !column && !fields) return { status, number };
 
-    const still = and(sql`${asRead(id)} IS ${found.was}`, move?.holds, column && columnIsThere)!;
+    // A title or a body doesn't depend on anything that was read.
+    const onlyFields = team === undefined && repo === undefined && column === undefined;
+    const still = onlyFields ? sql`1` : and(sql`${asRead(id)} IS ${found.was}`, move?.holds, column && columnIsThere)!;
     const adds: BatchItem<"sqlite">[] = [...(move?.adds(still) ?? []), ...(change?.adds(still) ?? [])];
     if (status !== item.status) adds.push(insertIf(db, activity, activityRow(item, by.name, "status", TO_BACKLOG), still));
     if (column) {
@@ -63,10 +66,10 @@ export async function changeTicket(db: Db, { id }: Pick<WorkRow, "id">, { team, 
         updatedAt: now(),
       })
       .where(and(eq(workItems.id, id), still))
-      .returning({ number: workItems.number });
-    const saved = (await db.batch([...adds, update, ...(change?.ends ?? [])] as unknown as [typeof update])) as unknown as Array<Array<{ number: number }>>;
+      .returning({ number: workItems.number, status: workItems.status });
+    const saved = (await db.batch([...adds, update, ...(change?.ends ?? [])] as unknown as [typeof update])) as unknown as Array<Array<{ number: number; status: string }>>;
     const [row] = saved[adds.length];
-    if (row) return { status, number: target && written(target.key, row.number)! };
+    if (row) return { status: row.status, number: target && written(target.key, row.number)! };
   }
   throw new Error(KEEPS_CHANGING);
 }

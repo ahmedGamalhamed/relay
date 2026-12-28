@@ -4,12 +4,13 @@ import type { Db } from "../db";
 import { activity, members, users, workItems } from "../db/schema";
 import { recordActivity } from "./activity";
 import { KEEPS_CHANGING, TRIES } from "./as-read";
-import { findColumn, landing } from "./columns";
+import { findColumn, landing, type Column } from "./columns";
 import { activityRow } from "./handoff";
 import { id, now } from "./ids";
 import { insertIf } from "./insert-if";
 import { notifyUser } from "./notify";
-import { findTeam, insertNumbered, teamsOf, ticketFrom, ticketId } from "./teams";
+import { placeTicket } from "./placement";
+import { findTeam, insertNumbered, ticketFrom, ticketId } from "./teams";
 import { changeTicket } from "./ticket-change";
 import { repoOf } from "./ticket-repo";
 import { firstVerdict, setStatus, type By } from "./work-status";
@@ -27,6 +28,13 @@ type Fields = {
   parentId?: string | null;
   assigneeId?: string | null;
   repoId?: string | null; // null or empty for none
+};
+/** `team` and `repoId` can be any way to name one. What they leave out, placeTicket decides. */
+type New = Fields & {
+  type: string;
+  title: string;
+  team?: string;
+  columnId?: string; // the column it is added from. It says which team and status, unless those are given
 };
 type Change = Fields & {
   team?: string; // a key or an id
@@ -52,11 +60,14 @@ export function assertAllowed(field: string, value: unknown, allowed: readonly s
  */
 export const alsoInWorkspace = (workspaceId: string) => sql`+${workItems.workspaceId} = ${workspaceId}`;
 
-type Where = { repoId?: string; teamId?: string; type?: string };
+/** For a query on one team's tickets. With the plus, SQLite can't look up every ticket without a repo, of all customers. */
+export const noRepo = sql`+${workItems.repoId} IS NULL`;
+
+type Where = { repoId?: string | null; teamId?: string; type?: string }; // null for tickets without a repo, which needs a team
 const having = (workspaceId: string, statuses: readonly string[], { repoId, teamId, type }: Where) =>
   and(
     repoId === undefined && teamId === undefined ? eq(workItems.workspaceId, workspaceId) : alsoInWorkspace(workspaceId),
-    repoId === undefined ? undefined : eq(workItems.repoId, repoId),
+    repoId === undefined ? undefined : repoId === null ? noRepo : eq(workItems.repoId, repoId),
     teamId === undefined ? undefined : eq(workItems.teamId, teamId),
     inArray(workItems.status, statuses as string[]),
     type === undefined ? undefined : eq(workItems.type, type),
@@ -120,38 +131,45 @@ async function parentOf(db: Db, workspaceId: string, given: string | null | unde
   return parent.id;
 }
 
+function assertTeamOf(column: Column, teamId: string | null) {
+  if (column.teamId !== teamId) throw new Error("Invalid column: it belongs to another team");
+}
+
+export function assertStatusOf(column: Column, status: string) {
+  if (column.status !== status) throw new Error(`Invalid column: ${column.name} isn't a column for ${status}`);
+}
+
 export async function createWorkItem(
   db: Db,
   workspaceId: string,
   actor: Actor,
-  input: Fields & { type: string; title: string },
-  // The ticket it follows. Apart from input, which the app's request body fills: only fileFollowUp has checked this.
-  follows: Pick<WorkRow, "id" | "teamId"> | null = null,
+  input: New,
+  // The ticket it follows. Apart from input, which the app's request body fills: only fileFollowUp sets this.
+  followsId: string | null = null,
 ): Promise<WorkRow> {
   if (!input.type) throw new Error(`Invalid type: ${input.type || "(none)"}. Use one of ${WORK_TYPES.join(", ")}`);
   validate(input);
   const title = String(input.title || "").trim();
   if (!title) throw new Error("Title is required");
-  const repo = await repoOf(db, workspaceId, input.repoId);
   const parentId = await parentOf(db, workspaceId, input.parentId);
   await assertAssignee(db, workspaceId, input.assigneeId);
+  const column = input.columnId ? await findColumn(db, workspaceId, String(input.columnId)) : undefined;
+  if (column && input.status) assertStatusOf(column, input.status);
   const created = now();
   // Triage holds what no person has looked at.
-  const status = input.status || (actor.type === "human" ? "backlog" : "inbox");
+  const status = input.status || column?.status || (actor.type === "human" ? "backlog" : "inbox");
   const item = {
     id: id("wrk"),
     workspaceId,
-    repoId: repo?.id ?? null,
     parentId: parentId || null,
     type: input.type,
     title,
     body: input.body || "",
-    status,
     priority: input.priority || "medium",
     severity: input.severity || (input.type === "issue" ? "medium" : null),
     assigneeId: input.assigneeId || null,
     createdBy: actor.userId,
-    followsId: follows?.id ?? null,
+    followsId,
     mergedAt: null,
     mergedPr: null,
     mergedUrl: null,
@@ -161,14 +179,21 @@ export async function createWorkItem(
     createdAt: created,
     updatedAt: created,
     repoChangedAt: null,
-    ...(await firstVerdict(db, workspaceId, repo, status, actor)),
+    columnId: column?.id,
   };
-  // A follow-up is in the team of its ticket. One that is deleted in between takes no ticket, so then it is another.
+  const place = {
+    team: input.team ? String(input.team) : column?.teamId,
+    repo: input.repoId ? String(input.repoId) : undefined,
+    followsId: followsId ?? undefined,
+    parentId: parentId || undefined,
+  };
+  // A team that is deleted in between takes no ticket, so then it is placed again.
   for (let tries = 1, number: number | null = null; number === null; tries++) {
     if (tries > TRIES) throw new Error(KEEPS_CHANGING);
-    const teams = await teamsOf(db, workspaceId);
-    const team = teams.find((one) => one.id === follows?.teamId) ?? teams[0];
-    number = await insertNumbered(db, { ...item, status: landing(team, status), teamId: team.id });
+    const { team, repo } = await placeTicket(db, workspaceId, place);
+    if (column) assertTeamOf(column, team.id);
+    const verdict = await firstVerdict(db, workspaceId, repo, status, actor);
+    number = await insertNumbered(db, { ...item, ...verdict, repoId: repo?.id ?? null, status: landing(team, status), teamId: team.id });
   }
   // Read again for the number, the status and the column it got.
   const [, [saved]] = await db.batch([
@@ -204,8 +229,8 @@ export async function updateWorkItem(
   const repo = change.repoId === undefined ? undefined : await repoOf(db, workspaceId, change.repoId);
   const team = change.team ? await findTeam(db, workspaceId, String(change.team)) : undefined;
   const column = change.columnId ? await findColumn(db, workspaceId, String(change.columnId)) : undefined;
-  if (column && column.teamId !== (team?.id ?? item.teamId)) throw new Error("Invalid column: it belongs to another team");
-  if (column && change.status && column.status !== change.status) throw new Error(`Invalid column: ${column.name} isn't a column for ${change.status}`);
+  if (column) assertTeamOf(column, team?.id ?? item.teamId);
+  if (column && change.status) assertStatusOf(column, change.status);
   // Undefined leaves a column out, so what someone else saved since the item was read stays.
   const fields = {
     title: change.title?.trim() || undefined,
