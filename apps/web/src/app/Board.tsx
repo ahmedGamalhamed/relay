@@ -82,7 +82,7 @@ export function Board({ columns, items, closed, dragging, onDrag, onMove, onAdd 
   const lists = inColumns(columns, items);
   const shown = lists.filter(({ column }) => !column.hidden);
   /** What to say of a column that the page has only the latest tickets of. */
-  const latest = ({ status }: BoardColumn, many: number) => closed[status] && latestOf({ shown: many, ...closed[status] });
+  const latest = ({ id }: BoardColumn, many: number) => closed[id] && latestOf({ shown: many, ...closed[id] });
   return (
     <>
       <div role="region" aria-label="Board" tabIndex={0} className="-mx-5 overflow-x-auto px-5 pb-4 [scrollbar-width:thin] lg:-mx-9 lg:px-9">
@@ -158,6 +158,9 @@ function Hidden({ lists, closed, latest }: HiddenProps) {
   const [chosen, setChosen] = useState<string | null>(null);
   const open = lists.find(({ column }) => column.id === chosen);
   const partly = open && latest(open.column, open.items.length);
+  // Not "No tickets" when a filter hides them, or when the ones it has are too old to be here.
+  const counts = open && closed[open.column.id];
+  const empty = !counts?.all ? "No tickets in this column" : counts.loaded ? "None of the latest tickets fit the filters" : "No recent tickets in this column";
   if (!lists.length) return null;
   return (
     <section aria-label="Hidden columns" className="mt-1">
@@ -166,13 +169,13 @@ function Hidden({ lists, closed, latest }: HiddenProps) {
         {lists.map(({ column, items }) => (
           <button key={column.id} type="button" aria-expanded={column.id === chosen} onClick={() => setChosen(column.id === chosen ? null : column.id)}
             className={`min-h-11 max-w-full cursor-pointer rounded-lg px-2.5 text-left break-words transition-colors hover:bg-raised hover:text-fg lg:min-h-9 ${column.id === chosen ? "bg-raised text-fg" : ""}`}>
-            {column.name} <span className="text-faint">{howMany(items.length, closed[column.status])}</span>
+            {column.name} <span className="text-faint">{howMany(items.length, closed[column.id])}</span>
           </button>
         ))}
       </div>
       {open && (
         <div className="mt-2">
-          <WorkList items={open.items} empty="No tickets in this column" />
+          <WorkList items={open.items} empty={empty} />
           {partly && <p className="mt-3 text-[13px] text-muted">{capitalize(partly)}</p>}
         </div>
       )}

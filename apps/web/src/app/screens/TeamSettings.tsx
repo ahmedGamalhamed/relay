@@ -10,7 +10,7 @@ import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useAction, useApi, useWorkspace } from "../api";
 import FormDialog from "../FormDialog";
 import { boardPath, changedFields, columnAfter, isMissing } from "../logic";
-import { Missing, PageHead, Panel, passFocusTo, Status, usePageTitle } from "../parts";
+import { Missing, PageHead, Panel, Status, useFocusLeaves, usePageTitle } from "../parts";
 import type { Column, Team, TriageData } from "../types";
 import { ToKey } from "./TeamScreen";
 
@@ -163,6 +163,13 @@ function EditTeam({ team, onClose }: { team: Team; onClose: () => void }) {
   );
 }
 
+/** A column's line. The button that deletes it goes with it, and then focus moves to the heading. */
+function Row({ children }: { children: ReactNode }) {
+  const line = useRef<HTMLLIElement>(null);
+  useFocusLeaves(line);
+  return <li ref={line} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2.5">{children}</li>;
+}
+
 function Columns({ team, columns }: { team: Team; columns: Column[] }) {
   const { refresh } = useWorkspace();
   const { run, busy, error } = useAction();
@@ -174,10 +181,6 @@ function Columns({ team, columns }: { team: Team; columns: Column[] }) {
       await api(`columns/${column.id}`, body ? { method: "PATCH", body } : { method: "DELETE" });
       await refresh();
     });
-  // The button that was pressed goes with its column, so focus moves to the heading, unless the person has moved on.
-  const remove = async (column: Column) => {
-    if ((await change(column)) && document.activeElement === document.body) passFocusTo(document.querySelector("h1"));
-  };
   const next = deleting && columns.some(({ id }) => id === deleting.id) ? columnAfter(columns, deleting.id) : undefined;
   return (
     <Panel title="Columns">
@@ -189,7 +192,7 @@ function Columns({ team, columns }: { team: Team; columns: Column[] }) {
           const off = column.status === "inbox" && !team.triage;
           const says = [column.name !== COLUMN_NAMES[column.status] && `Counts as ${COLUMN_NAMES[column.status]}`, off ? "Off" : column.hidden && "Hidden"].filter(Boolean).join(" · ");
           return (
-            <li key={column.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2.5">
+            <Row key={column.id}>
               <div className="min-w-0">
                 <Status status={column.status} label={column.name} />
                 {says && <p className="pl-4 text-[13px] text-faint">{says}</p>}
@@ -197,10 +200,10 @@ function Columns({ team, columns }: { team: Team; columns: Column[] }) {
               <div className="flex flex-wrap items-center gap-2">
                 {same.length > 1 && <Movers name={column.name} at={same.indexOf(column)} last={same.length - 1} busy={busy} onMove={(position) => void change(column, { position })} />}
                 {!off && <Button kind="quiet" className={`${dimmed} ${touch}`} aria-disabled={busy} aria-label={`${column.hidden ? "Show" : "Hide"} ${column.name}`} onClick={() => { if (!busy) void change(column, { hidden: !column.hidden }); }}>{column.hidden ? "Show" : "Hide"}</Button>}
-                <Button className={touch} kind="quiet" disabled={busy} aria-label={`Rename ${column.name}`} onClick={() => setRenaming(column)}>Rename</Button>
-                {same.length > 1 && <Button className={touch} kind="danger" disabled={busy} aria-label={`Delete ${column.name}`} onClick={() => setDeleting(column)}>Delete</Button>}
+                <Button className={`${dimmed} ${touch}`} kind="quiet" aria-disabled={busy} aria-label={`Rename ${column.name}`} onClick={() => { if (!busy) setRenaming(column); }}>Rename</Button>
+                {same.length > 1 && <Button className={`${dimmed} ${touch}`} kind="danger" aria-disabled={busy} aria-label={`Delete ${column.name}`} onClick={() => { if (!busy) setDeleting(column); }}>Delete</Button>}
               </div>
-            </li>
+            </Row>
           );
         })}
       </ul>
@@ -208,7 +211,7 @@ function Columns({ team, columns }: { team: Team; columns: Column[] }) {
       {adding && <AddColumn team={team} onClose={() => setAdding(false)} />}
       {renaming && <RenameColumn column={renaming} onClose={() => setRenaming(null)} />}
       {deleting && next && (
-        <Ask title={`Delete ${deleting.name}?`} action="Delete column" onYes={() => void remove(deleting)} onClose={() => setDeleting(null)}>
+        <Ask title={`Delete ${deleting.name}?`} action="Delete column" onYes={() => void change(deleting)} onClose={() => setDeleting(null)}>
           Its tickets move to {next.name}, which also counts as {COLUMN_NAMES[deleting.status]}.
         </Ask>
       )}

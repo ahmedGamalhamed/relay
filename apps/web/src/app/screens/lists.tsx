@@ -4,7 +4,7 @@ import { Link } from "react-router";
 import { Button, buttonClass, dimmed } from "../../components/ui/Button";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { ago, backlogRows, count, readHome, reposKey, tooSoonAfterChange, workPath, yourTeams } from "../logic";
+import { ago, backlogRows, count, readHome, reposKey, tooSoonAfterChange, triageState, workPath, yourTeams } from "../logic";
 import { AddRepoDialog } from "../Overlays";
 import { Named, PageHead, Panel, passFocusTo, useKeptFocus, WorkList } from "../parts";
 import ConnectScreen from "./ConnectScreen";
@@ -49,6 +49,15 @@ function passFocusOn(box: HTMLElement, decided: boolean) {
   passFocusTo(heading, neighbours);
 }
 
+/** Asks for `me` once for each change in Triage that the sidebar doesn't have, or when a team is new. */
+function useKnownTriage(waiting: WorkItem[] | undefined, backlogByTeam?: Record<string, number>) {
+  const { me, refresh } = useWorkspace();
+  const { shown, known } = triageState(waiting ?? [], me.teams, backlogByTeam);
+  useEffect(() => {
+    if (waiting && shown !== known) void refresh();
+  }, [waiting && shown]);
+}
+
 /** Home's data, for the screens that show it. */
 function useHome() {
   const { me, refresh } = useWorkspace();
@@ -61,6 +70,7 @@ function useHome() {
   useEffect(() => {
     if (repos && repos !== reposKey(me.repos)) void refresh();
   }, [repos]);
+  useKnownTriage(home.data?.inbox, home.data?.backlogByTeam);
   return home;
 }
 
@@ -201,6 +211,7 @@ export function TriageOff({ teamKey }: { teamKey: string }) {
 export function InboxScreen() {
   const { me } = useWorkspace();
   const { data, error, reload } = useApi<WorkItem[]>("work?status=inbox");
+  useKnownTriage(data ?? undefined);
   const mine = yourTeams(me.teams);
   // A ticket of a team that isn't known yet, or that an old Worker sent, shows too.
   const items = data?.filter(({ teamId }) => !teamId || mine.some(({ id }) => id === teamId) || !me.teams.some(({ id }) => id === teamId));

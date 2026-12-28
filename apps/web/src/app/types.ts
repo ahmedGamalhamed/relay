@@ -136,10 +136,14 @@ export type Untracked = {
   shared: boolean;
   checks: Proof["checks"];
 };
-/** `items` has every open ticket, and the latest of the released and of the dropped ones. `closed` counts all of those, but isn't in an old Worker's reply. */
-export type RepoData = { repo: Repo; items: WorkItem[]; closed?: { released: number; dropped: number }; untracked: Untracked[] };
+type ClosedCount = { status: string; columnId: string | null; many: number };
+/**
+ * `items` has every open ticket, and the latest of the released and of the dropped ones. `closed` counts all of those, and
+ * `closedByColumn` the same by the column that is stored. An old Worker sends neither.
+ */
+export type RepoData = { repo: Repo; items: WorkItem[]; closed?: { released: number; dropped: number }; closedByColumn?: ClosedCount[]; untracked: Untracked[] };
 
-export type TeamData = { team: Omit<Team, "mine" | "inTriage">; columns: Column[]; items: WorkItem[]; closed: { released: number; dropped: number } };
+export type TeamData = { team: Omit<Team, "mine" | "inTriage">; columns: Column[]; items: WorkItem[]; closed: { released: number; dropped: number }; closedByColumn: ClosedCount[] };
 export type TriageData = Pick<TeamData, "team" | "items">;
 
 export type GithubData =

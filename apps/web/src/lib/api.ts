@@ -131,6 +131,8 @@ async function pageItems(db: Awaited<ReturnType<typeof getDb>>, workspaceId: str
   return {
     items: await withDetails(db, workspaceId, [...open, ...released, ...dropped]),
     closed: { released: total(closed, "released"), dropped: total(closed, "dropped") },
+    // As stored. The page puts each in the column where it shows such a ticket.
+    closedByColumn: closed.map(({ status, columnId, many }) => ({ status, columnId, many })),
   };
 }
 
@@ -544,6 +546,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       .from(apiTokens)
       .where(and(eq(apiTokens.workspaceId, user.workspaceId), eq(apiTokens.userId, user.id), isNotNull(apiTokens.lastUsedAt)))
       .get();
+    const repoList = repoRows.map(publicRepo);
     return json({
       user,
       workspace,
@@ -553,7 +556,9 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         name: row.name,
         role: memberships.find((item) => item.workspaceId === row.id)?.role || "member",
       })),
-      repos: repoRows.map(publicRepo),
+      repos: repoList,
+      // The same for a tab opened before the code said "repo", which goes blank without it. Can go with Release 3.
+      projects: repoList,
       teams: await teamsFor(db, user.workspaceId, user.id),
       columns: await columnsOf(db, user.workspaceId),
       members: memberRows.map((row) => ({
@@ -624,15 +629,20 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const items = await withDetails(db, user.workspaceId, await readWork(db, user.workspaceId, shown).orderBy(asAdded));
     const backlog = await countWork(db, user.workspaceId, ["backlog"]);
     const repoRows = await db.select().from(repos).where(eq(repos.workspaceId, user.workspaceId));
+    const repoList = repoRows.map(publicRepo);
+    const backlogByRepo = totalBy(backlog, "repoId");
     const reply = await jsonWithTag(request, {
-      repos: repoRows.map(publicRepo),
+      repos: repoList,
+      // Both for a tab opened before the code said "repo", which goes blank without the first. Can go with Release 3.
+      projects: repoList,
+      backlogByProject: backlogByRepo,
       needsYou: items.filter((item) => item.status === "blocked" || item.status === "built"),
       inFlight: await openSessions(db, user.workspaceId),
       next: items.filter((item) => item.status === "next"),
       inbox: items.filter((item) => item.status === "inbox"),
       active: items.filter((item) => item.status === "active"),
       backlog: total(backlog),
-      backlogByRepo: totalBy(backlog, "repoId"),
+      backlogByRepo,
       backlogByTeam: totalBy(backlog, "teamId"),
     });
     waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(items.flatMap((item) => item.repoId ?? []))]));
@@ -662,13 +672,14 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!repo) return json({ error: "Repo not found" }, 404);
 
     if (!rest && method === "GET") {
-      const { items, closed } = await pageItems(db, user.workspaceId, { repoId: repo.id });
+      const { items, closed, closedByColumn } = await pageItems(db, user.workspaceId, { repoId: repo.id });
       const brief = await getWorkspaceBrief(db, user.workspaceId, repo.id);
       const untracked = await untrackedRuns(db, user.workspaceId, repo.id, now() - FORGET_AFTER);
       const reply = await jsonWithTag(request, {
         repo: publicRepo(repo),
         items,
         closed,
+        closedByColumn,
         untracked,
         brief,
       });
@@ -718,8 +729,8 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     return writeAs(async () => {
       const team = await findTeam(db, user.workspaceId, teamMatch[1]);
       if (!rest && method === "GET") {
-        const { items, closed } = await pageItems(db, user.workspaceId, { teamId: team.id });
-        const reply = await jsonWithTag(request, { team, columns: await columnsOf(db, user.workspaceId, team.id), items, closed });
+        const { items, closed, closedByColumn } = await pageItems(db, user.workspaceId, { teamId: team.id });
+        const reply = await jsonWithTag(request, { team, columns: await columnsOf(db, user.workspaceId, team.id), items, closed, closedByColumn });
         // As on Home, for the repos of the tickets that a merge can still move.
         const waiting = items.filter((item) => !CLOSED_STATUSES.includes(item.status as WorkStatus));
         waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(waiting.flatMap((item) => item.repoId ?? []))]));

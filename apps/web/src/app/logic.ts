@@ -1,7 +1,7 @@
 // The app's rules that need no browser, so the tests can run them.
 import { CLOSED_STATUSES, COLUMN_NAMES, parseNumber, WORK_STATUSES, type WorkStatus } from "@relay/shared";
 import { PASSED, readProof, type Proof } from "../lib/proof.ts";
-import type { Column, HomeData, Me, Team } from "./types.ts";
+import type { Column, HomeData, Me, Team, WorkData } from "./types.ts";
 
 /** Where to send someone whose session ended, so they come back to the same screen. */
 export function signInPath({ pathname, search }: { pathname: string; search: string }) {
@@ -68,6 +68,9 @@ export function errorText(reply: string, status: number) {
 export const repoAddress = ({ pathname, search, hash }: { pathname: string; search: string; hash: string }) =>
   pathname.replace("/app/projects/", "/app/repos/") + search + hash;
 
+/** Goes with a new address for the page that is open, so that it isn't treated as another screen. */
+export const SAME_PAGE = { samePage: true };
+
 /** Whether what was asked for isn't there. An old Worker answers "Not found" for an address it doesn't know. */
 export const isMissing = (error: { status: number; message: string } | null) => error?.status === 404 && error.message !== "Not found";
 
@@ -80,6 +83,11 @@ export function readMe({ projects, ...me }: OldReply): Me {
 export function readHome({ projects, backlogByProject, ...home }: OldReply): HomeData {
   return { ...home, repos: home.repos ?? projects ?? [], ...(backlogByProject !== undefined && { backlogByRepo: backlogByProject }) } as HomeData;
 }
+/** The same for a ticket's page. */
+export function readTicket({ project, item, ...ticket }: OldReply): WorkData {
+  const { projectId, ...rest } = item as OldReply;
+  return { ...ticket, repo: ticket.repo ?? project ?? null, item: { ...rest, repoId: rest.repoId ?? projectId ?? null } } as WorkData;
+}
 
 export const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -88,9 +96,10 @@ export const workPath = ({ id, number }: { id: string; number?: string | null })
 
 /**
  * What a list says when it was sent only the latest tickets of a finished status. `shown` are those that the filters
- * leave, and older ones could match them too.
+ * leave, and older ones could match them too. A column can have only older ones.
  */
 export function latestOf({ shown, loaded, all }: { shown: number; loaded: number; all: number }) {
+  if (all && !loaded) return `${count(all, "older ticket")}, not shown here`;
   return all > loaded ? `${shown < loaded ? "from the" : "the"} latest ${loaded} of ${all}` : null;
 }
 
@@ -216,12 +225,40 @@ export function teamState(team: Pick<Team, "id" | "name" | "key" | "triage">, wa
   return JSON.stringify([team.id, team.name, team.key, team.triage, waiting, own]);
 }
 
-type Counted = { loaded: number; all: number };
-/** For each finished status, how many tickets the page has and how many there are. Nothing from an old Worker, which sends them all. */
-export const closedOf = ({ items, closed }: { items: { status: string }[]; closed?: Record<string, number> }): Record<string, Counted> =>
-  closed ? Object.fromEntries(CLOSED_STATUSES.map((status) => [status, { loaded: items.filter((item) => item.status === status).length, all: closedIn({ closed }, status) }])) : {};
+/**
+ * The same text, twice, while the sidebar has what a list with every waiting ticket shows: how many wait in each team it
+ * counts, and no team that `me` doesn't have, also not among those with a Backlog.
+ */
+export function triageState(waiting: { teamId?: string | null }[], teams: Team[], backlogByTeam: Record<string, number> = {}) {
+  const counted = yourTeams(teams).filter((team) => team.triage);
+  const named = [...waiting.map(({ teamId }) => teamId), ...Object.keys(backlogByTeam)];
+  const unknown = [...new Set(named)].filter((id) => id && !teams.some((team) => team.id === id)).sort();
+  return {
+    shown: JSON.stringify([counted.map(({ id }) => [id, waiting.filter(({ teamId }) => teamId === id).length]), unknown]),
+    known: JSON.stringify([counted.map(({ id, inTriage }) => [id, inTriage]), []]),
+  };
+}
 
-/** How many tickets a list stands for: with all of its status that the page has, the older ones count too. */
+type Counted = { loaded: number; all: number };
+type Finished = { items: Placed[]; closed?: Record<string, number>; closedByColumn?: (Placed & { many: number })[] };
+/**
+ * For each column with finished tickets, by its id: how many of them the page has and how many there are. Nothing from an
+ * old Worker, which sends them all.
+ */
+export function closedOf({ items, closed, closedByColumn }: Finished, columns: BoardColumn[]): Record<string, Counted> {
+  if (!closed) return {};
+  const counts = closedByColumn ?? CLOSED_STATUSES.map((status) => ({ status, many: closedIn({ closed }, status) }));
+  return Object.fromEntries(
+    columns
+      .filter(({ status }) => CLOSED_STATUSES.includes(status))
+      .map((column) => {
+        const here = (item: Placed) => columnOn(item, columns) === column;
+        return [column.id, { loaded: items.filter(here).length, all: counts.filter(here).reduce((sum, { many }) => sum + many, 0) }];
+      }),
+  );
+}
+
+/** How many tickets a list stands for: with all of its column that the page has, the older ones count too. */
 export const howMany = (shown: number, closed: Counted | undefined) => (closed && shown === closed.loaded ? Math.max(shown, closed.all) : shown);
 
 export const isDone = (status: string) => status === "built" || status === "released";

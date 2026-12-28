@@ -5,7 +5,7 @@ import { Button, buttonClass, touch } from "../../components/ui/Button";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { useApi, useWorkspace } from "../api";
 import { Board, Filters, NO_FILTER, passes, useBoard } from "../Board";
-import { boardColumns, boardPath, closedOf, isMissing, teamState, yourTeams, type BoardColumn } from "../logic";
+import { boardColumns, boardPath, closedOf, isMissing, SAME_PAGE, teamState, yourTeams, type BoardColumn } from "../logic";
 import { CaptureDialog } from "../Overlays";
 import { Missing, PageHead, useKeptFocus, WorkList } from "../parts";
 import type { TeamData, TriageData } from "../types";
@@ -27,7 +27,7 @@ function useKnownTeam(data: TeamData | TriageData | null) {
 /** The same page at the team's key of today. One it had before still leads here. */
 export function ToKey({ path }: { path: string }) {
   const { search, hash } = useLocation();
-  return <Navigate replace to={path + search + hash} />;
+  return <Navigate replace state={SAME_PAGE} to={path + search + hash} />;
 }
 
 export default function TeamScreen() {
@@ -58,7 +58,7 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
         <Button className="ml-auto" onClick={() => setAdding(columns.find(({ status }) => status === "backlog")!)}>Add work</Button>
       </Filters>
       <ErrorNote message={moveError} className="mb-5" />
-      <Board {...board} columns={columns} items={data.items.filter((item) => passes(item, filter))} closed={closedOf(data)} onAdd={setAdding} />
+      <Board {...board} columns={columns} items={data.items.filter((item) => passes(item, filter))} closed={closedOf(data, columns)} onAdd={setAdding} />
       {adding && <CaptureDialog adding="work" teamId={team.id} column={adding} onClose={() => setAdding(null)} />}
     </>
   );

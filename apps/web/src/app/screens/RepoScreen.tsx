@@ -45,7 +45,7 @@ function RepoView({ slug }: { slug: string }) {
   const items = data.items.filter((item) => passes(item, issuesOnly ? { ...filter, type: "issue" } : filter));
   // Tickets of every team, so only with one team are its own columns the right ones.
   const columns = boardColumns(me.teams, me.columns);
-  const closed = closedOf(data);
+  const closed = closedOf(data, boardColumns([], [])); // By status, for the list.
   const latest = (status: WorkStatus) => closed[status] && latestOf({ shown: items.filter((item) => item.status === status).length, ...closed[status] });
 
   return (
@@ -73,7 +73,7 @@ function RepoView({ slug }: { slug: string }) {
             <Button className="ml-auto" onClick={() => setAdding(columns.find(({ status }) => status === "backlog")!)}>{issuesOnly ? "Add issue" : "Add work"}</Button>
           </Filters>
           <ErrorNote message={moveError} className="mb-5" />
-          {tab === "board" ? <Board {...board} columns={columns} items={items} closed={closed} onAdd={setAdding} /> : (
+          {tab === "board" ? <Board {...board} columns={columns} items={items} closed={closedOf(data, columns)} onAdd={setAdding} /> : (
             <>
               <WorkList items={items} empty={data.items.length ? "Nothing matches" : "Nothing here yet"} />
               {CLOSED_STATUSES.map((status) => latest(status) && <p key={status} className="mt-3 text-[13px] text-muted">{COLUMN_NAMES[status]}: {latest(status)}</p>)}

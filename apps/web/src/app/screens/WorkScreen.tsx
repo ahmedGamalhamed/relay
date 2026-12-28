@@ -1,5 +1,5 @@
 import { PRIORITIES } from "@relay/shared";
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Link, useParams } from "react-router";
 import { Button, buttonClass, dimmed } from "../../components/ui/Button";
 import { CopyButton } from "../../components/ui/CodeBox";
@@ -12,8 +12,8 @@ import { siteName } from "../../lib/site";
 import { claudeLink, startPrompt } from "../../lib/start-link";
 import { api, useAction, useApi, useWorkspace } from "../api";
 import FormDialog from "../FormDialog";
-import { ago, asksAboutReleases, boardColumns, capitalize, columnChange, columnOn, mergeLabel, openTicketMerge, releaseNote, repoWarning, tooSoonAfterChange, workPath } from "../logic";
-import { HandoffCard, Missing, Named, PageHead, Panel, passFocusTo, SavedText, Status, useKnownColumns } from "../parts";
+import { ago, asksAboutReleases, boardColumns, capitalize, columnChange, columnOn, mergeLabel, openTicketMerge, readTicket, releaseNote, repoWarning, tooSoonAfterChange, workPath } from "../logic";
+import { HandoffCard, Missing, Named, PageHead, Panel, passFocusTo, SavedText, Status, useFocusLeaves, useKnownColumns } from "../parts";
 import type { Repo, Session, WorkData, WorkItem } from "../types";
 import { ProofPanel } from "./ProofPanel";
 
@@ -26,10 +26,12 @@ function WorkView({ id }: { id: string }) {
   const { me, refresh } = useWorkspace();
   const change = useAction();
   const [savingBody, setSavingBody] = useState(0); // Saves on their way. A second can start before the first ends.
-  const { data, error, reload } = useApi<WorkData>(`work/${id}`, { live: true, paused: change.busy || savingBody > 0 });
+  const { data: reply, error, reload } = useApi<Record<string, unknown>>(`work/${id}`, { live: true, paused: change.busy || savingBody > 0 });
+  const data = useMemo(() => reply && readTicket(reply), [reply]);
   // The session the dialog asks about. It stays the same when the ticket's own session changes meanwhile.
   const [takingOver, setTakingOver] = useState<Session | null>(null);
-  const [changingRepo, setChangingRepo] = useState<{ to: Repo | null; warning: string } | null>(null);
+  // A change of repo or team that is asked about first.
+  const [moving, setMoving] = useState<{ title: string; says: string; action: string; body: Record<string, string | null> } | null>(null);
   useKnownColumns(data ? [data.item] : undefined);
   // New data can add or take away what's above Start and Claim, and put one under a pointer that was aimed at the other.
   // Claiming by mistake would shut out the agent the person was about to start.
@@ -67,9 +69,17 @@ function WorkView({ id }: { id: string }) {
   const chooseRepo = (repoId: string) => {
     const to = me.repos.find((one) => one.id === repoId) ?? null;
     const warning = repoWarning(item, to);
-    if (warning) setChangingRepo({ to, warning });
+    if (warning) setMoving({ title: to ? `Move to ${to.name}?` : "Take it out of its repo?", says: warning, action: "Change repo", body: { repoId: to?.id ?? null } });
     else void patch({ repoId: repoId || null });
   };
+  // Each move uses up a number, and arrow keys change a select at once.
+  const chooseTeam = (team: string) =>
+    setMoving({
+      title: `Move to ${me.teams.find(({ id }) => id === team)!.name}?`,
+      says: `It gets a new number there. ${item.number ?? "Its old number"} still opens it.`,
+      action: "Move ticket",
+      body: { team },
+    });
   const saveBody = async (body: Record<string, string>) => {
     setSavingBody((n) => n + 1);
     try {
@@ -118,7 +128,7 @@ function WorkView({ id }: { id: string }) {
               </Field>
               {me.teams.length > 1 && item.teamId && (
                 <Field label="Team">
-                  <Select disabled={change.busy} value={item.teamId} onChange={(event) => void patch({ team: event.target.value })}>
+                  <Select disabled={change.busy} value={item.teamId} onChange={(event) => chooseTeam(event.target.value)}>
                     {me.teams.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
                   </Select>
                 </Field>
@@ -182,12 +192,12 @@ function WorkView({ id }: { id: string }) {
           <div className="lg:hidden"><Rules data={data} /></div>
         </div>
       </div>
-      {changingRepo && (
-        <Dialog title={changingRepo.to ? `Move to ${changingRepo.to.name}?` : "Take it out of its repo?"} onClose={() => setChangingRepo(null)}>
-          <p className="text-sm leading-relaxed text-muted">{changingRepo.warning}</p>
+      {moving && (
+        <Dialog title={moving.title} onClose={() => setMoving(null)}>
+          <p className="text-sm leading-relaxed text-muted">{moving.says}</p>
           <div className="mt-6 flex justify-end gap-2">
-            <Button kind="quiet" onClick={() => setChangingRepo(null)}>Cancel</Button>
-            <Button onClick={() => { setChangingRepo(null); void patch({ repoId: changingRepo.to?.id ?? null }); }}>Change repo</Button>
+            <Button kind="quiet" onClick={() => setMoving(null)}>Cancel</Button>
+            <Button onClick={() => { setMoving(null); void patch(moving.body); }}>{moving.action}</Button>
           </div>
         </Dialog>
       )}
@@ -202,17 +212,6 @@ function WorkView({ id }: { id: string }) {
       )}
     </>
   );
-}
-
-/** When new data takes these buttons away while focus is in them, moves it to the heading, not to the top of the page. */
-function useFocusLeaves(box: RefObject<HTMLElement | null>, done?: RefObject<boolean>) {
-  // A layout effect's cleanup runs while they're still in the page.
-  useLayoutEffect(() => {
-    const element = box.current;
-    return () => {
-      if (!done?.current && element?.contains(document.activeElement)) passFocusTo(document.querySelector("h1"));
-    };
-  }, []);
 }
 
 type Releases = NonNullable<Repo["mergeReleases"]>;

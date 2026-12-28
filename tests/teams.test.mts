@@ -892,7 +892,7 @@ test("a team's page has its columns, its open tickets of every repo, the 50 late
   await done(`work/${theirs}`, "PATCH", { team: "DES" });
 
   const page = await done("teams/SAM");
-  assert.deepEqual(Object.keys(page), ["team", "columns", "items", "closed"]);
+  assert.deepEqual(Object.keys(page), ["team", "columns", "items", "closed", "closedByColumn"]);
   assert.deepEqual([page.team.key, page.columns.length, page.columns.every((column: any) => column.teamId === page.team.id)], ["SAM", 8, true]);
   assert.deepEqual(page.items.map((item: any) => item.id), [...open, ...released.slice(5).reverse(), dropped]);
   assert.deepEqual(page.closed, { released: 55, dropped: 1 });

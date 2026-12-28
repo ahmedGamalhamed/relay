@@ -1,6 +1,6 @@
 import { Bell, BookOpen, CircleAlert, FileText, House, Inbox, Menu, Plug, Plus, Radio, Search, Settings, SquareKanban } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, NavLink, Outlet, useLocation } from "react-router";
+import { Link, NavLink, Outlet, useLocation, useNavigationType } from "react-router";
 import Dialog from "../components/ui/Dialog";
 import { Select } from "../components/ui/controls";
 import { ErrorNote, Loading } from "../components/ui/feedback";
@@ -105,7 +105,9 @@ export default function Shell() {
   const [failed, setFailed] = useState<ApiError | null>(null);
   const [version, setVersion] = useState(0);
   const [open, setOpen] = useState<"search" | "capture" | "menu" | null>(null);
-  const { pathname } = useLocation();
+  const { pathname, state } = useLocation();
+  // Its state stays with the address, so coming back to it later doesn't count.
+  const samePage = useNavigationType() === "REPLACE" && state?.samePage === true;
   const main = useRef<HTMLElement>(null);
   const shownPath = useRef(pathname);
 
@@ -131,6 +133,7 @@ export default function Shell() {
   useEffect(() => {
     if (shownPath.current === pathname) return;
     shownPath.current = pathname;
+    if (samePage) return; // What is open and typed stays.
     trackScreen();
     setOpen(null);
     window.scrollTo({ top: 0, behavior: "instant" });

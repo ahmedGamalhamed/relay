@@ -1,7 +1,7 @@
 // Pieces several screens share.
 import { COLUMN_NAMES, type WorkStatus } from "@relay/shared";
 import { Check, Minus, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router";
 import { Empty, ErrorNote } from "../components/ui/feedback";
 import { Input, Textarea } from "../components/ui/controls";
@@ -27,6 +27,17 @@ export function passFocusTo(heading: HTMLElement | null, first: HTMLElement[] = 
     if (target === heading) target.tabIndex = -1;
     target.focus({ preventScroll: true });
   });
+}
+
+/** When what holds focus leaves the page with this box, moves it to the heading, not to the top of the page. */
+export function useFocusLeaves(box: RefObject<HTMLElement | null>, done?: RefObject<boolean>) {
+  // A layout effect's cleanup runs while they're still in the page.
+  useLayoutEffect(() => {
+    const element = box.current;
+    return () => {
+      if (!done?.current && element?.contains(document.activeElement)) passFocusTo(document.querySelector("h1"));
+    };
+  }, []);
 }
 
 /** Keeps focus on a ticket's link when new data moves it to another list or column, which makes it a new element. */
