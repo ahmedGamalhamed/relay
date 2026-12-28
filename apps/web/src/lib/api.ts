@@ -43,6 +43,7 @@ import {
 import { isReadOnly, READ_ONLY_REFUSAL } from "./access";
 import { recordActivity } from "./activity";
 import { handleAdmin, isAdmin, ownerReadsContent } from "./admin";
+import { CLOSED_AT_ONCE, readBoard, readClosed, readFilter, readPage } from "./board";
 import { addColumn, columnsOf, deleteColumn, findColumn, updateColumn } from "./columns";
 import { notifyUser } from "./notify";
 import { getWorkspaceBrief } from "./brief";
@@ -133,12 +134,15 @@ async function withFollows(db: Awaited<ReturnType<typeof getDb>>, workspaceId: s
   return items.map((item) => ({ ...publicWork(numbered(item)), follows: origins.get(item.followsId || "") || null }));
 }
 
-// Of each finished status, the tickets that a repo's or a team's page gets. Their number only grows.
-const CLOSED_SHOWN = 50;
+/**
+ * Whether a page asked for its team or repo without the tickets, which it gets from /api/board. A tab from before this
+ * release asks for all in one and goes blank without them, so that form stays until such tabs are gone.
+ */
+const withoutItems = (url: URL) => url.searchParams.get("items") === "0";
 
 /** The tickets for the page of a repo or a team: the open ones, the latest finished ones, and how many of those there are. */
 async function pageItems(db: Awaited<ReturnType<typeof getDb>>, workspaceId: string, where: { repoId: string } | { teamId: string }) {
-  const latest = (status: WorkStatus) => readWork(db, workspaceId, [status], where).orderBy(desc(workItems.updatedAt)).limit(CLOSED_SHOWN);
+  const latest = (status: WorkStatus) => readWork(db, workspaceId, [status], where).orderBy(desc(workItems.updatedAt)).limit(CLOSED_AT_ONCE);
   const [open, released, dropped, closed] = await db.batch([
     readWork(db, workspaceId, OPEN_STATUSES, where).orderBy(asAdded),
     latest("released"),
@@ -790,17 +794,11 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!repo) return json({ error: "Repo not found" }, 404);
 
     if (!rest && method === "GET") {
-      const { items, closed, closedByColumn } = await pageItems(db, user.workspaceId, { repoId: repo.id });
+      const tickets = withoutItems(url) ? null : await pageItems(db, user.workspaceId, { repoId: repo.id });
       const brief = await getWorkspaceBrief(db, user.workspaceId, repo.id);
       const untracked = await untrackedRuns(db, user.workspaceId, repo.id, now() - FORGET_AFTER);
-      const reply = await jsonWithTag(request, {
-        repo: publicRepo(repo),
-        items,
-        closed,
-        closedByColumn,
-        untracked,
-        brief,
-      });
+      const reply = await jsonWithTag(request, { repo: publicRepo(repo), ...tickets, untracked, brief });
+      if (!tickets) return reply; // The board checks its merges.
       waitUntil(checkMerges(db, user.workspaceId, user.id, [repo.id]));
       return reply;
     }
@@ -831,6 +829,24 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     }
   }
 
+  if (route === "board" && method === "GET") {
+    return writeAs(async () => {
+      const board = await readBoard(db, user.workspaceId, readPage(url.searchParams));
+      const reply = await jsonWithTag(request, board);
+      // As on Home, for the repos of the tickets that a merge can still move.
+      const waiting = board.cards.filter((card) => !CLOSED_STATUSES.includes(card.status));
+      waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(waiting.flatMap((card) => card.repoId ?? []))]));
+      return reply;
+    });
+  }
+
+  if (route === "board/closed" && method === "GET") {
+    const { searchParams } = url;
+    const list = { column: searchParams.get("column"), status: searchParams.get("status") };
+    const skip = Number(searchParams.get("skip"));
+    return writeAs(async () => json(await readClosed(db, user.workspaceId, readPage(searchParams), list, readFilter(searchParams), skip)));
+  }
+
   if (route === "teams" && method === "GET") {
     return json(await teamsFor(db, user.workspaceId, user.id));
   }
@@ -847,8 +863,10 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     return writeAs(async () => {
       const team = await findTeam(db, user.workspaceId, teamMatch[1]);
       if (!rest && method === "GET") {
+        const columns = await columnsOf(db, user.workspaceId, team.id);
+        if (withoutItems(url)) return jsonWithTag(request, { team, columns });
         const { items, closed, closedByColumn } = await pageItems(db, user.workspaceId, { teamId: team.id });
-        const reply = await jsonWithTag(request, { team, columns: await columnsOf(db, user.workspaceId, team.id), items, closed, closedByColumn });
+        const reply = await jsonWithTag(request, { team, columns, items, closed, closedByColumn });
         // As on Home, for the repos of the tickets that a merge can still move.
         const waiting = items.filter((item) => !CLOSED_STATUSES.includes(item.status as WorkStatus));
         waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(waiting.flatMap((item) => item.repoId ?? []))]));

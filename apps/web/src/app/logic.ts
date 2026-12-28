@@ -1,7 +1,11 @@
 // The app's rules that need no browser, so the tests can run them.
-import { CLOSED_STATUSES, COLUMN_NAMES, parseNumber, WORK_STATUSES, type WorkStatus } from "@relay/shared";
+import { CLOSED_STATUSES, COLUMN_NAMES, parseNumber, type WorkStatus } from "@relay/shared";
+import { columnOn, type BoardColumn, type Placed } from "../lib/board-columns.ts";
 import { PASSED, readProof, type Proof } from "../lib/proof.ts";
 import type { Column, HomeData, Me, Team, WorkData } from "./types.ts";
+
+export { agentName } from "@relay/shared";
+export { boardColumns, columnOn, type BoardColumn } from "../lib/board-columns.ts";
 
 /** Where to send someone whose session ended, so they come back to the same screen. */
 export function signInPath({ pathname, search }: { pathname: string; search: string }) {
@@ -149,37 +153,12 @@ export function teamGroups(teams: Pick<Team, "name" | "triage" | "mine">[]): { h
   return yourTeams(teams).map(({ name, triage }) => ({ heading: teams.length === 1 ? "Tickets" : name, links: triage ? ["Triage", "Board"] : ["Board"] }));
 }
 
-/** A column on a board. For tickets of several teams it is a status, and then that is its id too. */
-export type BoardColumn = {
-  id: string;
-  name: string;
-  status: WorkStatus;
-  hidden: boolean;
-  /** Triage of a team that turned it off. Nothing goes there, but a Worker from before teams can leave a ticket in it. */
-  off?: true;
-};
-const EIGHT: BoardColumn[] = WORK_STATUSES.map((status) => ({ id: status, name: COLUMN_NAMES[status], status, hidden: false }));
-
-/** The columns for a board with tickets of these teams: the team's own when it is one, and else the eight statuses. */
-export function boardColumns(teams: Pick<Team, "id" | "triage">[], columns: Column[]): BoardColumn[] {
-  const own = teams.length === 1 ? columns.filter((column) => column.teamId === teams[0].id) : [];
-  if (!own.length) return EIGHT;
-  return own.map(({ id, name, status, hidden }) => ({ id, name, status, hidden, ...(status === "inbox" && !teams[0].triage && { hidden: true, off: true as const }) }));
-}
-
 /** Where a column's tickets go when it is deleted: the next one of its status, or the one before it. None for the only one, which stays. */
 export function columnAfter(columns: Column[], id: string): Column | undefined {
   const { teamId, status } = columns.find((column) => column.id === id)!;
   const same = columns.filter((column) => column.teamId === teamId && column.status === status);
   const at = same.findIndex((column) => column.id === id);
   return same[at + 1] ?? same[at - 1];
-}
-
-type Placed = { status: string; columnId?: string | null };
-/** The column a ticket is in, or the first of its status when that column isn't here. */
-export function columnOn(item: Placed, columns: BoardColumn[]): BoardColumn | undefined {
-  const fits = columns.filter((column) => column.status === item.status);
-  return fits.find((column) => column.id === item.columnId) ?? fits[0];
 }
 
 /** Each column with its tickets, without a Triage that is off and empty. */
@@ -307,9 +286,6 @@ export function mergeWords({ status, proof }: { status: string; proof?: string |
   if (merge?.to !== status) return null;
   return merge.pr === null ? "Moved by the merge to main" : `Moved by the merge of PR ${merge.pr}`;
 }
-
-/** The plugin sends its agent's short name. */
-export const agentName = (name: string) => (name === "claude-code" ? "Claude Code" : name);
 
 export const count = (many: number, what: string) => `${many} ${what}${many === 1 ? "" : "s"}`;
 

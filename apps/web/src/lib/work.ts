@@ -63,8 +63,9 @@ export const alsoInWorkspace = (workspaceId: string) => sql`+${workItems.workspa
 /** For a query on one team's tickets. With the plus, SQLite can't look up every ticket without a repo, of all customers. */
 export const noRepo = sql`+${workItems.repoId} IS NULL`;
 
-type Where = { repoId?: string | null; teamId?: string; type?: string }; // null for tickets without a repo, which needs a team
-const having = (workspaceId: string, statuses: readonly string[], { repoId, teamId, type }: Where) =>
+export type Where = { repoId?: string | null; teamId?: string; type?: string }; // null for tickets without a repo, which needs a team
+/** The condition for the tickets with one of these statuses. SQLite finds them by an index on the repo or the team, and the status. */
+export const having = (workspaceId: string, statuses: readonly string[], { repoId, teamId, type }: Where) =>
   and(
     repoId === undefined && teamId === undefined ? eq(workItems.workspaceId, workspaceId) : alsoInWorkspace(workspaceId),
     repoId === undefined ? undefined : repoId === null ? noRepo : eq(workItems.repoId, repoId),

@@ -1,4 +1,5 @@
 import type { WorkStatus } from "@relay/shared";
+import type { BoardColumn } from "../lib/board-columns";
 import type { Facts } from "../lib/facts";
 import type { Proof } from "../lib/proof";
 
@@ -144,7 +145,48 @@ type ClosedCount = { status: string; columnId: string | null; many: number };
 export type RepoData = { repo: Repo; items: WorkItem[]; closed?: { released: number; dropped: number }; closedByColumn?: ClosedCount[]; untracked: Untracked[] };
 
 export type TeamData = { team: Omit<Team, "mine" | "inTriage">; columns: Column[]; items: WorkItem[]; closed: { released: number; dropped: number }; closedByColumn: ClosedCount[] };
+/** What the pages of a repo and a team get with `?items=0`: all but the tickets, which come from /api/board. */
+type Tickets = "items" | "closed" | "closedByColumn";
+export type RepoAround = Omit<RepoData, Tickets>;
+export type TeamAround = Omit<TeamData, Tickets>;
 export type TriageData = Pick<TeamData, "team" | "items">;
+
+/** The one line on a card about its state: the first of these that applies. */
+export type CardState =
+  | { kind: "agent"; agent: string; since: number } // the open claim of an agent, which may have stopped without a word
+  | { kind: "blocked"; reason: string | null }
+  | { kind: "proof"; verdict: Proof["verdict"]; pr: number | null }; // of a built or released ticket. No pr: not merged, or not by one
+
+/** A ticket as a board shows it. */
+export type Card = {
+  id: string;
+  /** An old Worker's ticket has no number until the next start. */
+  number: string | null;
+  type: string;
+  title: string;
+  priority: string | null;
+  status: WorkStatus;
+  /** Always one of the board's columns. */
+  columnId: string;
+  /** Smaller is higher. It only means something on a board with a shared order. */
+  place: number;
+  assigneeId: string | null;
+  repoId: string | null;
+  createdAt: number;
+  updatedAt: number;
+  state: CardState | null;
+};
+
+/**
+ * GET /api/board?team=ENG or ?repo=app. `cards` has every open ticket, by place, and then the latest 50 released and the
+ * latest 50 dropped ones. `shared`: the columns are one team's and have an order. Otherwise they are the eight statuses.
+ */
+export type BoardData = { columns: BoardColumn[]; shared: boolean; cards: Card[] };
+/**
+ * GET /api/board/closed with the same page, the filters, `skip`, and which list: `column` with a shared order, else `status`.
+ * 50 at a time, latest updated first. `total` counts all that match.
+ */
+export type ClosedData = { cards: Card[]; total: number };
 
 export type GithubData =
   | { signInRequired: true }
