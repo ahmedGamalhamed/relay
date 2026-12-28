@@ -64,7 +64,7 @@ import { checkMerges } from "./merges";
 import { createRepo, publicRepo, updateRepo, type RepoChange } from "./repos";
 import { ADDRESS_TAKEN } from "./repo-conflict";
 import { matchesWords } from "./text-match";
-import { asAdded, countWork, createWorkItem, publicWork, readWork, searchedNumber, total, updateWorkItem } from "./work";
+import { asAdded, countWork, createWorkItem, publicWork, readWork, searchedNumber, total, totalBy, updateWorkItem } from "./work";
 import { checksSoFar, DONE, leaveHandoff, type By } from "./work-status";
 import { sessionBrief } from "./brief-text";
 import { FORGET_AFTER, parseReport, parseStart, reportRun } from "./runs";
@@ -555,6 +555,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       })),
       repos: repoRows.map(publicRepo),
       teams: await teamsFor(db, user.workspaceId, user.id),
+      columns: await columnsOf(db, user.workspaceId),
       members: memberRows.map((row) => ({
         ...row,
         user: memberUsers.find((item) => item.id === row.userId) || null,
@@ -631,7 +632,8 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       inbox: items.filter((item) => item.status === "inbox"),
       active: items.filter((item) => item.status === "active"),
       backlog: total(backlog),
-      backlogByRepo: Object.fromEntries(backlog.flatMap((row) => (row.repoId ? [[row.repoId, row.many]] : []))),
+      backlogByRepo: totalBy(backlog, "repoId"),
+      backlogByTeam: totalBy(backlog, "teamId"),
     });
     waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(items.flatMap((item) => item.repoId ?? []))]));
     return reply;
@@ -722,6 +724,10 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         const waiting = items.filter((item) => !CLOSED_STATUSES.includes(item.status as WorkStatus));
         waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(waiting.flatMap((item) => item.repoId ?? []))]));
         return reply;
+      }
+      if (rest === "triage" && method === "GET") {
+        const waiting = await readWork(db, user.workspaceId, ["inbox"], { teamId: team.id }).orderBy(desc(workItems.updatedAt));
+        return jsonWithTag(request, { team, items: await withDetails(db, user.workspaceId, waiting) });
       }
       if (!rest && method === "PATCH") {
         const { name, key, triage, position } = await readJson<Parameters<typeof updateTeam>[3]>(request);

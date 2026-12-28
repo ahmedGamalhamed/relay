@@ -1,17 +1,18 @@
-import { CLOSED_STATUSES, COLUMN_NAMES, PRIORITIES, WORK_STATUSES, WORK_TYPES, type WorkStatus } from "@relay/shared";
-import { ExternalLink, Plus } from "lucide-react";
-import { useEffect, useId, useState, type ReactNode } from "react";
-import { Link, useLocation, useParams, useSearchParams } from "react-router";
+import { CLOSED_STATUSES, COLUMN_NAMES, type WorkStatus } from "@relay/shared";
+import { ExternalLink } from "lucide-react";
+import { useId, useState } from "react";
+import { useLocation, useParams, useSearchParams } from "react-router";
 import { Button, LinkButton } from "../../components/ui/Button";
 import { Field, Input, Select, Textarea } from "../../components/ui/controls";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { siteName } from "../../lib/site";
-import { api, useAction, useApi, useWorkspace } from "../api";
+import { api, useApi, useWorkspace } from "../api";
+import { Board, Filters, NO_FILTER, passes, useBoard } from "../Board";
 import FormDialog from "../FormDialog";
-import { agentName, ago, capitalize, changedFields, closedIn, count, isMissing, latestOf, mergeLabel, moved, workPath } from "../logic";
+import { agentName, ago, boardColumns, changedFields, closedOf, count, isMissing, latestOf, type BoardColumn } from "../logic";
 import { CaptureDialog } from "../Overlays";
-import { Checks, Missing, Named, PageHead, Panel, Status, useKeptFocus, useWho, Verdict, WorkList } from "../parts";
-import type { GithubData, Repo, RepoData, Untracked, WorkItem } from "../types";
+import { Checks, Missing, PageHead, Panel, useKeptFocus, useKnownColumns, WorkList } from "../parts";
+import type { GithubData, Repo, RepoData, Untracked } from "../types";
 import { ContextAndRules } from "./ContextScreen";
 import { NotesPanel } from "./NotesPanel";
 import { RecentChanges } from "./RecentChanges";
@@ -25,17 +26,15 @@ export default function RepoScreen() {
 }
 
 function RepoView({ slug }: { slug: string }) {
-  const { refresh } = useWorkspace();
-  const [dragging, setDragging] = useState<string | null>(null);
-  const [saving, setSaving] = useState(0); // Moves on their way. A second card can be dropped before the first is saved.
-  const { data, error, reload, setData } = useApi<RepoData>(`repos/${slug}`, { live: true, paused: dragging !== null || saving > 0 });
+  const { me } = useWorkspace();
+  const { data, error, reload, moveError, ...board } = useBoard<RepoData>(`repos/${slug}`);
+  useKnownColumns(data?.items);
   useKeptFocus();
   const [params, setParams] = useSearchParams();
   const tab = tabs.find((name) => name === params.get("tab")) || "board";
   const [editing, setEditing] = useState(false);
-  const [adding, setAdding] = useState<WorkStatus | null>(null); // The column it goes to.
-  const [filter, setFilter] = useState<Filter>({ type: "", priority: "", assignee: "" });
-  const move = useAction();
+  const [adding, setAdding] = useState<BoardColumn | null>(null); // The column it goes to.
+  const [filter, setFilter] = useState(NO_FILTER);
   const [tick, setTick] = useState(0);
   const changed = () => setTick((n) => n + 1);
   if (isMissing(error)) return <Missing title="This repo doesn't exist"><p>It may be in another workspace.</p></Missing>;
@@ -43,25 +42,11 @@ function RepoView({ slug }: { slug: string }) {
 
   const { repo } = data;
   const issuesOnly = tab === "issues";
-  const items = data.items.filter((item) =>
-    (issuesOnly ? item.type === "issue" : !filter.type || item.type === filter.type) &&
-    (!filter.priority || item.priority === filter.priority || item.severity === filter.priority) &&
-    (!filter.assignee || (filter.assignee === "none" ? !item.assigneeId : item.assigneeId === filter.assignee)));
-
-  /** What to say of a status that the page has only the latest tickets of. */
-  const latest = (status: WorkStatus) => {
-    const many = (some: WorkItem[]) => some.filter((item) => item.status === status).length;
-    return latestOf({ shown: many(items), loaded: many(data.items), all: closedIn(data, status) });
-  };
-
-  async function moveTo(id: string, status: string) {
-    setData({ ...data!, items: data!.items.map((item) => (item.id === id ? moved(item, status) : item)) });
-    setSaving((n) => n + 1);
-    const saved = await move.run(() => api(`work/${id}`, { method: "PATCH", body: { status } }));
-    setSaving((n) => n - 1);
-    if (saved) await refresh();
-    else await reload();
-  }
+  const items = data.items.filter((item) => passes(item, issuesOnly ? { ...filter, type: "issue" } : filter));
+  // Tickets of every team, so only with one team are its own columns the right ones.
+  const columns = boardColumns(me.teams, me.columns);
+  const closed = closedOf(data);
+  const latest = (status: WorkStatus) => closed[status] && latestOf({ shown: items.filter((item) => item.status === status).length, ...closed[status] });
 
   return (
     <>
@@ -85,10 +70,10 @@ function RepoView({ slug }: { slug: string }) {
       {(tab === "board" || tab === "list" || issuesOnly) && (
         <>
           <Filters filter={filter} onChange={setFilter} issuesOnly={issuesOnly}>
-            <Button className="ml-auto" onClick={() => setAdding("backlog")}>{issuesOnly ? "Add issue" : "Add work"}</Button>
+            <Button className="ml-auto" onClick={() => setAdding(columns.find(({ status }) => status === "backlog")!)}>{issuesOnly ? "Add issue" : "Add work"}</Button>
           </Filters>
-          <ErrorNote message={move.error && `That wasn't moved. ${move.error}`} className="mb-5" />
-          {tab === "board" ? <Board items={items} latest={latest} dragging={dragging} onDrag={setDragging} onMove={moveTo} onAdd={setAdding} /> : (
+          <ErrorNote message={moveError} className="mb-5" />
+          {tab === "board" ? <Board {...board} columns={columns} items={items} closed={closed} onAdd={setAdding} /> : (
             <>
               <WorkList items={items} empty={data.items.length ? "Nothing matches" : "Nothing here yet"} />
               {CLOSED_STATUSES.map((status) => latest(status) && <p key={status} className="mt-3 text-[13px] text-muted">{COLUMN_NAMES[status]}: {latest(status)}</p>)}
@@ -105,35 +90,9 @@ function RepoView({ slug }: { slug: string }) {
       ))}
       {tab === "context" && <><ContextAndRules repoId={repo.id} refresh={tick} onChanged={changed} /><RecentChanges repoId={repo.id} refresh={tick} onChanged={changed} /></>}
       {tab === "notes" && <><NotesPanel repoId={repo.id} refresh={tick} onChanged={changed} /><RecentChanges repoId={repo.id} refresh={tick} onChanged={changed} /></>}
-      {adding && <CaptureDialog adding={issuesOnly ? "issue" : "work"} repoId={repo.id} status={adding} onClose={() => setAdding(null)} />}
+      {adding && <CaptureDialog adding={issuesOnly ? "issue" : "work"} repoId={repo.id} column={adding} onClose={() => setAdding(null)} />}
       {editing && <EditRepo repo={repo} onClose={() => setEditing(false)} />}
     </>
-  );
-}
-
-type Filter = { type: string; priority: string; assignee: string };
-
-function Filters({ filter, onChange, issuesOnly, children }: { filter: Filter; onChange: (filter: Filter) => void; issuesOnly: boolean; children: ReactNode }) {
-  const { me } = useWorkspace();
-  return (
-    <div className="mb-5 flex flex-wrap gap-2">
-      {!issuesOnly && (
-        <Select aria-label="Type" className="w-auto!" value={filter.type} onChange={(event) => onChange({ ...filter, type: event.target.value })}>
-          <option value="">All types</option>
-          {WORK_TYPES.map((type) => <option key={type} value={type}>{capitalize(type)}</option>)}
-        </Select>
-      )}
-      <Select aria-label="Priority" className="w-auto!" value={filter.priority} onChange={(event) => onChange({ ...filter, priority: event.target.value })}>
-        <option value="">Any priority</option>
-        {PRIORITIES.map((priority) => <option key={priority} value={priority}>{capitalize(priority)}</option>)}
-      </Select>
-      <Select aria-label="Assignee" className="w-auto! max-w-[200px]" value={filter.assignee} onChange={(event) => onChange({ ...filter, assignee: event.target.value })}>
-        <option value="">Anyone</option>
-        <option value="none">Unassigned</option>
-        {me.members.map((member) => member.user && <option key={member.id} value={member.user.id}>{member.user.name}</option>)}
-      </Select>
-      {children}
-    </div>
   );
 }
 
@@ -195,84 +154,6 @@ function EditRepo({ repo, onClose }: { repo: Repo; onClose: () => void }) {
         </div>
       </div>
     </FormDialog>
-  );
-}
-
-type BoardProps = {
-  items: WorkItem[];
-  latest: (status: WorkStatus) => string | null;
-  dragging: string | null;
-  onDrag: (id: string | null) => void;
-  onMove: (id: string, status: string) => void;
-  onAdd: (status: WorkStatus) => void;
-};
-
-function Board({ items, latest, dragging, onDrag, onMove, onAdd }: BoardProps) {
-  const who = useWho();
-  const [over, setOver] = useState<string | null>(null);
-  const stop = () => {
-    onDrag(null);
-    setOver(null);
-  };
-  // A board that goes in the middle of a drag never hears that it ended.
-  useEffect(() => () => onDrag(null), [onDrag]);
-  return (
-    <div role="region" aria-label="Board" tabIndex={0} className="-mx-5 overflow-x-auto px-5 pb-4 [scrollbar-width:thin] lg:-mx-9 lg:px-9">
-      <div className="grid min-h-[420px] w-max min-w-full auto-cols-[minmax(232px,1fr)] grid-flow-col divide-x divide-line rounded-xl border border-line bg-surface">
-        {WORK_STATUSES.map((status) => {
-          const column = items.filter((item) => item.status === status);
-          const partly = latest(status);
-          return (
-            <section
-              key={status}
-              className={`w-0 min-w-full p-3 transition-colors first:rounded-l-xl last:rounded-r-xl ${over === status ? "bg-raised" : ""}`}
-              onDragOver={(event) => {
-                event.preventDefault();
-                setOver(status);
-              }}
-              onDragLeave={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(null);
-              }}
-              onDrop={(event) => {
-                event.preventDefault();
-                const id = event.dataTransfer.getData("text/plain") || dragging;
-                stop();
-                const item = items.find((entry) => entry.id === id);
-                if (item && item.status !== status) onMove(item.id, status);
-              }}
-            >
-              <div className="flex items-center justify-between gap-2 pl-1">
-                <h2 className="flex items-center gap-2 font-medium"><Status status={status} /><span className="text-sm font-normal text-faint">{column.length}</span></h2>
-                <button type="button" aria-label={`Add work to ${COLUMN_NAMES[status]}`} onClick={() => onAdd(status)} className="flex size-9 cursor-pointer items-center justify-center rounded-lg text-faint transition-colors hover:bg-raised hover:text-fg"><Plus aria-hidden className="size-4" /></button>
-              </div>
-              {partly && <p className="px-1 text-xs text-faint">{capitalize(partly)}</p>}
-              <div className="mt-2 grid gap-2">
-                {column.map((item) => (
-                  <Link
-                    key={item.id}
-                    to={workPath(item)}
-                    draggable
-                    onDragStart={(event) => {
-                      event.dataTransfer.setData("text/plain", item.id);
-                      event.dataTransfer.effectAllowed = "move";
-                      onDrag(item.id);
-                    }}
-                    onDragEnd={stop}
-                    className={`block min-w-0 cursor-grab rounded-lg border border-line bg-raised p-3 transition hover:border-faint ${dragging === item.id ? "opacity-50" : ""}`}
-                  >
-                    <span className="block text-xs break-words text-faint">{[capitalize(item.type), item.priority || item.severity || "medium", mergeLabel(item)].filter(Boolean).join(" · ")}</span>
-                    <span className="mt-1 block text-sm leading-snug font-medium break-words"><Named item={item} /></span>
-                    <Verdict item={item} className="mt-1 block text-xs" />
-                    {item.latestHandoff && <span className="mt-2 line-clamp-3 text-[13px] leading-snug break-words text-muted">{item.latestHandoff.nextAction ? `Next: ${item.latestHandoff.nextAction}` : item.latestHandoff.summary}</span>}
-                    <span className="mt-2.5 block truncate text-xs text-faint">{[who(item), item.lastSession?.machine].filter(Boolean).join(" · ")}</span>
-                  </Link>
-                ))}
-              </div>
-            </section>
-          );
-        })}
-      </div>
-    </div>
   );
 }
 

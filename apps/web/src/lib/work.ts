@@ -89,17 +89,21 @@ export async function searchedNumber(db: Db, workspaceId: string, query: string)
 /** The order they were added in. With the plus, SQLite doesn't take an index that has this order but not the status. */
 export const asAdded = sql`+${workItems}.rowid`;
 
-/** How many there are, for each repo and status that has any. */
+/** How many there are, for each repo, team and status that has any. */
 export const countWork = (db: Db, workspaceId: string, statuses: readonly string[], where: Where = {}) =>
   db
-    .select({ repoId: workItems.repoId, status: workItems.status, many: count() })
+    .select({ repoId: workItems.repoId, teamId: workItems.teamId, status: workItems.status, many: count() })
     .from(workItems)
     .where(having(workspaceId, statuses, where))
-    .groupBy(workItems.repoId, workItems.status);
+    .groupBy(workItems.repoId, workItems.teamId, workItems.status);
 
 /** All that countWork found, or those with one status. */
 export const total = (counts: Array<{ status: string; many: number }>, status?: string) =>
   counts.reduce((sum, row) => (status === undefined || row.status === status ? sum + row.many : sum), 0);
+
+/** The same by repo or by team, without those that have none. */
+export const totalBy = (counts: Array<{ repoId: string | null; teamId: string | null; many: number }>, by: "repoId" | "teamId") =>
+  counts.reduce<Record<string, number>>((sums, { [by]: id, many }) => (id ? { ...sums, [id]: (sums[id] ?? 0) + many } : sums), {});
 
 async function assertAssignee(db: Db, workspaceId: string, userId: string | null | undefined) {
   if (!userId) return;

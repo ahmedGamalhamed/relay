@@ -1,6 +1,7 @@
 // The app's rules that need no browser, so the tests can run them.
+import { CLOSED_STATUSES, COLUMN_NAMES, parseNumber, WORK_STATUSES, type WorkStatus } from "@relay/shared";
 import { PASSED, readProof, type Proof } from "../lib/proof.ts";
-import type { HomeData, Me } from "./types.ts";
+import type { Column, HomeData, Me, Team } from "./types.ts";
 
 /** Where to send someone whose session ended, so they come back to the same screen. */
 export function signInPath({ pathname, search }: { pathname: string; search: string }) {
@@ -100,9 +101,120 @@ export const closedIn = ({ closed }: { closed?: Record<string, number> }, status
 export const backlogOf = <T extends { id: string }>({ repos, backlogByRepo: counts }: { repos: T[]; backlogByRepo?: Record<string, number> }) =>
   counts ? repos.flatMap((repo) => (counts[repo.id] ? [{ repo, many: counts[repo.id] }] : [])) : null;
 
+/** Where a team's board is. */
+export const boardPath = ({ key }: { key: string }) => `/app/team/${key}`;
+
+/** The lines of Home's Backlog, each with the board its tickets are on: the teams, or with one team the repos. Null from an old Worker. */
+export function backlogRows(home: HomeData, teams: Team[]): { name: string; to: string | null; many: number }[] | null {
+  const repos = backlogOf(home);
+  const { backlogByTeam: counts } = home;
+  if (!repos) return null;
+  if (counts && teams.length > 1) return teams.flatMap((team) => (counts[team.id] ? [{ name: team.name, to: boardPath(team), many: counts[team.id] }] : []));
+  const without = backlogWithoutRepo(home);
+  return [
+    ...repos.map(({ repo, many }) => ({ name: repo.name, to: `/app/repos/${repo.slug}`, many })),
+    ...(without > 0 ? [{ name: "No repo", to: teams[0] ? boardPath(teams[0]) : null, many: without }] : []),
+  ];
+}
+
 /** How many tickets in Backlog have no repo, so that the list adds up to the count above it. */
 export const backlogWithoutRepo = ({ backlog = 0, backlogByRepo = {} }: { backlog?: number; backlogByRepo?: Record<string, number> }) =>
   backlog - Object.values(backlogByRepo).reduce((sum, many) => sum + many, 0);
+
+/** The teams in someone's sidebar: the ones they are in, or all when they are in none. */
+export function yourTeams<T extends { mine: boolean }>(teams: T[]): T[] {
+  const mine = teams.filter((team) => team.mine);
+  return mine.length ? mine : teams;
+}
+
+/** The sidebar's groups for those teams, in their order. A workspace with one team never reads its name. */
+export function teamGroups(teams: Pick<Team, "name" | "triage" | "mine">[]): { heading: string; links: ("Triage" | "Board")[] }[] {
+  if (!teams.length) return [{ heading: "Tickets", links: ["Triage"] }]; // from an old Worker, which has no boards
+  return yourTeams(teams).map(({ name, triage }) => ({ heading: teams.length === 1 ? "Tickets" : name, links: triage ? ["Triage", "Board"] : ["Board"] }));
+}
+
+/** A column on a board. For tickets of several teams it is a status, and then that is its id too. */
+export type BoardColumn = {
+  id: string;
+  name: string;
+  status: WorkStatus;
+  hidden: boolean;
+  /** Triage of a team that turned it off. Nothing goes there, but a Worker from before teams can leave a ticket in it. */
+  off?: true;
+};
+const EIGHT: BoardColumn[] = WORK_STATUSES.map((status) => ({ id: status, name: COLUMN_NAMES[status], status, hidden: false }));
+
+/** The columns for a board with tickets of these teams: the team's own when it is one, and else the eight statuses. */
+export function boardColumns(teams: Pick<Team, "id" | "triage">[], columns: Column[]): BoardColumn[] {
+  const own = teams.length === 1 ? columns.filter((column) => column.teamId === teams[0].id) : [];
+  if (!own.length) return EIGHT;
+  return own.map(({ id, name, status, hidden }) => ({ id, name, status, hidden, ...(status === "inbox" && !teams[0].triage && { hidden: true, off: true as const }) }));
+}
+
+type Placed = { status: string; columnId?: string | null };
+/** The column a ticket is in, or the first of its status when that column isn't here. */
+export function columnOn(item: Placed, columns: BoardColumn[]): BoardColumn | undefined {
+  const fits = columns.filter((column) => column.status === item.status);
+  return fits.find((column) => column.id === item.columnId) ?? fits[0];
+}
+
+/** Each column with its tickets, without a Triage that is off and empty. */
+export function inColumns<T extends Placed>(columns: BoardColumn[], items: T[]): { column: BoardColumn; items: T[] }[] {
+  const lists = new Map(columns.map((column) => [column, [] as T[]]));
+  for (const item of items) lists.get(columnOn(item, columns)!)?.push(item);
+  return columns.map((column) => ({ column, items: lists.get(column)! })).filter(({ column, items }) => !column.off || items.length);
+}
+
+/** What to send to put a ticket in a column. Another column of its status is only another place for it. */
+export const columnChange = (item: { status: string }, { id, status }: BoardColumn): Record<string, string> => ({
+  ...(item.status !== status && { status }),
+  ...(id !== status && { columnId: id }),
+});
+
+/** A card dropped on a column: how it looks while that is saved, and what to send. */
+export const droppedOn = <T extends Placed & { proof?: string | null }>(item: T, column: BoardColumn) => ({
+  card: { ...(item.status === column.status ? item : moved(item, column.status)), ...(column.id !== column.status && { columnId: column.id }) },
+  change: columnChange(item, column),
+});
+
+/** The repo or the team that an address in the app shows. A ticket's number tells its team. */
+export function onScreen(pathname: string, { repos, teams }: Pick<Me, "repos" | "teams">) {
+  const [, page, name = ""] = pathname.match(/^\/app\/(repos|team|settings\/teams|work)\/([^/]+)/) ?? [];
+  const key = page === "work" ? parseNumber(name)?.key : name.toUpperCase();
+  return {
+    repoId: page === "repos" ? repos.find((repo) => repo.slug === name)?.id : undefined,
+    teamId: page && page !== "repos" ? teams.find((team) => team.key === key)?.id : undefined,
+  };
+}
+
+/** The team a new ticket starts in: the one on screen, the one for the repo on screen, or else the person's first. */
+export function newTicketTeam({ repos, teams }: Pick<Me, "repos" | "teams">, { repoId, teamId }: { repoId?: string; teamId?: string }): Team | undefined {
+  const repo = repos.find(({ id }) => id === repoId);
+  return teams.find(({ id }) => id === teamId) ?? (repo ? (teams.find(({ id }) => id === repo.teamId) ?? teams[0]) : yourTeams(teams)[0]);
+}
+
+/** The column a new ticket goes to: the one asked for, or in another team the first of its status. Backlog where Triage is off. */
+export function newTicketColumn(columns: BoardColumn[], { id, status }: Pick<BoardColumn, "id" | "status">): BoardColumn {
+  const open = columns.filter((column) => !column.off);
+  return (columnOn({ status, columnId: id }, open) ?? columnOn({ status: "backlog" }, open))!;
+}
+
+/**
+ * The same text while the sidebar and the forms have what a team's page shows: its name, key, columns and how many tickets
+ * wait in Triage. They are only counted for the teams in the sidebar, so a team outside it counts as having none.
+ */
+export function teamState(team: Pick<Team, "id" | "name" | "key" | "triage">, waiting: number, columns: Column[] = []) {
+  const own = columns.filter(({ teamId }) => teamId === team.id).map(({ id, name, status, hidden }) => [id, name, status, hidden]);
+  return JSON.stringify([team.id, team.name, team.key, team.triage, waiting, own]);
+}
+
+type Counted = { loaded: number; all: number };
+/** For each finished status, how many tickets the page has and how many there are. Nothing from an old Worker, which sends them all. */
+export const closedOf = ({ items, closed }: { items: { status: string }[]; closed?: Record<string, number> }): Record<string, Counted> =>
+  closed ? Object.fromEntries(CLOSED_STATUSES.map((status) => [status, { loaded: items.filter((item) => item.status === status).length, all: closedIn({ closed }, status) }])) : {};
+
+/** How many tickets a list stands for: with all of its status that the page has, the older ones count too. */
+export const howMany = (shown: number, closed: Counted | undefined) => (closed && shown === closed.loaded ? Math.max(shown, closed.all) : shown);
 
 export const isDone = (status: string) => status === "built" || status === "released";
 

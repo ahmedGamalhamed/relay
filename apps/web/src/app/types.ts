@@ -13,6 +13,8 @@ export type Repo = {
   mergesProblem: "no_access" | null;
   requiredChecks: string[];
   requireProof: boolean;
+  /** Where its new tickets go. Null for the first team, and not in an old Worker's reply. */
+  teamId?: string | null;
 };
 
 export type Team = {
@@ -67,6 +69,9 @@ export type WorkItem = {
   id: string;
   number: string | null;
   repoId: string | null;
+  /** Neither is in an old Worker's reply. */
+  teamId?: string | null;
+  columnId?: string | null;
   type: string;
   title: string;
   body: string;
@@ -133,6 +138,9 @@ export type Untracked = {
 };
 /** `items` has every open ticket, and the latest of the released and of the dropped ones. `closed` counts all of those, but isn't in an old Worker's reply. */
 export type RepoData = { repo: Repo; items: WorkItem[]; closed?: { released: number; dropped: number }; untracked: Untracked[] };
+
+export type TeamData = { team: Omit<Team, "mine" | "inTriage">; columns: Column[]; items: WorkItem[]; closed: { released: number; dropped: number } };
+export type TriageData = Pick<TeamData, "team" | "items">;
 
 export type GithubData =
   | { signInRequired: true }

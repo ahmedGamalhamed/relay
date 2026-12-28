@@ -46,6 +46,16 @@ export function useKeptFocus() {
   });
 }
 
+/** The app has the columns from `me`, which doesn't refresh by itself. Loads it again when a ticket is in one it doesn't know. */
+export function useKnownColumns(items: WorkItem[] | undefined) {
+  const { me, refresh } = useWorkspace();
+  const unknown = items?.find(({ columnId }) => columnId && !me.columns.some((column) => column.id === columnId))?.columnId;
+  // Once for each column, so it asks no more when `me` still doesn't have it.
+  useEffect(() => {
+    if (unknown) void refresh();
+  }, [unknown]);
+}
+
 /** A ticket's title after its number, if it has one. */
 export function Named({ item: { number, title } }: { item: { number?: string | null; title: string } }) {
   return <>{number && <span className="font-normal whitespace-nowrap text-muted">{number}</span>} {title}</>;
@@ -97,11 +107,12 @@ const dots: Record<string, string> = {
   dropped: "bg-line",
 };
 
-export function Status({ status, hideLabel }: { status: string; hideLabel?: boolean }) {
+/** With `label`, the name of a column that has this status, which can be long. */
+export function Status({ status, hideLabel, label }: { status: string; hideLabel?: boolean; label?: string }) {
   return (
-    <span className="inline-flex shrink-0 items-center gap-2 text-sm">
+    <span className={`inline-flex items-center gap-2 text-sm ${label ? "min-w-0" : "shrink-0"}`}>
       <span aria-hidden className={`size-2 shrink-0 rounded-full ${dots[status] || "bg-faint"}`} />
-      <span className={hideLabel ? "sr-only" : ""}>{COLUMN_NAMES[status as WorkStatus] ?? status}</span>
+      <span className={hideLabel ? "sr-only" : "min-w-0 break-words"}>{label ?? COLUMN_NAMES[status as WorkStatus] ?? status}</span>
     </span>
   );
 }
