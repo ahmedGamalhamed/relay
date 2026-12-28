@@ -90,6 +90,7 @@ All of these are Worker secrets, added like the ones in step 4.
 | `GITHUB_TOKEN` | Fallback for syncing public or shared repos, and for seeing their merged pull requests. With `RELAY_HOSTED` or Paddle set up, merges are looked up only with members' own GitHub access, or without a token |
 | `EMAIL_FROM` | Invite and notification email, sent through Cloudflare Email Service, from this address (`support@example.com` or `Versolle <support@example.com>`). Its domain must be set up to send first: see below. Without it, Versolle still creates the invite link |
 | `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID` and `FIREBASE_APP_ID` | Sign-in with Google and with email and password, through Firebase Authentication. Set all four, from the web app's `firebaseConfig` in the Firebase console |
+| `RELAY_ADMIN_EMAIL` | The email of the one account that can open `/app/admin`: every account and workspace, how much they are used and, from `adminContentFrom` in `apps/web/src/lib/site.ts`, everything workspaces hold. It only reads. Everyone else is told once in the app. Without it, nobody can open it |
 | `RELAY_REQUESTS_WORKSPACE` | A requests board: people and agents on your copy ask for changes to Versolle and vote on them, and the owners of this workspace review them. Set it to that workspace's id, which is `workspace.id` in `https://<your-host>/api/me` while you're signed in to it. Without it there is no board |
 
 ### Email

@@ -144,6 +144,10 @@ export function releaseNote(answer: "yes" | "no", item: { status: string }, proj
   return `Merged tickets now move to Released by themselves.${moving ? " This one moves in a moment." : ""}`;
 }
 
+/** A date written as 2027-01-15, in words. It is a day and not a moment, so it's the same day everywhere. */
+export const longDay = (day: string, locale?: string) =>
+  new Date(day).toLocaleDateString(locale, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+
 /**
  * What a reviewer can do with a request, in the order of its buttons. Mirrors the server's table, ACTIONS in
  * lib/request-review.ts, which has the last word.

@@ -37,6 +37,7 @@ import {
 } from "./auth";
 import { isReadOnly, READ_ONLY_REFUSAL } from "./access";
 import { recordActivity } from "./activity";
+import { handleAdmin, isAdmin, ownerReadsContent } from "./admin";
 import { notifyUser } from "./notify";
 import { getWorkspaceBrief } from "./brief";
 import {
@@ -504,6 +505,8 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if ("error" in auth) return auth.error;
   const user = auth.user;
 
+  if (route.startsWith("admin/")) return handleAdmin(db, user, request, route);
+
   if (route === "me" && method === "GET") {
     const workspace = await db.select().from(workspaces).where(eq(workspaces.id, user.workspaceId)).get();
     const projectRows = await db.select().from(projects).where(eq(projects.workspaceId, user.workspaceId));
@@ -529,7 +532,8 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     // The switch and the notice reach the app as `requests` below, so the workspace goes without their columns.
     const { requestsOffAt, requestsNoticeClosedAt, ...shownWorkspace } = workspace ?? {};
     return json({
-      user,
+      user: { ...user, admin: isAdmin(user) },
+      ownerNotice: ownerReadsContent(),
       workspace: workspace && shownWorkspace,
       requests:
         access === "none"

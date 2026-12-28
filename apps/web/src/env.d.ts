@@ -27,6 +27,8 @@ type RelayEnv = {
   PUBLIC_APP_URL?: string;
   PUBLIC_GA_ID?: string;
   RELAY_HOSTED?: string;
+  // The one account that can open /app/admin. See lib/admin.ts.
+  RELAY_ADMIN_EMAIL?: string;
   // The workspace whose owners review the requests board. No board without it.
   RELAY_REQUESTS_WORKSPACE?: string;
   FIREBASE_API_KEY?: string;
