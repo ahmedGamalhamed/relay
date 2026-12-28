@@ -41,6 +41,17 @@ const CLAIM = `ses_${uuid(2)}`;
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const fixture = (name: string): Json => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), "utf8"));
 
+// Background processes write to it at the same time, so what comes after the last line break can be half a line.
+const readTrace = (path: string) => readFileSync(path, "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line) as { pid: number; what: string; detail: any });
+test("a trace line that is still being written isn't read until it is finished", () => {
+  const path = join(folder, "half-trace");
+  const line = JSON.stringify({ pid: 1, what: "read", detail: "a.ts" });
+  writeFileSync(path, `${line}\n${line.slice(0, -4)}`);
+  assert.equal(readTrace(path).length, 1);
+  writeFileSync(path, `${line}\n${line}\n`);
+  assert.equal(readTrace(path).length, 2);
+});
+
 let blank: string;
 before(() => {
   blank = join(folder, "blank");
@@ -87,7 +98,7 @@ async function world(t: TestContext, { name = "app", answer, started = true }: {
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const trace = join(base, "trace");
   writeFileSync(trace, "");
-  const traced = () => readFileSync(trace, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { pid: number; what: string; detail: any });
+  const traced = () => readTrace(trace);
 
   // Most tests are about a session that started before and has a project. They don't have to start it.
   const known = new Set<string>();
