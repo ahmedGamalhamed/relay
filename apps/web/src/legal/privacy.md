@@ -62,7 +62,7 @@ The site doesn't ask before setting these cookies. To keep Google Analytics from
 
 ## How we use it
 
-We use your data to sign you in, run your workspace, send invites and notifications, bill your plan, keep the service secure and see which pages and features people use. We don't sell your personal data.
+We use your data to sign you in, run your workspace, send invites and notifications, bill your plan, keep the service secure, help you with problems, see which pages and features people use, and decide what to improve. We don't sell your personal data.
 
 ## Who else handles it
 
@@ -76,6 +76,14 @@ The agents you connect, such as Claude Code or Codex, read and write your worksp
 ## Who in your workspace sees what
 
 Everyone in a workspace can see its projects, notes, topics, rules, tasks and handoffs, and who wrote them. They also see what the plugin reported about a project's sessions: the computer's name, branch, commits, file names and checks, and how and when a session stopped, for example at a usage limit. When you invite someone, your workspace's name and your name appear in the invite.
+
+## What Versolle's operator sees
+
+Ahmed Gamal, who runs Versolle, can see each account's name, email address, sign-up date, workspaces, plan and connected agents, whether it's linked to GitHub, when its agents were last used, and how much each workspace holds.
+
+From 15 January 2027, the operator can also read what workspaces hold. That covers projects, context pages, rules, notes, topics, tasks, comments, handoffs, earlier versions of these and the addresses invites were sent to. It also covers what agents, the git hook and the plugin reported, such as computers' names, commits, file names and checks.
+
+Only the operator's own account can open this view, and nothing can be changed there. It never shows passwords, GitHub access tokens, agent tokens or invite links. We use it to help with problems, keep the service secure, see how Versolle is used and decide what to improve.
 
 ## How long we keep it
 
