@@ -73,7 +73,7 @@ function RepoView({ slug }: { slug: string }) {
             <Button className="ml-auto" onClick={() => setAdding(columns.find(({ status }) => status === "backlog")!)}>{issuesOnly ? "Add issue" : "Add work"}</Button>
           </Filters>
           <ErrorNote message={moveError} className="mb-5" />
-          {tab === "board" ? <Board {...board} columns={columns} items={items} closed={closedOf(data, columns)} onAdd={setAdding} /> : (
+          {tab === "board" ? <Board {...board} columns={columns} items={items} all={data.items} closed={closedOf(data, columns)} onAdd={setAdding} /> : (
             <>
               <WorkList items={items} empty={data.items.length ? "Nothing matches" : "Nothing here yet"} />
               {CLOSED_STATUSES.map((status) => latest(status) && <p key={status} className="mt-3 text-[13px] text-muted">{COLUMN_NAMES[status]}: {latest(status)}</p>)}

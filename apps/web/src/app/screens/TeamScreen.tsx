@@ -58,7 +58,7 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
         <Button className="ml-auto" onClick={() => setAdding(columns.find(({ status }) => status === "backlog")!)}>Add work</Button>
       </Filters>
       <ErrorNote message={moveError} className="mb-5" />
-      <Board {...board} columns={columns} items={data.items.filter((item) => passes(item, filter))} closed={closedOf(data, columns)} onAdd={setAdding} />
+      <Board {...board} columns={columns} items={data.items.filter((item) => passes(item, filter))} all={data.items} closed={closedOf(data, columns)} onAdd={setAdding} />
       {adding && <CaptureDialog adding="work" teamId={team.id} column={adding} onClose={() => setAdding(null)} />}
     </>
   );

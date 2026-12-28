@@ -308,9 +308,13 @@ test("a session from before the change doesn't move the ticket either, with its 
   await handOff(id);
   await look();
   assert.deepEqual([row(id).status, row(id).merged_pr], ["active", null]);
-  // Once someone claimed the ticket in the new repo, it counts.
+  // Nor once someone claimed the ticket in the new repo: that says nothing about the branch in the old one.
   await claim(id);
   await handOff(id, { gitBranch: undefined });
+  await look();
+  assert.deepEqual([row(id).status, row(id).merged_pr], ["active", null]);
+  // A handoff from after that claim counts, also when it is sent again.
+  await handOff(id);
   await look();
   assert.deepEqual([row(id).status, row(id).merged_pr], ["built", 34]);
 });

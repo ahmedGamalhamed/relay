@@ -840,6 +840,25 @@ test("anyone joins and leaves a team, and me says which are theirs and how many 
   assert.equal(all("SELECT * FROM team_members WHERE team_id = ?", `team_${workspace}`).length, 1);
 });
 
+test("someone who is removed from the workspace is in none of its teams, also after they come back", async () => {
+  const { relay, done, all, workspace, first } = await samsTeams();
+  await relay.devSignIn("ana@example.com", "Ana");
+  const ana = (await done("me")).user.id as string;
+  const teamsOfAna = () => all("SELECT workspace_id, team_id FROM team_members WHERE user_id = ? ORDER BY team_id", ana);
+  const own = teamsOfAna();
+  await relay.joinWorkspace(workspace);
+  await done("teams", "POST", { name: "Design" });
+  await done(`teams/${first}/members/me`, "POST");
+  assert.equal(teamsOfAna().length, own.length + 2);
+
+  await relay.devSignIn("sam@example.com", "Sam");
+  const sams = all("SELECT team_id FROM team_members WHERE workspace_id = ? AND user_id != ?", workspace, ana);
+  const [member] = all("SELECT id FROM members WHERE workspace_id = ? AND user_id = ?", workspace, ana);
+  await done(`members/${member.id}`, "DELETE");
+  assert.deepEqual(teamsOfAna(), own, "Ana's own workspace's team stays");
+  assert.deepEqual(all("SELECT team_id FROM team_members WHERE workspace_id = ?", workspace), sams);
+});
+
 test("a plain member manages teams and columns, but deletes no team", async () => {
   const { done, refused, relay, workspace, all } = await samsTeams();
   await relay.devSignIn("ana@example.com", "Ana");

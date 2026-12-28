@@ -36,7 +36,6 @@ import { parseEdits, writeContext, writeRule } from "./pages";
 import type { Proof } from "./proof";
 import { createRepo, findRepoToOpen, openRepo, repoMeant, repoNamed, reposByAge, updateRepo } from "./repos";
 import { appLink, numbering, teamNamed, teamOfRepo, teamsOf, ticketFrom, written } from "./teams";
-import { repoOf } from "./ticket-repo";
 import { getTopicByName, listTopicNames, listTopics, liveTopic, saveTopic } from "./topics";
 import { assertAllowed, assertStatusOf, countWork, createWorkItem, readWork, searchedNumber, total, updateWorkItem, type WorkRow } from "./work";
 import { DONE, leaveHandoff, orUseUpCheck, setStatus, type By } from "./work-status";
@@ -128,6 +127,12 @@ async function findTopic(db: Db, workspaceId: string, name: string, readOnly: bo
   throw new Error(`Topic not found. This workspace has${names.length ? `: ${names.join(", ")}` : ` ${none}`}`);
 }
 
+/** The repo a ticket has, for a reply about it, or that it has none: without one an agent may not get to finish it. */
+async function repoInReply(db: Db, repoId: string | null): Promise<{ repo: string } | { note: string }> {
+  const repo = repoId && (await db.select({ slug: repos.slug }).from(repos).where(eq(repos.id, repoId)).get());
+  return repo ? { repo: repo.slug } : { note: "No repo is linked." };
+}
+
 async function createWork(
   db: Db,
   workspaceId: string,
@@ -151,14 +156,13 @@ async function createWork(
     ? await fileFollowUp(db, workspaceId, actor, followsId, input)
     : { item: await createWorkItem(db, workspaceId, actor, input), existing: false };
   const team = (await teamsOf(db, workspaceId)).find((row) => row.id === item.teamId);
-  const repo = item.repoId && (await db.select({ slug: repos.slug }).from(repos).where(eq(repos.id, item.repoId)).get());
   const reply = {
     id: item.id,
     number: written(team?.key, item.number),
     status: item.status,
     ...columnInReply(item, team ? await columnsOf(db, workspaceId, team.id) : []),
     team: team?.name,
-    ...(repo ? { repo: repo.slug } : { note: "No repo is linked." }),
+    ...(await repoInReply(db, item.repoId)),
   };
   if (existing) return { ...reply, existing };
   return { ...reply, ...(item.proof && { proof: (JSON.parse(item.proof) as Proof).reason }) };
@@ -420,7 +424,8 @@ async function callTool(
     const itemComments = await db.select().from(comments).where(eq(comments.workItemId, item.id));
     const latest = await getLatestHandoff(db, item.id);
     const lastSession = await getLastSession(db, item.id);
-    return workReply((await described(db, workspaceId))(item), itemComments, latest, lastSession, count(args.skipComments));
+    const reply = workReply((await described(db, workspaceId))(item), itemComments, latest, lastSession, count(args.skipComments));
+    return { ...reply, ...(await repoInReply(db, item.repoId)) };
   }
   // Whoever has a token is an agent.
   const by: By = { type: "agent", name: whoFor(token, args).name, byNumber };
@@ -444,7 +449,8 @@ async function callTool(
       const { team, repo, column } = await namedIn(db, workspaceId, item, args);
       return updateWorkItem(db, workspaceId, item.id, actor, {
         team: team?.id,
-        repoId: repo?.id,
+        // null asks to take the ticket out of its repo. That is refused, or it would look as if it had worked.
+        repoId: args.repo === null ? null : repo?.id,
         columnId: column?.id,
         title: text(args.title),
         body: typeof args.body === "string" ? args.body : undefined,
@@ -527,10 +533,10 @@ async function callTool(
     );
     // The session has the repo that the ticket has now.
     const brief = await getWorkspaceBrief(db, workspaceId, session.repoId);
-    const reply = startReply((await numbering(db, workspaceId))(item), latestHandoff, brief, session.id);
-    if (!wanted || session.repoId === wanted.id) return reply;
-    const kept = await repoOf(db, workspaceId, session.repoId);
-    return { ...reply, note: `The ticket keeps its repo, ${kept?.slug}. Only a person can change it.` };
+    const has = await repoInReply(db, session.repoId);
+    const reply = { ...startReply((await numbering(db, workspaceId))(item), latestHandoff, brief, session.id), ...has };
+    if (!wanted || session.repoId === wanted.id || !("repo" in has)) return reply;
+    return { ...reply, note: `The ticket keeps its repo, ${has.repo}. Only a person can change it.` };
   }
   if (name === "update_progress" || name === "comment_work") {
     if (!item) throw new Error("Work item not found");

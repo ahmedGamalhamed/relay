@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { Select } from "../components/ui/controls";
 import { api, useAction, useApi, useWorkspace } from "./api";
-import { capitalize, columnOn, droppedOn, howMany, inColumns, latestOf, mergeLabel, workPath, type BoardColumn, type closedOf } from "./logic";
+import { capitalize, columnOn, droppedOn, howMany, inColumns, latestOf, mergeLabel, whyEmpty, workPath, type BoardColumn, type closedOf } from "./logic";
 import { Named, Status, useWho, Verdict, WorkList } from "./parts";
 import type { WorkItem } from "./types";
 
@@ -63,6 +63,7 @@ export function Filters({ filter, onChange, issuesOnly, children }: { filter: Fi
 type BoardProps = {
   columns: BoardColumn[];
   items: WorkItem[];
+  all: WorkItem[]; // also those that the filters hide
   closed: ReturnType<typeof closedOf>;
   dragging: string | null;
   onDrag: (id: string | null) => void;
@@ -70,7 +71,7 @@ type BoardProps = {
   onAdd: (column: BoardColumn) => void;
 };
 
-export function Board({ columns, items, closed, dragging, onDrag, onMove, onAdd }: BoardProps) {
+export function Board({ columns, items, all, closed, dragging, onDrag, onMove, onAdd }: BoardProps) {
   const who = useWho();
   const [over, setOver] = useState<string | null>(null);
   const stop = () => {
@@ -143,24 +144,24 @@ export function Board({ columns, items, closed, dragging, onDrag, onMove, onAdd 
           </div>
         )}
       </div>
-      <Hidden lists={lists.filter(({ column }) => column.hidden)} closed={closed} latest={latest} />
+      <Hidden lists={lists.filter(({ column }) => column.hidden)} all={inColumns(columns, all)} closed={closed} latest={latest} />
     </>
   );
 }
 
 type HiddenProps = Pick<BoardProps, "closed"> & {
   lists: ReturnType<typeof inColumns<WorkItem>>;
+  all: ReturnType<typeof inColumns<WorkItem>>;
   latest: (column: BoardColumn, many: number) => string | null | undefined;
 };
 
 /** The hidden columns with how many tickets each has, so that none is lost. Choosing one lists them. */
-function Hidden({ lists, closed, latest }: HiddenProps) {
+function Hidden({ lists, all, closed, latest }: HiddenProps) {
   const [chosen, setChosen] = useState<string | null>(null);
   const open = lists.find(({ column }) => column.id === chosen);
   const partly = open && latest(open.column, open.items.length);
   // Not "No tickets" when a filter hides them, or when the ones it has are too old to be here.
-  const counts = open && closed[open.column.id];
-  const empty = !counts?.all ? "No tickets in this column" : counts.loaded ? "None of the latest tickets fit the filters" : "No recent tickets in this column";
+  const empty = whyEmpty(all.find(({ column }) => column.id === chosen)?.items.length ?? 0, open && closed[open.column.id]);
   if (!lists.length) return null;
   return (
     <section aria-label="Hidden columns" className="mt-1">

@@ -3,6 +3,7 @@ import { Button } from "../../components/ui/Button";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useApi, useReloadOn } from "../api";
 import { EntryCard, EntryDialog } from "../entries";
+import { repoFields, repoQuery } from "../logic";
 import { PageHead } from "../parts";
 import type { Page } from "../types";
 import { HistoryDialog } from "./HistoryDialog";
@@ -18,10 +19,10 @@ function NoteList({ kind, hint, repoId, refresh, onChanged }: { kind: keyof type
   const [history, setHistory] = useState<string | null>(null);
   const [editing, setEditing] = useState<Page | "new" | null>(null);
   const words = kinds[kind];
-  const { data, error, reload } = useApi<Page[]>(`${kind}${repoId ? `?repoId=${repoId}` : ""}`);
+  const { data, error, reload } = useApi<Page[]>(`${kind}${repoId ? `?${repoQuery(repoId)}` : ""}`);
   useReloadOn(refresh, reload);
   const save = async (change: Record<string, string>) => {
-    if (editing === "new") await api(kind, { method: "POST", body: { ...change, repoId: repoId || null } });
+    if (editing === "new") await api(kind, { method: "POST", body: { ...change, ...repoFields(repoId) } });
     else if (editing) await api(`${kind}/${editing.id}`, { method: "PATCH", body: change });
     await reload();
     onChanged?.();

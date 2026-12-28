@@ -135,7 +135,11 @@ export default function Shell() {
   useEffect(() => {
     if (shownPath.current === pathname) return;
     shownPath.current = pathname;
-    if (samePage) return; // What is open and typed stays.
+    if (samePage) {
+      // What is open and typed stays. Only what had the focus can be gone with the old address.
+      if (document.activeElement === document.body) main.current?.focus({ preventScroll: true });
+      return;
+    }
     trackScreen();
     setOpen(null);
     window.scrollTo({ top: 0, behavior: "instant" });

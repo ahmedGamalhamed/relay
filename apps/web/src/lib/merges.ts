@@ -108,9 +108,9 @@ async function readTickets(db: Db, workspaceId: string, repoIds: string[]): Prom
           // Named apart from the handoff's id and the ticket's repo.
           sessionId: sql<string | null>`${sessions.id}`.as("claim_id"),
           sessionRepoId: sql<string | null>`${sessions.repoId}`.as("claim_repo"),
-          // Whether the ticket's last session was in another repo. That only matters once its repo has changed.
+          // Whether the ticket's last session by then was in another repo. That only matters once its repo has changed.
           elsewhere: sql<number | null>`CASE WHEN ${workItems.repoChangedAt} IS NOT NULL THEN (SELECT last.project_id IS NOT ${workItems.repoId}
-            FROM sessions last WHERE last.work_item_id = ${workItems.id} ORDER BY last.started_at DESC, last.rowid DESC LIMIT 1) END`.as("elsewhere"),
+            FROM sessions last WHERE last.work_item_id = ${workItems.id} AND last.started_at <= ${handoffs.createdAt} ORDER BY last.started_at DESC, last.rowid DESC LIMIT 1) END`.as("elsewhere"),
           branch: handoffs.gitBranch,
           commit: handoffs.gitCommit,
           remaining: handoffs.remaining,

@@ -1,7 +1,8 @@
 // The app's screens for teams, columns and repos: the rules they go by, and the replies made for them.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { backlogRows, boardColumns, closedOf, columnAfter, columnOn, droppedOn, howMany, inColumns, isMissing, newTicketColumn, latestOf, newTicketTeam, onScreen, readHome, readMe, readTicket, repoAddress, repoWarning, teamGroups, triageState, verdictWords } from "../apps/web/src/app/logic.ts";
+import { backlogRows, boardColumns, closedOf, columnAfter, columnOn, droppedOn, howMany, inColumns, isMissing, newTicketColumn, latestOf, newTicketTeam, onScreen, readHome, readMe, readTicket, repoAddress, repoFields, repoQuery, repoWarning, teamGroups, triageState, verdictWords, whyEmpty } from "../apps/web/src/app/logic.ts";
 import { samsTeams, scans } from "./support/teams.mts";
 
 const team = (name: string, key: string, over = {}) => ({ id: `team_${key}`, name, key, triage: true, position: 0, mine: true, inTriage: 0, ...over });
@@ -248,6 +249,36 @@ test("a tab from before the deploy still gets its projects, or it would go blank
   assert.equal(me.repos.length, 1);
   assert.deepEqual([me.projects, home.projects, home.backlogByProject], [me.repos, home.repos, { [app]: 1 }]);
   assert.deepEqual(readHome(home).backlogByRepo, { [app]: 1 });
+});
+
+test("a rule, a note or a page goes to its repo on an old Worker too, which would take one without projectId for the whole workspace's", async () => {
+  assert.deepEqual(repoFields("prj_1"), { repoId: "prj_1", projectId: "prj_1" });
+  assert.deepEqual(repoFields(undefined), { repoId: null, projectId: null });
+  assert.equal(repoQuery("prj_1"), "repoId=prj_1&projectId=prj_1");
+  for (const screen of ["ContextScreen", "NotesPanel", "RecentChanges"]) {
+    const text = readFileSync(new URL(`../apps/web/src/app/screens/${screen}.tsx`, import.meta.url), "utf8");
+    assert.doesNotMatch(text, /\?repoId=|repoId: repoId/, screen);
+  }
+
+  // The server goes by the new name when it gets both.
+  const { done, app } = await samsTeams();
+  const other = await done("repos", "POST", { name: "Other" });
+  for (const path of ["notes", "context", "rules"]) {
+    const made = await done(path, "POST", { title: "Both", body: "x", repoId: app, projectId: other.id });
+    assert.equal(made.repoId, app, path);
+    const read = async (query: string) => (await done(`${path}?${query}`)).map((one: any) => one.id);
+    assert.ok((await read(`repoId=${app}&projectId=${other.id}`)).includes(made.id), path);
+    assert.ok(!(await read(`repoId=${other.id}&projectId=${app}`)).includes(made.id), path);
+  }
+  assert.deepEqual(await done(`changes?repoId=${app}&projectId=${other.id}`), await done(`changes?repoId=${app}`));
+});
+
+test("a hidden column that is empty says why", () => {
+  assert.equal(whyEmpty(0, undefined), "No tickets in this column");
+  assert.equal(whyEmpty(3, undefined), "None of its tickets fit the filters");
+  assert.equal(whyEmpty(50, { loaded: 50, all: 312 }), "None of the latest tickets fit the filters");
+  assert.equal(whyEmpty(0, { loaded: 0, all: 4 }), "No recent tickets in this column");
+  assert.equal(whyEmpty(0, { loaded: 0, all: 0 }), "No tickets in this column");
 });
 
 test("the sidebar's Triage counts are compared with the tickets on screen", () => {

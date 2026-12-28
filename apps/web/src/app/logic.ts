@@ -89,6 +89,13 @@ export function readTicket({ project, item, ...ticket }: OldReply): WorkData {
   return { ...ticket, repo: ticket.repo ?? project ?? null, item: { ...rest, repoId: rest.repoId ?? projectId ?? null } } as WorkData;
 }
 
+/**
+ * A repo for the server, in an address and in what is sent. An old Worker only reads projectId, and without it takes a
+ * repo's rule, note or page for the whole workspace's. Can go with Release 3, as the old names in `me` and `home`.
+ */
+export const repoQuery = (repoId: string) => `repoId=${repoId}&projectId=${repoId}`;
+export const repoFields = (repoId: string | undefined) => ({ repoId: repoId || null, projectId: repoId || null });
+
 export const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** Where a ticket's page is. An old Worker's ticket has no number until the next start. */
@@ -260,6 +267,12 @@ export function closedOf({ items, closed, closedByColumn }: Finished, columns: B
 
 /** How many tickets a list stands for: with all of its column that the page has, the older ones count too. */
 export const howMany = (shown: number, closed: Counted | undefined) => (closed && shown === closed.loaded ? Math.max(shown, closed.all) : shown);
+
+/** What a column says when the filters leave none of its tickets. `loaded` is how many the page has without them. */
+export function whyEmpty(loaded: number, closed: Counted | undefined): string {
+  if (closed?.all) return closed.loaded ? "None of the latest tickets fit the filters" : "No recent tickets in this column";
+  return loaded ? "None of its tickets fit the filters" : "No tickets in this column";
+}
 
 export const isDone = (status: string) => status === "built" || status === "released";
 

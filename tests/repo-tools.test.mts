@@ -194,6 +194,35 @@ test("a claim with repo fills a missing one and leaves another alone", async () 
   assert.equal(repoOf(other.id), "site");
 });
 
+test("get_work and claim_work say which repo the ticket has, or that it has none", async () => {
+  const { ok, ticket } = await setup();
+  const NONE = "No repo is linked.";
+  const said = ({ repo, note }: any) => [repo, note];
+  const withRepo = await ticket();
+  assert.deepEqual(said(await ok("get_work", { id: withRepo.id })), ["app", undefined]);
+  assert.deepEqual(said(await ok("claim_work", { id: withRepo.id })), ["app", undefined]);
+  await ok("leave_handoff", { id: withRepo.id, summary: "Half", nextAction: "Rest" });
+  assert.deepEqual(said(await ok("claim_work", { id: withRepo.id, repo: "site" })), ["app", "The ticket keeps its repo, app. Only a person can change it."]);
+
+  const { id } = await ticket("Second", { repoId: null, team: "SAM" });
+  assert.deepEqual(said(await ok("get_work", { id })), [undefined, NONE]);
+  assert.deepEqual(said(await ok("claim_work", { id })), [undefined, NONE]);
+  await ok("leave_handoff", { id, summary: "Half", nextAction: "Rest" });
+  assert.deepEqual(said(await ok("claim_work", { id, repo: "app" })), ["app", undefined]);
+  assert.deepEqual(said(await ok("get_work", { id })), ["app", undefined]);
+});
+
+test("an agent that takes a ticket out of its repo is told that only a person can", async () => {
+  const { ok, error, ticket, repoOf, stored } = await setup();
+  const { id } = await ticket();
+  const before = stored();
+  for (const change of [{ repo: null }, { repo: null, title: "Find" }]) assert.equal(await error("update_work", { id, ...change }), ONLY_A_PERSON, JSON.stringify(change));
+  assert.deepEqual([repoOf(id), stored()], ["app", before]);
+  // One without a repo has nothing to lose.
+  const other = await ticket("Second", { repoId: null, team: "SAM" });
+  assert.equal((await ok("update_work", { id: other.id, repo: null, status: "active" })).status, "active");
+});
+
 test("a claim with repo and a person's change of repo at that moment never miss each other", async () => {
   const { ok, ticket, all, rightBefore, repoOf, site, error } = await setup();
   const { id } = await ticket("Search", { repoId: null, team: "SAM" });
@@ -391,7 +420,7 @@ test("a refused call that finishes a ticket uses up the status check that came w
   await report({ claimed: { work: id, session }, state });
   const checkAt = () => all("SELECT status_check_at FROM agent_runs")[0].status_check_at;
   const refusals: Array<[string, Record<string, unknown>, RegExp]> = [
-    ...[{ team: "nope" }, { repo: "nope" }, { repo: "site" }, { column: "nope" }, { column: "Next" }].map((change): [string, object, RegExp] => ["update_work", change, /./]),
+    ...[{ team: "nope" }, { repo: "nope" }, { repo: "site" }, { repo: null }, { column: "nope" }, { column: "Next" }].map((change): [string, object, RegExp] => ["update_work", change, /./]),
     ["update_work", { priority: "nope" }, /^Invalid priority/],
     ["update_work", { type: "nope" }, /^Invalid type/],
     ["update_work", { severity: "nope" }, /^Invalid severity/],

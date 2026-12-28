@@ -4,7 +4,7 @@ import { Input } from "../../components/ui/controls";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useAction, useApi, useReloadOn } from "../api";
 import { matchesWords } from "../../lib/text-match";
-import { ago, noteByline } from "../logic";
+import { ago, noteByline, repoFields, repoQuery } from "../logic";
 import { EntryCard, EntryDialog } from "../entries";
 import type { NoteRow, Revision } from "../types";
 import { HistoryDialog } from "./HistoryDialog";
@@ -14,7 +14,7 @@ export function NotesPanel({ repoId, topicId, refresh, onChanged }: { repoId?: s
   const [showRemoved, setShowRemoved] = useState(false);
   const [history, setHistory] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const query = `notes${topicId ? `?topicId=${topicId}` : repoId ? `?repoId=${repoId}` : ""}`;
+  const query = `notes${topicId ? `?topicId=${topicId}` : repoId ? `?${repoQuery(repoId)}` : ""}`;
   const list = useApi<NoteRow[]>(showRemoved ? `${query}${topicId || repoId ? "&" : "?"}removed=1` : query);
   useReloadOn(refresh, list.reload);
   const action = useAction();
@@ -27,7 +27,7 @@ export function NotesPanel({ repoId, topicId, refresh, onChanged }: { repoId?: s
   };
   const [editing, setEditing] = useState<NoteRow | "new" | null>(null);
   const save = async (change: Record<string, string>) => {
-    if (editing === "new") await api("notes", { method: "POST", body: topicId ? { ...change, topicId } : { ...change, repoId: repoId || null } });
+    if (editing === "new") await api("notes", { method: "POST", body: topicId ? { ...change, topicId } : { ...change, ...repoFields(repoId) } });
     else if (editing) await api(`notes/${editing.id}`, { method: "PATCH", body: change });
     setSearch(""); // The saved note may not match what was searched for, and hiding it would read as a failed save.
     if (showRemoved) setShowRemoved(false); // A new note wouldn't show among the removed ones. This loads the list too.
