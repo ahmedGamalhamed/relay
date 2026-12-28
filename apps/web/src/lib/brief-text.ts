@@ -318,12 +318,12 @@ export async function sessionBrief(
   const repo =
     pickRepo(repos, { repoUrl: start.repo, repo: start.project }) ?? repos.find((row) => row.id === run?.repoId);
   if (!repo) {
-    if (run) await db.batch(startWrites(db, run, undefined));
+    if (run) await db.batch(startWrites(db, run, start, repos, undefined));
     return { text: readOnly ? NO_REPO_READ_ONLY : NO_REPO, project: null, checks: [] };
   }
 
   const compact = start.source === "compact";
-  const writes = run ? [...startWrites(db, run, repo.id)] : [];
+  const writes = run ? [...startWrites(db, run, start, repos, repo.id)] : [];
   const { sections, held } = await (compact ? shortBrief : fullBrief)(db, workspaceId, repo, run, writes);
   const head = [
     `Versolle brief for ${shortTitle(repo.name)}. open_project has already run: don't call it again. The repo's slug is "${repo.slug}".`,

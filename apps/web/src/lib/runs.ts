@@ -9,7 +9,7 @@ import { canonicalRepoUrl } from "./github-url";
 import { addCommits, moveCommits, nameCommits, openSession, recoverClaim } from "./handoff";
 import { id, now } from "./ids";
 import { person, shortTitle } from "./plain-text";
-import { matchRepo, reposByAge, type RepoRow } from "./repos";
+import { pickRepo, reposByAge, type RepoRow } from "./repos";
 import type { CheckRow } from "./proof";
 import { ticketId } from "./teams";
 import { fillRepo } from "./ticket-repo";
@@ -176,12 +176,13 @@ export function parseReport(body: string): Report {
 
 /**
  * The runs of the report's agent session, each made when it is first needed. `run` is the subagent's own if it has one,
- * which its first claim makes, or else the main one. `claim` is the reported claim's session, if it is a real one.
+ * which its first claim makes, or else the main one. `claim` is the reported claim's session, if it is a real one. The
+ * workspace's repos come along, as another round trip would cost a hook too much time.
  */
 async function findRun(db: Db, workspaceId: string, report: Report, received: number) {
   const agentId = report.agentId || "";
   const find = async () => {
-    const [runs, [claim]] = await db.batch([
+    const [runs, [claim], repoRows] = await db.batch([
       db
         .select()
         .from(agentRuns)
@@ -196,18 +197,19 @@ async function findRun(db: Db, workspaceId: string, report: Report, received: nu
             eq(sessions.workItemId, report.claimed?.work ?? ""),
           ),
         ),
+      reposByAge(db, workspaceId),
     ]);
     const main = runs.find((row) => row.agentId === "");
     const run = runs.find((row) => row.agentId === agentId) ?? (claim ? undefined : main);
-    return { runs, run, main, claim: claim as typeof claim | undefined };
+    return { runs, run, main, claim: claim as typeof claim | undefined, repoRows };
   };
-  const { runs, run, main, claim } = await find();
-  if (run && main) return { runs, run, main, claim };
+  const { run, main, ...found } = await find();
+  if (run && main) return { ...found, run, main };
   // Another report of the same new session can get there first.
   await db
     .insert(agentRuns)
     .values(
-      ["", ...(claim && agentId ? [agentId] : [])].map((who) => ({
+      ["", ...(found.claim && agentId ? [agentId] : [])].map((who) => ({
         id: id("run"),
         workspaceId,
         agent: report.agent,
@@ -293,16 +295,20 @@ const markEnded = (db: Db, runs: SQL | undefined, at: number | SQL) =>
     );
 
 /** The main run's "ends" with one more value. The greatest of each key stays, so two reports can come in any order. */
-const endsWith = (key: string, value: number | string) => sql`(SELECT json_group_object(key, at) FROM (SELECT key, max(value) AS at FROM (
-  SELECT key, value FROM json_each(${agentRuns.ends}) UNION ALL SELECT ${key}, ${value}) GROUP BY key))`;
+const mergedEnds = (key: string, value: number | string) => sql`(SELECT key, max(value) AS at FROM (
+  SELECT key, value FROM json_each(${agentRuns.ends}) UNION ALL SELECT ${key}, ${value}) GROUP BY key)`;
+const endsWith = (key: string, value: number) => sql`(SELECT json_group_object(key, at) FROM ${mergedEnds(key, value)})`;
 
+const MOST_FOLDERS = 20;
 /**
- * Where the session's folders are: for each the address of its remote, or the repo it was opened with, or nothing if git
- * said that it has neither. With the time in front, so that the newest is the greatest. It is kept beside the ends, as a
- * worker from before this leaves alone there what it doesn't know. In the state, that one would take it for a change.
+ * Which repos the session's folders are of: for each the id of the one with its remote's address, or nothing if there is
+ * none here. With the time in front, so that the newest is the greatest. It is kept beside the ends, as a worker from
+ * before this leaves alone there what it doesn't know. In the state, that one would take it for a change.
  */
 const placeKey = (folder: string) => `in:${folder}`;
-const withPlace = (folder: string, place: string, at: number) => endsWith(placeKey(folder), `${String(at).padStart(15, "0")} ${place}`);
+const withPlace = (folder: string, repoId: string, at: number) => sql`(SELECT json_group_object(key, at) FROM (
+  SELECT key, at, substr(key, 1, 3) = 'in:' AS is_folder, row_number() OVER (PARTITION BY substr(key, 1, 3) = 'in:' ORDER BY at DESC) AS nr
+  FROM ${mergedEnds(placeKey(folder), `${String(at).padStart(15, "0")} ${repoId}`)}) WHERE NOT is_folder OR nr <= ${MOST_FOLDERS})`;
 function placeOf(main: Run, folder: string | undefined): string | undefined {
   const known: unknown = folder && main.ends ? JSON.parse(main.ends)[placeKey(folder)] : undefined;
   return typeof known === "string" ? known.slice(16) : undefined;
@@ -489,7 +495,6 @@ export async function startRun(
 ): Promise<{ run: Run; repos: RepoRow[]; notice?: string }> {
   const received = now();
   const { sentAt, machine, folder } = start;
-  const place = start.repo ?? start.project;
   const offset = received - sentAt;
   const { ifLatest, known } = newestWins(sentAt);
   const main = runOf({ workspaceId, agentSessionId: start.session, agentId: "" }, "");
@@ -516,7 +521,6 @@ export async function startRun(
         lastSeenAt: received,
         machine: known(agentRuns.machine, machine),
         folderHash: known(agentRuns.folderHash, folder),
-        ...(folder && place && { ends: withPlace(folder, place, sentAt) }),
         scriptVersion: ifLatest(agentRuns.scriptVersion, start.v),
         clockOffset: smallestOffset(offset),
         statusCheckAt: movedCheck(offset),
@@ -542,10 +546,11 @@ export const FORGET_AFTER = 30 * 24 * 60 * 60 * 1000;
 const MOST_FORGOTTEN = 50; // A start makes one run, so it always clears more than it adds.
 
 /**
- * What a start writes besides its run: the run's repo, and the end of old runs that never had a task, of any
- * workspace, so that those of one that no longer uses the plugin go too.
+ * What a start writes besides its run: the run's repo, its folder's, and the end of old runs that never had a task, of
+ * any workspace, so that those of one that no longer uses the plugin go too.
  */
-export function startWrites(db: Db, run: Run, repoId: string | undefined) {
+export function startWrites(db: Db, run: Run, start: Start, repos: RepoRow[], repoId: string | undefined) {
+  const place = pickRepo(repos, { repoUrl: start.repo })?.id ?? "";
   const old = and(
     isNull(agentRuns.workItemId),
     isNull(agentRuns.claims),
@@ -558,7 +563,10 @@ export function startWrites(db: Db, run: Run, repoId: string | undefined) {
   return [
     db
       .update(agentRuns)
-      .set({ repoId: sql`coalesce(${agentRuns.repoId}, ${repoId ?? null})` })
+      .set({
+        repoId: sql`coalesce(${agentRuns.repoId}, ${repoId ?? null})`,
+        ...(start.folder && { ends: withPlace(start.folder, place, start.sentAt) }),
+      })
       .where(eq(agentRuns.id, run.id)),
     db.delete(runChecks).where(inArray(runChecks.runId, oldest)),
     db.delete(agentRuns).where(inArray(agentRuns.id, oldest)),
@@ -568,7 +576,7 @@ export function startWrites(db: Db, run: Run, repoId: string | undefined) {
 /** A claim is answered with its repo, which the plugin remembers for a folder without a remote. */
 export async function reportRun(db: Db, workspaceId: string, report: Report): Promise<{ ok: true; notice?: string; project?: string }> {
   const received = now();
-  const { runs, run, main, claim } = await findRun(db, workspaceId, report, received);
+  const { runs, run, main, claim, repoRows } = await findRun(db, workspaceId, report, received);
   const agentId = report.agentId || "";
   // A subagent without a run of its own counts for the main one, but it can't say how that one stopped.
   const borrowed = run.agentId !== agentId;
@@ -589,17 +597,16 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
 
   // claim_work doesn't know which repo the session is in, so a ticket without one gets it here.
   const fills = claim?.status === "active" && claim.repoId === null;
-  const asks = fills || !(run.repoId || elsewhere || claim?.repoId);
+  const asks = !(run.repoId || elsewhere || claim?.repoId);
   const noted = placeOf(main, report.folder);
-  // Without an address the plugin sends the repo that the folder used last, which can be that of a ticket claimed there.
-  // So what the folder was known for before that counts first.
-  const named = state?.repo ?? (report.project && (noted ?? report.project));
-  const place = named ?? (state && !partial ? "" : undefined);
-  // Git is often too slow for a claim. Then only what is known about the claim's own folder counts: an agent can't
-  // correct a wrong repo.
-  const from = place ?? (fills ? noted : undefined);
-  const here = asks && from ? await matchRepo(db, workspaceId, { repoUrl: from, repo: from }) : null;
-  const repo = run.repoId || elsewhere ? null : claim?.repoId ? { id: claim.repoId } : here;
+  const here = state?.repo ? pickRepo(repoRows, { repoUrl: state.repo }) : null;
+  const place = state && (state.repo || !partial) ? (here?.id ?? "") : undefined;
+  // Only the address of the claim's own folder counts, from before if git was too slow this time: an agent can't correct
+  // a wrong repo. Without an address the plugin sends the repo that the folder used last, which can be that of any
+  // ticket claimed there, so that one only says which repo the run is of.
+  const gives = place === undefined ? (repoRows.find((row) => row.id === noted) ?? null) : here;
+  const used = state?.repo ? here : pickRepo(repoRows, { repo: report.project });
+  const repo = claim?.repoId && !run.repoId && !elsewhere ? { id: claim.repoId } : asks ? (used ?? (fills ? gives : null)) : null;
 
   // Before the state is stored: if this fails, the next report finds the commits still new.
   const newest = state && !partial && (previous?.at ?? 0) <= sentAt ? state : null;
@@ -758,9 +765,10 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   // Not for a claim that is over, or whose ticket has had a repo since it was made: a person can have removed that one.
   const isOpen = sql`EXISTS (SELECT 1 FROM sessions WHERE id = ${claim?.id ?? ""} AND status = 'active' AND project_id IS NULL)`;
   const filled =
-    claim && fills && here ? fillRepo(db, { id: claim.workItemId!, workspaceId }, here, { name: claim.actorName }, isOpen) : [];
+    claim && fills && gives ? fillRepo(db, { id: claim.workItemId!, workspaceId }, gives, { name: claim.actorName }, isOpen) : [];
+  // Also when it is the same as before: its newer time keeps out an older report that is still to come.
   const placed =
-    report.folder && place !== undefined && place !== noted
+    report.folder && place !== undefined
       ? [db.update(agentRuns).set({ ends: withPlace(report.folder, place, sentAt) }).where(eq(agentRuns.id, main.id))]
       : [];
   const before = [moveChecks(db, run.id, offset), update, ...placed, ...filled, ...(link ?? []), ...(unsure ? [cannotTell(db, run.id, sentAt)] : []), ...(isOpenEnd ? [endedOpen(db, run, sentAt)] : [])] as const;

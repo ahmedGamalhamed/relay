@@ -277,15 +277,6 @@ function withAddress(rows: RepoRow[], repoUrl: string | undefined) {
 const forRepo = (rows: RepoRow[], repoUrl: string | undefined) =>
   repoKey(repoUrl) ? (withAddress(rows, repoUrl) ?? madeByHand(rows, canonicalRepoUrl(repoUrl)!)) : undefined;
 
-/** The repo a folder belongs to: the one named, or the one for its address. Finds, never creates or changes. */
-export async function matchRepo(
-  db: Db,
-  workspaceId: string,
-  input: { repoUrl?: string; repo?: string },
-): Promise<RepoRow | null> {
-  return pickRepo(await reposByAge(db, workspaceId), input);
-}
-
 /**
  * The repo that someone means by its slug, its id, a link to its page or its git address. One made by hand with only the
  * same name can be another repo, so open_project alone takes that for it.
@@ -304,6 +295,7 @@ export async function repoNamed(db: Db, workspaceId: string, given: string): Pro
   return repo;
 }
 
+/** The repo a folder belongs to: the one named, or the one for its address. Finds, never creates or changes. */
 export function pickRepo(rows: RepoRow[], input: { repoUrl?: string; repo?: string }): RepoRow | null {
   const named = input.repo ? rows.find((row) => row.id === input.repo || row.slug === input.repo) : undefined;
   return named ?? forRepo(rows, input.repoUrl) ?? null;

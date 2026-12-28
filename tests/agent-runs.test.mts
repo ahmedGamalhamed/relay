@@ -658,7 +658,6 @@ test("a claim through the plugin gives a ticket without a repo the session's rep
       return tell({ claimed });
     },
     "the first that is heard of the session": ({ tell }, claimed) => tell({ claimed, state: state() }),
-    "a folder without a remote": ({ tell }, claimed) => tell({ claimed, project: "app", state: state({ repo: null }) }),
     "git answered too late for its facts": async ({ start, tell }, claimed) => {
       await start();
       return tell({ claimed, state: state({ repo: null, branch: "", commit: null }) });
@@ -744,24 +743,83 @@ test("a slow claim gives the repo that its own folder is known for", async () =>
   await start({ source: "resume", folder: "f2", repo: SITE });
   assert.deepEqual([await slow({ folder: "f2" }), await slow({ folder: "f1" }), await slow({ folder: "f1", agentId: "h" })], ["site", "app", "app"]);
 
-  // A folder without a remote, by the repo it was opened with.
-  await start({ folder: "f3", repo: undefined, project: "site" });
-  assert.equal(await slow({ folder: "f3" }), "site");
-  // The plugin sends the repo that the folder used last, and that was the one of another repo's ticket.
-  assert.equal(await slow({ folder: "f3", project: "app", state: state({ repo: null }) }), "site");
-
-  // Git said that this one has no remote, and only then did the plugin send a repo: that of a ticket claimed there.
-  await tell({ folder: "f5", state: state({ repo: null }) });
-  assert.equal(await slow({ folder: "f5", project: "site", state: state({ repo: null }) }), null);
-
   // Its remote changed. An older report that comes late doesn't bring the old one back.
   const late = report({ folder: "f4", state: state() });
   await tell({ folder: "f4", state: state({ repo: SITE }) });
   await tell(late);
   assert.equal(await slow({ folder: "f4" }), "site");
 
-  // The same when git was only too slow to name the remote.
-  assert.equal(await slow({ folder: "f1", project: "site", state: state({ repo: null }) }), "app");
+  // Nor when it was still so after that report was made, though nothing had changed.
+  await tell({ folder: "f6", state: state({ repo: SITE }) });
+  const between = report({ folder: "f6", state: state() });
+  await tell({ folder: "f6", state: state({ repo: SITE }) });
+  await tell(between);
+  assert.equal(await slow({ folder: "f6" }), "site");
+
+  // It is in a repo that nobody here knows since, or has no remote any more.
+  for (const repo of ["https://github.com/acme/other", null]) {
+    await tell({ folder: "f7", state: state() });
+    await tell({ folder: "f7", state: state({ repo }) });
+    assert.equal(await slow({ folder: "f7" }), null);
+  }
+});
+
+test("the repo that a folder without a remote used last never fills a ticket's", async () => {
+  type World = Awaited<ReturnType<typeof withoutRepo>>;
+  const LOCAL = { folder: "f3", state: state({ repo: null }) };
+  const opened = (world: World, project: string, source = "startup") => world.start({ folder: "f3", source, repo: undefined, project });
+  const before: Record<string, (world: World) => Promise<unknown>> = {
+    "a slow claim of App's ticket": async ({ relay, ticket, take, tell }) => {
+      const id = await ticket({ repoId: all(relay, "SELECT id FROM projects WHERE slug = 'app'")[0].id });
+      assert.deepEqual(await tell({ folder: "f3", claimed: await take(id) }), { ok: true, project: "app" });
+    },
+    "App in a new session's start": async (world) => assert.equal((await opened(world, "app")).project, "app"),
+    "known as App, and then opened as Site": async (world) => {
+      await opened(world, "app");
+      assert.equal((await opened(world, "site", "compact")).project, "site");
+    },
+    "no remote first, and then opened as Site": async (world) => {
+      await world.tell(LOCAL);
+      await opened(world, "site", "compact");
+    },
+  };
+  for (const v of ["0.1.0", "0.2.0", "0.3.0"]) {
+    for (const [what, happens] of Object.entries(before)) {
+      const world = await withoutRepo();
+      await happens(world);
+      const slug = /Site/.test(what) ? "site" : "app";
+      for (const place of [{ ...LOCAL, project: slug }, { folder: "f3" }, { folder: "f3", project: slug }, { ...LOCAL, project: slug, agentId: "h" }]) {
+        const id = await world.ticket();
+        assert.deepEqual(await world.tell({ v, claimed: await world.take(id), ...place }), { ok: true }, what);
+        assert.deepEqual([world.repos(id), world.log(id)], [[null, null], []], what);
+      }
+      // It still says which repo the run is of.
+      assert.equal(all(world.relay, "SELECT p.slug FROM agent_runs r JOIN projects p ON p.id = r.project_id WHERE r.agent_id = ''")[0].slug, what.startsWith("known") ? "app" : slug, what);
+      // The agent names the repo itself.
+      const id = await world.ticket();
+      const claimed = await world.take(id, { repo: "site" });
+      assert.deepEqual(await world.tell({ v, claimed, ...LOCAL, project: slug }), { ok: true, project: "site" });
+      assert.deepEqual(world.repos(id), ["site", "site"]);
+    }
+  }
+});
+
+test("a session keeps the repos of the 20 folders it was in last, no address of an unknown one, and every end", async () => {
+  const { relay, ticket, take, tell, start, repos } = await withoutRepo();
+  await start({ folder: "d0" });
+  await tell({ folder: "d0", agentId: "h", stopped: "ended" });
+  for (let i = 1; i <= 20; i++) await tell({ folder: `d${i}`, state: state({ repo: i % 2 ? SITE : "https://github.com/acme/PRIVATE" }) });
+  await tell({ folder: "d1", state: state({ repo: SITE }) });
+  await start({ folder: "d21", repo: "https://github.com/acme/PRIVATE" });
+  await tell({ folder: "d21", stopped: "ended" });
+  const { ends } = run(relay);
+  assert.deepEqual(Object.keys(JSON.parse(ends)).sort(), ["", "h", "in:d1", ...Array.from({ length: 19 }, (_, i) => `in:d${i + 3}`)].sort());
+  assert.doesNotMatch(ends, /PRIVATE|github/);
+  for (const [folder, repo] of [["d0", null], ["d1", "site"], ["d4", null], ["d21", null]] as const) {
+    const id = await ticket();
+    await tell({ claimed: await take(id), folder });
+    assert.equal(repos(id)[0], repo, folder);
+  }
 });
 
 test("a run from before folders were remembered gives a slow claim nothing, and the worker from then can use what is stored now", async () => {
