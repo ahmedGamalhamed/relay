@@ -71,4 +71,4 @@ export async function samsTeams() {
 }
 
 /** Steps that go through a whole table. A subquery's rows and a row of constants are none. */
-export const scans = (plan: string[]) => plan.filter((step) => /^SCAN (?!CONSTANT|\(subquery|\d+ CONSTANT|(placed|moving)$)/.test(step));
+export const scans = (plan: string[]) => plan.filter((step) => /^SCAN (?!CONSTANT|\(subquery|\d+ CONSTANT|(placed|moving|shown)$)/.test(step));

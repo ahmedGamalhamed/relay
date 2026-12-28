@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { COLUMN_NAMES, parseNumber, suggestKey, TEAM_KEY, WORK_STATUSES } from "../packages/shared/src/index.ts";
-import { apply, beforeTeams, columns, objects, REQUESTS, rows, TEAMS } from "./support/databases.mts";
+import { apply, beforeTeams, BOARD, columns, objects, REQUESTS, rows, TEAMS } from "./support/databases.mts";
 import { startRelay } from "./support/relay.mts";
 
 const { ensureSchema } = await import("../apps/web/src/db/migrate.ts");
@@ -259,7 +259,7 @@ test("the SQL file makes the same database, and changes nothing in one that is u
   const { sqlite, db } = await upgraded();
   const byApp = contents(sqlite);
   const file = database();
-  apply(file.sqlite, [TEAMS, REQUESTS]);
+  apply(file.sqlite, [TEAMS, REQUESTS, BOARD]);
   assert.deepEqual(contents(file.sqlite), byApp);
   await ensureSchema(file.db);
   assert.deepEqual(contents(file.sqlite), byApp);

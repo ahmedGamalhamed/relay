@@ -664,15 +664,16 @@ async function callTool(
   }
   if (name === "block_work") {
     if (!item) throw new Error("Work item not found");
+    const reason = String(args.reason || "");
     const comment = {
       id: id("cmt"),
       workItemId: item.id,
       authorType: "agent",
       authorName: whoFor(token, args).name,
-      body: `Blocked: ${String(args.reason || "")}`,
+      body: `Blocked: ${reason}`,
       createdAt: now(),
     };
-    await setStatus(db, item, "blocked", by, { also: (still) => ({ adds: [insertIf(db, comments, comment, still)] }) });
+    await setStatus(db, item, "blocked", by, { blockedReason: reason, also: (still) => ({ adds: [insertIf(db, comments, comment, still)] }) });
     return { ok: true, status: "blocked", ...(await columnNow(db, workspaceId, item.id, "blocked")) };
   }
   if (name === "mark_built") {

@@ -1,0 +1,355 @@
+// The order of the tickets in a column: where each goes, and that nothing else changes with it.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { live, rows } from "./support/databases.mts";
+import { startRelay } from "./support/relay.mts";
+import { samsTeams, scans } from "./support/teams.mts";
+
+const { eq } = await import("../apps/web/node_modules/drizzle-orm/index.js");
+const { createDb } = await import("../apps/web/src/db/index.ts");
+const { ensureSchema } = await import("../apps/web/src/db/migrate.ts");
+const { workItems } = await import("../apps/web/src/db/schema.ts");
+const { columnOf, columnsOf } = await import("../apps/web/src/lib/columns.ts");
+const { byPlace, placeFor, setPlace } = await import("../apps/web/src/lib/place.ts");
+const { changeTicket } = await import("../apps/web/src/lib/ticket-change.ts");
+const { setStatus } = await import("../apps/web/src/lib/work-status.ts");
+
+const SAM = { type: "human", name: "Sam" } as const;
+type At = Parameters<typeof placeFor>[2];
+
+// Every look at the clock is a millisecond later, so that tickets made in a row never get the same moment.
+let clock = Date.now();
+Date.now = () => ++clock;
+
+async function setup() {
+  const sams = await samsTeams();
+  const { db, workspace, first, all, ticket, row } = sams;
+  const column = (status: string, team = first) => `col_${team}_${status}`;
+  /** The titles in a column from the top, as the app would show them. */
+  const order = async (id: string) => {
+    const columns = await columnsOf(db, workspace);
+    const items = await db.select().from(workItems).orderBy(byPlace);
+    return items.filter((item) => columnOf(item, columns)?.id === id).map((item) => item.title);
+  };
+  const read = async (id: string) => (await db.select().from(workItems).where(eq(workItems.id, id)).get())!;
+  /** Moves a ticket to a place in Next, as the board will. */
+  const drop = async (id: string, at: At) => {
+    const [place] = await placeFor(db, column("next"), at);
+    const item = await read(id);
+    if (item.columnId === column("next")) await setPlace(db, item, place);
+    else await setStatus(db, item, "next", SAM, { column: column("next"), place });
+  };
+  /** Tickets with these titles in a column, the first one at the top. Gives their ids. */
+  const fill = async (titles: string[], over: Record<string, unknown> = {}) => {
+    const ids: Record<string, string> = {};
+    for (const title of [...titles].reverse()) ids[title] = (await ticket(title, over)).id;
+    return ids;
+  };
+  const addColumn = (id: string, name: string, status: string, position: number, team = first) =>
+    all("INSERT INTO board_columns (id, workspace_id, team_id, name, status, position) VALUES (?, ?, ?, ?, ?, ?)", id, workspace, team, name, status, position);
+  const without = (id: string, ...names: string[]) => Object.fromEntries(Object.entries(row(id)).filter(([name]) => !names.includes(name)));
+  return { ...sams, column, order, read, drop, fill, addColumn, without };
+}
+
+test("existing tickets start in the order they show today", async () => {
+  const { sqlite, env } = startRelay((sqlite) => {
+    live(sqlite);
+    sqlite.exec(`
+      INSERT INTO workspaces (id, name, slug, created_at) VALUES ('w1', 'Acme', 'acme', 1);
+      INSERT INTO work_items (id, workspace_id, type, title, status, created_at, updated_at)
+        VALUES ('a', 'w1', 'task', '10', 'next', 1, 10), ('b', 'w1', 'task', '30', 'next', 2, 30), ('c', 'w1', 'task', '20', 'next', 3, 20);`);
+  });
+  const db = createDb(env.DB as any);
+  const titles = async () => (await db.select().from(workItems).orderBy(byPlace)).map((item) => item.title);
+  await ensureSchema(env.DB as any);
+  assert.deepEqual(await titles(), ["30", "20", "10"]);
+  // Only once: a later start leaves the order that people made since.
+  sqlite.exec("UPDATE work_items SET place = -99 WHERE id = 'a'; UPDATE work_items SET updated_at = 500 WHERE id = 'c'");
+  await ensureSchema(env.DB as any);
+  assert.deepEqual(await titles(), ["10", "30", "20"]);
+  assert.deepEqual(rows(sqlite, "SELECT typeof(place) AS type FROM work_items GROUP BY 1"), [{ type: "real" }]);
+});
+
+test("a claim, a merge, a handoff, create_work and a person's move each go to the top", async () => {
+  const { relay, all, ok, done, app, column, order, fill, addColumn } = await setup();
+  addColumn("col_soon", "Soon", "next", 9);
+  const { id } = await fill(["id"], { status: "backlog" });
+  for (const status of ["next", "active", "blocked", "built", "inbox"]) await fill([`${status} 1`, `${status} 2`], { status });
+
+  await ok("claim_work", { id });
+  assert.deepEqual(await order(column("active")), ["id", "active 1", "active 2"]);
+  await ok("leave_handoff", { id, summary: "Stuck", blockers: ["Key"] });
+  assert.deepEqual(await order(column("blocked")), ["id", "blocked 1", "blocked 2"]);
+  await done(`work/${id}`, "PATCH", { status: "next" });
+  assert.deepEqual(await order(column("next")), ["id", "next 1", "next 2"]);
+  await done(`work/${id}`, "PATCH", { columnId: "col_soon" });
+  await done(`work/${id}`, "PATCH", { columnId: column("next") });
+  assert.deepEqual(await order(column("next")), ["id", "next 1", "next 2"]);
+  await ok("create_work", { project: "app", type: "task", title: "made" });
+  assert.deepEqual(await order(column("inbox")), ["made", "inbox 1", "inbox 2"]);
+  await done("work", "POST", { repoId: app, type: "task", title: "mine", columnId: column("next") });
+  assert.deepEqual(await order(column("next")), ["mine", "id", "next 1", "next 2"]);
+
+  const hour = 3_600_000;
+  await ok("claim_work", { id });
+  await ok("leave_handoff", { id, summary: "Done", gitBranch: "feature" });
+  all("UPDATE work_items SET created_at = created_at - ?", 3 * hour);
+  all("UPDATE handoffs SET created_at = created_at - ?", 2 * hour);
+  relay.github.pulls.push({ number: 34, branch: "feature", base: "main", mergedAt: new Date(Date.now() - hour).toISOString(), commits: ["a".repeat(40)] });
+  await done("repos/app");
+  assert.deepEqual(await order(column("built")), ["id", "built 1", "built 2"]);
+});
+
+test("setting the column or status a ticket already has leaves its place", async () => {
+  const { done, ok, column, order, row, history, fill } = await setup();
+  const { B } = await fill(["A", "B", "C"]);
+  const before = row(B);
+  await done(`work/${B}`, "PATCH", { columnId: column("next") });
+  assert.deepEqual(row(B), before);
+  await done(`work/${B}`, "PATCH", { status: "next" });
+  await done(`work/${B}`, "PATCH", { title: "B", columnId: column("next") });
+  assert.equal(row(B).place, before.place);
+  assert.deepEqual(await order(column("next")), ["A", "B", "C"]);
+  assert.deepEqual(history(B), ["Sam: Created task"]);
+
+  const active = await fill(["D", "E"], { status: "active" });
+  await ok("claim_work", { id: active.E });
+  assert.deepEqual(await order(column("active")), ["D", "E"]);
+});
+
+test("a ticket goes directly after its neighbour, past one the person couldn't see", async () => {
+  const { column, order, fill, drop } = await setup();
+  const { A, B, X, Y } = await fill(["A", "hidden", "B", "X", "Y"]);
+  await drop(X, { after: A, before: B });
+  assert.deepEqual(await order(column("next")), ["A", "X", "hidden", "B", "Y"]);
+  await drop(Y, { before: B });
+  assert.deepEqual(await order(column("next")), ["A", "X", "hidden", "Y", "B"]);
+  await drop(A, { after: B });
+  assert.deepEqual(await order(column("next")), ["X", "hidden", "Y", "B", "A"]);
+  // The first place, and still under what goes to the top next.
+  await drop(B, { before: X });
+  assert.deepEqual(await order(column("next")), ["B", "X", "hidden", "Y", "A"]);
+  await fill(["new"]);
+  assert.deepEqual(await order(column("next")), ["new", "B", "X", "hidden", "Y", "A"]);
+});
+
+test("with the first neighbour gone it uses the other, and with both gone the top", async () => {
+  const { relay, db, done, column, order, fill, drop } = await setup();
+  const { A, C, X } = await fill(["A", "B", "C", "D", "X"]);
+  await done(`work/${A}`, "PATCH", { status: "active" });
+  await drop(X, { after: A, before: C });
+  assert.deepEqual(await order(column("next")), ["B", "X", "C", "D"]);
+  await done(`work/${C}`, "PATCH", { status: "active" });
+  await drop(X, { after: A, before: C });
+  assert.deepEqual(await order(column("next")), ["X", "B", "D"]);
+  // Nothing is read to go to the top.
+  const trips = relay.trips();
+  const [top] = await placeFor(db, column("next"), {});
+  assert.equal(relay.trips(), trips);
+  assert.equal(top, -clock);
+});
+
+test("sixty drops into one gap keep the order people saw", async () => {
+  const { all, column, order, fill, drop } = await setup();
+  const { A } = await fill(["A", "B"]);
+  const updated = () => all("SELECT id, updated_at FROM work_items WHERE title IN ('A', 'B') ORDER BY id");
+  const before = updated();
+  const names = Array.from({ length: 60 }, (_, i) => `n${i}`);
+  const ids = await fill(names, { status: "backlog" });
+  for (const [i, name] of names.entries()) {
+    await drop(ids[name], { after: A });
+    assert.deepEqual(await order(column("next")), ["A", ...names.slice(0, i + 1).reverse(), "B"]);
+  }
+  assert.deepEqual(updated(), before);
+  // The column was numbered again on the way, and the top is still the top.
+  await fill(["new"]);
+  assert.equal((await order(column("next")))[0], "new");
+});
+
+test("several tickets at once keep their order, wherever they go", async () => {
+  const { all, db, column, order, read, fill } = await setup();
+  const ids = await fill(["A", "B", "C"]);
+  const many = await fill(["x", "y", "z"], { status: "backlog" });
+  const move = async (at: At) => {
+    const places = await placeFor(db, column("next"), at, 3);
+    for (const [i, id] of Object.keys(many).reverse().entries()) await setStatus(db, await read(many[id]), "next", SAM, { column: column("next"), place: places[i] });
+    return order(column("next"));
+  };
+  assert.deepEqual(await move({ after: ids.A }), ["A", "x", "y", "z", "B", "C"]);
+  assert.deepEqual(await move({ after: ids.C }), ["A", "B", "C", "x", "y", "z"]);
+  assert.deepEqual(await move({}), ["x", "y", "z", "A", "B", "C"]);
+  assert.deepEqual(await move({ before: ids.B }), ["A", "x", "y", "z", "B", "C"]);
+  assert.deepEqual(await move({ before: ids.A }), ["x", "y", "z", "A", "B", "C"]);
+  // Too close together for three, but not for one.
+  all("UPDATE work_items SET place = CASE id WHEN ? THEN -1000 WHEN ? THEN -999.997 ELSE place END", ids.A, ids.B);
+  all("UPDATE work_items SET place = 5 WHERE id = ?", ids.C);
+  assert.deepEqual(await move({ after: ids.A }), ["A", "x", "y", "z", "B", "C"]);
+});
+
+test("two drops in one gap at once keep both tickets, in one order for everyone", async () => {
+  const { all, column, order, row, fill, drop } = await setup();
+  const { A, B, X, Y, Z } = await fill(["A", "B", "X", "Y", "Z"]);
+  await Promise.all([drop(X, { after: A, before: B }), drop(Y, { after: A, before: B })]);
+  const seen = await order(column("next"));
+  assert.deepEqual([seen[0], ...seen.slice(1, 3).sort(), ...seen.slice(3)], ["A", "X", "Y", "B", "Z"]);
+  assert.deepEqual(await order(column("next")), seen);
+  // The same place for both, and there is still room between them.
+  all("UPDATE work_items SET place = ? WHERE id = ?", row(X).place, Y);
+  const [upper, lower] = X < Y ? ["X", "Y"] : ["Y", "X"];
+  await drop(Z, { after: X < Y ? X : Y });
+  assert.deepEqual(await order(column("next")), ["A", upper, "Z", lower, "B"]);
+});
+
+test("changing the place leaves updated_at, activity, proof and merge fields", async () => {
+  const { all, db, ok, column, order, read, row, history, fill, without } = await setup();
+  const { A, X } = await fill(["A", "B", "X"], { status: "active" });
+  await ok("leave_handoff", { id: X, summary: "Done" });
+  await ok("mark_built", { id: X });
+  all("UPDATE work_items SET status = 'active', column_id = ?, merged_at = 5, merged_pr = 34, merged_url = 'u', merge_acted = 'built', merge_basis = '[]', merge_checked_at = 6 WHERE id = ?", column("active"), X);
+  assert.ok(row(X).proof);
+  const before = without(X, "place");
+  const lines = history(X);
+  const spot = async () => (await placeFor(db, column("active"), { after: A }))[0];
+  await setPlace(db, await read(X), await spot());
+  assert.deepEqual(await order(column("active")), ["A", "X", "B"]);
+  assert.deepEqual([without(X, "place"), history(X)], [before, lines]);
+
+  // The same as a change to the column it is in.
+  const active = (await columnsOf(db, row(X).workspace_id)).find((one) => one.id === column("active"))!;
+  const [top] = await placeFor(db, column("active"), {});
+  await changeTicket(db, { id: X }, { column: active, place: top }, SAM);
+  assert.deepEqual(await order(column("active")), ["X", "A", "B"]);
+  assert.deepEqual([without(X, "place"), history(X)], [before, lines]);
+});
+
+test("a place for the column a ticket was in isn't used once it has moved on", async () => {
+  const { db, ok, column, order, read, fill } = await setup();
+  const { B, C } = await fill(["A", "B", "C"]);
+  await fill(["D"], { status: "active" });
+  const [place] = await placeFor(db, column("next"), { after: B });
+  const item = await read(C);
+  await ok("claim_work", { id: C });
+  await setPlace(db, item, place);
+  assert.deepEqual(await order(column("active")), ["C", "D"]);
+});
+
+test("a ticket gets the place it is given when it changes column or team", async () => {
+  const { db, done, all, column, order, read, fill, addColumn } = await setup();
+  addColumn("col_soon", "Soon", "next", 9);
+  const { A } = await fill(["A", "B"]);
+  const { X, Y } = await fill(["X", "Y"], { columnId: "col_soon", status: undefined });
+  const columns = await columnsOf(db, (await read(X)).workspaceId);
+  const next = columns.find((one) => one.id === column("next"))!;
+  await changeTicket(db, { id: X }, { column: next, place: (await placeFor(db, next.id, { after: A }))[0] }, SAM);
+  assert.deepEqual(await order(next.id), ["A", "X", "B"]);
+  assert.deepEqual(await order("col_soon"), ["Y"]);
+
+  const design = await done("teams", "POST", { name: "Design" });
+  await fill(["D", "E"], { team: "DES", repoId: undefined });
+  await done(`work/${Y}`, "PATCH", { team: "DES" });
+  assert.deepEqual(await order(column("next", design.id)), ["Y", "D", "E"]);
+  await done(`work/${X}`, "PATCH", { team: "DES", status: "next" });
+  assert.deepEqual(await order(column("next", design.id)), ["X", "Y", "D", "E"]);
+  assert.equal(all("SELECT count(*) AS many FROM work_items WHERE place IS NULL")[0].many, 0);
+});
+
+test("a ticket an old Worker made or moved is in its column once", async () => {
+  const { relay, all, done, workspace, app, column, order, row, history, fill, drop, addColumn } = await setup();
+  addColumn("col_soon", "Soon", "next", 9);
+  const { X } = await fill(["A", "B", "X"]);
+  const { moved } = await fill(["moved"], { status: "active" });
+  // It writes neither a place nor a column.
+  all("UPDATE work_items SET status = 'next' WHERE id = ?", moved);
+  all("INSERT INTO work_items (id, workspace_id, project_id, type, title, status, created_at, updated_at) VALUES ('wrk_old', ?, ?, 'task', 'made', 'next', ?, 1)", workspace, app, Date.now());
+  await ensureSchema(relay.env.DB as any);
+  assert.equal(row("wrk_old").place, null);
+  const seen = await order(column("next"));
+  assert.deepEqual([...seen].sort(), ["A", "B", "X", "made", "moved"]);
+  assert.deepEqual(await order("col_soon"), []);
+  assert.deepEqual(await order(column("active")), []);
+  assert.equal(seen[0], "made");
+
+  // Both can be a neighbour, and stay where they are when they are given the status or column they show.
+  await drop(X, { after: "wrk_old" });
+  assert.deepEqual((await order(column("next"))).slice(0, 2), ["made", "X"]);
+  await drop(X, { before: moved });
+  const after = await order(column("next"));
+  assert.equal(after[after.indexOf("moved") - 1], "X");
+  await done(`work/${moved}`, "PATCH", { status: "next" });
+  await done("work/wrk_old", "PATCH", { status: "next" });
+  assert.equal(row(moved).column_id, column("next"));
+  all("UPDATE work_items SET column_id = ? WHERE id = ?", column("active"), moved);
+  await done(`work/${moved}`, "PATCH", { columnId: column("next") });
+  assert.deepEqual(await order(column("next")), after);
+  assert.deepEqual(history(moved), ["Sam: Created task"]);
+});
+
+test("tickets that lose their column, team or Triage go to the top of the next one in the order they had", async () => {
+  const { relay, db, done, all, column, order, fill, addColumn } = await setup();
+  addColumn("col_soon", "Soon", "next", 9);
+  await fill(["A", "B"]);
+  const soon = await fill(["s1", "s2", "s3"], { columnId: "col_soon", status: undefined });
+  const updated = () => all("SELECT id, updated_at FROM work_items ORDER BY id");
+  const spot = await placeFor(db, "col_soon", { after: soon.s3 });
+  all("UPDATE work_items SET place = ? WHERE id = ?", spot[0], soon.s1);
+  let before = updated();
+  await done("columns/col_soon", "DELETE");
+  assert.deepEqual(await order(column("next")), ["s2", "s3", "s1", "A", "B"]);
+  assert.deepEqual(updated(), before);
+
+  await fill(["b1", "b2"], { status: "backlog" });
+  await fill(["i1", "i2"], { status: "inbox" });
+  before = updated();
+  await done("teams/SAM", "PATCH", { triage: false });
+  assert.deepEqual(await order(column("backlog")), ["i1", "i2", "b1", "b2"]);
+  assert.deepEqual(updated(), before);
+
+  const design = await done("teams", "POST", { name: "Design" });
+  addColumn("col_later", "Later", "next", 10, design.id);
+  await fill(["later"], { team: "DES", columnId: "col_later", status: undefined, repoId: undefined });
+  await fill(["d1", "d2"], { team: "DES", repoId: undefined });
+  before = updated();
+  await done("teams/DES", "DELETE", { moveTo: "SAM" });
+  assert.deepEqual(await order(column("next")), ["d1", "d2", "later", "s2", "s3", "s1", "A", "B"]);
+  assert.deepEqual(updated(), before);
+  await relay.settled();
+});
+
+test("the blocked reason comes from block_work or the first blocker, and goes when it's unblocked", async () => {
+  const { ok, done, row, fill } = await setup();
+  const { X } = await fill(["X"]);
+  const reason = () => row(X).blocked_reason;
+  assert.equal(reason(), null);
+  await ok("block_work", { id: X, reason: "Needs the API key" });
+  assert.equal(reason(), "Needs the API key");
+  // Blocked again without a reason, by a person.
+  await done(`work/${X}`, "PATCH", { status: "blocked" });
+  assert.equal(reason(), "Needs the API key");
+  await done(`work/${X}`, "PATCH", { title: "Y" });
+  assert.equal(reason(), "Needs the API key");
+  await ok("leave_handoff", { id: X, summary: "Stuck", blockers: ["Waiting for Ana", "And the key"] });
+  assert.equal(reason(), "Waiting for Ana");
+  await ok("claim_work", { id: X });
+  assert.equal(reason(), null);
+  await done(`work/${X}/handoff`, "POST", { summary: "Stuck", blockers: ["Legal"] });
+  assert.equal(reason(), "Legal");
+  await done(`work/${X}`, "PATCH", { status: "next" });
+  assert.equal(reason(), null);
+  await done(`work/${X}`, "PATCH", { status: "blocked" });
+  assert.equal(reason(), null);
+  // Blockers in a handoff that leaves it active don't block it.
+  await ok("leave_handoff", { id: X, summary: "Going on", status: "active", blockers: ["Slow"] });
+  assert.equal(reason(), null);
+  await ok("block_work", { id: X, reason: `${"x".repeat(199)}😀` });
+  assert.equal(reason(), "x".repeat(199));
+});
+
+test("a drop looks tickets up by an index", async () => {
+  const { all, db, column, row, fill, plansOf } = await setup();
+  const { A, B } = await fill(["A", "B"]);
+  all("UPDATE work_items SET place = ? WHERE id = ?", row(A).place, B);
+  const [upper] = [A, B].sort();
+  const steps = await plansOf(() => placeFor(db, column("next"), { after: upper }));
+  assert.ok(steps.some(({ sql }) => /^update/i.test(sql)), "the column is numbered again");
+  for (const { sql, plan } of steps) assert.deepEqual(scans(plan), [], sql);
+});

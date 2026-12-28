@@ -345,6 +345,8 @@ type Writes = { adds: BatchItem<"sqlite">[]; ends?: BatchItem<"sqlite">[] };
 type Options = {
   fields?: Change; // other columns to change with it
   column?: string; // the column it goes to, if that is one of its team's for the status
+  place?: number; // its place in that column, from placeFor. Without one, see givenStatus
+  blockedReason?: string; // why, for a change to blocked
   team?: Pick<Team, "id">; // the team it goes to with it
   repo?: RepoRow | null; // the repo it gets with it, or null to take it out of its repo
   onlyIf?: SQL; // one more condition on the item for writing it. When it doesn't hold, this throws WorkChanged.
@@ -368,7 +370,7 @@ export async function setStatus(
   item: WorkRow,
   asked: string,
   by: By,
-  { fields, column, team, repo, onlyIf, stays, also, instead = "" }: Options = {},
+  { fields, column, place, blockedReason, team, repo, onlyIf, stays, also, instead = "" }: Options = {},
 ): Promise<{ status: string; proof: Proof | null; says?: string; was: string; number?: string }> {
   for (let tries = 0; tries < TRIES; tries++) {
     const task = await readTask(db, item, by, repo, team);
@@ -400,7 +402,7 @@ export async function setStatus(
     };
     const update = db
       .update(workItems)
-      .set({ ...givenStatus(status, { column, teamId: team?.id }), ...fields, ...change?.set, ...move?.set, ...verdict, updatedAt })
+      .set({ ...givenStatus(status, { column, teamId: team?.id, place, blockedReason }), ...fields, ...change?.set, ...move?.set, ...verdict, updatedAt })
       .where(and(eq(workItems.id, item.id), still))
       .returning({ number: workItems.number });
     // A status check is good for one call. After the update, which no longer finds the task as it was read.
@@ -441,7 +443,11 @@ export async function leaveHandoff(
     const [[task]] = await db.batch([touch, ...adds, ...ends]);
     return { handoffId, status: task.status };
   }
-  const set = await setStatus(db, item, status, by, { also: prepare, instead: "To save the handoff now, leave out the status." });
+  const set = await setStatus(db, item, status, by, {
+    blockedReason: written.blockers?.[0],
+    also: prepare,
+    instead: "To save the handoff now, leave out the status.",
+  });
   return { handoffId, ...set };
 }
 

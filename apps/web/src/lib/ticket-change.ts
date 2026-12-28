@@ -4,10 +4,11 @@ import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
 import { activity, boardColumns, workItems } from "../db/schema";
 import { asRead, KEEPS_CHANGING, TRIES } from "./as-read";
-import { firstColumn, landing, type Column } from "./columns";
+import { firstColumn, landing, shownColumn, type Column } from "./columns";
 import { activityRow } from "./handoff";
 import { now } from "./ids";
 import { insertIf } from "./insert-if";
+import { top } from "./place";
 import type { RepoRow } from "./repos";
 import { ownKey, teamChange, teamToGoTo } from "./team-moves";
 import { TO_BACKLOG, written, type Team } from "./teams";
@@ -19,15 +20,17 @@ type Changes = {
   team?: Pick<Team, "id">;
   repo?: RepoRow | null; // null takes it out of its repo
   column?: Column;
+  place?: number; // its place in the column it goes to, from placeFor. Without one it goes to the top, or stays in its own
   fields?: Change;
 };
 
 /**
  * Saves all of this at once or nothing, and only while the ticket is as it was read, unless it is only fields. `number` is
  * the one it has in `team`, if that is given. Null, with nothing written, when `column` isn't one of the team and status it
- * has, or is gone: that is a change of status.
+ * has, or is gone: that is a change of status. Another place in the column it is in is no change to the ticket, so that
+ * leaves updated_at and the history.
  */
-export async function changeTicket(db: Db, { id }: Pick<WorkRow, "id">, { team, repo, column, fields }: Changes, by: By): Promise<{ status: string; number?: string } | null> {
+export async function changeTicket(db: Db, { id }: Pick<WorkRow, "id">, { team, repo, column, place, fields }: Changes, by: By): Promise<{ status: string; number?: string } | null> {
   const columnIsThere = sql`EXISTS (SELECT 1 FROM board_columns WHERE id = ${column?.id ?? null})`;
   for (let tries = 0; tries < TRIES; tries++) {
     const [[found], [target], [chosen]] = await db.batch([
@@ -53,9 +56,11 @@ export async function changeTicket(db: Db, { id }: Pick<WorkRow, "id">, { team, 
     const adds: BatchItem<"sqlite">[] = [...(move?.adds(still) ?? []), ...(change?.adds(still) ?? [])];
     if (status !== item.status) adds.push(insertIf(db, activity, activityRow(item, by.name, "status", TO_BACKLOG), still));
     if (column) {
-      const elsewhere = sql`EXISTS (SELECT 1 FROM work_items WHERE id = ${id} AND column_id IS NOT ${column.id})`;
+      const elsewhere = sql`EXISTS (SELECT 1 FROM work_items WHERE id = ${id} AND ${shownColumn} IS NOT ${column.id})`;
       adds.push(insertIf(db, activity, activityRow(item, by.name, "column", `Moved to ${column.name}`), and(still, elsewhere)!));
     }
+    const inItsOwn = sql`${shownColumn} IS ${column?.id ?? null}`;
+    const placeOnly = column && !move && !change && Object.values(fields ?? {}).every((value) => value === undefined);
     const update = db
       .update(workItems)
       .set({
@@ -63,7 +68,8 @@ export async function changeTicket(db: Db, { id }: Pick<WorkRow, "id">, { team, 
         ...change?.set,
         ...(move && { ...move.set, status, columnId: firstColumn(target.id, status) }),
         ...(column && { columnId: column.id }),
-        updatedAt: now(),
+        ...((move || column) && { place: place ?? (move ? top() : sql`CASE WHEN ${inItsOwn} THEN ${workItems.place} ELSE ${top()} END`) }),
+        updatedAt: placeOnly ? sql`CASE WHEN ${inItsOwn} THEN ${workItems.updatedAt} ELSE ${now()} END` : now(),
       })
       .where(and(eq(workItems.id, id), still))
       .returning({ number: workItems.number, status: workItems.status });
