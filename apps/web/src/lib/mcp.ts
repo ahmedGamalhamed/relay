@@ -1,8 +1,8 @@
 import { env } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
-import { MCP_TOOLS, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
+import { MCP_TOOLS, OPEN_STATUSES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
 import { getDb, type Db } from "../db";
-import { apiTokens, comments, projects, sessions, workItems } from "../db/schema";
+import { apiTokens, comments, projects, workItems } from "../db/schema";
 import { READ_ONLY_REFUSAL, isReadOnly, mayCall } from "./access";
 import { getTokenWorkspace } from "./auth";
 import { recordActivity } from "./activity";
@@ -13,6 +13,7 @@ import {
   getLastSession,
   getLatestHandoff,
   insertIf,
+  openSessions,
   startSession,
 } from "./handoff";
 import { id, now } from "./ids";
@@ -33,8 +34,9 @@ import {
 import { parseEdits, writeContext, writeRule } from "./pages";
 import type { Proof } from "./proof";
 import { createProject, findProjectToOpen, openProject, updateProject } from "./projects";
+import { appLink, numbering, teamsOf, ticketFrom, written } from "./teams";
 import { getTopicByName, listTopicNames, listTopics, liveTopic, saveTopic } from "./topics";
-import { assertAllowed, createWorkItem, updateWorkItem } from "./work";
+import { assertAllowed, countWork, createWorkItem, readWork, searchedNumber, total, updateWorkItem } from "./work";
 import { leaveHandoff, setStatus, type By } from "./work-status";
 import { siteName } from "./site";
 import { resourceMetadataUrl } from "./oauth";
@@ -68,16 +70,29 @@ function count(value: unknown) {
   return Math.max(0, Math.floor(Number(value) || 0));
 }
 
-// People paste links from the app where a tool wants an id or a project slug.
-function idsFromLinks(args: Record<string, unknown>) {
+// The tools whose "id" is a ticket's. In the others it is a note's, a rule's or a page's.
+const TICKET_TOOLS = ["get_work", "update_work", "claim_work", "resume_work", "comment_work", "update_progress", "leave_handoff", "block_work", "mark_built"];
+
+/**
+ * People paste links from the app where a tool wants an id or a project slug, and use a ticket's number for its id. Only
+ * in a ticket's fields, because a slug such as app-1 looks like a number. `byNumber` says that "id" was one.
+ */
+async function idsFromLinks(db: Db, workspaceId: string, tool: string, args: Record<string, unknown>) {
   const out = { ...args };
+  let byNumber = false;
   for (const key of ["id", "parentId", "followsId", "project"]) {
-    const link = typeof out[key] === "string" && (out[key] as string).match(/\/app\/(?:work|projects)\/([^/?#\s]+)/);
-    if (link) out[key] = link[1];
+    const given = out[key];
+    if (typeof given !== "string") continue;
+    const named = appLink(given)?.key ?? given;
+    const isTicket = key === "id" ? TICKET_TOOLS.includes(tool) : key !== "project";
+    const id = isTicket ? await ticketFrom(db, workspaceId, given) : named;
+    // What leads to no ticket stays as it is, so that the tool says it wasn't found.
+    out[key] = id ?? given;
+    if (key === "id") byNumber = id !== null && id !== named;
   }
   const topic = typeof out.topic === "string" && out.topic.match(/\/app\/topics\/([^/?#\s]+)/);
   if (topic) out.topic = topic[1];
-  return out;
+  return { args: out, byNumber };
 }
 
 async function findProject(db: Db, workspaceId: string, key: string) {
@@ -118,8 +133,15 @@ async function createWork(
   const { item, existing } = followsId
     ? await fileFollowUp(db, workspaceId, actor, followsId, input)
     : { item: await createWorkItem(db, workspaceId, actor, input), existing: false };
-  if (existing) return { id: item.id, status: item.status, existing };
-  return { id: item.id, status: item.status, ...(item.proof && { proof: (JSON.parse(item.proof) as Proof).reason }) };
+  const team = (await teamsOf(db, workspaceId)).find((row) => row.id === item.teamId);
+  const reply = { id: item.id, number: written(team?.key, item.number), status: item.status, team: team?.name };
+  if (existing) return { ...reply, existing };
+  return { ...reply, ...(item.proof && { proof: (JSON.parse(item.proof) as Proof).reason }) };
+}
+
+async function inFlight(db: Db, workspaceId: string, projectId?: string) {
+  const open = await openSessions(db, workspaceId, projectId);
+  return open.map(({ workItemId, workItem, actorName, machine }) => ({ workItemId, number: workItem?.number ?? null, actorName, machine }));
 }
 
 // Added to the reply when a ticket is finished.
@@ -155,8 +177,9 @@ async function callTool(
   userId: string,
   token: typeof apiTokens.$inferSelect,
   name: string,
-  args: Record<string, unknown>,
+  given: Record<string, unknown>,
 ) {
+  const { args, byNumber } = await idsFromLinks(db, workspaceId, name, given);
   if (name === "open_project") {
     const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
     const machine = text(args.machine);
@@ -169,12 +192,8 @@ async function callTool(
     const opened = readOnly ? await findProjectToOpen(db, workspaceId, wanted) : await openProject(db, workspaceId, wanted, who);
     if ("choose" in opened) return { choose: opened.choose, next: howToChoose(opened.choose.length > 0, readOnly) };
     const { project, created } = opened;
-    const items = await db.select().from(workItems).where(eq(workItems.projectId, project.id));
-    const open = items.filter((item) => ["active", "next", "blocked"].includes(item.status));
-    const activeSessions = await db
-      .select()
-      .from(sessions)
-      .where(and(eq(sessions.projectId, project.id), eq(sessions.status, "active")));
+    const open = await readWork(db, workspaceId, ["active", "next", "blocked"], { projectId: project.id });
+    const waiting = await countWork(db, workspaceId, ["inbox", "backlog"], { projectId: project.id });
     const handoffs: Record<string, NonNullable<Awaited<ReturnType<typeof getLatestHandoff>>>> = {};
     for (const item of open.filter((entry) => entry.status === "active")) {
       const latest = await getLatestHandoff(db, item.id);
@@ -186,9 +205,10 @@ async function callTool(
       brief: await getWorkspaceBrief(db, workspaceId, project.id),
       notes: notesForBrief(await listNotes(db, workspaceId, project.id)),
       topics: topicsForBrief(await listTopicNames(db, workspaceId)),
-      work: open,
-      inbox: items.filter((item) => item.status === "inbox").length,
-      inFlight: activeSessions.map(({ workItemId, actorName, machine }) => ({ workItemId, actorName, machine })),
+      work: open.map(await numbering(db, workspaceId)),
+      inbox: total(waiting, "inbox"),
+      backlog: total(waiting, "backlog"),
+      inFlight: await inFlight(db, workspaceId, project.id),
       handoffs,
     });
   }
@@ -300,35 +320,35 @@ async function callTool(
     return rows.map(({ slug, name, repoUrl }) => ({ slug, name, repoUrl }));
   }
   if (name === "get_now") {
-    const items = await db.select().from(workItems).where(eq(workItems.workspaceId, workspaceId));
-    const activeSessions = await db
-      .select()
-      .from(sessions)
-      .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active")));
+    const rows = await readWork(db, workspaceId, ["blocked", "built", "next", "active"]);
+    const items = rows.map(await numbering(db, workspaceId));
+    const backlog = total(await countWork(db, workspaceId, ["backlog"]));
     const refs = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
     return {
       needsYou: listReply(items.filter((item) => item.status === "blocked" || item.status === "built"), refs),
-      inFlight: activeSessions.map(({ workItemId, actorName, machine }) => ({ workItemId, actorName, machine })),
+      inFlight: await inFlight(db, workspaceId),
       next: listReply(items, refs, { status: "next" }),
       active: listReply(items, refs, { status: "active" }),
+      ...(backlog ? { backlog } : {}),
     };
   }
   if (name === "list_work") {
     // An empty list would read as "no work", so a filter that can't match anything is an error.
     assertAllowed("status", args.status, WORK_STATUSES);
     assertAllowed("type", args.type, WORK_TYPES);
-    const rows = await db.select().from(workItems).where(eq(workItems.workspaceId, workspaceId));
     const refs = await db.select().from(projects).where(eq(projects.workspaceId, workspaceId));
     const key = args.project ? String(args.project) : null;
     const project = key ? refs.find((row) => row.id === key || row.slug === key) : null;
     if (key && !project) throw new Error("Project not found");
-    return listReply(rows, refs, {
-      project: project?.id,
-      status: args.status ? String(args.status) : undefined,
-      type: args.type ? String(args.type) : undefined,
-      query: typeof args.query === "string" ? args.query : undefined,
-      offset: count(args.offset),
-    });
+    const status = args.status ? String(args.status) : undefined;
+    const where = { projectId: project?.id, type: args.type ? String(args.type) : undefined };
+    const rows = await readWork(db, workspaceId, status ? [status] : OPEN_STATUSES, where);
+    const query = typeof args.query === "string" ? args.query : undefined;
+    const named = query ? await searchedNumber(db, workspaceId, query) : undefined;
+    // What else the call asks for holds for it too.
+    const asked = named && (!project || named.projectId === project.id) && (!status || named.status === status) && (!where.type || named.type === where.type);
+    const numbered = await numbering(db, workspaceId);
+    return listReply(rows.map(numbered), refs, { status, query, offset: count(args.offset) }, asked ? numbered(named) : undefined);
   }
   if (name === "get_work") {
     const item = await db
@@ -340,10 +360,10 @@ async function callTool(
     const itemComments = await db.select().from(comments).where(eq(comments.workItemId, item.id));
     const latest = await getLatestHandoff(db, item.id);
     const lastSession = await getLastSession(db, item.id);
-    return workReply(item, itemComments, latest, lastSession, count(args.skipComments));
+    return workReply((await numbering(db, workspaceId))(item), itemComments, latest, lastSession, count(args.skipComments));
   }
   // Whoever has a token is an agent.
-  const by: By = { type: "agent", name: whoFor(token, args).name };
+  const by: By = { type: "agent", name: whoFor(token, args).name, byNumber };
   const actor = { ...by, userId };
   // create_issue, create_task, capture_idea, resume_work and update_progress are no longer listed: other tools
   // cover them. They still work for clients that remember the old list.
@@ -439,7 +459,7 @@ async function callTool(
       args.takeover === true,
     );
     const brief = await getWorkspaceBrief(db, workspaceId, item.projectId);
-    return startReply(item, latestHandoff, brief, session.id);
+    return startReply((await numbering(db, workspaceId))(item), latestHandoff, brief, session.id);
   }
   if (name === "update_progress" || name === "comment_work") {
     if (!item) throw new Error("Work item not found");
@@ -541,7 +561,7 @@ async function handleRpc(
   }
   if (message.method === "tools/call") {
     const name = String(message.params?.name || "");
-    const args = idsFromLinks((message.params?.arguments || {}) as Record<string, unknown>);
+    const args = (message.params?.arguments || {}) as Record<string, unknown>;
     try {
       if (!mayCall(token, name)) throw new Error(READ_ONLY_REFUSAL);
       const result = await callTool(db, workspaceId, userId, token, name, args);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clock, moved, reasonWords, verdictWords } from "../apps/web/src/app/logic.ts";
+import { backlogOf, clock, closedIn, latestOf, moved, reasonWords, verdictWords, workPath } from "../apps/web/src/app/logic.ts";
 import { checkWords, readProof } from "../apps/web/src/lib/proof.ts";
 import { startRelay } from "./support/relay.mts";
 
@@ -53,7 +53,7 @@ test("home shows each item's handoff and what each open session is working on", 
   assert.equal(home.needsYou[0].latestHandoff.summary, "Links work");
   assert.equal(home.active[0].lastSession.machine, "desktop");
   assert.equal(home.inFlight.length, 1);
-  assert.deepEqual(home.inFlight[0].workItem, { title: "Retry webhooks", status: "active" });
+  assert.deepEqual(home.inFlight[0].workItem, { number: "LOC-2", title: "Retry webhooks", status: "active" });
 });
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -553,7 +553,7 @@ test("Inbox says which ticket a follow-up came from", async () => {
   const plain = await add("Write the docs");
   const made = await relay.call(token, "create_work", { project: "app", type: "task", title: "Fix the typecheck", followsId: origin });
   const followUp = made.data.id as string;
-  const follows = { id: origin, title: "Add sign-in" };
+  const follows = { id: origin, number: "LOC-1", title: "Add sign-in" };
   const check = async () => {
     for (const items of [await get("work?status=inbox"), (await get("home")).inbox]) {
       assert.deepEqual(items.find((item: any) => item.id === followUp).follows, follows);
@@ -562,7 +562,7 @@ test("Inbox says which ticket a follow-up came from", async () => {
     assert.deepEqual((await get(`work/${followUp}`)).item.follows, follows);
   };
   await check();
-  assert.deepEqual((await get(`work/${origin}`)).followUps, [{ id: followUp, title: "Fix the typecheck", status: "inbox" }]);
+  assert.deepEqual((await get(`work/${origin}`)).followUps, [{ id: followUp, number: "LOC-3", title: "Fix the typecheck", status: "inbox" }]);
   assert.equal((await get(`work/${origin}`)).item.follows, null);
   assert.deepEqual((await get(`work/${followUp}`)).followUps, []);
 
@@ -655,4 +655,229 @@ test("home lists the workspace's projects, and a new one changes its tag", async
   assert.deepEqual(projects.map((project: any) => project.name), ["App", "Site"]);
   assert.deepEqual(projects, (await get("me")).projects);
   assert.equal("mergesCheckedAt" in projects[0], false);
+});
+
+test("home, get_now and open_project count Backlog and list none of it", async () => {
+  const { relay, add, get } = await workspace();
+  const { token } = await relay.token();
+  const tool = async (name: string, args = {}) => (await relay.call(token, name, args)).data;
+  const next = await add("Search", "next");
+  assert.equal((await get("home")).backlog, 0);
+  assert.equal("backlog" in (await tool("get_now")), false);
+  assert.equal("backlog" in (await tool("open_project", { project: "app" })), false);
+
+  for (const title of ["Dark mode", "Import from Trello"]) await add(title, "backlog");
+  const site = (await (await relay.api("projects", { method: "POST", body: { name: "Site" } })).json()) as { id: string };
+  await relay.api("work", { method: "POST", body: { projectId: site.id, type: "idea", title: "New logo" } });
+  const app = (await get("projects/app")).project.id;
+
+  const home = await get("home");
+  assert.equal(home.backlog, 3);
+  assert.deepEqual(home.backlogByProject, { [app]: 2, [site.id]: 1 });
+  const now = await tool("get_now");
+  assert.equal(now.backlog, 3);
+  const opened = await tool("open_project", { project: "app" });
+  assert.equal(opened.backlog, 2);
+  assert.deepEqual(opened.work.map((item: any) => item.id), [next]);
+  assert.doesNotMatch(JSON.stringify([home, now, opened]), /Dark mode|Trello|New logo/);
+});
+
+test("a project page has its open tickets, the 50 latest released ones, and says how many there are", async () => {
+  const { relay, add, get } = await workspace();
+  const open = [];
+  for (const status of ["next", "inbox", "backlog", "built", "active", "blocked"]) open.push(await add(status, status));
+  const released: string[] = [];
+  for (let n = 0; n < 60; n++) released.push(await add(`Released ${n}`, "released"));
+  released.forEach((id, n) => relay.sqlite.prepare("UPDATE work_items SET updated_at = ? WHERE id = ?").run(n, id));
+  const dropped = await add("Dropped", "dropped");
+  const { items, closed } = await get("projects/app");
+  const ids = (status: string) => items.filter((item: any) => item.status === status).map((item: any) => item.id);
+  assert.equal(items.filter((item: any) => item.status === "released").length, 50);
+  assert.equal(closed.released, 60);
+  assert.deepEqual(ids("released"), released.slice(10).reverse());
+  assert.deepEqual([ids("dropped"), closed.dropped], [[dropped], 1]);
+  // The open ones in the order they were added.
+  assert.deepEqual(items.slice(0, 6).map((item: any) => item.id), open);
+  assert.equal(items.length, 57);
+});
+
+test("home, get_now, open_project and list_work without a status ask only for open tickets", async () => {
+  const { relay, add, get } = await workspace();
+  const { token } = await relay.token();
+  for (const status of ["active", "backlog", "built", "released", "dropped"]) await add(status, status);
+  const from = relay.sql().length;
+  for (const path of ["home", "projects/app", "work", "work?type=task", "search?q=", "search?q=active"]) await get(path);
+  for (const [name, args] of [["get_now", {}], ["open_project", { project: "app" }], ["list_work", {}], ["list_work", { project: "app", type: "task", query: "active" }]] as const) {
+    assert.equal((await relay.call(token, name, args)).error, undefined);
+  }
+  // The search for merges that Home and a project's page start.
+  await relay.settled();
+  const ticketQueries = relay.sql().slice(from).filter((query) => /from "work_items"/.test(query) && !/"work_items"\."id" (in|=)/.test(query));
+  assert.ok(ticketQueries.length >= 10);
+  for (const query of ticketQueries) {
+    assert.match(query, /"status" (in|not in|=)/);
+    // D1 counts the rows it goes through, so the status has to be looked up too, not only compared.
+    const plan = relay.sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all().map((row) => row.detail).join("\n");
+    assert.match(plan, /INDEX \w+ \([^)]*status=\?/, `${query}\n${plan}`);
+  }
+});
+
+test("a query for one project's tickets looks them up by project, not among the whole workspace's", async () => {
+  const { relay, add, get } = await workspace();
+  const { token } = await relay.token();
+  const site = (await (await relay.api("projects", { method: "POST", body: { name: "Site" } })).json()) as { id: string };
+  const app = (await get("me")).projects.find((project: any) => project.slug === "app").id;
+  const active = await add("Search", "active");
+  for (const status of ["backlog", "built", "released", "dropped"]) {
+    await add(status, status);
+    await relay.api("work", { method: "POST", body: { projectId: site.id, type: "task", title: status, status } });
+  }
+  const plansOf = async (ask: () => Promise<unknown>) => {
+    const from = relay.sql().length;
+    await ask();
+    // The search for merges that a project's page starts.
+    await relay.settled();
+    return relay
+      .sql()
+      .slice(from)
+      .filter((query) => /"work_items"\."project_id" (=|in) \(?\?/.test(query))
+      .map((query) => ({ query, plan: relay.sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all().map((row) => String(row.detail)) }));
+  };
+  const call = (name: string, args: object) => async () => assert.equal((await relay.call(token, name, args)).error, undefined);
+  // Each with the least number of queries that have a project to look up.
+  const asks: Array<[string, number, () => Promise<unknown>]> = [
+    // Open, released, dropped, how many are closed, and the merge check's tickets and handoffs.
+    ["a project's page", 6, () => get("projects/app")],
+    ["a filtered list", 1, () => get(`work?projectId=${app}&status=released`)],
+    ["open_project", 2, call("open_project", { project: "app" })],
+    ["list_work", 1, call("list_work", { project: "app" })],
+    ["a follow-up", 1, call("create_work", { project: "app", type: "task", title: "Later", followsId: active })],
+    // Open work, the latest handoff, and how many wait.
+    ["the brief", 3, async () => {
+      const body = { v: "1.0.0", agent: "claude-code", session: "s1", folder: "f1", machine: "studio", sentAt: Date.now(), source: "startup", repo: "https://github.com/acme/app.git" };
+      const res = await relay.api("agent/start", { method: "POST", headers: { authorization: `Bearer ${token}` }, body });
+      assert.equal(((await res.json()) as any).project, "app");
+    }],
+  ];
+  for (const [name, least, ask] of asks) {
+    const plans = await plansOf(ask);
+    assert.ok(plans.length >= least, `${name}: ${plans.length}`);
+    for (const { query, plan } of plans) {
+      const lookups = plan.filter((step) => /work_items/.test(step));
+      assert.ok(lookups.some((step) => /\(project_id=\?/.test(step)), `${name}\n${query}\n${plan.join("\n")}`);
+      assert.deepEqual(lookups.filter((step) => /\(workspace_id=\?|^SCAN/.test(step)), [], `${name}\n${query}`);
+    }
+  }
+});
+
+test("a new ticket and a new member never go through every workspace's teams", async () => {
+  const { relay, add } = await workspace();
+  const { token } = await relay.token();
+  await relay.devSignIn("other@example.com", "Local other");
+  const theirs = ((await (await relay.api("me")).json()) as any).workspace.id;
+  relay.sqlite.prepare("INSERT INTO invites (id, workspace_id, email, token, created_at) VALUES ('inv_1', ?, 'dev@relay.local', 'abc', 1)").run(theirs);
+  await relay.devSignIn();
+  const asks: Array<[string, () => Promise<unknown>]> = [
+    ["create_work", async () => assert.equal((await relay.call(token, "create_work", { project: "app", type: "task", title: "Search" })).error, undefined)],
+    ["the app's create", async () => assert.ok(await add("Dark mode"))],
+    ["accepting an invitation", async () => assert.equal((await relay.api("invites/abc/accept", { method: "POST" })).status, 200)],
+  ];
+  for (const [name, ask] of asks) {
+    const from = relay.sql().length;
+    await ask();
+    const queries = relay.sql().slice(from).filter((query) => /\b(teams|team_keys|team_members|board_columns|former_numbers)\b/.test(query));
+    assert.ok(queries.some((query) => /\bteam_keys\b/.test(query)), name);
+    for (const query of queries) {
+      const plan = relay.sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all().map((row) => String(row.detail));
+      assert.deepEqual(plan.filter((step) => /^SCAN/.test(step)), [], `${name}\n${query}\n${plan.join("\n")}`);
+    }
+  }
+});
+
+test("another workspace's project id lists nothing", async () => {
+  const { relay, add, get } = await workspace();
+  await add("Search", "next");
+  const path = `work?projectId=${(await get("me")).projects[0].id}`;
+  assert.equal((await get(path)).length, 1);
+  await relay.devSignIn("other@example.com", "Local other");
+  assert.deepEqual(await get(path), []);
+});
+
+test("lists and text search leave finished tickets out, unless their status is asked for", async () => {
+  const { relay, add, get } = await workspace();
+  const { token } = await relay.token();
+  const later = await add("Export later", "backlog");
+  const done = await add("Export done", "released");
+  const ids = (items: any[]) => items.map((item) => item.id);
+  assert.deepEqual(ids(await get("work")), [later]);
+  assert.deepEqual(ids(await get("work?q=export")), [later]);
+  assert.deepEqual(ids(await get("work?status=released")), [done]);
+  assert.deepEqual(ids(await get("search?q=export")), [later]);
+  assert.deepEqual(ids(await get("search?q=")), [later]);
+  // Every word counts, in any order.
+  assert.deepEqual(ids(await get("search?q=later%20export")), [later]);
+  const list = async (args = {}) => ids((await relay.call(token, "list_work", args)).data.work);
+  assert.deepEqual([await list(), await list({ status: "released" }), await list({ type: "issue" })], [[later], [done], []]);
+});
+
+test("people read inbox as Triage in a ticket's activity, and find it by that word", async () => {
+  const { relay, add, get } = await workspace();
+  const id = await add("Search", "next");
+  await relay.api(`work/${id}`, { method: "PATCH", body: { status: "inbox" } });
+  assert.equal((await get(`work/${id}`)).activity[0].body, "Moved to triage");
+  assert.deepEqual((await get("search?q=triage")).map((item: any) => item.id), [id]);
+});
+
+test("a number typed in search finds its ticket first", async () => {
+  const { relay, add, get } = await workspace();
+  const first = await add("Search", "released");
+  const names = await add("Finish what LOC-1 began", "next");
+  const found = async (query: string) => (await get(`search?q=${encodeURIComponent(query)}`)).map((item: any) => item.id);
+  for (const query of ["LOC-1", "loc-1", " LOC-1 "]) assert.deepEqual(await found(query), [first, names], query);
+  assert.deepEqual(await found("LOC-2"), [names]);
+  assert.deepEqual(await found("LOC-9"), []);
+
+  await relay.devSignIn("other@example.com", "Local other");
+  assert.deepEqual(await found("LOC-1"), []);
+});
+
+test("an open session has its ticket's number, also when that ticket is finished", async () => {
+  const { relay, add, get } = await workspace();
+  const { token } = await relay.token();
+  const id = await add("Search", "released");
+  await relay.api(`work/${id}/claim`, { method: "POST", body: { machine: "laptop" } });
+  await relay.api(`work/${id}`, { method: "PATCH", body: { status: "released" } });
+  const [session] = (await get("home")).inFlight;
+  assert.deepEqual([session.workItemId, session.workItem], [id, { number: "LOC-1", title: "Search", status: "released" }]);
+  const expected = [{ workItemId: id, number: "LOC-1", actorName: "Local developer", machine: "laptop" }];
+  assert.deepEqual((await relay.call(token, "get_now")).data.inFlight, expected);
+  assert.deepEqual((await relay.call(token, "open_project", { project: "app" })).data.inFlight, expected);
+});
+
+test("a ticket without a number is linked by its id", () => {
+  assert.equal(workPath({ id: "wrk_1", number: "ENG-42" }), "/app/work/ENG-42");
+  assert.equal(workPath({ id: "wrk_1", number: null }), "/app/work/wrk_1");
+});
+
+test("the screens can show a reply from before Backlog and the counts, which an old Worker sends during a deploy", async () => {
+  const { add, get } = await workspace();
+  for (const status of ["backlog", "backlog", "released"]) await add(status, status);
+  const home = await get("home");
+  const page = await get("projects/app");
+  assert.deepEqual(backlogOf(home)?.map(({ project, many }) => [project.name, many]), [["App", 2]]);
+  assert.deepEqual([closedIn(page, "released"), closedIn(page, "dropped"), closedIn(page, "next")], [1, 0, 0]);
+  const { backlog, backlogByProject, ...oldHome } = home;
+  const { closed, ...oldPage } = page;
+  assert.equal(backlogOf(oldHome), null);
+  assert.equal(closedIn(oldPage, "released"), 0);
+  assert.equal(workPath({ id: "wrk_1" }), "/app/work/wrk_1");
+});
+
+test("a list says when it has only the latest finished tickets", () => {
+  assert.equal(latestOf({ shown: 50, loaded: 50, all: 60 }), "the latest 50 of 60");
+  // With a filter on, older ones can match too.
+  assert.equal(latestOf({ shown: 3, loaded: 50, all: 60 }), "from the latest 50 of 60");
+  assert.equal(latestOf({ shown: 50, loaded: 50, all: 50 }), null);
+  // A card that was just moved here isn't counted yet.
+  assert.equal(latestOf({ shown: 8, loaded: 8, all: 7 }), null);
 });

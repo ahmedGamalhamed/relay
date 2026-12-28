@@ -55,6 +55,6 @@ node <path-to-relay>/packages/git-hook/src/relay-hook.mjs install
 
 The project's repo URL in Versolle must match the repo's `origin`. The hook sends the repo address, branch, commit hash, message, file names and computer name, never file contents. The token is stored as plain text in your git config; set `RELAY_TOKEN` and `RELAY_URL` in the environment instead if you prefer.
 
-If two sessions are open in the same repo and Versolle can't tell them apart, run `git config relay.work <work item id>`. The result of the last commit is in `.git/relay-hook.log`. To remove the hook, run the script with `uninstall`.
+If two sessions are open in the same repo and Versolle can't tell them apart, run `git config relay.work <work item id or number>`. The result of the last commit is in `.git/relay-hook.log`. To remove the hook, run the script with `uninstall`.
 
 **Installed the hook before the Claude Code plugin came out in December 2026?** Update your copy of this repository, then run `relay-hook.mjs install` again in each repo, because each one has its own copy of the script. The older one could send part of a password saved in the repo's address if the password had an `@` in it, and on Windows it could run a program named `git.exe` from the repo itself.

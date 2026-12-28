@@ -9,11 +9,14 @@ type Effect = "reads" | "adds" | "changes";
 
 type ToolDef = { name: string; title: string; effect: Effect; description: string; inputSchema: Record<string, unknown> };
 
+const PLAIN_STATUS = { type: "string", enum: [...WORK_STATUSES], description: "People see inbox as Triage." };
 const STATUS = {
-  type: "string",
-  enum: [...WORK_STATUSES],
-  description: "For built and released, the reply says whether recorded checks prove the work. A project can require proof; unproven work is then refused.",
+  ...PLAIN_STATUS,
+  description: "People see inbox as Triage. For built and released, the reply says whether recorded checks prove the work. A project can require proof; unproven work is then refused.",
 };
+
+const TICKET = { type: "string", description: "The work item's id, its number such as ENG-42, or a link to it" };
+const PARENT = { type: "string", description: "The parent work item's id, its number such as ENG-42, or a link to it" };
 
 export const TOOL_DEFS: ToolDef[] = [
   {
@@ -84,13 +87,13 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "list_work",
     title: "List or search work",
     effect: "reads",
-    description: "List or search open work, newest first: id, title, type, status, priority. Useful before creating work, to see if the item exists. Released and dropped work is listed when status asks for it.",
+    description: "List or search open work, newest first: id, title, type, status, priority. Useful before creating work, to see if the item exists. Released and dropped work is listed when status asks for it, and found by number.",
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Words to find in the title or description, in any order" },
+        query: { type: "string", description: "Words to find in the title or description, in any order, or a number such as ENG-42" },
         project: { type: "string" },
-        status: { type: "string", enum: [...WORK_STATUSES] },
+        status: PLAIN_STATUS,
         type: { type: "string", enum: [...WORK_TYPES] },
         offset: { type: "integer", description: "Items to skip, when the last reply had more" },
       },
@@ -104,7 +107,7 @@ export const TOOL_DEFS: ToolDef[] = [
     inputSchema: {
       type: "object",
       properties: {
-        id: { type: "string", description: "Id, or a link copied from the app" },
+        id: TICKET,
         skipComments: { type: "integer", description: "Newest comments to skip, when the last reply had olderComments" },
       },
       required: ["id"],
@@ -118,7 +121,7 @@ export const TOOL_DEFS: ToolDef[] = [
     inputSchema: {
       type: "object",
       properties: {
-        id: { type: "string" },
+        id: TICKET,
         agent: { type: "string" },
         machine: { type: "string", description: "This computer's hostname" },
         accountHint: { type: "string" },
@@ -135,7 +138,7 @@ export const TOOL_DEFS: ToolDef[] = [
     inputSchema: {
       type: "object",
       properties: {
-        id: { type: "string" },
+        id: TICKET,
         body: { type: "string" },
         agent: { type: "string" },
       },
@@ -150,7 +153,7 @@ export const TOOL_DEFS: ToolDef[] = [
     inputSchema: {
       type: "object",
       properties: {
-        id: { type: "string" },
+        id: TICKET,
         summary: { type: "string" },
         done: { type: "array", items: { type: "string" } },
         remaining: { type: "array", items: { type: "string" }, description: "With nothing listed, a merged pull request can mark the item finished." },
@@ -176,7 +179,7 @@ export const TOOL_DEFS: ToolDef[] = [
     inputSchema: {
       type: "object",
       properties: {
-        id: { type: "string" },
+        id: TICKET,
         reason: { type: "string" },
         agent: { type: "string" },
       },
@@ -191,7 +194,7 @@ export const TOOL_DEFS: ToolDef[] = [
       "Mark work built but not released. Work that is already released stays released. The reply says whether recorded checks prove it, and if not, why and what to run. A project can require proof; unproven work is then refused.",
     inputSchema: {
       type: "object",
-      properties: { id: { type: "string" } },
+      properties: { id: TICKET },
       required: ["id"],
     },
   },
@@ -207,11 +210,11 @@ export const TOOL_DEFS: ToolDef[] = [
         type: { type: "string", enum: [...WORK_TYPES] },
         title: { type: "string" },
         body: { type: "string" },
-        status: { type: "string", enum: [...WORK_STATUSES] },
+        status: PLAIN_STATUS,
         priority: { type: "string", enum: [...PRIORITIES] },
         severity: { type: "string", enum: [...SEVERITIES] },
-        parentId: { type: "string", description: "Id of the parent work item." },
-        followsId: { type: "string", description: "The item this was found or left over in. It goes to Inbox for a person to accept." },
+        parentId: PARENT,
+        followsId: { type: "string", description: "The item this was found or left over in: its id, its number such as ENG-42, or a link to it. The new one goes to Triage for a person to accept." },
         agent: { type: "string" },
       },
       required: ["project", "type", "title"],
@@ -225,14 +228,14 @@ export const TOOL_DEFS: ToolDef[] = [
     inputSchema: {
       type: "object",
       properties: {
-        id: { type: "string" },
+        id: TICKET,
         title: { type: "string" },
         body: { type: "string" },
         type: { type: "string", enum: [...WORK_TYPES] },
         status: STATUS,
         priority: { type: "string", enum: [...PRIORITIES] },
         severity: { type: "string", enum: [...SEVERITIES] },
-        parentId: { type: "string" },
+        parentId: PARENT,
         agent: { type: "string" },
       },
       required: ["id"],

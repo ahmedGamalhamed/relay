@@ -1,7 +1,10 @@
 import { env, waitUntil } from "cloudflare:workers";
 import { and, desc, eq, getTableColumns, inArray, isNotNull, isNull } from "drizzle-orm";
 import {
+  CLOSED_STATUSES,
+  COLUMN_NAMES,
   MEMBER_ROLES,
+  OPEN_STATUSES,
   WORK_STATUSES,
   type WorkStatus,
 } from "@relay/shared";
@@ -18,6 +21,7 @@ import {
   projects,
   rules,
   sessions,
+  teamKeys,
   users,
   workItems,
   workspaces,
@@ -44,6 +48,7 @@ import {
   getHandoff,
   getLastSession,
   getLatestHandoff,
+  openSessions,
   recordCommit,
   resumePacket,
   serializeHandoff,
@@ -57,7 +62,8 @@ import { json, jsonWithTag, readJson, readText, redirect } from "./http";
 import { id, inBatches, now, slugify } from "./ids";
 import { checkMerges } from "./merges";
 import { createProject, publicProject, updateProject, type ProjectChange } from "./projects";
-import { createWorkItem, publicWork, updateWorkItem } from "./work";
+import { matchesWords } from "./text-match";
+import { asAdded, countWork, createWorkItem, publicWork, readWork, searchedNumber, total, updateWorkItem } from "./work";
 import { checksSoFar, DONE, leaveHandoff, type By } from "./work-status";
 import { sessionBrief } from "./brief-text";
 import { FORGET_AFTER, parseReport, parseStart, reportRun } from "./runs";
@@ -75,6 +81,7 @@ import {
   workspacePaymentOverdue,
 } from "./paddle";
 import { siteName } from "./site";
+import { firstTeamWrites, joinTeam, keyOfTicket, numbering, teamsOf, ticketFrom, ticketId, written } from "./teams";
 import { getNote, listNotes, removeNote, saveNote, TOPIC_FULL } from "./notes";
 import { writeContext, writeRule } from "./pages";
 import { listTopics, removeTopic, saveTopic, TOPIC_REMOVED, TOPICS_FULL, updateTopic } from "./topics";
@@ -94,13 +101,21 @@ async function withFollows(db: Awaited<ReturnType<typeof getDb>>, workspaceId: s
   const found = (
     await Promise.all(
       inBatches(ids).map((batch) =>
-        db.select({ id: workItems.id, title: workItems.title }).from(workItems).where(and(eq(workItems.workspaceId, workspaceId), inArray(workItems.id, batch))),
+        db
+          .select({ id: workItems.id, number: workItems.number, key: teamKeys.key, title: workItems.title })
+          .from(workItems)
+          .leftJoin(teamKeys, keyOfTicket)
+          .where(and(eq(workItems.workspaceId, workspaceId), inArray(workItems.id, batch))),
       ),
     )
   ).flat();
-  const origins = new Map(found.map((origin) => [origin.id, origin]));
-  return items.map((item) => ({ ...publicWork(item), follows: origins.get(item.followsId || "") || null }));
+  const origins = new Map(found.map(({ key, ...origin }) => [origin.id, { ...origin, number: written(key, origin.number) }]));
+  const numbered = await numbering(db, workspaceId);
+  return items.map((item) => ({ ...publicWork(numbered(item)), follows: origins.get(item.followsId || "") || null }));
 }
+
+// Of each finished status, the tickets that a project's page gets. Their number only grows.
+const CLOSED_SHOWN = 50;
 
 // Lists don't show what was recorded for a handoff, and it can be long.
 const { facts: _, ...listedHandoff } = getTableColumns(handoffs);
@@ -138,10 +153,9 @@ async function withDetails(
   }));
 }
 
-function matchesQuery(item: WorkRow, query: string) {
-  const haystack = `${item.title} ${item.body} ${item.type} ${item.status}`.toLowerCase();
-  return haystack.includes(query);
-}
+// The status by the name that people see.
+const matchesQuery = (item: WorkRow, query: string) =>
+  matchesWords(query, `${item.title} ${item.body} ${item.type} ${COLUMN_NAMES[item.status as WorkStatus]}`);
 
 const who = (user: { name: string }): Who => ({ name: user.name, machine: null });
 // Work and project routes take the app's own sign-in and no token, so whoever uses them is a person.
@@ -187,21 +201,13 @@ async function ensureWorkspaceForUser(
   if (membership) return membership.workspaceId;
   const workspaceId = id("ws");
   const created = now();
-  await db.insert(workspaces).values({
-    id: workspaceId,
-    name: `${name}'s workspace`,
-    slug: slugify(`${name}-workspace`),
-    plan: "free",
-    subscriptionStatus: "inactive",
-    createdAt: created,
-  });
-  await db.insert(members).values({
-    id: id("mem"),
-    workspaceId,
-    userId,
-    role: "owner",
-    createdAt: created,
-  });
+  const workspace = { id: workspaceId, name: `${name}'s workspace`, slug: slugify(`${name}-workspace`), createdAt: created };
+  // At once, so that nobody finds a workspace without its owner or its team.
+  await db.batch([
+    db.insert(workspaces).values({ ...workspace, plan: "free", subscriptionStatus: "inactive" }),
+    db.insert(members).values({ id: id("mem"), workspaceId, userId, role: "owner", createdAt: created }),
+    ...firstTeamWrites(db, workspace, [userId]),
+  ]);
   await db.insert(contextPages).values({
     id: id("ctx"),
     workspaceId,
@@ -256,13 +262,15 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const text = (value: unknown, max: number) => (typeof value === "string" ? value.trim().slice(0, max) : "");
     const commit = text(body.commit, 64);
     if (!/^[0-9a-f]{7,64}$/i.test(commit)) return json({ error: "A commit hash is required" }, 400);
+    const work = text(body.work, 100);
     const result = await recordCommit(db, auth.workspace.id, repoKey(text(body.repo, 300)), {
       commit,
       branch: text(body.branch, 200) || "detached HEAD",
       subject: text(body.subject, 200),
       files: (Array.isArray(body.files) ? body.files : []).map((file) => text(file, 300)).filter(Boolean),
       machine: text(body.machine, 100) || null,
-      workId: text(body.work, 100) || undefined,
+      // What leads to no ticket stays as it is, or the commit would go to a session by guess.
+      workId: work ? ((await ticketFrom(db, auth.workspace.id, work)) ?? work) : undefined,
     });
     return json(result);
   }
@@ -471,13 +479,17 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       .where(and(eq(members.workspaceId, invite.workspaceId), eq(members.userId, auth.user.id)))
       .get();
     if (!existing) {
-      await db.insert(members).values({
-        id: id("mem"),
-        workspaceId: invite.workspaceId,
-        userId: auth.user.id,
-        role: "member",
-        createdAt: now(),
-      });
+      const [team] = await teamsOf(db, invite.workspaceId);
+      await db.batch([
+        db.insert(members).values({
+          id: id("mem"),
+          workspaceId: invite.workspaceId,
+          userId: auth.user.id,
+          role: "member",
+          createdAt: now(),
+        }),
+        joinTeam(db, invite.workspaceId, team.id, auth.user.id),
+      ]);
     }
     await db.delete(invites).where(eq(invites.id, invite.id));
     return json(
@@ -588,28 +600,19 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "home" && method === "GET") {
-    const items = await withDetails(
-      db,
-      user.workspaceId,
-      await db.select().from(workItems).where(eq(workItems.workspaceId, user.workspaceId)),
-    );
-    const byId = new Map(items.map((item) => [item.id, item]));
-    const activeSessions = await db
-      .select()
-      .from(sessions)
-      .where(and(eq(sessions.workspaceId, user.workspaceId), eq(sessions.status, "active")))
-      .orderBy(desc(sessions.startedAt));
+    const shown = OPEN_STATUSES.filter((status) => status !== "backlog");
+    const items = await withDetails(db, user.workspaceId, await readWork(db, user.workspaceId, shown).orderBy(asAdded));
+    const backlog = await countWork(db, user.workspaceId, ["backlog"]);
     const projectRows = await db.select().from(projects).where(eq(projects.workspaceId, user.workspaceId));
     const reply = await jsonWithTag(request, {
       projects: projectRows.map(publicProject),
       needsYou: items.filter((item) => item.status === "blocked" || item.status === "built"),
-      inFlight: activeSessions.map((session) => {
-        const item = byId.get(session.workItemId || "");
-        return { ...session, workItem: item ? { title: item.title, status: item.status } : null };
-      }),
+      inFlight: await openSessions(db, user.workspaceId),
       next: items.filter((item) => item.status === "next"),
       inbox: items.filter((item) => item.status === "inbox"),
       active: items.filter((item) => item.status === "active"),
+      backlog: total(backlog),
+      backlogByProject: Object.fromEntries(backlog.map((row) => [row.projectId, row.many])),
     });
     waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(items.map((item) => item.projectId))]));
     return reply;
@@ -638,10 +641,24 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!project) return json({ error: "Project not found" }, 404);
 
     if (!rest && method === "GET") {
-      const items = await db.select().from(workItems).where(eq(workItems.projectId, project.id));
+      const where = { projectId: project.id };
+      const latest = (status: WorkStatus) => readWork(db, user.workspaceId, [status], where).orderBy(desc(workItems.updatedAt)).limit(CLOSED_SHOWN);
+      const [open, released, dropped, closed] = await db.batch([
+        readWork(db, user.workspaceId, OPEN_STATUSES, where).orderBy(asAdded),
+        latest("released"),
+        latest("dropped"),
+        countWork(db, user.workspaceId, CLOSED_STATUSES, where),
+      ]);
+      const items = await withDetails(db, user.workspaceId, [...open, ...released, ...dropped]);
       const brief = await getWorkspaceBrief(db, user.workspaceId, project.id);
       const untracked = await untrackedRuns(db, user.workspaceId, project.id, now() - FORGET_AFTER);
-      const reply = await jsonWithTag(request, { project: publicProject(project), items: await withDetails(db, user.workspaceId, items), untracked, brief });
+      const reply = await jsonWithTag(request, {
+        project: publicProject(project),
+        items,
+        closed: { released: total(closed, "released"), dropped: total(closed, "dropped") },
+        untracked,
+        brief,
+      });
       waitUntil(checkMerges(db, user.workspaceId, user.id, [project.id]));
       return reply;
     }
@@ -837,39 +854,38 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const projectId = url.searchParams.get("projectId");
     const priority = url.searchParams.get("priority");
     const assigneeId = url.searchParams.get("assigneeId");
-    const query = (url.searchParams.get("q") || "").trim().toLowerCase();
-    let rows = await db.select().from(workItems).where(eq(workItems.workspaceId, user.workspaceId));
-    if (status) rows = rows.filter((item) => item.status === status);
-    if (type) rows = rows.filter((item) => item.type === type);
-    if (projectId) rows = rows.filter((item) => item.projectId === projectId);
+    const query = (url.searchParams.get("q") || "").trim();
+    const where = { projectId: projectId || undefined, type: type || undefined };
+    let rows = await readWork(db, user.workspaceId, status ? [status] : OPEN_STATUSES, where).orderBy(desc(workItems.updatedAt));
     if (priority) rows = rows.filter((item) => item.priority === priority || item.severity === priority);
     if (assigneeId) rows = rows.filter((item) => item.assigneeId === assigneeId);
     if (query) rows = rows.filter((item) => matchesQuery(item, query));
-    rows.sort((a, b) => b.updatedAt - a.updatedAt);
     return json(await withDetails(db, user.workspaceId, rows));
   }
 
   if (route === "search" && method === "GET") {
-    const query = (url.searchParams.get("q") || "").trim().toLowerCase();
-    const rows = await db.select().from(workItems).where(eq(workItems.workspaceId, user.workspaceId));
-    const matches = query ? rows.filter((item) => matchesQuery(item, query)) : rows.slice(0, 20);
-    matches.sort((a, b) => b.updatedAt - a.updatedAt);
-    return json(await withDetails(db, user.workspaceId, matches.slice(0, 30)));
+    const query = (url.searchParams.get("q") || "").trim();
+    const named = await searchedNumber(db, user.workspaceId, query);
+    const open = await readWork(db, user.workspaceId, OPEN_STATUSES).orderBy(desc(workItems.updatedAt));
+    const matches = query ? open.filter((item) => item.id !== named?.id && matchesQuery(item, query)) : open.slice(0, 20);
+    return json(await withDetails(db, user.workspaceId, [...(named ? [named] : []), ...matches].slice(0, 30)));
   }
 
   if (route === "work" && method === "POST") {
     const body = await readJson<Parameters<typeof createWorkItem>[3]>(request);
-    return writeAs(async () =>
-      json(publicWork(await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, body)), 201),
-    );
+    return writeAs(async () => {
+      const item = await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, body);
+      return json(publicWork((await numbering(db, user.workspaceId))(item)), 201);
+    });
   }
 
   const workMatch = route.match(/^work\/([^/]+)(?:\/(.*))?$/);
   if (workMatch) {
+    const workId = (await ticketId(db, user.workspaceId, workMatch[1])) ?? "";
     const item = await db
       .select()
       .from(workItems)
-      .where(and(eq(workItems.id, workMatch[1]), eq(workItems.workspaceId, user.workspaceId)))
+      .where(and(eq(workItems.id, workId), eq(workItems.workspaceId, user.workspaceId)))
       .get();
     if (!item) return json({ error: "Work item not found" }, 404);
     const rest = workMatch[2] || "";
@@ -925,7 +941,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       const lastSession = await getLastSession(db, item.id);
       const brief = await getWorkspaceBrief(db, user.workspaceId, item.projectId);
       return json({
-        item: publicWork(item),
+        item: publicWork((await numbering(db, user.workspaceId))(item)),
         latestHandoff,
         lastSession,
         resume: resumePacket(latestHandoff),

@@ -66,7 +66,7 @@ test("bad values are refused with the allowed ones", async () => {
   await relay.addProject();
   const made = await relay.call(token, "create_task", { project: "app", title: "Search" });
   const bad = await relay.call(token, "update_work", { id: made.data.id, status: "done" });
-  assert.equal(bad.error, "Invalid status: done. Use one of inbox, next, active, blocked, built, released, dropped");
+  assert.equal(bad.error, "Invalid status: done. Use one of inbox, backlog, next, active, blocked, built, released, dropped");
   const got = await relay.call(token, "get_work", { id: made.data.id });
   assert.equal(got.data.work.status, "inbox");
   const type = await relay.call(token, "create_work", { project: "app", type: "bug", title: "X" });
@@ -142,7 +142,7 @@ test("a handoff with an unknown status is refused and leaves the session open", 
   const made = await relay.call(token, "create_task", { project: "app", title: "Search" });
   await relay.call(token, "claim_work", { id: made.data.id, agent: "codex" });
   const bad = await relay.call(token, "leave_handoff", { id: made.data.id, summary: "Did it", nextAction: "Ship", status: "done" });
-  assert.equal(bad.error, "Invalid status: done. Use one of inbox, next, active, blocked, built, released, dropped");
+  assert.equal(bad.error, "Invalid status: done. Use one of inbox, backlog, next, active, blocked, built, released, dropped");
   const got = await relay.call(token, "get_work", { id: made.data.id });
   assert.equal(got.data.work.status, "active");
   assert.equal(got.data.lastSession.status, "active");
@@ -154,7 +154,7 @@ test("list_work refuses filters that don't exist instead of returning nothing", 
   await relay.addProject();
   await relay.call(token, "create_task", { project: "app", title: "Search" });
   const status = await relay.call(token, "list_work", { status: "open" });
-  assert.equal(status.error, "Invalid status: open. Use one of inbox, next, active, blocked, built, released, dropped");
+  assert.equal(status.error, "Invalid status: open. Use one of inbox, backlog, next, active, blocked, built, released, dropped");
   const type = await relay.call(token, "list_work", { type: "bug" });
   assert.equal(type.error, "Invalid type: bug. Use one of issue, task, idea, feature");
 });

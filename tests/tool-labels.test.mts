@@ -8,9 +8,10 @@ import { startRelay } from "./support/relay.mts";
 type Row = Record<string, unknown>;
 type Tool = { name: string; title?: string; annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean } };
 
-// Bookkeeping, not something a person wrote: when a connection was used, and when an item was last touched.
+// Bookkeeping, not something a person wrote: when a connection was used, when an item was last touched, and how many
+// numbers a team has given out.
 const SKIPPED_TABLE = "api_tokens";
-const SKIPPED_COLUMN = "updated_at";
+const SKIPPED_COLUMNS = ["updated_at", "last_number"];
 
 async function setup() {
   const relay = startRelay();
@@ -31,8 +32,8 @@ function rows(relay: ReturnType<typeof startRelay>) {
     .filter(({ name }) => name !== SKIPPED_TABLE)
     .flatMap(({ name }) =>
       (relay.sqlite.prepare(`SELECT * FROM ${name}`).all() as Row[]).map((row) => {
-        const { [SKIPPED_COLUMN]: _, ...kept } = row;
-        return { table: name, ...kept } as Row;
+        const kept = Object.entries(row).filter(([column]) => !SKIPPED_COLUMNS.includes(column));
+        return { table: name, ...Object.fromEntries(kept) } as Row;
       }),
     );
 }
@@ -122,6 +123,20 @@ test("tool and field descriptions say what they do, without giving orders", asyn
   const found = listed.flatMap((tool: any) => texts(tool, tool.name));
   assert.ok(found.length > listed.length);
   assert.deepEqual(found.filter(([, text]: [string, string]) => ORDERS.test(text)), []);
+});
+
+test("every field for a ticket says that it takes an id, a number or a link", async () => {
+  const { relay, full } = await setup();
+  const listed = (await relay.mcp(full, "tools/list")).body.result.tools as Array<{ name: string; inputSchema: { properties: Record<string, { description?: string }> } }>;
+  const field = (tool: string, name: string) => listed.find((entry) => entry.name === tool)!.inputSchema.properties[name].description ?? "";
+  const byId = ["get_work", "claim_work", "comment_work", "leave_handoff", "block_work", "mark_built", "update_work"].map((tool) => [tool, "id"]);
+  for (const [tool, name] of [...byId, ["create_work", "parentId"], ["create_work", "followsId"], ["update_work", "parentId"]]) {
+    for (const way of [/\bid\b/i, /number such as ENG-42/, /link/]) assert.match(field(tool, name), way, `${tool} ${name}`);
+  }
+  assert.match(field("list_work", "query"), /number such as ENG-42/);
+  for (const { name, inputSchema } of listed) {
+    if (inputSchema.properties.status) assert.match(field(name, "status"), /inbox.*Triage/, name);
+  }
 });
 
 test("the server instructions carry the routine the descriptions leave out", async () => {

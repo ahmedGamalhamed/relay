@@ -4,9 +4,9 @@ import { Link } from "react-router";
 import { Button, buttonClass, dimmed } from "../../components/ui/Button";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { ago, projectsKey, tooSoonAfterChange } from "../logic";
+import { ago, backlogOf, count, projectsKey, tooSoonAfterChange, workPath } from "../logic";
 import { NewProjectDialog } from "../Overlays";
-import { PageHead, Panel, passFocusTo, useKeptFocus, WorkList } from "../parts";
+import { Named, PageHead, Panel, passFocusTo, useKeptFocus, WorkList } from "../parts";
 import ConnectScreen from "./ConnectScreen";
 import type { HomeData, Notification, WorkItem } from "../types";
 
@@ -18,14 +18,14 @@ function Sessions({ sessions }: { sessions: HomeData["inFlight"] }) {
           <>
             <span className="flex items-center gap-2 text-sm font-medium">
               <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-ok" />
-              <span className="min-w-0 break-words">{session.workItem?.title || "No work item"}</span>
+              <span className="min-w-0 break-words">{session.workItem ? <Named item={session.workItem} /> : "No work item"}</span>
             </span>
             <span className="mt-0.5 block pl-3.5 text-[13px] break-words text-faint">{[session.actorName, session.machine || "unknown computer", session.accountHint, `started ${ago(session.startedAt)}`].filter(Boolean).join(" · ")}</span>
           </>
         );
         return (
           <li key={session.id}>
-            {session.workItemId ? <Link to={`/app/work/${session.workItemId}`} className="-mx-2 block rounded-lg px-2 py-3 hover:bg-raised">{body}</Link> : <div className="py-3">{body}</div>}
+            {session.workItemId ? <Link to={workPath({ id: session.workItemId, number: session.workItem?.number ?? null })} className="-mx-2 block rounded-lg px-2 py-3 hover:bg-raised">{body}</Link> : <div className="py-3">{body}</div>}
           </li>
         );
       })}
@@ -63,7 +63,7 @@ function useHome() {
   return home;
 }
 
-/** A follow-up waits in Inbox until a person accepts or drops it. */
+/** A follow-up waits in Triage until a person accepts or drops it. */
 function Decide({ item }: { item: WorkItem }) {
   const { refresh } = useWorkspace();
   const change = useAction();
@@ -122,11 +122,34 @@ export function HomeScreen() {
   return me.agentConnected || skipped ? <Dashboard /> : <ConnectScreen gate onSkip={skip} />;
 }
 
+/** Only how many, for each project that has any. The tickets are on its board. */
+function Backlog({ home }: { home: HomeData }) {
+  const having = backlogOf(home);
+  if (!having) return null;
+  return (
+    <section>
+      <h2 className="mb-3 text-sm font-medium">Backlog <span className="ml-1 font-normal text-faint">{home.backlog}</span></h2>
+      {having.length ? (
+        <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+          {having.map(({ project, many }) => (
+            <li key={project.id}>
+              <Link to={`/app/projects/${project.slug}`} className="flex min-h-11 items-center justify-between gap-4 px-4 py-2 text-sm transition-colors hover:bg-raised focus-visible:-outline-offset-2">
+                <span className="min-w-0 break-words">{project.name}</span>
+                <span className="shrink-0 text-muted">{count(many, "ticket")}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : <WorkList items={[]} />}
+    </section>
+  );
+}
+
 function Dashboard() {
   const { me } = useWorkspace();
   const { data, error, reload } = useHome();
   const [creating, setCreating] = useState(false);
-  const groups: [string, WorkItem[], typeof followUpActions?][] = data ? [["Needs you", data.needsYou], ["Active", data.active], ["Next", data.next], ["Inbox", data.inbox, followUpActions]] : [];
+  const groups: [string, WorkItem[], typeof followUpActions?][] = data ? [["Needs you", data.needsYou], ["Active", data.active], ["Next", data.next], ["Triage", data.inbox, followUpActions]] : [];
   return (
     <>
       <PageHead title="What needs attention" note="Projects, blocked work, and sessions on every computer.">
@@ -151,6 +174,7 @@ function Dashboard() {
                 <WorkList items={items} actions={actions} />
               </section>
             ))}
+            <Backlog home={data} />
           </div>
           <Panel title="In flight">
             {data.inFlight.length ? <Sessions sessions={data.inFlight} /> : <p className="text-sm text-faint">No agent is working right now</p>}
@@ -166,9 +190,9 @@ export function InboxScreen() {
   const { data, error, reload } = useApi<WorkItem[]>("work?status=inbox");
   return (
     <>
-      <PageHead title="Inbox" note="New work that hasn't been sorted yet." />
+      <PageHead title="Triage" note="New work that hasn't been sorted yet." />
       <ErrorNote message={error?.message} retry={reload} className="mb-6" />
-      {data ? <WorkList items={data} empty="Nothing to sort. Press C to capture something." actions={followUpActions} /> : !error && <Loading what="inbox" />}
+      {data ? <WorkList items={data} empty="Nothing to sort" actions={followUpActions} /> : !error && <Loading what="triage" />}
     </>
   );
 }

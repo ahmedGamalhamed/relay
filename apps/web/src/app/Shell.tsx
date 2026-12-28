@@ -16,7 +16,7 @@ import type { Me } from "./types";
 
 const screens = [
   { to: "/app", label: "Home", icon: House },
-  { to: "/app/inbox", label: "Inbox", icon: Inbox },
+  { to: "/app/inbox", label: "Triage", icon: Inbox },
   { to: "/app/needs-you", label: "Needs you", icon: CircleAlert },
   { to: "/app/in-flight", label: "In flight", icon: Radio },
   { to: "/app/context", label: "Context and rules", icon: FileText },

@@ -122,6 +122,7 @@ export async function createProject(
     createdAt: now(),
     requiredChecks: "[]",
     requireProof: 0,
+    teamId: null,
   };
   try {
     await db.insert(projects).values(project);

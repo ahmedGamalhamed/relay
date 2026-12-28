@@ -24,7 +24,7 @@ export function redactInvites(url: string) {
 // The kinds of screen in the app, by the first part of their address. Google learns these names and nothing more.
 const screens = new Map([
   ["", "Home"],
-  ["inbox", "Inbox"],
+  ["inbox", "Triage"],
   ["needs-you", "Needs you"],
   ["in-flight", "In flight"],
   ["context", "Context and rules"],

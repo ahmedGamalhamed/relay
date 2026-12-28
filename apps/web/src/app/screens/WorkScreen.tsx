@@ -1,4 +1,4 @@
-import { PRIORITIES, WORK_STATUSES } from "@relay/shared";
+import { COLUMN_NAMES, PRIORITIES, WORK_STATUSES } from "@relay/shared";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Link, useParams } from "react-router";
 import { Button, buttonClass, dimmed } from "../../components/ui/Button";
@@ -12,8 +12,8 @@ import { siteName } from "../../lib/site";
 import { claudeLink, startPrompt } from "../../lib/start-link";
 import { api, useAction, useApi, useWorkspace } from "../api";
 import FormDialog from "../FormDialog";
-import { ago, asksAboutReleases, capitalize, mergeLabel, openTicketMerge, releaseNote, tooSoonAfterChange } from "../logic";
-import { HandoffCard, Missing, PageHead, Panel, passFocusTo, SavedText, Status } from "../parts";
+import { ago, asksAboutReleases, capitalize, mergeLabel, openTicketMerge, releaseNote, tooSoonAfterChange, workPath } from "../logic";
+import { HandoffCard, Missing, Named, PageHead, Panel, passFocusTo, SavedText, Status } from "../parts";
 import type { Project, Session, WorkData, WorkItem } from "../types";
 import { ProofPanel } from "./ProofPanel";
 
@@ -73,6 +73,7 @@ function WorkView({ id }: { id: string }) {
     <>
       <PageHead
         title={item.title}
+        number={item.number}
         note={
           <>
             <span className="flex flex-wrap gap-x-2 gap-y-1">
@@ -81,7 +82,7 @@ function WorkView({ id }: { id: string }) {
               {project?.repoUrl && <><span aria-hidden>·</span><a href={branch ? `${project.repoUrl.replace(/\/$/, "")}/tree/${branch}` : project.repoUrl} target="_blank" rel="noreferrer" className="min-w-0 break-words hover:text-fg">{branch ? `Branch ${branch}` : "Open repo"}</a></>}
               {merged && <><span aria-hidden>·</span>{item.mergedUrl ? <a href={item.mergedUrl} target="_blank" rel="noreferrer" className="hover:text-fg">{merged}</a> : <span>{merged}</span>}</>}
             </span>
-            {item.follows && <span className="mt-1 block break-words">From: <Link to={`/app/work/${item.follows.id}`} className="text-fg underline underline-offset-4">{item.follows.title}</Link></span>}
+            {item.follows && <span className="mt-1 block break-words">From: <Link to={workPath(item.follows)} className="text-fg underline underline-offset-4"><Named item={item.follows} /></Link></span>}
           </>
         }
       />
@@ -97,7 +98,7 @@ function WorkView({ id }: { id: string }) {
               {!held && holder}
               <Field label="Status">
                 <Select disabled={change.busy} value={item.status} onChange={(event) => void patch({ status: event.target.value })}>
-                  {WORK_STATUSES.map((status) => <option key={status} value={status}>{capitalize(status)}</option>)}
+                  {WORK_STATUSES.map((status) => <option key={status} value={status}>{COLUMN_NAMES[status]}</option>)}
                 </Select>
               </Field>
               <Field label="Priority">
@@ -128,8 +129,8 @@ function WorkView({ id }: { id: string }) {
               <ul className="grid grid-cols-[minmax(0,1fr)] gap-1 text-sm">
                 {followUps.map((entry) => (
                   <li key={entry.id}>
-                    <Link to={`/app/work/${entry.id}`} className="-mx-2 flex min-h-9 items-center justify-between gap-4 rounded-lg px-2 py-1.5 hover:bg-raised">
-                      <span className="min-w-0 break-words">{entry.title}</span>
+                    <Link to={workPath(entry)} className="-mx-2 flex min-h-9 items-center justify-between gap-4 rounded-lg px-2 py-1.5 hover:bg-raised">
+                      <span className="min-w-0 break-words"><Named item={entry} /></span>
                       <span className="text-muted"><Status status={entry.status} /></span>
                     </Link>
                   </li>

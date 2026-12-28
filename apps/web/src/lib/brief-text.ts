@@ -1,9 +1,9 @@
 // The brief as text, which the Claude Code plugin puts in the agent's context when a session starts. It is there in
 // every session, so it holds what was written or recorded and nothing else.
-import { and, count, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
-import { agentRuns, apiTokens, handoffs, sessions, workItems } from "../db/schema";
+import { agentRuns, apiTokens, handoffs, sessions, teamKeys, workItems } from "../db/schema";
 import { isReadOnly } from "./access";
 import { briefReads, toBrief } from "./brief";
 import { stalled } from "./checkpoint";
@@ -16,7 +16,9 @@ import { listNotes, notesForBrief } from "./notes";
 import { clip, hasBreaks, LONGEST_TITLE, oneLine, person, quote, shortTitle } from "./plain-text";
 import { ownChecks, pickProject, projectsByAge, type ProjectRow } from "./projects";
 import { startRun, startWrites, type Start } from "./runs";
+import { keyOfTicket, written } from "./teams";
 import { listTopicNames } from "./topics";
+import { alsoInWorkspace, countWork, total } from "./work";
 
 const LONGEST = 8000; // Claude Code cuts what a hook returns at 10,000.
 const LIST_ROOM = 500; // For the titles of what a section leaves out, until it is clear how much room is left.
@@ -114,14 +116,15 @@ function factParts(facts: Facts): Part[] {
   return kinds.flatMap(([title, text]) => (text ? { title, text } : []));
 }
 
-type Item = Pick<typeof workItems.$inferSelect, "id" | "title" | "status">;
+/** `number` is as people write it. */
+type Item = Pick<typeof workItems.$inferSelect, "id" | "title" | "status"> & { number?: string | null };
 type Claim = Awaited<ReturnType<typeof readSessions>>[number];
 /** The run's last claim. */
 type Own = { work: string | null; session: string | null };
 
 const STALLED = { limit: ", which stopped at a usage limit", quiet: ", which has been quiet for over two hours" };
 
-const named = (item: Item) => `${shortTitle(item.title)} (${item.id})`;
+const named = (item: Item) => `${shortTitle(item.title)} (${item.number ? `${item.number}, ` : ""}${item.id})`;
 function taskLine(item: Item, claim: Claim | undefined, own: Own | undefined) {
   const line = `${named(item)}: ${item.status}`;
   if (claim && claim.id === own?.session) return `${line}, claimed by this session`;
@@ -184,15 +187,20 @@ function handoffSection(item: Item, handoff: Handoff): Section {
 /** The rules, and the task the session holds with what was recorded for it. */
 async function shortBrief(db: Db, workspaceId: string, project: ProjectRow, run: Run | undefined, writes: BatchItem<"sqlite">[]) {
   const work = run?.workItemId ?? "";
-  const [r1, r2, r3, r4, r5, r6, [item], [claim], runs, checks] = await db.batch([
+  const [r1, r2, r3, r4, r5, r6, [found], [claim], runs, checks] = await db.batch([
     ...briefReads(db, workspaceId, project.id),
-    db.select().from(workItems).where(and(eq(workItems.id, work), eq(workItems.workspaceId, workspaceId))),
+    db
+      .select({ item: workItems, key: teamKeys.key })
+      .from(workItems)
+      .leftJoin(teamKeys, keyOfTicket)
+      .where(and(eq(workItems.id, work), eq(workItems.workspaceId, workspaceId))),
     readSessions(db, and(eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active"), eq(sessions.workItemId, work))),
     ...factReads(db, work, { sessionId: run?.sessionId ?? undefined }),
     ...writes,
   ]);
   const sections = rulesSection(toBrief([r1, r2, r3, r4, r5, r6]).rules, project.slug);
-  if (run && item) {
+  if (run && found) {
+    const item = { ...found.item, number: written(found.key, found.item.number) };
     const facts = readFacts(runs[0], checks);
     const body = quoted(item.body);
     sections.push({
@@ -212,16 +220,17 @@ async function shortBrief(db: Db, workspaceId: string, project: ProjectRow, run:
 async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: Run | undefined, writes: BatchItem<"sqlite">[]) {
   // Read again, because the session may just have claimed its task.
   const ownSession = sql`(SELECT session_id FROM agent_runs WHERE id = ${run?.id ?? ""})`;
-  const [r1, r2, r3, r4, r5, r6, notes, topics, open, claims, [latest], runs, checks, [own], [inbox]] = await db.batch([
+  const [r1, r2, r3, r4, r5, r6, notes, topics, openRows, claims, [latest], runs, checks, [own], waiting] = await db.batch([
     ...briefReads(db, workspaceId, project.id),
     listNotes(db, workspaceId, project.id),
     listTopicNames(db, workspaceId),
     db
-      .select({ id: workItems.id, title: workItems.title, status: workItems.status })
+      .select({ id: workItems.id, number: workItems.number, key: teamKeys.key, title: workItems.title, status: workItems.status })
       .from(workItems)
+      .leftJoin(teamKeys, keyOfTicket)
       .where(
         and(
-          eq(workItems.workspaceId, workspaceId),
+          alsoInWorkspace(workspaceId),
           or(
             and(eq(workItems.projectId, project.id), inArray(workItems.status, ["active", "next", "blocked"])),
             // Whatever its status or project, a task this session holds is shown.
@@ -241,7 +250,7 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
       .limit(1),
     ...tasklessReads(db, workspaceId, project.id, run?.id ?? ""),
     db.select({ work: agentRuns.workItemId, session: agentRuns.sessionId }).from(agentRuns).where(eq(agentRuns.id, run?.id ?? "")),
-    db.select({ many: count() }).from(workItems).where(and(eq(workItems.projectId, project.id), eq(workItems.status, "inbox"))),
+    countWork(db, workspaceId, ["inbox", "backlog"], { projectId: project.id }),
     ...writes,
   ]);
   const brief = toBrief([r1, r2, r3, r4, r5, r6]);
@@ -261,6 +270,7 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
     sections.push({ heading, parts: factParts(facts), gap: "\n", what: "part", where: "No tool returns them.", first: 800 });
   }
 
+  const open = openRows.map(({ key, ...item }) => ({ ...item, number: written(key, item.number) }));
   const claimOf = (item: Item) => claims.find((claim) => claim.workItemId === item.id);
   const isOwn = (item: Item) => Boolean(own?.session) && claimOf(item)?.id === own.session;
   const held = open.filter(isOwn);
@@ -268,9 +278,13 @@ async function fullBrief(db: Db, workspaceId: string, project: ProjectRow, run: 
     title: clip(oneLine(item.title), LONGEST_TITLE - 1),
     text: `- ${taskLine(item, claimOf(item), own)}`,
   }));
-  if (work.length || inbox.many) {
-    const waiting = inbox.many ? `\n${inbox.many === 1 ? "1 task waits" : `${inbox.many} tasks wait`} in Inbox for a person's yes.` : "";
-    sections.push({ heading: `## Open work${waiting}`, parts: work, gap: "\n", what: "task", where: `list_work (project: "${slug}") has them all.`, first: 1500 });
+  const [triage, backlog] = ["inbox", "backlog"].map((status) => total(waiting, status));
+  if (work.length || triage || backlog) {
+    const counted = [
+      triage && `${triage === 1 ? "1 task waits" : `${triage} tasks wait`} in Triage for a person's yes.`,
+      backlog && `${backlog === 1 ? "1 task is" : `${backlog} tasks are`} in Backlog.`,
+    ];
+    sections.push({ heading: ["## Open work", ...counted.filter(Boolean)].join("\n"), parts: work, gap: "\n", what: "task", where: `list_work (project: "${slug}") has them all.`, first: 1500 });
   }
   const pages = (heading: string, what: string, where: string, entries: Array<{ id: string; title: string; body: string }>) => {
     const parts = entries.map(({ id, title, body }) => ({ title: oneLine(title), text: `### ${oneLine(title)} (${id})\n${quoted(body)}`.trim() }));

@@ -1,10 +1,13 @@
-// Work an agent finds while on one ticket. It goes to Inbox, where a person accepts or drops it.
-import { and, asc, eq, notInArray } from "drizzle-orm";
+// Work an agent finds while on one ticket. It goes to Triage, where a person accepts or drops it, or to Backlog in a team
+// without triage.
+import { and, asc, eq, inArray } from "drizzle-orm";
+import { OPEN_STATUSES } from "@relay/shared";
 import type { Db } from "../db";
-import { workItems } from "../db/schema";
+import { teamKeys, workItems } from "../db/schema";
+import { keyOfTicket, written } from "./teams";
 import { createWorkItem, type WorkRow } from "./work";
 
-// So one ticket can't fill the Inbox.
+// So one ticket can't fill Triage.
 const LIMIT = 10;
 
 const sameAs = (title: string) => title.trim().toLowerCase();
@@ -23,7 +26,7 @@ export async function fileFollowUp(
   const open = await db
     .select()
     .from(workItems)
-    .where(and(inWorkspace, eq(workItems.projectId, input.projectId), notInArray(workItems.status, ["released", "dropped"])))
+    .where(and(inWorkspace, eq(workItems.projectId, input.projectId), inArray(workItems.status, OPEN_STATUSES)))
     .orderBy(asc(workItems.createdAt));
   const found = open.find((row) => sameAs(row.title) === sameAs(input.title));
   if (found) return { item: found, existing: true };
@@ -42,10 +45,16 @@ export function leftovers(remaining: string[], filed: Array<{ title: string }>, 
   return { left, next };
 }
 
-export async function followUpsOf(db: Db, workspaceId: string, workItemId: string): Promise<Array<{ id: string; title: string; status: string }>> {
-  return db
-    .select({ id: workItems.id, title: workItems.title, status: workItems.status })
+export async function followUpsOf(
+  db: Db,
+  workspaceId: string,
+  workItemId: string,
+): Promise<Array<{ id: string; number: string | null; title: string; status: string }>> {
+  const found = await db
+    .select({ id: workItems.id, number: workItems.number, key: teamKeys.key, title: workItems.title, status: workItems.status })
     .from(workItems)
+    .leftJoin(teamKeys, keyOfTicket)
     .where(and(eq(workItems.workspaceId, workspaceId), eq(workItems.followsId, workItemId)))
     .orderBy(asc(workItems.createdAt));
+  return found.map(({ key, ...item }) => ({ ...item, number: written(key, item.number) }));
 }

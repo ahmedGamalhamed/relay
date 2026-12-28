@@ -1,6 +1,6 @@
 // What agents read back from the MCP tools. Every field here stays in the agent's context for the
 // rest of its session, so send what it needs to act on and nothing else.
-import type { WorkspaceBrief } from "@relay/shared";
+import { OPEN_STATUSES, type WorkspaceBrief, type WorkStatus } from "@relay/shared";
 import type { Facts } from "./facts";
 import { checkWords } from "./proof.ts";
 import { matchesWords } from "./text-match.ts";
@@ -8,7 +8,6 @@ import { matchesWords } from "./text-match.ts";
 const LIST_LIMIT = 30;
 const COMMENT_LIMIT = 5;
 const FACT_LIMIT = 20; // Entries in each list of a handoff's facts.
-const CLOSED = ["released", "dropped"];
 // A topic holds up to 300 notes of 8,000 characters, so a reply carries only some of them in full.
 export const TOPIC_BUDGET = 8000;
 export const TOPIC_TITLES = 100;
@@ -21,6 +20,7 @@ export const TOPICS_BRIEF_BUDGET = 3000;
 
 type Item = {
   id: string;
+  number: string | null;
   projectId: string;
   type: string;
   title: string;
@@ -60,17 +60,19 @@ export function replyText(data: unknown): string {
 export function listReply(
   items: Item[],
   projects: ProjectRef[],
-  filter: { project?: string; status?: string; type?: string; query?: string; offset?: number } = {},
+  filter: { status?: string; query?: string; offset?: number } = {},
+  first?: Item,
 ) {
-  const rows = items
-    .filter((item) => (filter.status ? item.status === filter.status : !CLOSED.includes(item.status)))
-    .filter((item) => !filter.type || item.type === filter.type)
-    .filter((item) => !filter.project || item.projectId === filter.project)
+  const matches = items
+    .filter((item) => item.id !== first?.id)
+    .filter((item) => (filter.status ? item.status === filter.status : OPEN_STATUSES.includes(item.status as WorkStatus)))
     .filter((item) => !filter.query || matchesWords(filter.query, `${item.title}\n${item.body}`))
     .sort((a, b) => b.updatedAt - a.updatedAt);
+  const rows = first ? [first, ...matches] : matches;
   const end = (filter.offset ?? 0) + LIST_LIMIT;
   const work = rows.slice(end - LIST_LIMIT, end).map((item) => ({
     id: item.id,
+    number: item.number,
     title: item.title,
     type: item.type,
     status: item.status,
@@ -125,10 +127,10 @@ function resume(handoff: Handoff) {
   });
 }
 
-/** `session` is the claim's id. The plugin's script reads it from the reply to link its run to the task. */
+/** `session` is the claim's id. The plugin's script reads it and `work.id` from the reply to link its run to the task. */
 export function startReply(item: Item, handoff: Handoff | null, brief: WorkspaceBrief, session: string) {
   return {
-    work: { id: item.id, title: item.title, type: item.type, body: item.body },
+    work: { id: item.id, number: item.number, title: item.title, type: item.type, body: item.body },
     session,
     ...(handoff ? { resume: resume(handoff) } : {}),
     ...briefReply(brief),
@@ -140,7 +142,7 @@ export function workReply(item: Item, comments: Comment[], handoff: Handoff | nu
   const older = Math.max(0, end - COMMENT_LIMIT);
   const shown = [...comments].sort((a, b) => a.createdAt - b.createdAt).slice(older, end);
   return {
-    work: { id: item.id, title: item.title, type: item.type, status: item.status, priority: item.priority, body: item.body },
+    work: { id: item.id, number: item.number, title: item.title, type: item.type, status: item.status, priority: item.priority, body: item.body },
     comments: shown.map((comment) => ({ by: comment.authorName, body: comment.body })),
     ...(older ? { olderComments: older } : {}),
     ...(handoff ? { resume: resume(handoff) } : {}),
@@ -156,10 +158,11 @@ export function openReply(input: {
   topics: Array<{ name: string; description?: string }>;
   work: Item[];
   inbox: number;
-  inFlight: Array<{ workItemId: string | null; actorName: string; machine: string | null }>;
+  backlog: number;
+  inFlight: Array<{ workItemId: string | null; number: string | null; actorName: string; machine: string | null }>;
   handoffs: Record<string, Handoff>;
 }) {
-  const { project, created, brief, notes, topics, work, inbox, inFlight, handoffs } = input;
+  const { project, created, brief, notes, topics, work, inbox, backlog, inFlight, handoffs } = input;
   const resumes = Object.fromEntries(Object.entries(handoffs).map(([itemId, handoff]) => [itemId, resume(handoff)]));
   return {
     project: { slug: project.slug, name: project.name, repoUrl: project.repoUrl },
@@ -169,6 +172,7 @@ export function openReply(input: {
     topics,
     ...listReply(work, []),
     ...(inbox ? { inbox } : {}),
+    ...(backlog ? { backlog } : {}),
     ...(inFlight.length ? { inFlight } : {}),
     ...(Object.keys(resumes).length ? { handoffs: resumes } : {}),
     ...(created ? { next: `New project: replace its context page (write_context id=${brief.context.find((page) => page.scope === "project")?.id ?? "<ctx id>"}) with what you learn from the README and the stack.` } : {}),

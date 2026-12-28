@@ -2,7 +2,8 @@
 import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
-import { agentRuns, projects, runChecks, sessions, workItems } from "../db/schema";
+import { agentRuns, projects, runChecks, sessions, teams, workItems } from "../db/schema";
+import { landing } from "./columns";
 import { claimsOf, contentRead, firstClaim, knownCheck, knownContent, offsets, type Facts, type StoredState } from "./facts";
 import { givenStatus } from "./given-status";
 import { handoffWrites, type WrittenHandoff } from "./handoff";
@@ -13,9 +14,10 @@ import type { WorkRow } from "./work";
 
 /**
  * Whoever is signed in with a token is an agent. Only the signed-in app is a person. A merge on GitHub is neither: it has
- * the pull request, if there was one, and that one's last commit, if it is known.
+ * the pull request, if there was one, and that one's last commit, if it is known. `byNumber` says that the call named the
+ * task by its number.
  */
-export type By = { type: "agent" | "human"; name: string } | { type: "merge"; name: string; pr: number | null; head?: string };
+export type By = { type: "agent" | "human"; name: string; byNumber?: boolean } | { type: "merge"; name: string; pr: number | null; head?: string };
 type Change = Partial<Omit<typeof workItems.$inferInsert, "id" | "status" | "proof" | "builtBy">>;
 
 /** The item is no longer as the caller read it, so nothing was written. */
@@ -23,6 +25,7 @@ export class WorkChanged extends Error {}
 
 export const DONE = ["built", "released"];
 const FRESH_FOR = 60_000;
+const BEFORE_NUMBERS = "0.1.0"; // the one version of the plugin that sends its status check only for an id
 const NONE: Proof = { verdict: "none", reason: "No proof recorded.", rerun: null, checks: [] };
 
 /** All that a status change is decided from and that another call can change. It is written only while this is the same. */
@@ -33,13 +36,22 @@ const asRead = (workItemId: string) => sql<string>`(
     (SELECT max(status_check_at) FROM agent_runs WHERE work_item_id = work_items.id))
   FROM work_items WHERE id = ${workItemId})`;
 
+/**
+ * Whether no call can come from the run's agent session any more that its plugin sent no check for, though it named the
+ * task by number. A main session can finish what its subagent claimed, so it has to have ended or be new enough as well.
+ */
+const sendsForNumbers = sql<number>`(agent_runs.stopped IS 'ended' OR agent_runs.script_version <> ${BEFORE_NUMBERS})
+  AND EXISTS (SELECT 1 FROM agent_runs main
+    WHERE main.workspace_id = agent_runs.workspace_id AND main.agent_session_id = agent_runs.agent_session_id AND main.agent_id = ''
+      AND (main.stopped IS 'ended' OR main.script_version <> ${BEFORE_NUMBERS}))`.as("sends_for_numbers");
+
 /** What is known about a task: its runs, everything they checked, and who has claimed it, newest first. */
 async function readTask(db: Db, { id, projectId }: WorkRow) {
   const [[current], [project], runs, checks, claims] = await db.batch([
     db.select({ item: workItems, was: asRead(id).as("as_read") }).from(workItems).where(eq(workItems.id, id)),
     db.select().from(projects).where(eq(projects.id, projectId)),
     db
-      .select({ run: agentRuns, firstClaim })
+      .select({ run: agentRuns, firstClaim, sendsForNumbers })
       .from(agentRuns)
       .where(inArray(agentRuns.id, db.select({ id: sessions.runId }).from(sessions).where(eq(sessions.workItemId, id)))),
     db.select().from(runChecks).where(eq(runChecks.workItemId, id)),
@@ -50,11 +62,12 @@ async function readTask(db: Db, { id, projectId }: WorkRow) {
 }
 
 /** A run with its computer's times made comparable with ours. */
-function readRun({ run, firstClaim }: { run: typeof agentRuns.$inferSelect; firstClaim: number | null }) {
+function readRun({ run, firstClaim, sendsForNumbers }: { run: typeof agentRuns.$inferSelect; firstClaim: number | null; sendsForNumbers: number }) {
   const { latest, earliest } = offsets(run, firstClaim);
   const state = run.state ? (JSON.parse(run.state) as StoredState) : null;
   return {
     ...run,
+    sendsForNumbers: Boolean(sendsForNumbers),
     claims: claimsOf(run),
     state,
     read: state ? contentRead(run, state.idAt, firstClaim) : undefined,
@@ -106,6 +119,16 @@ const judgedRun = ({ item, runs }: Task): TaskRun | undefined =>
     .filter((entry) => entry.workItemId === item.id)
     .sort((a, b) => (b.statusCheckAt ?? 0) - (a.statusCheckAt ?? 0) || b.lastSeenAt - a.lastSeenAt)[0];
 
+/**
+ * Whether this run's status check can prove a call that named the task by its number. Nobody knows which session calls,
+ * and one with an older plugin, or without any, sent no check for it. So the check has to come from the session that
+ * holds the task, and every other that claimed it must be known not to be such a caller. People don't call.
+ */
+function provesByNumber({ runs, claims }: Task, run: TaskRun) {
+  const byAgents = claims.filter((claim) => claim.actorType !== "human");
+  return byAgents[0]?.runId === run.id && byAgents.every(({ runId }) => runs.some((entry) => entry.id === runId && entry.sendsForNumbers));
+}
+
 function judge(task: Task, by: By): Proof {
   const { item, project, runs } = task;
   if (!runs.length) return NONE;
@@ -128,7 +151,8 @@ function judge(task: Task, by: By): Proof {
     return decideLast({ checks, contentId, read: run?.read, agentId: run?.agentId ?? "", required });
   }
   const run = judgedRun(task);
-  return decideProof({ checks, contentId: run?.state?.contentId ?? null, read: run?.read, required, fresh: run !== undefined && isFresh(task, run) });
+  const fresh = run !== undefined && isFresh(task, run) && (!by.byNumber || provesByNumber(task, run));
+  return decideProof({ checks, contentId: run?.state?.contentId ?? null, read: run?.read, required, fresh });
 }
 
 /**
@@ -213,11 +237,14 @@ function decide(task: Task, status: string, by: By, instead: string): { proof: P
   const nothingNew = proof.verdict === "none" || proof.reason === NOT_ARRIVED;
   // Without a report for this verdict, it matters whether the last claim could bring one.
   const unclaimed = (kept || nothingNew) && !lastClaimReports(task);
+  // By its id a plugin can send proof that it can't send, or holds back, by number. Without a plugin there is none to send.
+  const byId = by.type === "agent" && by.byNumber && !kept && (proof.reason === NOT_ARRIVED || (proof.verdict === "none" && task.project.requireProof));
+  const useId = byId ? `Name the task by its id, ${item.id}, as proof doesn't always arrive for a number.` : "";
   if (by.type === "agent" && task.project.requireProof && proof.verdict !== "verified" && !(kept && item.status === status)) {
     const then = kept ? "mark it built again and release it" : "try again";
     const why = unclaimed
-      ? [noReport(task), claimFirst(then), askPerson(status, kept)]
-      : [proof.reason, howTo(task, proof, then, kept), `If you can't, ask a person to ${status === "built" ? "mark it built" : "release it"}.`];
+      ? [noReport(task), useId, claimFirst(then), askPerson(status, kept)]
+      : [proof.reason, useId, howTo(task, proof, then, kept), `If you can't, ask a person to ${status === "built" ? "mark it built" : "release it"}.`];
     return { proof: before, keep: true, refused: refusal(status, ...why, instead) };
   }
   const again = status === "built" ? "mark it built again" : "mark it built again and release it";
@@ -228,7 +255,7 @@ function decide(task: Task, status: string, by: By, instead: string): { proof: P
   const how = unclaimed ? lead + claimFirst(again) : howTo(task, proof, thenAgain, kept) + stays;
   // Marking a built task again without new facts says nothing against what was found before.
   const keep = kept || (nothingNew && item.status === "built" && status === "built");
-  return { proof: keep ? before : proof, keep, says: says(status, proof, how, kept) };
+  return { proof: keep ? before : proof, keep, says: says(status, proof, [useId, how].filter(Boolean).join(" "), kept) };
 }
 
 /**
@@ -250,10 +277,18 @@ type Options = {
   fields?: Change; // other columns to change with it
   onlyIf?: SQL; // one more condition on the item for writing it. When it doesn't hold, this throws WorkChanged.
   stays?: string; // an item that has this status by then keeps it, and nothing is written
-  also?: (still: SQL, item: WorkRow) => Writes | Promise<Writes>; // what to save with it, prepared again on every try
+  // What to save with it, prepared again on every try. `status` is the one it really gets.
+  also?: (still: SQL, item: WorkRow, status: string) => Writes | Promise<Writes>;
   instead?: string; // for a refusal: what the agent can still do
 };
 const TRIES = 5;
+
+/** The status an item really gets when it is given this one, by its own team's triage. */
+async function landingOf(db: Db, { teamId }: WorkRow, status: string) {
+  if (status !== "inbox" || !teamId) return status;
+  const team = await db.select({ triage: teams.triage }).from(teams).where(eq(teams.id, teamId)).get();
+  return team ? landing(team, status) : status;
+}
 
 /**
  * Sets a task's status. Built and released come with a verdict: judged when the task gets there, and kept when a built
@@ -261,15 +296,16 @@ const TRIES = 5;
  *
  * Another call can change the task between the reading and the writing. So everything is written at once, and only if
  * the task is still as it was read. If it isn't, it is read and judged again. `says` tells an agent about the verdict,
- * and `was` is the status it had.
+ * `was` is the status it had, and `status` the one it has now, which isn't always the one asked for.
  */
 export async function setStatus(
   db: Db,
   item: WorkRow,
-  status: string,
+  asked: string,
   by: By,
   { fields, onlyIf, stays, also, instead = "" }: Options = {},
 ): Promise<{ status: string; proof: Proof | null; says?: string; was: string }> {
+  const status = await landingOf(db, item, asked);
   for (let tries = 0; tries < TRIES; tries++) {
     const task = await readTask(db, item);
     if (task.item.status === stays) {
@@ -283,7 +319,7 @@ export async function setStatus(
     }
     const unchanged = sql`${asRead(item.id)} IS ${task.was}`;
     const still = onlyIf ? sql`(${unchanged} AND EXISTS (SELECT 1 FROM work_items WHERE id = ${item.id} AND ${onlyIf}))` : unchanged;
-    const { adds, ends = [] }: Writes = (await also?.(still, task.item)) ?? { adds: [] };
+    const { adds, ends = [] }: Writes = (await also?.(still, task.item, status)) ?? { adds: [] };
     const updatedAt = now();
     // A merge that releases a built task leaves its verdict and only adds itself.
     const verdict = {

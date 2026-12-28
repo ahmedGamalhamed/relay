@@ -44,10 +44,12 @@ export type Session = {
   startedAt: number;
 };
 
-export type WorkLink = { id: string; title: string };
+/** An old Worker's ticket has no number until the next start. */
+export type WorkLink = { id: string; number: string | null; title: string };
 
 export type WorkItem = {
   id: string;
+  number: string | null;
   projectId: string;
   type: string;
   title: string;
@@ -75,7 +77,10 @@ export type HomeData = {
   active: WorkItem[];
   next: WorkItem[];
   inbox: WorkItem[];
-  inFlight: (Session & { workItem: { title: string; status: string } | null })[];
+  inFlight: (Session & { workItem: { number: string | null; title: string; status: string } | null })[];
+  /** Only counted, here and by project id. Not in an old Worker's reply, which a new page can get during a deploy. */
+  backlog?: number;
+  backlogByProject?: Record<string, number>;
 };
 
 export type Page = { id: string; title: string; body: string; enforcement?: string | null };
@@ -109,7 +114,8 @@ export type Untracked = {
   shared: boolean;
   checks: Proof["checks"];
 };
-export type ProjectData = { project: Project; items: WorkItem[]; untracked: Untracked[] };
+/** `items` has every open ticket, and the latest of the released and of the dropped ones. `closed` counts all of those, but isn't in an old Worker's reply. */
+export type ProjectData = { project: Project; items: WorkItem[]; closed?: { released: number; dropped: number }; untracked: Untracked[] };
 
 export type GithubData =
   | { signInRequired: true }

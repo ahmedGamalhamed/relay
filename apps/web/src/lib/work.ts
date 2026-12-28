@@ -1,11 +1,13 @@
-import { and, eq, type SQL } from "drizzle-orm";
-import { PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared";
+import { and, count, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { COLUMN_NAMES, parseNumber, PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES, type WorkStatus } from "@relay/shared";
 import type { Db } from "../db";
 import { activity, members, projects, users, workItems } from "../db/schema";
 import { recordActivity } from "./activity";
+import { landing } from "./columns";
 import { activityRow, insertIf } from "./handoff";
 import { id, now } from "./ids";
 import { notifyUser } from "./notify";
+import { insertNumbered, teamsOf, ticketFrom, ticketId } from "./teams";
 import { firstVerdict, setStatus, type By } from "./work-status";
 
 export type WorkRow = typeof workItems.$inferSelect;
@@ -22,8 +24,11 @@ type Fields = {
   assigneeId?: string | null;
 };
 
-/** For the app: without what only the merge check needs, which would make every check look like a change. */
-export const publicWork = <T extends WorkRow>({ mergeActed, mergeBasis, mergeCheckedAt, ...item }: T) => item;
+/**
+ * For the app: a ticket with its number as people write it, and without what only the merge check needs, which would make
+ * every check look like a change.
+ */
+export const publicWork = <T extends Omit<WorkRow, "number"> & { number: string | null }>({ mergeActed, mergeBasis, mergeCheckedAt, ...item }: T) => item;
 
 export function assertAllowed(field: string, value: unknown, allowed: readonly string[]) {
   if (value === undefined || value === null || value === "") return;
@@ -31,6 +36,48 @@ export function assertAllowed(field: string, value: unknown, allowed: readonly s
     throw new Error(`Invalid ${field}: ${String(value)}. Use one of ${allowed.join(", ")}`);
   }
 }
+
+/**
+ * The workspace check for a query on one project's tickets. With the plus, SQLite can't look them up by workspace, and so
+ * go through the tickets of all its projects.
+ */
+export const alsoInWorkspace = (workspaceId: string) => sql`+${workItems.workspaceId} = ${workspaceId}`;
+
+type Where = { projectId?: string; type?: string };
+const having = (workspaceId: string, statuses: readonly string[], { projectId, type }: Where) =>
+  and(
+    projectId === undefined ? eq(workItems.workspaceId, workspaceId) : and(alsoInWorkspace(workspaceId), eq(workItems.projectId, projectId)),
+    inArray(workItems.status, statuses as string[]),
+    type === undefined ? undefined : eq(workItems.type, type),
+  );
+
+/**
+ * The tickets with one of these statuses, for the app's lists and the tools'. The statuses have to be given: finished
+ * tickets only grow in number, and one that is read to be left out costs as much as one that is shown.
+ */
+export const readWork = (db: Db, workspaceId: string, statuses: readonly string[], where: Where = {}) =>
+  db.select().from(workItems).where(having(workspaceId, statuses, where));
+
+/** The ticket whose number was typed as a search, whatever its status. */
+export async function searchedNumber(db: Db, workspaceId: string, query: string): Promise<WorkRow | undefined> {
+  const found = parseNumber(query) && (await ticketId(db, workspaceId, query));
+  return found ? db.select().from(workItems).where(and(eq(workItems.id, found), eq(workItems.workspaceId, workspaceId))).get() : undefined;
+}
+
+/** The order they were added in. With the plus, SQLite doesn't take an index that has this order but not the status. */
+export const asAdded = sql`+${workItems}.rowid`;
+
+/** How many there are, for each project and status that has any. */
+export const countWork = (db: Db, workspaceId: string, statuses: readonly string[], where: Where = {}) =>
+  db
+    .select({ projectId: workItems.projectId, status: workItems.status, many: count() })
+    .from(workItems)
+    .where(having(workspaceId, statuses, where))
+    .groupBy(workItems.projectId, workItems.status);
+
+/** All that countWork found, or those with one status. */
+export const total = (counts: Array<{ status: string; many: number }>, status?: string) =>
+  counts.reduce((sum, row) => (status === undefined || row.status === status ? sum + row.many : sum), 0);
 
 async function assertAssignee(db: Db, workspaceId: string, userId: string | null | undefined) {
   if (!userId) return;
@@ -49,13 +96,17 @@ function validate(input: Fields) {
   assertAllowed("severity", input.severity, SEVERITIES);
 }
 
-async function assertParent(db: Db, workspaceId: string, parentId: string) {
+/** The id of a parent that was given by its id, its number or a link to it. An empty one stays as it is. */
+async function parentOf(db: Db, workspaceId: string, given: string | null | undefined) {
+  if (!given) return given;
+  const parentId = await ticketFrom(db, workspaceId, String(given));
   const parent = await db
     .select({ id: workItems.id })
     .from(workItems)
-    .where(and(eq(workItems.id, parentId), eq(workItems.workspaceId, workspaceId)))
+    .where(and(eq(workItems.id, parentId ?? ""), eq(workItems.workspaceId, workspaceId)))
     .get();
   if (!parent) throw new Error("Parent not found");
+  return parent.id;
 }
 
 export async function createWorkItem(
@@ -76,15 +127,17 @@ export async function createWorkItem(
     .where(and(eq(projects.id, input.projectId), eq(projects.workspaceId, workspaceId)))
     .get();
   if (!project) throw new Error("Project not found");
-  if (input.parentId) await assertParent(db, workspaceId, input.parentId);
+  const parentId = await parentOf(db, workspaceId, input.parentId);
   await assertAssignee(db, workspaceId, input.assigneeId);
+  const [team] = await teamsOf(db, workspaceId);
   const created = now();
-  const status = input.status || "inbox";
-  const item: WorkRow = {
+  // Triage holds what no person has looked at.
+  const status = landing(team, input.status || (actor.type === "human" ? "backlog" : "inbox"));
+  const item = {
     id: id("wrk"),
     workspaceId,
     projectId: project.id,
-    parentId: input.parentId || null,
+    parentId: parentId || null,
     type: input.type,
     title,
     body: input.body || "",
@@ -102,17 +155,17 @@ export async function createWorkItem(
     mergeCheckedAt: null,
     createdAt: created,
     updatedAt: created,
+    teamId: team.id,
+    repoChangedAt: null,
     ...firstVerdict(project, status, actor),
   };
-  await db.insert(workItems).values(item);
-  await recordActivity(db, {
-    workspaceId,
-    workItemId: item.id,
-    actorName: actor.name,
-    kind: "create",
-    body: `Created ${item.type}`,
-  });
-  return item;
+  await insertNumbered(db, item);
+  // Read again for the number and the column it got.
+  const [, [saved]] = await db.batch([
+    db.insert(activity).values(activityRow(item, actor.name, "create", `Created ${item.type}`)),
+    db.select().from(workItems).where(eq(workItems.id, item.id)),
+  ]);
+  return saved;
 }
 
 export async function updateWorkItem(
@@ -131,10 +184,8 @@ export async function updateWorkItem(
     .get();
   if (!item) throw new Error("Work item not found");
   validate(change);
-  if (change.parentId) {
-    if (change.parentId === item.id) throw new Error("Parent not found");
-    await assertParent(db, workspaceId, change.parentId);
-  }
+  const parentId = await parentOf(db, workspaceId, change.parentId);
+  if (parentId === item.id) throw new Error("Parent not found");
   await assertAssignee(db, workspaceId, change.assigneeId);
   // Undefined leaves a column out, so what someone else saved since the item was read stays.
   const fields = {
@@ -143,7 +194,7 @@ export async function updateWorkItem(
     priority: change.priority || undefined,
     severity: change.severity || undefined,
     assigneeId: change.assigneeId,
-    parentId: change.parentId === undefined ? undefined : change.parentId || null,
+    parentId: parentId === undefined ? undefined : parentId || null,
     type: change.type || undefined,
     ...merge?.fields,
   };
@@ -151,8 +202,8 @@ export async function updateWorkItem(
     ? await setStatus(db, item, change.status, actor, {
         fields,
         onlyIf: merge?.onlyIf,
-        also: (still, { status: from }) => ({
-          adds: change.status === from ? [] : [insertIf(db, activity, activityRow(item, actor.name, "status", `Moved to ${change.status}`), still)],
+        also: (still, { status: from }, status) => ({
+          adds: status === from ? [] : [insertIf(db, activity, activityRow(item, actor.name, "status", `Moved to ${COLUMN_NAMES[status as WorkStatus].toLowerCase()}`), still)],
         }),
       })
     : (await db.update(workItems).set({ ...fields, updatedAt: now() }).where(eq(workItems.id, item.id)).returning({ status: workItems.status }))[0];

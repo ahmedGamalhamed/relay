@@ -30,14 +30,14 @@ test("a follow-up always starts in Inbox, linked to its ticket", async () => {
   assert.equal(res.data.existing, undefined);
   assert.equal(row(res.data.id).follows_id, first);
   const db = await getDb(relay.env.DB as D1Database);
-  assert.deepEqual(await followUpsOf(db, String(row(first).workspace_id), first), [{ id: res.data.id, title: "Fix the typecheck", status: "inbox" }]);
+  assert.deepEqual(await followUpsOf(db, String(row(first).workspace_id), first), [{ id: res.data.id, number: "LOC-2", title: "Fix the typecheck", status: "inbox" }]);
 });
 
 test("the same title in the project returns the open ticket", async () => {
   const { follow, count, drop } = await setup();
   const made = (await follow("Fix the typecheck")).data.id;
   const again = await follow("fix the TYPECHECK ");
-  assert.deepEqual(again.data, { id: made, status: "inbox", existing: true });
+  assert.deepEqual(again.data, { id: made, number: "LOC-2", status: "inbox", team: "Local developer's workspace", existing: true });
   assert.equal(count(), 2);
   await drop(made);
   const next = await follow("Fix the typecheck");
@@ -82,7 +82,7 @@ test("an eleventh follow-up is refused", async () => {
   await drop(ids[0]);
   assert.equal((await follow("One more")).error, FULL);
   assert.equal(count(), 11);
-  assert.deepEqual((await follow("Left over 1")).data, { id: ids[1], status: "inbox", existing: true });
+  assert.deepEqual((await follow("Left over 1")).data, { id: ids[1], number: "LOC-3", status: "inbox", team: "Local developer's workspace", existing: true });
 });
 
 test("followsId from another workspace is refused", async () => {

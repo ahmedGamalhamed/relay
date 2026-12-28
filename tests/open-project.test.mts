@@ -177,3 +177,13 @@ test("a new project's reply names its context page", async () => {
   assert.ok(first.next.includes(`write_context id=${page.id}`), first.next);
   assert.ok(first.context.some((c: any) => c.id === page.id));
 });
+
+test("open_project says how many tickets are in Backlog, and lists none", async () => {
+  const { relay, token, open } = await setup();
+  await open({ repoUrl: "https://github.com/acme/shop" });
+  assert.equal("backlog" in (await open({ project: "shop" })), false);
+  for (const title of ["Dark mode", "Import"]) await relay.call(token, "create_work", { project: "shop", type: "task", title, status: "backlog" });
+  const opened = await open({ project: "shop" });
+  assert.equal(opened.backlog, 2);
+  assert.deepEqual(opened.work, []);
+});
