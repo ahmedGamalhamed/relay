@@ -125,10 +125,10 @@ async function idsFromLinks(db: Db, workspaceId: string, tool: string, args: Rec
 }
 
 /** The tickets of a reply, with their number, and their column where the status doesn't say it. */
-async function described(db: Db, workspaceId: string) {
+async function described(db: Db, workspaceId: string, columns?: Column[]) {
   const numbered = await numbering(db, workspaceId);
-  const columns = await columnsOf(db, workspaceId);
-  return (item: WorkRow) => ({ ...numbered(item), ...columnInReply(item, columns) });
+  const known = columns ?? (await columnsOf(db, workspaceId));
+  return (item: WorkRow) => ({ ...numbered(item), ...columnInReply(item, known) });
 }
 
 /** The column a ticket is in after a change that gave it this status. */
@@ -318,6 +318,7 @@ async function callTool(
     const waiting = await countWork(db, workspaceId, ["inbox", "backlog"], { repoId: repo.id });
     const teams = await teamsOf(db, workspaceId);
     const team = teamOfRepo(teams, repo);
+    const columns = await columnsOf(db, workspaceId);
     const withoutRepo = await countWork(db, workspaceId, OPEN_STATUSES, { repoId: null, teamId: team.id });
     const handoffs: Record<string, NonNullable<Awaited<ReturnType<typeof getLatestHandoff>>>> = {};
     for (const item of open.filter((entry) => entry.status === "active")) {
@@ -338,8 +339,8 @@ async function callTool(
       brief: await getWorkspaceBrief(db, workspaceId, repo.id),
       notes: notesForBrief(await listNotes(db, workspaceId, repo.id)),
       topics: topicsForBrief(await listTopicNames(db, workspaceId)),
-      work: open.map(await described(db, workspaceId)),
-      order: workOrder(teams, team.id),
+      work: open.map(await described(db, workspaceId, columns)),
+      order: workOrder(teams, columns, team.id),
       inbox: total(waiting, "inbox"),
       backlog: total(waiting, "backlog"),
       inFlight: await inFlight(db, workspaceId, repo.id),
@@ -459,13 +460,14 @@ async function callTool(
   }
   if (name === "get_now") {
     const rows = await readWork(db, workspaceId, ["blocked", "built", "next", "active"]);
-    const items = rows.map(await described(db, workspaceId));
+    const columns = await columnsOf(db, workspaceId);
+    const items = rows.map(await described(db, workspaceId, columns));
     const backlog = total(await countWork(db, workspaceId, ["backlog"]));
     const refs = await db.select().from(repos).where(eq(repos.workspaceId, workspaceId));
     return {
       needsYou: listReply(items.filter((item) => item.status === "blocked" || item.status === "built"), refs),
       inFlight: await inFlight(db, workspaceId),
-      next: listReply(items, refs, { status: "next", order: workOrder(await teamsOf(db, workspaceId)) }),
+      next: listReply(items, refs, { status: "next", order: workOrder(await teamsOf(db, workspaceId), columns) }),
       active: listReply(items, refs, { status: "active" }),
       ...(backlog ? { backlog } : {}),
     };
@@ -491,8 +493,9 @@ async function callTool(
       (!team || named.teamId === team.id) &&
       (!status || named.status === status) &&
       (!where.type || named.type === where.type);
-    const describe = await described(db, workspaceId);
-    const order = status === "next" ? workOrder(await teamsOf(db, workspaceId), repo?.teamId) : undefined;
+    const columns = await columnsOf(db, workspaceId);
+    const describe = await described(db, workspaceId, columns);
+    const order = status === "next" ? workOrder(await teamsOf(db, workspaceId), columns, repo?.teamId) : undefined;
     return listReply(rows.map(describe), refs, { status, query, offset: count(args.offset), order }, asked ? describe(named) : undefined);
   }
   if (name === "get_work") {

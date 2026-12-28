@@ -7,6 +7,7 @@ import { agentRuns, apiTokens, handoffs, sessions, teamKeys, workItems } from ".
 import { isReadOnly } from "./access";
 import { briefReads, toBrief } from "./brief";
 import { stalled } from "./checkpoint";
+import { readColumns, type Column } from "./columns";
 import { factReads, readFacts, tasklessReads, type Facts, type Run } from "./facts";
 import { readSessions, serializeHandoff } from "./handoff";
 import { now } from "./ids";
@@ -224,11 +225,12 @@ async function fullBrief(db: Db, workspaceId: string, repo: RepoRow, run: Run | 
   // Read again, because the session may just have claimed its task.
   const ownSession = sql`(SELECT session_id FROM agent_runs WHERE id = ${run?.id ?? ""})`;
   const asking: BatchItem<"sqlite">[] = hasRequests ? shippedReads(db, workspaceId) : [];
-  const [r1, r2, r3, r4, r5, r6, notes, topics, teams, openRows, claims, [latest], runs, checks, [own], waiting, ...rest] = await db.batch([
+  const [r1, r2, r3, r4, r5, r6, notes, topics, teams, columns, openRows, claims, [latest], runs, checks, [own], waiting, ...rest] = await db.batch([
     ...briefReads(db, workspaceId, repo.id),
     listNotes(db, workspaceId, repo.id),
     listTopicNames(db, workspaceId),
     readTeams(db, workspaceId),
+    readColumns(db, workspaceId),
     db
       .select({
         id: workItems.id,
@@ -237,6 +239,7 @@ async function fullBrief(db: Db, workspaceId: string, repo: RepoRow, run: Run | 
         title: workItems.title,
         status: workItems.status,
         teamId: workItems.teamId,
+        columnId: workItems.columnId,
         place: workItems.place,
         createdAt: workItems.createdAt,
         updatedAt: workItems.updatedAt,
@@ -285,7 +288,7 @@ async function fullBrief(db: Db, workspaceId: string, repo: RepoRow, run: Run | 
     sections.push({ heading, parts: factParts(facts), gap: "\n", what: "part", where: "No tool returns them.", first: 800 });
   }
 
-  const open = openRows.sort(workOrder(teams, repo.teamId)).map(({ key, ...item }) => ({ ...item, number: written(key, item.number) }));
+  const open = openRows.sort(workOrder(teams, columns as Column[], repo.teamId)).map(({ key, ...item }) => ({ ...item, number: written(key, item.number) }));
   const claimOf = (item: Item) => claims.find((claim) => claim.workItemId === item.id);
   const isOwn = (item: Item) => Boolean(own?.session) && claimOf(item)?.id === own.session;
   const held = open.filter(isOwn);

@@ -2,7 +2,7 @@
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { Db } from "../db";
 import { workItems } from "../db/schema";
-import { shownColumn } from "./columns";
+import { columnOf, shownColumn, type Column } from "./columns";
 import { now } from "./ids";
 import type { Team } from "./teams";
 import type { WorkRow } from "./work";
@@ -24,23 +24,25 @@ const placeNow = sql<number>`coalesce(${workItems.place}, -${workItems.createdAt
 export const byPlace = sql`${placeNow}, ${workItems.id}`;
 
 /** What a list needs of a ticket to put it in order. */
-export type Ordered = Pick<WorkRow, "id" | "status" | "teamId" | "place" | "createdAt" | "updatedAt">;
+export type Ordered = Pick<WorkRow, "id" | "status" | "teamId" | "columnId" | "place" | "createdAt" | "updatedAt">;
 export type Order = (a: Ordered, b: Ordered) => number;
 
 /**
  * The order of a list with Next in it, so that one cut short keeps what matters: active and blocked tickets, then Next as
- * on the board, then the rest. `teams` are in their order, and a repo's own one goes before them. In Next, tickets go by
- * place as byPlace has them, and those of no team in the list are last.
+ * on the board, then the rest. `teams` and `columns` are in their order, and a repo's own team goes before the others. In
+ * Next, tickets go by the column they show in, then by place as byPlace has them. Those of no team in the list are last.
  */
-export function workOrder(teams: Pick<Team, "id">[], ownTeamId?: string | null): Order {
+export function workOrder(teams: Pick<Team, "id">[], columns: Column[], ownTeamId?: string | null): Order {
   const ranks = new Map(teams.map((team, i) => [team.id, team.id === ownTeamId ? -1 : i]));
   const rank = ({ teamId }: Ordered) => ranks.get(teamId ?? "") ?? teams.length;
+  const next = columns.filter((column) => column.status === "next");
+  const spot = (item: Ordered) => next.findIndex((column) => column.id === columnOf(item, next)?.id);
   const place = (item: Ordered) => item.place ?? -item.createdAt;
   const group = ({ status }: Ordered) => (status === "active" || status === "blocked" ? 0 : status === "next" ? 1 : 2);
   return (a, b) => {
     if (group(a) !== group(b)) return group(a) - group(b);
     if (a.status !== "next") return b.updatedAt - a.updatedAt;
-    return rank(a) - rank(b) || place(a) - place(b) || (a.id < b.id ? -1 : 1);
+    return rank(a) - rank(b) || spot(a) - spot(b) || place(a) - place(b) || (a.id < b.id ? -1 : 1);
   };
 }
 

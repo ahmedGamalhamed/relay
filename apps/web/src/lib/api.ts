@@ -755,7 +755,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       backlogByProject: backlogByRepo,
       needsYou: items.filter((item) => item.status === "blocked" || item.status === "built"),
       inFlight: await openSessions(db, user.workspaceId),
-      next: items.filter((item) => item.status === "next").sort(workOrder(await teamsOf(db, user.workspaceId))),
+      next: items.filter((item) => item.status === "next").sort(workOrder(await teamsOf(db, user.workspaceId), await columnsOf(db, user.workspaceId))),
       inbox: items.filter((item) => item.status === "inbox"),
       active: items.filter((item) => item.status === "active"),
       backlog: total(backlog),

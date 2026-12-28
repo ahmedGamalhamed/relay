@@ -56,8 +56,16 @@ async function setup() {
     const { text } = (await res.json()) as { text: string };
     return [...text.matchAll(/^- (.+) \(.*wrk_\S+\): next$/gm)].map(([, title]) => title);
   };
+  /** The titles of the Next tickets, from every list that has them. */
+  const nextLists = async () => ({
+    open_project: nextOf((await sams.ok("open_project", { project: "app" })).work),
+    brief: await briefNext("app"),
+    get_now: titles((await sams.ok("get_now", {})).next.work),
+    list_work: titles((await sams.ok("list_work", { status: "next" })).work),
+    home: titles((await sams.done("home")).next),
+  });
   const without = (id: string, ...names: string[]) => Object.fromEntries(Object.entries(row(id)).filter(([name]) => !names.includes(name)));
-  return { ...sams, column, order, read, drop, fill, addColumn, briefNext, without };
+  return { ...sams, column, order, read, drop, fill, addColumn, briefNext, nextLists, without };
 }
 
 test("existing tickets start in the order they show today", async () => {
@@ -367,18 +375,29 @@ const titles = (list: any[]) => list.map((item) => item.title);
 const nextOf = (list: any[]) => titles(list.filter((item) => item.status === "next"));
 
 test("open_project, the brief, get_now, list_work and home list Next in board order", async () => {
-  const { ok, done, fill, drop, briefNext } = await setup();
+  const { fill, drop, nextLists } = await setup();
   const { oldest } = await fill(["newest", "middle", "oldest"]);
   await fill(["at work"], { status: "active" });
   await drop(oldest, {});
-  const lists = {
-    open_project: nextOf((await ok("open_project", { project: "app" })).work),
-    brief: await briefNext("app"),
-    get_now: titles((await ok("get_now", {})).next.work),
-    list_work: titles((await ok("list_work", { status: "next" })).work),
-    home: titles((await done("home")).next),
-  };
-  for (const [name, list] of Object.entries(lists)) assert.deepEqual(list, ["oldest", "newest", "middle"], name);
+  for (const [name, list] of Object.entries(await nextLists())) assert.deepEqual(list, ["oldest", "newest", "middle"], name);
+});
+
+test("a team's Next columns are listed one after the other, as on its board", async () => {
+  const { all, done, column, fill, addColumn, nextLists } = await setup();
+  addColumn("col_later", "Later", "next", 9);
+  // At the same position, so its id decides.
+  addColumn("col_someday", "Someday", "next", 9);
+  all("UPDATE board_columns SET hidden = 1 WHERE id = 'col_someday'");
+  const { stale } = await fill(["n1", "stale", "n2"]);
+  // The newer a ticket is, the higher its place.
+  await fill(["l1", "l2"], { columnId: "col_later", status: undefined });
+  await fill(["hidden"], { columnId: "col_someday", status: undefined });
+  // A Worker from before columns moved it to Next, so it shows in the first Next column.
+  all("UPDATE work_items SET column_id = ? WHERE id = ?", column("active"), stale);
+  for (const [name, list] of Object.entries(await nextLists())) assert.deepEqual(list, ["n1", "stale", "n2", "l1", "l2", "hidden"], name);
+
+  await done("columns/col_later", "PATCH", { position: 0 });
+  for (const [name, list] of Object.entries(await nextLists())) assert.deepEqual(list, ["l1", "l2", "stale", "n1", "n2", "hidden"], name);
 });
 
 test("a repo's own team comes first, and without a repo the teams go by position", async () => {
@@ -425,7 +444,7 @@ test("list_work with a number keeps that ticket first, whatever its place", asyn
 });
 
 test("a ticket without a place sorts for agents as it does in a query", async () => {
-  const { db, all, first, fill } = await setup();
+  const { db, all, first, workspace, fill } = await setup();
   const ids = Object.values(await fill(["A", "B", "C", "D", "E", "F"]));
   const at = (i: number, place: number | null, created: number) => all("UPDATE work_items SET place = ?, created_at = ? WHERE id = ?", place, created, ids[i]);
   at(0, null, 500);
@@ -435,13 +454,13 @@ test("a ticket without a place sorts for agents as it does in a query", async ()
   at(4, null, 499);
   at(5, 0, 900);
   const inSql = (await db.select().from(workItems).orderBy(byPlace)).map((item) => item.id);
-  const inCode = (await db.select().from(workItems)).sort(workOrder([{ id: first } as any])).map((item) => item.id);
+  const inCode = (await db.select().from(workItems)).sort(workOrder([{ id: first }], await columnsOf(db, workspace))).map((item) => item.id);
   assert.deepEqual(inCode, inSql);
   assert.deepEqual([inSql[0], ...inSql.slice(1, 4).sort(), ...inSql.slice(4)], [ids[3], ...[ids[0], ids[1], ids[2]].sort(), ids[4], ids[5]]);
 });
 
 test("active and blocked tickets come before Next, and those of no listed team last in it", () => {
-  const ticket = (id: string, over: Record<string, unknown> = {}) => ({ id, status: "next", teamId: "t1", place: 0, createdAt: 1, updatedAt: 1, ...over });
+  const ticket = (id: string, over: Record<string, unknown> = {}) => ({ id, status: "next", teamId: "t1", columnId: null, place: 0, createdAt: 1, updatedAt: 1, ...over });
   const found = [
     ticket("no team", { teamId: null, place: -9 }),
     ticket("gone", { teamId: "t9", place: -8 }),
@@ -453,7 +472,7 @@ test("active and blocked tickets come before Next, and those of no listed team l
     ticket("blocked", { status: "blocked", updatedAt: 5 }),
     ticket("active", { status: "active", updatedAt: 6 }),
   ];
-  const sorted = (own?: string | null) => [...found].reverse().sort(workOrder([{ id: "t1" }, { id: "t2" }] as any, own)).map((item) => item.id);
+  const sorted = (own?: string | null) => [...found].reverse().sort(workOrder([{ id: "t1" }, { id: "t2" }], [], own)).map((item) => item.id);
   const [before, after] = [["active", "blocked"], ["no team", "gone", "inbox", "built"]];
   assert.deepEqual(sorted(), [...before, "t1 top", "t1 low", "t2", ...after]);
   assert.deepEqual(sorted("t2"), [...before, "t2", "t1 top", "t1 low", ...after]);

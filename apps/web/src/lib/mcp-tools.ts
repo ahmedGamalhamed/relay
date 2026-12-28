@@ -31,7 +31,7 @@ export const TOOL_DEFS: ToolDef[] = [
     title: "Open repo",
     effect: "adds",
     description:
-      "Open a repo at the start of a session that has no Versolle brief yet. Finds it from the git remote, or adds it the first time, and returns its team, rules, context, notes, open work and in-flight sessions. withoutRepo counts the team's open work that has no repo. Without repoUrl, as in a chat with no repo, it returns the repos to choose from.",
+      "Open a repo at the start of a session that has no Versolle brief yet. Finds it from the git remote, or adds it the first time, and returns its team, rules, context, notes, open work and in-flight sessions. In open work, Next is in the order set on the board. withoutRepo counts the team's open work that has no repo. Without repoUrl, as in a chat with no repo, it returns the repos to choose from.",
     inputSchema: {
       type: "object",
       properties: {
@@ -120,7 +120,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "list_work",
     title: "List or search work",
     effect: "reads",
-    description: "List or search open work, newest first: id, title, type, status, priority. Useful before creating work, to see if the item exists. Released and dropped work is listed when status asks for it, and found by number. Next is in the order set on the board.",
+    description: "List or search open work, newest first: id, title, type, status, priority. Useful before creating work, to see if the item exists. Released and dropped work is listed when status asks for it, and found by number. With status next, it is in the order set on the board.",
     inputSchema: {
       type: "object",
       properties: {

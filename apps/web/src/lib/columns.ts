@@ -15,15 +15,20 @@ export type Column = { id: string; teamId: string; name: string; status: WorkSta
 
 const { workspaceId: _, ...fields } = getTableColumns(boardColumns);
 
-/** The columns of a workspace's teams, or of one team, by status and then by the team's own order. */
-export async function columnsOf(db: Db, workspaceId: string, teamId?: string): Promise<Column[]> {
+/** The columns of a workspace's teams, or of one team, for a batch. Those of one status are in the team's own order. */
+export function readColumns(db: Db, workspaceId: string, teamId?: string) {
   // By team, as the table has no index on the workspace.
   const itsTeams = db.select({ id: teams.id }).from(teams).where(and(eq(teams.workspaceId, workspaceId), isLive));
-  const found = (await db
+  return db
     .select(fields)
     .from(boardColumns)
     .where(teamId === undefined ? inArray(boardColumns.teamId, itsTeams) : and(eq(boardColumns.teamId, teamId), eq(boardColumns.workspaceId, workspaceId)))
-    .orderBy(asc(boardColumns.position), asc(boardColumns.id))) as Column[];
+    .orderBy(asc(boardColumns.position), asc(boardColumns.id));
+}
+
+/** The same, by status and then by the team's own order. */
+export async function columnsOf(db: Db, workspaceId: string, teamId?: string): Promise<Column[]> {
+  const found = (await readColumns(db, workspaceId, teamId)) as Column[];
   return found.sort((a, b) => WORK_STATUSES.indexOf(a.status) - WORK_STATUSES.indexOf(b.status));
 }
 
