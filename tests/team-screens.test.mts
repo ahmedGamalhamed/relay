@@ -1,7 +1,7 @@
 // The app's screens for teams, columns and repos: the rules they go by, and the replies made for them.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { backlogRows, boardColumns, closedOf, columnOn, droppedOn, howMany, inColumns, isMissing, newTicketColumn, newTicketTeam, onScreen, readHome, readMe, repoAddress, teamGroups, verdictWords } from "../apps/web/src/app/logic.ts";
+import { backlogRows, boardColumns, closedOf, columnAfter, columnOn, droppedOn, howMany, inColumns, isMissing, newTicketColumn, newTicketTeam, onScreen, readHome, readMe, repoAddress, teamGroups, verdictWords } from "../apps/web/src/app/logic.ts";
 import { samsTeams, scans } from "./support/teams.mts";
 
 const team = (name: string, key: string, over = {}) => ({ id: `team_${key}`, name, key, triage: true, position: 0, mine: true, inTriage: 0, ...over });
@@ -185,5 +185,22 @@ test("a ticket is added to a column of the team on screen in a workspace with se
     const at = newTicketColumn(boardColumns([des], me.columns), { id: review.id, status: "built" });
     const made = await done("work", "POST", { type: "task", title: "Logo", repoId, team: des.id, status: at.status, columnId: at.id });
     assert.deepEqual([made.repoId, made.teamId, place(made.id)], [repoId, des.id, ["built", "In review"]]);
+  }
+});
+
+test("the settings say which column a deleted one's tickets go to, as the server moves them", async () => {
+  const { done, row, first } = await samsTeams();
+  for (const name of ["In review", "In QA"]) await done("teams/SAM/columns", "POST", { name, status: "built" });
+  const columns = async () => readMe(await done("me")).columns.filter((one) => one.teamId === first);
+  const named = async (name: string) => (await columns()).find((one) => one.name === name)!;
+  assert.equal(columnAfter(await columns(), (await named("Next")).id), undefined, "the only one of its status stays");
+  // The next one of its status, and for the last the one before it.
+  for (const name of ["Built", "In QA"]) {
+    const { id } = await named(name);
+    const said = columnAfter(await columns(), id)!;
+    const ticket = await done("work", "POST", { type: "task", title: name, columnId: id });
+    assert.equal(ticket.columnId, id);
+    await done(`columns/${id}`, "DELETE");
+    assert.deepEqual([said.name, row(ticket.id).column_id], ["In review", said.id], name);
   }
 });

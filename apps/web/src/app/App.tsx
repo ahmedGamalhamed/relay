@@ -8,6 +8,7 @@ import { HomeScreen, InboxScreen, InFlightScreen, NeedsYouScreen, NotificationsS
 import RepoScreen from "./screens/RepoScreen";
 import SettingsScreen from "./screens/SettingsScreen";
 import TeamScreen, { TriageScreen } from "./screens/TeamScreen";
+import TeamSettings from "./screens/TeamSettings";
 import TopicScreen from "./screens/TopicScreen";
 import TopicsScreen from "./screens/TopicsScreen";
 import WorkScreen from "./screens/WorkScreen";
@@ -33,6 +34,7 @@ export default function App() {
           <Route path="notifications" element={<NotificationsScreen />} />
           <Route path="connect" element={<ConnectScreen />} />
           <Route path="settings" element={<SettingsScreen />} />
+          <Route path="settings/teams/:key" element={<TeamSettings />} />
           <Route path="team/:key" element={<TeamScreen />} />
           <Route path="team/:key/triage" element={<TriageScreen />} />
           <Route path="repos/:slug" element={<RepoScreen />} />

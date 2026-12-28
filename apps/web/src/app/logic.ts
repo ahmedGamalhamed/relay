@@ -151,6 +151,14 @@ export function boardColumns(teams: Pick<Team, "id" | "triage">[], columns: Colu
   return own.map(({ id, name, status, hidden }) => ({ id, name, status, hidden, ...(status === "inbox" && !teams[0].triage && { hidden: true, off: true as const }) }));
 }
 
+/** Where a column's tickets go when it is deleted: the next one of its status, or the one before it. None for the only one, which stays. */
+export function columnAfter(columns: Column[], id: string): Column | undefined {
+  const { teamId, status } = columns.find((column) => column.id === id)!;
+  const same = columns.filter((column) => column.teamId === teamId && column.status === status);
+  const at = same.findIndex((column) => column.id === id);
+  return same[at + 1] ?? same[at - 1];
+}
+
 type Placed = { status: string; columnId?: string | null };
 /** The column a ticket is in, or the first of its status when that column isn't here. */
 export function columnOn(item: Placed, columns: BoardColumn[]): BoardColumn | undefined {
