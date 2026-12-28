@@ -53,4 +53,4 @@ There's nothing to install in their repo. The optional git hook lives in your lo
 
 ### What if the client has several repos?
 
-Add each one. Put what they share, such as the client's naming rules, in each repo's rules. To see all of that client's tickets on one board, [add a team](/docs#teams) for the client and send each repo's new tickets there.
+Add each one. Put what they share, such as the client's naming rules, in each repo's rules. To see all of that client's tickets on one board, [add a team](/docs#teams) for the client, send each repo's new tickets there, and move the tickets you already have. Those stay in their old team until you do.

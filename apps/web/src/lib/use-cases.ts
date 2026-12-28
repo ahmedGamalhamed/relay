@@ -53,12 +53,12 @@ export const useCases: UseCase[] = [
     title: "Self-Hosted Memory and Tasks for Coding Agents | Versolle",
     description: "Keep your agents' notes, rules, tasks and handoffs in your own Cloudflare account. Every feature is included, the code is open source, and no plan is needed.",
     h1: "Self-host your coding agents' memory and task board",
-    lead: "Run the whole of Versolle on your own Cloudflare account. Your project notes, rules and handoffs stay in your database, every feature is included, and there's no plan to buy.",
+    lead: "Run the whole of Versolle on your own Cloudflare account. Your notes, rules and handoffs stay in your database, every feature is included, and there's no plan to buy.",
     short: "Self-hosting",
-    summary: "Run every feature on your own Cloudflare account, so project notes and handoffs stay in your database.",
+    summary: "Run every feature on your own Cloudflare account, so your notes and handoffs stay in your database.",
     guides: ["memory-mcp-for-claude-code-and-codex", "claude-code-and-codex", "vibe-kanban-alternatives"],
     published: "2026-12-22",
-    checked: "2026-12-22",
+    checked: "2026-12-28",
   },
 ];
 

@@ -338,7 +338,7 @@ test("every tool that the docs, the README and the skill name exists, and every 
   const routine = docs.slice(docs.indexOf("const routine"), docs.indexOf("];", docs.indexOf("const routine")));
   const named = [
     ...[...routine.matchAll(/\[("[a-z_]+"(?:, "[a-z_]+")*)\]/g)].flatMap(([, list]) => JSON.parse(`[${list}]`) as string[]),
-    ...["README.md", "skills/relay/SKILL.md"].flatMap((file) => [...repo(file).matchAll(/`([a-z]+_[a-z]+)`/g)].map(([, name]) => name)).filter((name) => name !== "event_id"),
+    ...["README.md", "skills/relay/SKILL.md"].flatMap((file) => [...repo(file).matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)].map(([, name]) => name)).filter((name) => name !== "event_id"),
   ];
   assert.ok(named.length > 20);
   for (const name of named) assert.ok(known.has(name), name);
@@ -366,6 +366,9 @@ test("the skill starts a session the way the server's instructions do", () => {
   const unless = "unless a Versolle brief is already in this session";
   assert.ok(SERVER_INSTRUCTIONS.includes(unless));
   assert.ok(repo("skills/relay/SKILL.md").split("\n").find((line) => line.startsWith("1. "))!.includes(unless));
+  const search = "Search with list_work before create_work, so you don't add a duplicate.";
+  assert.ok(SERVER_INSTRUCTIONS.includes(search));
+  assert.ok(repo("skills/relay/SKILL.md").replaceAll("`", "").includes(search));
 });
 
 test("the steps to delete an account name every table that holds a workspace's data", () => {
@@ -377,6 +380,10 @@ test("the steps to delete an account name every table that holds a workspace's d
   // A session that still runs could report in between, and nobody would clear that again.
   const position = (name: string) => steps.indexOf(`\`${name}\``);
   for (const name of own.filter((name) => !["api_tokens", "oauth_codes"].includes(name))) assert.ok(position("api_tokens") < position(name), name);
+  // An open board or a new Worker makes the first team again while its workspace is there, and an invite can add a member.
+  for (const gone of ["members", "invites", "workspaces"]) {
+    for (const name of ["teams", "team_keys", "team_members", "board_columns"]) assert.ok(position(gone) < position(name), `${gone} before ${name}`);
+  }
 });
 
 test("the app tells people their GitHub access is used to see merges", () => {
