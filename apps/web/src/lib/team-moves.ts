@@ -4,60 +4,53 @@ import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
 import { activity, formerNumbers, repos, teamKeys, teamMembers, teams, workItems } from "../db/schema";
-import { asRead, KEEPS_CHANGING, TRIES } from "./as-read";
-import { firstColumn, landing, landingIn } from "./columns";
+import { firstColumn, landingIn } from "./columns";
 import { activityRow } from "./handoff";
-import { now } from "./ids";
 import { insertIf } from "./insert-if";
 import { DELETED, isLive } from "./team-rows";
-import { activityFor, findTeam, keyOfTicket, settleRepos, TO_BACKLOG, teamsOf, written, type Team } from "./teams";
+import { activityFor, findTeam, settleRepos, TO_BACKLOG, teamsOf, written, type Team } from "./teams";
 import type { WorkRow } from "./work";
 
 /** The numbers that tickets have now, to keep before they get others. `which` picks the tickets. */
 const keepNumbers = (db: Db, which: SQL) =>
   db.insert(formerNumbers).select(sql`SELECT workspace_id, team_id, number, id FROM work_items WHERE number IS NOT NULL AND ${which}`);
 
+/** The team a ticket goes to, for a batch that reads both. Nothing if it is deleted, or for no id. */
+export const teamToGoTo = (db: Db, teamId: string | undefined) =>
+  db
+    .select({ id: teams.id, name: teams.name, key: teamKeys.key, triage: teams.triage })
+    .from(teams)
+    .innerJoin(teamKeys, and(eq(teamKeys.teamId, teams.id), sql`${teamKeys.current} = 1`))
+    .where(and(eq(teams.id, sql`${teamId ?? null}`), isLive));
+
+/** The key of the ticket's own team, for a query on tickets. */
+export const ownKey = sql<string | null>`(SELECT key FROM team_keys WHERE team_id = work_items.team_id AND current = 1)`.as("own_key");
+
 /**
- * Moves a ticket to another team, in its first column of the ticket's status, and returns its new number. Written only
- * while the ticket is as it was read and the team is there with the same Triage, or else it is all read again.
+ * What to write when a ticket goes to another team. Null when it is there already. The caller gives it a column there, and
+ * the status that `landing` gives by the new team. All of it only while `holds`: the team is there with the same Triage.
  */
-export async function moveToTeam(db: Db, { id }: Pick<WorkRow, "id">, { id: teamId }: Pick<Team, "id">, by: { name: string }): Promise<string> {
-  for (let tries = 0; tries < TRIES; tries++) {
-    const [[found], [team]] = await db.batch([
-      db.select({ item: workItems, key: teamKeys.key, was: asRead(id).as("as_read") }).from(workItems).leftJoin(teamKeys, keyOfTicket).where(eq(workItems.id, id)),
-      db
-        .select({ name: teams.name, key: teamKeys.key, triage: teams.triage })
-        .from(teams)
-        .innerJoin(teamKeys, and(eq(teamKeys.teamId, teams.id), sql`${teamKeys.current} = 1`))
-        .where(and(eq(teams.id, teamId), isLive)),
-    ]);
-    if (!found) throw new Error("Work item not found");
-    if (!team) throw new Error("Team not found");
-    const { item } = found;
-    const before = written(found.key, item.number);
-    if (item.teamId === teamId && before) return before;
-    const status = landing(team, item.status);
-    const still = sql`(${asRead(id)} IS ${found.was} AND EXISTS (SELECT 1 FROM teams WHERE id = ${teamId} AND ${isLive} AND triage = ${team.triage ? 1 : 0}))`;
-    const number = sql<number>`(SELECT last_number FROM teams WHERE id = ${teamId})`;
-    const line = sql<string>`${`Moved ${before ? `from ${before} ` : ""}to ${team.name} as ${team.key}-`} || (${number} + 1)`;
-    const adds: BatchItem<"sqlite">[] = [keepNumbers(db, sql`id = ${id} AND ${still}`), insertIf(db, activity, { ...activityRow(item, by.name, "team", ""), body: line }, still)];
-    if (status !== item.status) adds.push(insertIf(db, activity, activityRow(item, by.name, "status", TO_BACKLOG), still));
-    const update = db
-      .update(workItems)
-      .set({ teamId, number, status, columnId: firstColumn(teamId, status), updatedAt: now() })
-      .where(and(eq(workItems.id, id), still))
-      .returning({ number: workItems.number });
-    const writes = [...adds, db.update(teams).set({ lastNumber: sql`${teams.lastNumber} + 1` }).where(and(eq(teams.id, teamId), still)), update];
-    const [saved] = ((await db.batch(writes as unknown as [typeof update])) as unknown as Array<Array<{ number: number }>>).at(-1)!;
-    if (saved) return written(team.key, saved.number)!;
-  }
-  throw new Error(KEEPS_CHANGING);
+export function teamChange(db: Db, item: WorkRow, key: string | null, team: Pick<Team, "id" | "name" | "key" | "triage">, by: { name: string }) {
+  const before = written(key, item.number);
+  if (item.teamId === team.id && before) return null;
+  const number = sql<number>`(SELECT last_number FROM teams WHERE id = ${team.id})`;
+  const line = sql<string>`${`Moved ${before ? `from ${before} ` : ""}to ${team.name} as ${team.key}-`} || (${number} + 1)`;
+  return {
+    set: { teamId: team.id, number },
+    holds: sql`EXISTS (SELECT 1 FROM teams WHERE id = ${team.id} AND ${isLive} AND triage = ${team.triage ? 1 : 0})`,
+    // Before that write, which takes the number that the last of these counts up to.
+    adds: (still: SQL): BatchItem<"sqlite">[] => [
+      keepNumbers(db, sql`id = ${item.id} AND ${still}`),
+      insertIf(db, activity, { ...activityRow(item, by.name, "team", ""), body: line }, still),
+      db.update(teams).set({ lastNumber: sql`${teams.lastNumber} + 1` }).where(and(eq(teams.id, team.id), still)),
+    ],
+  };
 }
 
 /**
- * Deletes a team. Its tickets, in the order of their numbers, and its repos go to the team `moveTo`, a key or an id. All in one batch, and
- * only while both teams are there: two owners who delete each other's team at once would otherwise leave none. The row and
- * its keys stay for the old numbers. The tickets' updated_at stays, as the lists of finished ones go by it.
+ * Deletes a team. Its tickets, in the order of their numbers, and its repos go to the team `moveTo`, a key or an id. All
+ * in one batch, and only while both teams are there: two owners who delete each other's team at once would otherwise leave
+ * none. The row and its keys stay for the old numbers. The tickets' updated_at stays, as the lists of finished ones go by it.
  */
 export async function deleteTeam(db: Db, workspaceId: string, teamId: string, moveTo: string, by: { name: string }): Promise<void> {
   const found = await teamsOf(db, workspaceId);

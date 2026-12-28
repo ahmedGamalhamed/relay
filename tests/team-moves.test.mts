@@ -6,8 +6,10 @@ import { samsTeams } from "./support/teams.mts";
 const { handleApi } = await import("../apps/web/src/lib/api.ts");
 const { ensureSchema } = await import("../apps/web/src/db/migrate.ts");
 const { workItems } = await import("../apps/web/src/db/schema.ts");
-const { deleteTeam, moveToTeam } = await import("../apps/web/src/lib/team-moves.ts");
+const { deleteTeam } = await import("../apps/web/src/lib/team-moves.ts");
 const { createTeam, findTeam, teamsOf } = await import("../apps/web/src/lib/teams.ts");
+const { changeTicket } = await import("../apps/web/src/lib/ticket-change.ts");
+const { updateWorkItem } = await import("../apps/web/src/lib/work.ts");
 
 const SAM = { type: "human" as const, name: "Sam" };
 
@@ -17,13 +19,18 @@ async function setup() {
   const { db, done, workspace, call, token } = made;
   const design = await done("teams", "POST", { name: "Design" });
   const item = async (id: string) => (await db.select().from(workItems)).find((one) => one.id === id)!;
-  const move = async (id: string, team: string) => moveToTeam(db, await item(id), await findTeam(db, workspace, team), SAM);
+  const move = async (id: string, team: string) => (await changeTicket(db, { id }, { team: await findTeam(db, workspace, team) }, SAM))!.number!;
   const report = async (over: Record<string, unknown>) => {
     const body = JSON.stringify({ v: "0.2.0", agent: "claude-code", session: "s1", folder: "f1", machine: "studio", sentAt: Date.now(), ...over });
     const res = await handleApi(new Request("https://relay.test/api/agent/report", { method: "POST", headers: { authorization: `Bearer ${token}` }, body }), "agent/report");
     assert.equal(res.status, 200);
   };
-  return { ...made, design, item, move, report, call };
+  const { id: userId } = (await done("me")).user;
+  /** What an agent's tool does with a change of a ticket. */
+  const asAgent = (id: string, change: Parameters<typeof updateWorkItem>[4]) => updateWorkItem(db, workspace, id, { type: "agent", name: "Codex", userId }, change);
+  /** All that a move writes. */
+  const stored = () => ["work_items", "former_numbers", "activity", "teams", "sessions"].map((table) => made.all(`SELECT * FROM ${table} ORDER BY rowid`));
+  return { ...made, design, item, move, report, call, asAgent, stored };
 }
 
 test("a moved ticket gets a new number and keeps every old one", async () => {
@@ -111,7 +118,7 @@ test("a move goes by the ticket and the team as they are when it is written", as
   const last = await ticket("Third");
   const [read, team] = [await item(last.id), { ...design }];
   const gone = rightBefore(/former_numbers/, () => all("UPDATE teams SET position = 1000000000 WHERE id = ?", design.id));
-  await assert.rejects(moveToTeam(db, read, team, SAM), /^Error: Team not found$/);
+  await assert.rejects(changeTicket(db, read, { team }, SAM), /^Error: Team not found$/);
   gone();
   assert.deepEqual([(await item(last.id)).teamId, all("SELECT * FROM former_numbers WHERE work_item_id = ?", last.id)], [first, []]);
 });
@@ -152,6 +159,136 @@ test("a ticket's team, column and status are set in one call, and never left in 
   assert.deepEqual([place(id), row(id).title, JSON.parse(row(id).proof).verdict], [["built", "In review"], "Find", "none"]);
   assert.deepEqual(await done(`work/${id}`, "PATCH", { team: "SAM", status: "active" }), { ok: true, number: "SAM-2" });
   assert.deepEqual([place(id), row(id).proof], [["active", "Active"], null]);
+});
+
+test("a call that an agent is refused for its status or its repo doesn't move the ticket either", async () => {
+  const { done, ticket, all, asAgent, stored } = await setup();
+  const old = (await done("repos", "POST", { name: "Old" })).id;
+  const next = (await done("teams/DES")).columns.find((column: any) => column.status === "next").id;
+  const built = (await done("teams/DES/columns", "POST", { name: "In review", status: "built" })).id;
+  all("UPDATE projects SET require_proof = 1");
+  const { id } = await ticket();
+  const before = stored();
+  const NO_PROOF = /^Error: Nothing was saved: this project requires proof/;
+  const NOT_THE_REPO = /^Error: Nothing was saved: only a person can change or remove a ticket's repo/;
+  const refusals: Array<[Parameters<typeof asAgent>[1], RegExp]> = [
+    [{ team: "DES", status: "built", title: "Find" }, NO_PROOF],
+    [{ team: "DES", columnId: built, title: "Find" }, NO_PROOF],
+    [{ team: "DES", repoId: old, title: "Find" }, NOT_THE_REPO],
+    [{ team: "DES", repoId: null, columnId: next }, NOT_THE_REPO],
+    [{ team: "DES", repoId: old, status: "active" }, NOT_THE_REPO],
+  ];
+  for (const [change, why] of refusals) {
+    await assert.rejects(asAgent(id, change), why, JSON.stringify(change));
+    assert.deepEqual(stored(), before, JSON.stringify(change));
+  }
+});
+
+test("a move with a status gives one new number and the new team's column, by the new team's triage", async () => {
+  const { done, ticket, asAgent, place, history, all, design } = await setup();
+  await done("teams/DES", "PATCH", { triage: false });
+  const { id } = await ticket();
+  assert.equal((await asAgent(id, { team: "DES", status: "active" })).number, "DES-1");
+  assert.deepEqual([place(id), history(id).slice(1)], [["active", "Active"], ["Codex: Moved from SAM-1 to Design as DES-1", "Codex: Moved to active"]]);
+  assert.equal((await done("work/SAM-1")).item.number, "DES-1");
+  assert.deepEqual(all("SELECT last_number FROM teams ORDER BY position"), [{ last_number: 1 }, { last_number: 1 }]);
+
+  // Triage is on in the team it goes to, off in the one it leaves, and then the other way round.
+  assert.deepEqual([(await asAgent(id, { team: "SAM", status: "inbox" })).number, place(id)], ["SAM-2", ["inbox", "Triage"]]);
+  const back = await asAgent(id, { team: "DES", status: "inbox" });
+  assert.deepEqual([back.number, back.status, place(id)], ["DES-2", "backlog", ["backlog", "Backlog"]]);
+  assert.equal(history(id).at(-1), "Codex: Moved to backlog");
+
+  // Its own team is no move.
+  assert.equal((await asAgent(id, { team: design.id, status: "next" })).number, "DES-2");
+  assert.equal(all("SELECT * FROM former_numbers").length, 3);
+});
+
+test("a move with a status goes by the new team as it is when it is written", async () => {
+  const { all, ticket, asAgent, place, rightBefore, design, stored } = await setup();
+  const { id } = await ticket();
+  const off = rightBefore(/former_numbers/, () => all("UPDATE teams SET triage = 0 WHERE id = ?", design.id));
+  const { number, status } = await asAgent(id, { team: "DES", status: "inbox" });
+  off();
+  assert.deepEqual([number, status, place(id)], ["DES-1", "backlog", ["backlog", "Backlog"]]);
+
+  const other = await ticket("Second");
+  let before: unknown;
+  const gone = rightBefore(/former_numbers/, () => {
+    all("UPDATE teams SET position = 1000000000 WHERE id = ?", design.id);
+    before = stored();
+  });
+  await assert.rejects(asAgent(other.id, { team: "DES", status: "active" }), /^Error: Team not found$/);
+  gone();
+  assert.deepEqual(stored(), before);
+});
+
+test("a call with a team, a repo and a column is saved whole when the ticket changes at that moment, or not at all", async () => {
+  const { done, refused, ticket, all, rightBefore, row, place, history, asAgent, stored, design, first, app } = await setup();
+  const old = (await done("repos", "POST", { name: "Old" })).id;
+  const soon = (await done("teams/DES/columns", "POST", { name: "Soon", status: "next" })).id;
+  const { id } = await ticket("Search", { status: "backlog" });
+  const next = rightBefore(/former_numbers/, () => all("UPDATE work_items SET status = 'next', column_id = ? WHERE id = ?", `col_${first}_next`, id));
+  assert.deepEqual(await done(`work/${id}`, "PATCH", { team: "DES", repoId: old, title: "Find" }), { ok: true, number: "DES-1" });
+  next();
+  assert.deepEqual([place(id), row(id).project_id, row(id).title], [["next", "Next"], old, "Find"]);
+  assert.deepEqual(history(id).slice(1), ["Sam: Moved from SAM-1 to Design as DES-1", "Sam: Repo changed to Old"]);
+
+  // A person gives it a repo just before, so the agent can't, and the ticket stays where it is.
+  const other = await ticket("Second", { repoId: null });
+  let before: unknown;
+  const given = rightBefore(/former_numbers/, () => {
+    all("UPDATE work_items SET project_id = ? WHERE id = ?", old, other.id);
+    before = stored();
+  });
+  await assert.rejects(asAgent(other.id, { team: "DES", repoId: app }), /only a person can change/);
+  given();
+  assert.deepEqual(stored(), before);
+
+  // It changes before every try.
+  for (const change of [{ columnId: soon }, { status: "active" }]) {
+    let at = 0;
+    const again = () => {
+      all("UPDATE work_items SET repo_changed_at = ? WHERE id = ?", ++at, other.id);
+      if (at < 5) rightBefore(/former_numbers/, again);
+    };
+    rightBefore(/former_numbers/, again);
+    const [status, error] = await refused(`work/${other.id}`, "PATCH", { team: "DES", repoId: null, title: "Find", ...change });
+    assert.deepEqual([status, error.slice(0, 18), at], [409, "Nothing was saved:", 5]);
+    assert.deepEqual([row(other.id).title, row(other.id).number, row(other.id).project_id, place(other.id)], ["Second", 2, old, ["next", "Next"]]);
+    assert.deepEqual([history(other.id).length, all("SELECT last_number FROM teams WHERE id = ?", design.id)], [1, [{ last_number: 1 }]]);
+  }
+});
+
+test("a column chosen while the ticket goes to another team isn't used there", async () => {
+  const { done, ticket, all, rightBefore, place, design } = await setup();
+  const { id: soon } = await done("teams/SAM/columns", "POST", { name: "Soon", status: "next" });
+  const { id } = await ticket();
+  const moved = rightBefore(/^update "work_items"/i, () => all("UPDATE work_items SET team_id = ?, number = 1, column_id = ? WHERE id = ?", design.id, `col_${design.id}_next`, id));
+  await done(`work/${id}`, "PATCH", { columnId: soon });
+  moved();
+  assert.deepEqual(place(id), ["next", "Next"]);
+});
+
+test("a title or a body that isn't text is refused before anything is written", async () => {
+  const { refused, ticket, stored } = await setup();
+  const { id } = await ticket();
+  const before = stored();
+  for (const field of ["title", "body"]) {
+    assert.deepEqual(await refused(`work/${id}`, "PATCH", { team: "DES", [field]: 5 }), [400, `Invalid ${field}: it has to be text`]);
+  }
+  assert.deepEqual(stored(), before);
+});
+
+test("tickets created in and moved into a team at the same moment get different numbers", async () => {
+  const { done, ticket, move, all, place } = await setup();
+  const ids: string[] = [];
+  for (let n = 0; n < 8; n++) ids.push((await ticket(`T${n}`)).id);
+  await done("teams/DES", "PATCH", { position: 0 }); // new tickets go to the first team
+  const made = await Promise.all(ids.flatMap((id, n) => [move(id, "DES"), ticket(`New ${n}`).then(({ number }) => number)]));
+  assert.deepEqual(made.map((number) => Number(number.replace("DES-", ""))).sort((a, b) => a - b), Array.from({ length: 16 }, (_, n) => n + 1));
+  for (const { id } of all("SELECT id FROM work_items")) place(id);
+  for (const [n, id] of ids.entries()) assert.equal((await done(`work/SAM-${n + 1}`)).item.id, id);
 });
 
 test("deleting a team moves its tickets and repos, and a claim on one survives", async () => {

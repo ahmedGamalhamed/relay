@@ -3,7 +3,6 @@ import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
 import { activity, repos, sessions, workItems } from "../db/schema";
-import { asRead, KEEPS_CHANGING, TRIES } from "./as-read";
 import { activityRow } from "./handoff";
 import { now } from "./ids";
 import { insertIf } from "./insert-if";
@@ -89,22 +88,4 @@ export function repoChange(db: Db, item: WorkRow, repo: RepoRow | null, by: By):
   // Handoffs written within a millisecond are dated later than they were. None of those from before may look newer.
   const repoChangedAt = sql`max(${fields.repoChangedAt}, coalesce((SELECT max(created_at) FROM handoffs WHERE work_item_id = ${item.id}), 0))`;
   return { fields, set: { ...fields, repoChangedAt }, adds: adds(repo ? `Repo changed to ${repo.name}` : "Repo removed"), ends: [] };
-}
-
-/** Sets, changes or removes a ticket's repo. Returns the ticket as it is after that. */
-export async function setTicketRepo(db: Db, { id, workspaceId }: WorkRow, repoId: string | null, by: By): Promise<WorkRow> {
-  const repo = await repoOf(db, workspaceId, repoId);
-  for (let tries = 0; tries < TRIES; tries++) {
-    const found = await db.select({ item: workItems, was: asRead(id).as("as_read") }).from(workItems).where(eq(workItems.id, id)).get();
-    if (!found) throw new Error("Work item not found");
-    const change = repoChange(db, found.item, repo, by);
-    if (!change) return found.item;
-    const still = sql`${asRead(id)} IS ${found.was}`;
-    const update = db.update(workItems).set({ ...change.set, updatedAt: now() }).where(and(eq(workItems.id, id), still)).returning();
-    const adds = change.adds(still);
-    const written = (await db.batch([...adds, update, ...change.ends] as unknown as [typeof update])) as unknown as WorkRow[][];
-    const [saved] = written[adds.length];
-    if (saved) return saved;
-  }
-  throw new Error(KEEPS_CHANGING);
 }

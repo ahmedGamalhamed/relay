@@ -4,14 +4,14 @@ import type { Db } from "../db";
 import { activity, members, users, workItems } from "../db/schema";
 import { recordActivity } from "./activity";
 import { KEEPS_CHANGING, TRIES } from "./as-read";
-import { findColumn, landing, type Column } from "./columns";
+import { findColumn, landing } from "./columns";
 import { activityRow } from "./handoff";
 import { id, now } from "./ids";
 import { insertIf } from "./insert-if";
 import { notifyUser } from "./notify";
-import { moveToTeam } from "./team-moves";
 import { findTeam, insertNumbered, teamsOf, ticketFrom, ticketId } from "./teams";
-import { repoOf, setTicketRepo } from "./ticket-repo";
+import { changeTicket } from "./ticket-change";
+import { repoOf } from "./ticket-repo";
 import { firstVerdict, setStatus, type By } from "./work-status";
 
 export type WorkRow = typeof workItems.$inferSelect;
@@ -178,20 +178,7 @@ export async function createWorkItem(
   return saved;
 }
 
-/**
- * Puts a ticket in another column of the status it has, with no new verdict and no effect on its merges. False, with
- * nothing written, when it doesn't have that status or isn't in that team any more, or when the column is gone.
- */
-async function putInColumn(db: Db, item: WorkRow, column: Column, actor: Actor): Promise<boolean> {
-  const fits = sql`id = ${item.id} AND team_id = ${column.teamId} AND status = ${column.status} AND EXISTS (SELECT 1 FROM board_columns WHERE id = ${column.id})`;
-  const elsewhere = sql`EXISTS (SELECT 1 FROM work_items WHERE ${fits} AND column_id IS NOT ${column.id})`;
-  const [, put] = await db.batch([
-    insertIf(db, activity, activityRow(item, actor.name, "column", `Moved to ${column.name}`), elsewhere),
-    db.update(workItems).set({ columnId: column.id, updatedAt: now() }).where(fits).returning({ id: workItems.id }),
-  ]);
-  return put.length > 0;
-}
-
+/** Changes a ticket. All that the call asks for is saved at once, or nothing is: an agent can be refused a status or a repo. */
 export async function updateWorkItem(
   db: Db,
   workspaceId: string,
@@ -208,6 +195,9 @@ export async function updateWorkItem(
     .get();
   if (!item) throw new Error("Work item not found");
   validate(change);
+  for (const field of ["title", "body"] as const) {
+    if (typeof (change[field] ?? "") !== "string") throw new Error(`Invalid ${field}: it has to be text`);
+  }
   const parentId = await parentOf(db, workspaceId, change.parentId);
   if (parentId === item.id) throw new Error("Parent not found");
   await assertAssignee(db, workspaceId, change.assigneeId);
@@ -216,11 +206,6 @@ export async function updateWorkItem(
   const column = change.columnId ? await findColumn(db, workspaceId, String(change.columnId)) : undefined;
   if (column && column.teamId !== (team?.id ?? item.teamId)) throw new Error("Invalid column: it belongs to another team");
   if (column && change.status && column.status !== change.status) throw new Error(`Invalid column: ${column.name} isn't a column for ${change.status}`);
-  const number = team && (await moveToTeam(db, item, team, actor));
-  // Of the ticket's own status, a column is only another place for it. Else the ticket gets the column's status.
-  const status = column && !change.status && !(await putInColumn(db, item, column, actor)) ? column.status : change.status;
-  // First, as an agent can be refused this. With a status it is written together with that.
-  if (repo !== undefined && !status) await setTicketRepo(db, item, repo?.id ?? null, actor);
   // Undefined leaves a column out, so what someone else saved since the item was read stays.
   const fields = {
     title: change.title?.trim() || undefined,
@@ -232,17 +217,23 @@ export async function updateWorkItem(
     type: change.type || undefined,
     ...merge?.fields,
   };
-  const edited: { status: string; says?: string; was?: string } = status
-    ? await setStatus(db, item, status, actor, {
-        fields,
-        column: column?.id,
-        repo,
-        onlyIf: merge?.onlyIf,
-        also: (still, { status: from }, status) => ({
-          adds: status === from ? [] : [insertIf(db, activity, activityRow(item, actor.name, "status", `Moved to ${COLUMN_NAMES[status as WorkStatus].toLowerCase()}`), still)],
-        }),
-      })
-    : (await db.update(workItems).set({ ...fields, updatedAt: now() }).where(eq(workItems.id, item.id)).returning({ status: workItems.status }))[0];
+  let status = change.status;
+  let edited: { status: string; says?: string; was?: string; number?: string } | null = null;
+  if (!status) {
+    edited = await changeTicket(db, item, { team, repo, column, fields }, actor);
+    // A column of the status it has is only another place for it. With any other it gets that column's status.
+    if (!edited) status = column!.status;
+  }
+  edited ??= await setStatus(db, item, status!, actor, {
+    fields,
+    column: column?.id,
+    team,
+    repo,
+    onlyIf: merge?.onlyIf,
+    also: (still, { status: from }, status) => ({
+      adds: status === from ? [] : [insertIf(db, activity, activityRow(item, actor.name, "status", `Moved to ${COLUMN_NAMES[status as WorkStatus].toLowerCase()}`), still)],
+    }),
+  });
   if (change.assigneeId !== undefined && change.assigneeId !== item.assigneeId) {
     const assignee = change.assigneeId
       ? await db.select().from(users).where(eq(users.id, change.assigneeId)).get()
@@ -271,5 +262,5 @@ export async function updateWorkItem(
       href: `/app/work/${item.id}`,
     });
   }
-  return { ...edited, number };
+  return edited;
 }

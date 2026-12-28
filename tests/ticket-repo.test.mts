@@ -7,9 +7,16 @@ import { startRelay } from "./support/relay.mts";
 const { handleApi } = await import("../apps/web/src/lib/api.ts");
 const { getDb } = await import("../apps/web/src/db/index.ts");
 const { workItems } = await import("../apps/web/src/db/schema.ts");
-const { setTicketRepo } = await import("../apps/web/src/lib/ticket-repo.ts");
+const { changeTicket } = await import("../apps/web/src/lib/ticket-change.ts");
+const { repoOf } = await import("../apps/web/src/lib/ticket-repo.ts");
 const { createWorkItem, updateWorkItem } = await import("../apps/web/src/lib/work.ts");
 const { fileFollowUp } = await import("../apps/web/src/lib/follow-ups.ts");
+
+/** Gives a ticket another repo, or none, and nothing else. Returns the ticket as it is after that. */
+async function setTicketRepo(db: any, { id, workspaceId }: { id: string; workspaceId: string }, repoId: string | null, by: any) {
+  await changeTicket(db, { id }, { repo: await repoOf(db, workspaceId, repoId) }, by);
+  return ((await db.select().from(workItems)) as Array<typeof workItems.$inferSelect>).find((one) => one.id === id)!;
+}
 
 const HEAD = "a".repeat(40);
 const ONLY_A_PERSON = "Nothing was saved: only a person can change or remove a ticket's repo, in the app.";

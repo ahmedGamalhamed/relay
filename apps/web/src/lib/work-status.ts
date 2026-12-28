@@ -11,6 +11,8 @@ import { handoffWrites, type WrittenHandoff } from "./handoff";
 import { now } from "./ids";
 import { ownChecks, type RepoRow } from "./repos";
 import { cut, decideLast, decideProof, fewChecks, isFailure, isNotHere, NO_PROOF, NOT_ARRIVED, placeOf, UNSURE, type Proof } from "./proof";
+import { ownKey, teamChange, teamToGoTo } from "./team-moves";
+import { written as writtenNumber, type Team } from "./teams";
 import { repoChange, repoOfWork, repoRefusal } from "./ticket-repo";
 import type { WorkRow } from "./work";
 
@@ -20,7 +22,7 @@ import type { WorkRow } from "./work";
  * task by its number.
  */
 export type By = { type: "agent" | "human"; name: string; byNumber?: boolean } | { type: "merge"; name: string; pr: number | null; head?: string };
-type Change = Partial<Omit<typeof workItems.$inferInsert, "id" | "status" | "proof" | "builtBy">>;
+export type Change = Partial<Omit<typeof workItems.$inferInsert, "id" | "status" | "proof" | "builtBy">>;
 
 /** The item is no longer as the caller read it, so nothing was written. */
 export class WorkChanged extends Error {}
@@ -51,13 +53,14 @@ const sendsForNumbers = sql<number>`(agent_runs.stopped IS 'ended' OR agent_runs
 
 /**
  * What is known about a task: who has claimed it, newest first, and the runs and checks that count in the repo it has now.
- * `to` is the repo it gets with this change, and then it is the task as it will be there.
+ * `to` is the repo it gets with this change, and then it is the task as it will be there. `team` is the team it goes to.
  */
-async function readTask(db: Db, { id }: WorkRow, by?: By, to?: RepoRow | null) {
+async function readTask(db: Db, { id }: WorkRow, by?: By, to?: RepoRow | null, team?: Pick<Team, "id">) {
   const repoId = to === undefined ? sql`(SELECT project_id FROM work_items WHERE id = ${id})` : sql`${to?.id ?? null}`;
-  const [[current], [repo], allRuns, allChecks, sessionRows] = await db.batch([
-    db.select({ item: workItems, was: asRead(id).as("as_read"), triage, needsProof: needsProof(repoId) }).from(workItems).where(eq(workItems.id, id)),
+  const [[current], [repo], [target], allRuns, allChecks, sessionRows] = await db.batch([
+    db.select({ item: workItems, was: asRead(id).as("as_read"), triage, key: ownKey, needsProof: needsProof(repoId) }).from(workItems).where(eq(workItems.id, id)),
     db.select().from(repos).where(eq(repos.id, repoId)),
+    teamToGoTo(db, team?.id),
     db
       .select({ run: agentRuns, firstClaim, sendsForNumbers })
       .from(agentRuns)
@@ -66,6 +69,7 @@ async function readTask(db: Db, { id }: WorkRow, by?: By, to?: RepoRow | null) {
     db.select().from(sessions).where(eq(sessions.workItemId, id)).orderBy(desc(sessions.startedAt), sql`rowid DESC`),
   ]);
   if (!current) throw new Error("Work item not found");
+  if (team && !target) throw new Error("Team not found");
   const notAllowed = to === undefined || !by ? undefined : repoRefusal(current.item, to, by);
   const change = to === undefined || !by || notAllowed ? null : repoChange(db, current.item, to, by);
   const item: WorkRow = { ...current.item, ...change?.fields };
@@ -77,7 +81,9 @@ async function readTask(db: Db, { id }: WorkRow, by?: By, to?: RepoRow | null) {
   return {
     item,
     was: current.was,
-    triage: current.triage === null || Boolean(current.triage),
+    triage: target?.triage ?? (current.triage === null || Boolean(current.triage)), // of the team it will be in
+    target,
+    move: target && by ? teamChange(db, current.item, current.key, target, by) : null,
     change,
     notAllowed, // why they can't give it that repo
     needsProof: Boolean(current.needsProof),
@@ -325,6 +331,7 @@ type Writes = { adds: BatchItem<"sqlite">[]; ends?: BatchItem<"sqlite">[] };
 type Options = {
   fields?: Change; // other columns to change with it
   column?: string; // the column it goes to, if that is one of its team's for the status
+  team?: Pick<Team, "id">; // the team it goes to with it
   repo?: RepoRow | null; // the repo it gets with it, or null to take it out of its repo
   onlyIf?: SQL; // one more condition on the item for writing it. When it doesn't hold, this throws WorkChanged.
   stays?: string; // an item that has this status by then keeps it, and nothing is written
@@ -339,19 +346,20 @@ type Options = {
  *
  * Another call can change the task between the reading and the writing. So everything is written at once, and only if
  * the task is still as it was read. If it isn't, it is read and judged again. `says` tells an agent about the verdict,
- * `was` is the status it had, and `status` the one it has now, which isn't always the one asked for.
+ * `was` is the status it had, and `status` the one it has now, which isn't always the one asked for. `number` is the one it
+ * has in `team`, if that is given.
  */
 export async function setStatus(
   db: Db,
   item: WorkRow,
   asked: string,
   by: By,
-  { fields, column, repo, onlyIf, stays, also, instead = "" }: Options = {},
-): Promise<{ status: string; proof: Proof | null; says?: string; was: string }> {
+  { fields, column, team, repo, onlyIf, stays, also, instead = "" }: Options = {},
+): Promise<{ status: string; proof: Proof | null; says?: string; was: string; number?: string }> {
   for (let tries = 0; tries < TRIES; tries++) {
-    const task = await readTask(db, item, by, repo);
-    const status = landing(task, asked); // by the team it is in now
-    const { change, notAllowed } = task;
+    const task = await readTask(db, item, by, repo, team);
+    const status = landing(task, asked);
+    const { change, move, target, notAllowed } = task;
     if (notAllowed) {
       await useUpCheck(db, task);
       throw notAllowed;
@@ -365,10 +373,10 @@ export async function setStatus(
       await useUpCheck(db, task);
       throw refused;
     }
-    const unchanged = sql`${asRead(item.id)} IS ${task.was}`;
+    const unchanged = and(sql`${asRead(item.id)} IS ${task.was}`, move?.holds)!;
     const still = onlyIf ? sql`(${unchanged} AND EXISTS (SELECT 1 FROM work_items WHERE id = ${item.id} AND ${onlyIf}))` : unchanged;
     const more: Writes = (await also?.(still, task.item, status)) ?? { adds: [] };
-    const adds = [...(change?.adds(still) ?? []), ...more.adds];
+    const adds = [...(move?.adds(still) ?? []), ...(change?.adds(still) ?? []), ...more.adds];
     const ends = [...(change?.ends ?? []), ...(more.ends ?? [])];
     const updatedAt = now();
     // A merge that releases a built task leaves its verdict and only adds itself.
@@ -378,9 +386,9 @@ export async function setStatus(
     };
     const update = db
       .update(workItems)
-      .set({ ...givenStatus(status, column), ...fields, ...change?.set, ...verdict, updatedAt })
+      .set({ ...givenStatus(status, { column, teamId: team?.id }), ...fields, ...change?.set, ...move?.set, ...verdict, updatedAt })
       .where(and(eq(workItems.id, item.id), still))
-      .returning({ id: workItems.id });
+      .returning({ number: workItems.number });
     // A status check is good for one call. After the update, which no longer finds the task as it was read.
     const useCheck = db
       .update(agentRuns)
@@ -392,8 +400,8 @@ export async function setStatus(
         ),
       );
     const writes = [...adds, update, useCheck, ...ends] as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]];
-    const written = (await db.batch(writes)) as unknown[][];
-    if (written[adds.length].length) return { status, proof, says, was: task.item.status };
+    const [saved] = ((await db.batch(writes)) as unknown as Array<Array<{ number: number | null }>>)[adds.length];
+    if (saved) return { status, proof, says, was: task.item.status, ...(target && { number: writtenNumber(target.key, saved.number)! }) };
     if (onlyIf) throw new WorkChanged("Work item changed");
   }
   throw new Error(KEEPS_CHANGING);
