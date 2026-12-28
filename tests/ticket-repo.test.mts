@@ -297,10 +297,99 @@ test("a session from before the change doesn't move the ticket either, with its 
   merge();
   await look();
   assert.deepEqual([row(id).status, row(id).merged_pr], ["active", null]);
-  // A handoff written after it, outside of that session, is about the new repo.
+  // Nor when its agent sends the handoff again, though that one is newer than the change and has no session.
+  await handOff(id);
+  await look();
+  assert.deepEqual([row(id).status, row(id).merged_pr], ["active", null]);
+  // Once someone claimed the ticket in the new repo, it counts.
+  await claim(id);
+  await handOff(id, { gitBranch: undefined });
+  await look();
+  assert.deepEqual([row(id).status, row(id).merged_pr], ["built", 34]);
+});
+
+test("a handoff on a ticket that nobody claimed is about the repo the ticket has then", async () => {
+  const { make, patch, row, app, old, handOff, merge, look } = await setup();
+  const id = await make(old, { status: "active" });
+  await handOff(id);
+  await patch(id, { repoId: app });
+  merge();
+  await look();
+  assert.deepEqual([row(id).status, row(id).merged_pr], ["active", null]);
   await handOff(id);
   await look();
   assert.deepEqual([row(id).status, row(id).merged_pr], ["built", 34]);
+});
+
+test("a handoff corrected before the ticket had a repo counts once it has one", async () => {
+  const { make, patch, row, app, claim, handOff, merge, look } = await setup();
+  const id = await make();
+  await claim(id);
+  await handOff(id, { gitBranch: undefined });
+  await handOff(id);
+  await patch(id, { repoId: app });
+  merge();
+  await look();
+  assert.deepEqual([row(id).status, row(id).merged_pr], ["built", 34]);
+});
+
+test("a verdict from before the ticket had a repo doesn't count in one that lists checks", async () => {
+  /** Built and Verified by `pnpm test`, without a repo. */
+  const built = async (settings: Record<string, unknown>) => {
+    const kit = await setup();
+    const id = await kit.make();
+    await kit.worked(id);
+    await kit.markBuilt(id);
+    assert.equal(kit.verdict(id), "verified");
+    await kit.settings("app", settings);
+    return { ...kit, id };
+  };
+  const strict = { requireProof: true, requiredChecks: ["pnpm lint"] };
+  {
+    const { db, item, id, app, agent, call, row, verdict } = await built(strict);
+    const set = await setTicketRepo(db, await item(id), app, agent);
+    assert.deepEqual([set.status, JSON.parse(set.proof!).verdict, set.builtBy], ["built", "none", null]);
+    assert.match((await call("update_work", { id, status: "released" })).error!, /requires proof/);
+    assert.deepEqual([row(id).status, verdict(id)], ["built", "none"]);
+  }
+  {
+    const { db, id, app, agent, human, workspaceId, row, verdict } = await built(strict);
+    assert.match(await error(updateWorkItem(db, workspaceId, id, agent, { repoId: app, status: "released" })), /requires proof/);
+    assert.deepEqual([row(id).project_id, row(id).status, verdict(id)], [null, "built", "verified"]);
+    // A person releases it, and it isn't called Verified.
+    await updateWorkItem(db, workspaceId, id, human, { repoId: app, status: "released" });
+    assert.deepEqual([row(id).project_id, row(id).status, verdict(id)], [app, "released", "none"]);
+  }
+  {
+    const { id, app, patch, merge, look, row, verdict } = await built({ ...strict, mergeReleases: "yes" });
+    await patch(id, { repoId: app });
+    merge();
+    await look();
+    assert.deepEqual([row(id).status, row(id).merged_pr, verdict(id)], ["released", 34, "none"]);
+  }
+  {
+    // One that lists none asks for nothing that the verdict wasn't given on.
+    const { db, item, id, app, agent, call, row, verdict } = await built({ requireProof: true });
+    await setTicketRepo(db, await item(id), app, agent);
+    assert.equal(verdict(id), "verified");
+    assert.equal((await call("update_work", { id, status: "released" })).error, undefined);
+    assert.deepEqual([row(id).status, verdict(id)], ["released", "verified"]);
+  }
+});
+
+test("a refused change of repo uses up the status check that came with it", async () => {
+  const { db, make, row, all, agent, app, old, workspaceId, settings, worked, send, call, markBuilt } = await setup();
+  await settings("app", { requireProof: true });
+  const id = await make(app);
+  await worked(id);
+  await send({ before: id, state: state() });
+  assert.ok(all("SELECT status_check_at FROM agent_runs")[0].status_check_at);
+  assert.equal(await error(updateWorkItem(db, workspaceId, id, agent, { repoId: old, status: "built" })), ONLY_A_PERSON);
+  assert.equal(all("SELECT status_check_at FROM agent_runs")[0].status_check_at, null);
+  assert.match((await call("mark_built", { id })).error!, /requires proof/);
+  assert.deepEqual([row(id).project_id, row(id).status], [app, "active"]);
+  // With one of its own it goes through.
+  assert.equal((await markBuilt(id)).error, undefined);
 });
 
 test("one session that claimed the ticket in both repos proves it only with the checks of the second", async () => {

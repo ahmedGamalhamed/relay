@@ -11,7 +11,7 @@ import { handoffWrites, type WrittenHandoff } from "./handoff";
 import { now } from "./ids";
 import { ownChecks, type RepoRow } from "./repos";
 import { cut, decideLast, decideProof, fewChecks, isFailure, isNotHere, NO_PROOF, NOT_ARRIVED, placeOf, UNSURE, type Proof } from "./proof";
-import { repoChange, repoOfWork } from "./ticket-repo";
+import { repoChange, repoOfWork, repoRefusal } from "./ticket-repo";
 import type { WorkRow } from "./work";
 
 /**
@@ -63,16 +63,19 @@ async function readTask(db: Db, { id }: WorkRow, by?: By, to?: RepoRow | null) {
     db.select().from(sessions).where(eq(sessions.workItemId, id)).orderBy(desc(sessions.startedAt), sql`rowid DESC`),
   ]);
   if (!current) throw new Error("Work item not found");
-  const change = to === undefined || !by ? null : repoChange(db, current.item, to, by);
+  const notAllowed = to === undefined || !by ? undefined : repoRefusal(current.item, to, by);
+  const change = to === undefined || !by || notAllowed ? null : repoChange(db, current.item, to, by);
   const item: WorkRow = { ...current.item, ...change?.fields };
   // As sessionsFollow writes it.
   const claims = change && current.item.repoId === null ? sessionRows.map((row) => ({ ...row, repoId: row.repoId ?? item.repoId })) : sessionRows;
-  const counts = (session: (typeof claims)[number] | undefined, at: number) => repoOfWork(item, session, at) === item.repoId;
+  const elsewhere = claims.length > 0 && claims[0].repoId !== item.repoId;
+  const counts = (session: (typeof claims)[number] | undefined, at: number) => repoOfWork(item, session, at, elsewhere) === item.repoId;
   const everyRun = allRuns.map(readRun);
   return {
     item,
     was: current.was,
     change,
+    notAllowed, // why they can't give it that repo
     needsProof: Boolean(current.needsProof),
     required: repo ? ownChecks(repo) : [], // the repo's own checks
     claims,
@@ -84,7 +87,7 @@ async function readTask(db: Db, { id }: WorkRow, by?: By, to?: RepoRow | null) {
       return counts(claims.find((session) => session.id === claim?.session), check.ranAt);
     }),
     /** Whether the last claim was in the repo the task has now. */
-    claimedHere: claims.length > 0 && counts(claims[0], claims[0].startedAt),
+    claimedHere: claims.length > 0 && !elsewhere,
   };
 }
 
@@ -350,7 +353,11 @@ export async function setStatus(
   const status = await landingOf(db, item, asked);
   for (let tries = 0; tries < TRIES; tries++) {
     const task = await readTask(db, item, by, repo);
-    const { change } = task;
+    const { change, notAllowed } = task;
+    if (notAllowed) {
+      await useUpCheck(db, task);
+      throw notAllowed;
+    }
     if (task.item.status === stays) {
       await useUpCheck(db, task);
       return { ...decide(task, stays, by, instead), status: stays, was: stays };

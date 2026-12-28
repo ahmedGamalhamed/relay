@@ -7,7 +7,7 @@ import { asRead, KEEPS_CHANGING, TRIES } from "./as-read";
 import { activityRow, insertIf } from "./handoff";
 import { now } from "./ids";
 import { NO_PROOF } from "./proof";
-import type { RepoRow } from "./repos";
+import { ownChecks, type RepoRow } from "./repos";
 import type { WorkRow } from "./work";
 import type { By } from "./work-status";
 
@@ -15,11 +15,19 @@ const ONLY_A_PERSON = "Nothing was saved: only a person can change or remove a t
 
 /**
  * The repo that a piece of work on a ticket was done in: the one of its session. Work without a session was in the repo
- * the ticket has, unless that changed since. Then it is undefined, as nobody can tell. Work counts for the ticket when
- * this is the ticket's own repo, so null for a ticket without one.
+ * the ticket has, unless that changed since, or the ticket's last session was `elsewhere`, in another repo: an agent can
+ * send its handoff again after the change. Then it is undefined, as nobody can tell. Work counts for the ticket when this
+ * is the ticket's own repo, so null for a ticket without one.
  */
-export const repoOfWork = (ticket: Pick<WorkRow, "repoId" | "repoChangedAt">, session: { repoId: string | null } | undefined, at: number) =>
-  session ? session.repoId : ticket.repoChangedAt === null || at > ticket.repoChangedAt ? ticket.repoId : undefined;
+export function repoOfWork(
+  { repoId, repoChangedAt }: Pick<WorkRow, "repoId" | "repoChangedAt">,
+  session: { repoId: string | null } | undefined,
+  at: number,
+  elsewhere: boolean,
+) {
+  if (session) return session.repoId;
+  return repoChangedAt === null || (at > repoChangedAt && !elsewhere) ? repoId : undefined;
+}
 
 /** The workspace's repo with this id. Null for none. */
 export async function repoOf(db: Db, workspaceId: string, repoId: string | null | undefined): Promise<RepoRow | null> {
@@ -46,16 +54,26 @@ type RepoChange = {
   ends: BatchItem<"sqlite">[]; // after it
 };
 
+/** Why they can't give the ticket this repo, if so. An agent can only set one that is missing. */
+export const repoRefusal = (item: WorkRow, repo: RepoRow | null, by: By) =>
+  by.type === "human" || item.repoId === null || item.repoId === (repo?.id ?? null) ? undefined : new Error(ONLY_A_PERSON);
+
 /**
  * What to write when a ticket goes to another repo, or to none. Null when it is there already. What was known about the
- * old repo, the verdict and the merge, is cleared, and the status stays. Throws for an agent, unless there was no repo.
+ * old repo, the verdict and the merge, is cleared, and the status stays. A ticket without a repo keeps its verdict in the
+ * one it gets, unless that lists checks, which nobody asked for when it was given. Throws what repoRefusal gives.
  */
 export function repoChange(db: Db, item: WorkRow, repo: RepoRow | null, by: By): RepoChange | null {
   const repoId = repo?.id ?? null;
   if (item.repoId === repoId) return null;
   const adds = (body: string) => (still: SQL) => [insertIf(db, activity, activityRow(item, by.name, "repo", body), still)];
-  if (item.repoId === null) return { fields: { repoId }, set: { repoId }, adds: adds(`Repo set to ${repo!.name}`), ends: [sessionsFollow(db, item.id)] };
-  if (by.type !== "human") throw new Error(ONLY_A_PERSON);
+  const refused = repoRefusal(item, repo, by);
+  if (refused) throw refused;
+  const noVerdict = ["built", "released"].includes(item.status) && { proof: JSON.stringify(NO_PROOF) };
+  if (item.repoId === null) {
+    const fields = { repoId, ...(ownChecks(repo!).length > 0 && noVerdict) };
+    return { fields, set: fields, adds: adds(`Repo set to ${repo!.name}`), ends: [sessionsFollow(db, item.id)] };
+  }
   const fields = {
     repoId,
     repoChangedAt: now(),
@@ -65,7 +83,7 @@ export function repoChange(db: Db, item: WorkRow, repo: RepoRow | null, by: By):
     mergeActed: null,
     mergeBasis: null,
     mergeCheckedAt: null,
-    ...(["built", "released"].includes(item.status) && { proof: JSON.stringify(NO_PROOF) }),
+    ...noVerdict,
   };
   // Handoffs written within a millisecond are dated later than they were. None of those from before may look newer.
   const repoChangedAt = sql`max(${fields.repoChangedAt}, coalesce((SELECT max(created_at) FROM handoffs WHERE work_item_id = ${item.id}), 0))`;

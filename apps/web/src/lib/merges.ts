@@ -108,6 +108,9 @@ async function readTickets(db: Db, workspaceId: string, repoIds: string[]): Prom
           // Named apart from the handoff's id and the ticket's repo.
           sessionId: sql<string | null>`${sessions.id}`.as("claim_id"),
           sessionRepoId: sql<string | null>`${sessions.repoId}`.as("claim_repo"),
+          // Whether the ticket's last session was in another repo. That only matters once its repo has changed.
+          elsewhere: sql<number | null>`CASE WHEN ${workItems.repoChangedAt} IS NOT NULL THEN (SELECT last.project_id IS NOT ${workItems.repoId}
+            FROM sessions last WHERE last.work_item_id = ${workItems.id} ORDER BY last.started_at DESC, last.rowid DESC LIMIT 1) END`.as("elsewhere"),
           branch: handoffs.gitBranch,
           commit: handoffs.gitCommit,
           remaining: handoffs.remaining,
@@ -141,9 +144,9 @@ async function readTickets(db: Db, workspaceId: string, repoIds: string[]): Prom
     .orderBy(asc(sessions.startedAt), sql`${sessions}.rowid`);
   const [allHandoffs, checkpointRows, sessionRows] = await Promise.all([handedOff.then((found) => found.flat()), committed, holding]);
   // `repoId` is the repo that the work was done in.
-  const handoffRows = allHandoffs.map(({ ticketRepoId, repoChangedAt, sessionId, sessionRepoId, ...one }) => ({
+  const handoffRows = allHandoffs.map(({ ticketRepoId, repoChangedAt, sessionId, sessionRepoId, elsewhere, ...one }) => ({
     ...one,
-    repoId: repoOfWork({ repoId: ticketRepoId, repoChangedAt }, sessionId ? { repoId: sessionRepoId } : undefined, one.at),
+    repoId: repoOfWork({ repoId: ticketRepoId, repoChangedAt }, sessionId ? { repoId: sessionRepoId } : undefined, one.at, Boolean(elsewhere)),
   }));
   const repoOfTicket = new Map(candidates.map((row) => [row.id, row.repoId]));
   const counts = (one: { workItemId: string | null; repoId?: string | null }) => one.repoId === repoOfTicket.get(one.workItemId ?? "");
