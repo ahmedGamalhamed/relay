@@ -328,7 +328,7 @@ export async function sessionBrief(
   // Only open_project saves the address, and without it a claim in this folder never gives a ticket this repo.
   const lacksAddress = !readOnly && start.repo && !withAddress(repos, start.repo) && repo === pickRepo(repos, { repoUrl: start.repo });
   const opened = lacksAddress
-    ? "It was found by its name alone: the repo here has no git address yet, and open_project with this folder's remote gives it one."
+    ? "It was found by its name alone, so it may be another repo. If it is this folder's, open_project with the folder's remote gives it that address; if you can't tell, ask the person."
     : "open_project has already run: don't call it again.";
   const head = [
     `Versolle brief for ${shortTitle(repo.name)}. ${opened} The repo's slug is "${repo.slug}".`,

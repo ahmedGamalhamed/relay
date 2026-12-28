@@ -539,7 +539,7 @@ test("the brief of a repo found by its name alone says that open_project gives i
   const repo = "https://github.com/acme/docs";
   const RAN = "open_project has already run: don't call it again.";
   const NO_ADDRESS =
-    "Versolle brief for Docs. It was found by its name alone: the repo here has no git address yet, and open_project with this folder's remote gives it one. The repo's slug is \"docs\".";
+    "Versolle brief for Docs. It was found by its name alone, so it may be another repo. If it is this folder's, open_project with the folder's remote gives it that address; if you can't tell, ask the person. The repo's slug is \"docs\".";
   for (const source of ["startup", "compact"]) {
     const { text } = await start(token, { repo, source });
     assert.ok(text.startsWith(NO_ADDRESS), text);
