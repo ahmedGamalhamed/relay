@@ -41,6 +41,7 @@ import {
 } from "./auth";
 import { isReadOnly, READ_ONLY_REFUSAL } from "./access";
 import { recordActivity } from "./activity";
+import { addColumn, columnsOf, deleteColumn, findColumn, updateColumn } from "./columns";
 import { notifyUser } from "./notify";
 import { getWorkspaceBrief } from "./brief";
 import {
@@ -80,7 +81,8 @@ import {
   workspacePaymentOverdue,
 } from "./paddle";
 import { siteName } from "./site";
-import { firstTeamWrites, joinTeam, keyOfTicket, numbering, teamsOf, ticketFrom, ticketId, written } from "./teams";
+import { deleteTeam } from "./team-moves";
+import { createTeam, findTeam, firstTeamWrites, joinTeam, keyOfTicket, leaveTeam, numbering, teamsFor, teamsOf, ticketFrom, ticketId, updateTeam, written } from "./teams";
 import { getNote, listNotes, removeNote, saveNote, TOPIC_FULL } from "./notes";
 import { writeContext, writeRule } from "./pages";
 import { listTopics, removeTopic, saveTopic, TOPIC_REMOVED, TOPICS_FULL, updateTopic } from "./topics";
@@ -113,8 +115,23 @@ async function withFollows(db: Awaited<ReturnType<typeof getDb>>, workspaceId: s
   return items.map((item) => ({ ...publicWork(numbered(item)), follows: origins.get(item.followsId || "") || null }));
 }
 
-// Of each finished status, the tickets that a repo's page gets. Their number only grows.
+// Of each finished status, the tickets that a repo's or a team's page gets. Their number only grows.
 const CLOSED_SHOWN = 50;
+
+/** The tickets for the page of a repo or a team: the open ones, the latest finished ones, and how many of those there are. */
+async function pageItems(db: Awaited<ReturnType<typeof getDb>>, workspaceId: string, where: { repoId: string } | { teamId: string }) {
+  const latest = (status: WorkStatus) => readWork(db, workspaceId, [status], where).orderBy(desc(workItems.updatedAt)).limit(CLOSED_SHOWN);
+  const [open, released, dropped, closed] = await db.batch([
+    readWork(db, workspaceId, OPEN_STATUSES, where).orderBy(asAdded),
+    latest("released"),
+    latest("dropped"),
+    countWork(db, workspaceId, CLOSED_STATUSES, where),
+  ]);
+  return {
+    items: await withDetails(db, workspaceId, [...open, ...released, ...dropped]),
+    closed: { released: total(closed, "released"), dropped: total(closed, "dropped") },
+  };
+}
 
 // Lists don't show what was recorded for a handoff, and it can be long.
 const { facts: _, ...listedHandoff } = getTableColumns(handoffs);
@@ -536,6 +553,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         role: memberships.find((item) => item.workspaceId === row.id)?.role || "member",
       })),
       repos: repoRows.map(publicRepo),
+      teams: await teamsFor(db, user.workspaceId, user.id),
       members: memberRows.map((row) => ({
         ...row,
         user: memberUsers.find((item) => item.id === row.userId) || null,
@@ -641,21 +659,13 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!repo) return json({ error: "Project not found" }, 404);
 
     if (!rest && method === "GET") {
-      const where = { repoId: repo.id };
-      const latest = (status: WorkStatus) => readWork(db, user.workspaceId, [status], where).orderBy(desc(workItems.updatedAt)).limit(CLOSED_SHOWN);
-      const [open, released, dropped, closed] = await db.batch([
-        readWork(db, user.workspaceId, OPEN_STATUSES, where).orderBy(asAdded),
-        latest("released"),
-        latest("dropped"),
-        countWork(db, user.workspaceId, CLOSED_STATUSES, where),
-      ]);
-      const items = await withDetails(db, user.workspaceId, [...open, ...released, ...dropped]);
+      const { items, closed } = await pageItems(db, user.workspaceId, { repoId: repo.id });
       const brief = await getWorkspaceBrief(db, user.workspaceId, repo.id);
       const untracked = await untrackedRuns(db, user.workspaceId, repo.id, now() - FORGET_AFTER);
       const reply = await jsonWithTag(request, {
         repo: publicRepo(repo),
         items,
-        closed: { released: total(closed, "released"), dropped: total(closed, "dropped") },
+        closed,
         untracked,
         brief,
       });
@@ -687,6 +697,63 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         return json({ error: error instanceof Error ? error.message : "GitHub sync failed" }, 400);
       }
     }
+  }
+
+  if (route === "teams" && method === "GET") {
+    return json(await teamsFor(db, user.workspaceId, user.id));
+  }
+
+  if (route === "teams" && method === "POST") {
+    const { name, key, shipsCode } = await readJson<Parameters<typeof createTeam>[2]>(request);
+    return writeAs(async () => json(await createTeam(db, user.workspaceId, { name, key, shipsCode }, [user.id]), 201));
+  }
+
+  const teamMatch = route.match(/^teams\/([^/]+)(?:\/(.*))?$/);
+  if (teamMatch) {
+    const rest = teamMatch[2] || "";
+    if (!rest && method === "DELETE" && user.role !== "owner") return json({ error: "Only owners can delete a team" }, 403);
+    return writeAs(async () => {
+      const team = await findTeam(db, user.workspaceId, teamMatch[1]);
+      if (!rest && method === "GET") {
+        const { items, closed } = await pageItems(db, user.workspaceId, { teamId: team.id });
+        const reply = await jsonWithTag(request, { team, columns: await columnsOf(db, user.workspaceId, team.id), items, closed });
+        // As on Home, for the repos of the tickets that a merge can still move.
+        const waiting = items.filter((item) => !CLOSED_STATUSES.includes(item.status as WorkStatus));
+        waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(waiting.flatMap((item) => item.repoId ?? []))]));
+        return reply;
+      }
+      if (!rest && method === "PATCH") {
+        const { name, key, triage, position } = await readJson<Parameters<typeof updateTeam>[3]>(request);
+        return json(await updateTeam(db, user.workspaceId, team.id, { name, key, triage, position }, user));
+      }
+      if (!rest && method === "DELETE") {
+        const { moveTo } = await readJson<{ moveTo?: string }>(request).catch(() => ({}) as { moveTo?: string });
+        await deleteTeam(db, user.workspaceId, team.id, String(moveTo ?? ""), user);
+        return json({ ok: true });
+      }
+      if (rest === "members/me" && (method === "POST" || method === "DELETE")) {
+        await (method === "POST" ? joinTeam(db, user.workspaceId, team.id, user.id) : leaveTeam(db, user.workspaceId, team.id, user.id));
+        return json({ ok: true });
+      }
+      if (rest === "columns" && method === "POST") {
+        return json(await addColumn(db, team.id, await readJson<Parameters<typeof addColumn>[2]>(request)), 201);
+      }
+      return json({ error: "Not found" }, 404);
+    });
+  }
+
+  const columnMatch = route.match(/^columns\/([^/]+)$/);
+  if (columnMatch && (method === "PATCH" || method === "DELETE")) {
+    return writeAs(async () => {
+      const column = await findColumn(db, user.workspaceId, columnMatch[1]);
+      if (method === "DELETE") {
+        await deleteColumn(db, column.id);
+        return json({ ok: true });
+      }
+      const { name, position, hidden, status } = await readJson<Parameters<typeof updateColumn>[2] & { status?: string }>(request);
+      if (status !== undefined && status !== column.status) throw new Error("Invalid status: a column keeps the one it was made with");
+      return json(await updateColumn(db, column.id, { name, position, hidden }));
+    });
   }
 
   if (route === "context" && method === "GET") {
@@ -952,8 +1019,8 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!rest && method === "PATCH") {
       const body = await readJson<Parameters<typeof updateWorkItem>[4]>(request);
       return writeAs(async () => {
-        await updateWorkItem(db, user.workspaceId, item.id, { ...person(user), userId: user.id }, body);
-        return json({ ok: true });
+        const { number } = await updateWorkItem(db, user.workspaceId, item.id, { ...person(user), userId: user.id }, body);
+        return json({ ok: true, number });
       });
     }
 

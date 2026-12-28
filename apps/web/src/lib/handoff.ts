@@ -1,6 +1,5 @@
 import { and, desc, eq, getTableColumns, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
-import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import type { Db } from "../db";
 import { activity, agentRuns, checkpoints, handoffs, repos, sessions, teamKeys, workItems } from "../db/schema";
 import { addCommit, claimRefusal, FILE_LIMIT, gitDetails, latestGit, pickSession, recoveredHandoff, type Checkpoint, type Commit, type Left } from "./checkpoint";
@@ -8,6 +7,7 @@ import { broughtNothing, factReads, readFacts, stoppedNow, withLate, type Facts 
 import { repoKey } from "./github-url";
 import { id, now, parseJsonArray } from "./ids";
 import { givenStatus } from "./given-status";
+import { insertIf } from "./insert-if";
 import type { SeenCommit, State } from "./runs";
 import { keyOfTicket, written } from "./teams";
 
@@ -23,15 +23,6 @@ export function serializeHandoff(row: typeof handoffs.$inferSelect) {
     blockers: parseJsonArray(row.blockers),
     facts: row.facts ? (JSON.parse(row.facts) as Facts) : null,
   };
-}
-
-/**
- * An insert that does nothing unless the condition holds when it is written. Two requests at the same moment can both
- * read that a task is free, but only one of them can write it.
- */
-export function insertIf<T extends SQLiteTable>(db: Db, table: T, row: { [K in keyof T["$inferInsert"]]: T["$inferInsert"][K] | SQL }, condition: SQL) {
-  const values = Object.keys(getTableColumns(table)).map((name) => sql`${(row as Record<string, unknown>)[name] ?? null}`);
-  return db.insert(table).select(sql`SELECT ${sql.join(values, sql`, `)} WHERE ${condition}`);
 }
 
 export const activityRow = (item: { id: string; workspaceId: string }, actorName: string, kind: string, body: string) => ({

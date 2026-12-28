@@ -3,10 +3,12 @@ import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { live, rows } from "./support/databases.mts";
 import { startRelay } from "./support/relay.mts";
+import { samsTeams, scans } from "./support/teams.mts";
 
 const { handleApi } = await import("../apps/web/src/lib/api.ts");
 const { createDb } = await import("../apps/web/src/db/index.ts");
 const { ensureSchema } = await import("../apps/web/src/db/migrate.ts");
+const { columnsOf } = await import("../apps/web/src/lib/columns.ts");
 const { createTeam, insertNumbered, joinTeam, teamsOf, ticketId } = await import("../apps/web/src/lib/teams.ts");
 
 type Relay = ReturnType<typeof startRelay>;
@@ -677,4 +679,257 @@ test("a refusal names the id only where that helps", async () => {
   await other.ok("leave_handoff", { id: "SAM-1", summary: "Done", nextAction: "Ship" });
   assert.ok((await other.relay.call(other.token, "mark_built", { id: "SAM-1" })).error!.includes(`Name the task by its id, ${made.id}`));
   assert.ok(!(await other.relay.call(other.token, "mark_built", { id: made.id })).error!.includes("Name the task"));
+});
+
+// Managing teams.
+
+const TAKEN = (key: string) => `Invalid key: ${key} is or was another team's key`;
+
+test("a key is unique, former keys included, and can be changed back", async () => {
+  const { done, refused, ticket, all, first } = await samsTeams();
+  const { id } = await ticket();
+  assert.equal((await done("teams/SAM", "PATCH", { key: " eng " })).key, "ENG");
+  await done("teams", "POST", { name: "Design" });
+  assert.deepEqual(await refused("teams/DES", "PATCH", { key: "SAM" }), [400, TAKEN("SAM")]);
+  assert.deepEqual(await refused("teams/DES", "PATCH", { key: "eng" }), [400, TAKEN("ENG")]);
+  assert.deepEqual(await refused("teams", "POST", { name: "Sales", key: "SAM" }), [400, TAKEN("SAM")]);
+  for (const key of ["1AB", "TOOLONGKEY", "A-B", "", 7]) {
+    assert.deepEqual(await refused("teams/ENG", "PATCH", { key }), [400, "Invalid key: use 1 to 7 letters or digits, starting with a letter"], String(key));
+  }
+  for (const key of ["PLAT", "ENG", "ENG"]) {
+    assert.equal((await done(`teams/${first}`, "PATCH", { key })).key, key);
+    for (const number of ["SAM-1", "eng-1", "ENG-1"]) assert.deepEqual((({ id, number }) => [id, number])((await done(`work/${number}`)).item), [id, `${key}-1`], number);
+  }
+  assert.equal((await done("work/PLAT-1")).item.id, id);
+  assert.deepEqual(all("SELECT key, current FROM team_keys WHERE team_id = ? ORDER BY key", first), [{ key: "ENG", current: 1 }, { key: "PLAT", current: 0 }, { key: "SAM", current: 0 }]);
+  assert.equal((await ticket("Next")).number, "ENG-2");
+});
+
+test("a key that another team takes at the same moment changes nothing", async () => {
+  const { done, refused, rightBefore, all, workspace } = await samsTeams();
+  await done("teams", "POST", { name: "Design" });
+  const before = all("SELECT * FROM teams");
+  const other = rightBefore(/^insert into "team_keys"/i, () => all("INSERT INTO team_keys (workspace_id, team_id, key, current) VALUES (?, 'team_x', 'ENG', 0)", workspace));
+  assert.deepEqual(await refused("teams/DES", "PATCH", { key: "ENG", name: "Engineering" }), [400, TAKEN("ENG")]);
+  other();
+  assert.deepEqual(all("SELECT * FROM teams"), before);
+  assert.equal((await done("teams/DES")).team.key, "DES");
+});
+
+test("two teams made at once with one suggested key both get one, and a typed key goes to one of them", async () => {
+  const { workspace, db, all } = await samsTeams();
+  const made = await Promise.all(["Design", "Desk", "Desserts"].map((name) => createTeam(db, workspace, { name }, [])));
+  assert.deepEqual(made.map((team) => team.key).sort(), ["DES", "DES2", "DES3"]);
+  const typed = await Promise.allSettled(["Ops", "Operations"].map((name) => createTeam(db, workspace, { name, key: "OPS" }, [])));
+  assert.deepEqual(typed.map((one) => (one.status === "fulfilled" ? one.value.key : one.reason.message)).sort(), [TAKEN("OPS"), "OPS"]);
+  assert.equal(all("SELECT id FROM teams").length, 5);
+  assert.equal(all("SELECT id FROM board_columns").length, 40);
+});
+
+test("a team is found by its key, a former key or its id", async () => {
+  const { done, refused, first } = await samsTeams();
+  await done("teams/SAM", "PATCH", { key: "ENG" });
+  for (const given of ["ENG", "eng", "SAM", "sam", first]) assert.deepEqual((await done(`teams/${given}`)).team.id, first, given);
+  for (const given of ["DES", "team_x", "ENG-1"]) assert.deepEqual(await refused(`teams/${given}`, "GET"), [404, "Team not found"], given);
+});
+
+test("a team that ships no code starts with Blocked and Built hidden and Released called Done", async () => {
+  const { done, refused, all, relay } = await samsTeams();
+  const sales = await done("teams", "POST", { name: " Sales ", shipsCode: false });
+  assert.deepEqual({ ...sales, id: "" }, { id: "", name: "Sales", key: "SAL", triage: true, shipsCode: false, position: 1 });
+  const { columns } = await done("teams/SAL");
+  assert.deepEqual(columns.filter((column: any) => column.hidden).map((column: any) => column.name), ["Blocked", "Built"]);
+  assert.equal(columns.find((column: any) => column.status === "released").name, "Done");
+  // Whoever makes a team is in it.
+  assert.deepEqual(all("SELECT user_id FROM team_members WHERE team_id = ?", sales.id), [{ user_id: relay.user().id }]);
+  for (const name of ["", "  ", undefined, 5, "x".repeat(101)]) assert.equal((await refused("teams", "POST", { name }))[0], 400, String(name));
+  assert.equal((await refused("teams", "POST", { name: "Ops", shipsCode: "no" }))[0], 400);
+});
+
+test("a team is renamed, and what a change leaves out stays", async () => {
+  const { done, refused } = await samsTeams();
+  const before = (await done("teams/SAM")).team;
+  assert.deepEqual(await done("teams/SAM", "PATCH", { name: " Engineering " }), { ...before, name: "Engineering" });
+  assert.deepEqual(await done("teams/SAM", "PATCH", {}), { ...before, name: "Engineering" });
+  for (const change of [{ name: " " }, { name: 5 }, { triage: "no" }, { position: -1 }, { position: 1.5 }, { position: "2" }]) {
+    const [status, error] = await refused("teams/SAM", "PATCH", { name: "Not saved", ...change });
+    assert.equal(status, 400, JSON.stringify(change));
+    assert.match(error, /^Invalid (name|triage|position)/);
+  }
+  assert.equal((await done("teams/SAM")).team.name, "Engineering");
+});
+
+test("turning triage off moves its tickets to Backlog", async () => {
+  const { done, ticket, place, history, row } = await samsTeams();
+  const waiting = [(await ticket("One", { status: "inbox" })).id, (await ticket("Two", { status: "inbox" })).id];
+  const next = (await ticket("Three")).id;
+  await done("teams", "POST", { name: "Design" });
+  const theirs = (await ticket("Four", { status: "inbox" })).id;
+  await done(`work/${theirs}`, "PATCH", { team: "DES" });
+  const before = row(waiting[0]);
+  assert.equal((await done("teams/SAM", "PATCH", { triage: false })).triage, false);
+  for (const id of waiting) {
+    assert.deepEqual(place(id), ["backlog", "Backlog"]);
+    assert.deepEqual(history(id), ["Sam: Created task", "Sam: Moved to backlog"]);
+  }
+  assert.deepEqual({ ...row(waiting[0]), status: before.status, column_id: before.column_id }, before);
+  assert.deepEqual([place(next), history(next).length, place(theirs)], [["next", "Next"], 1, ["inbox", "Triage"]]);
+  // On again moves nothing back.
+  await done("teams/SAM", "PATCH", { triage: true });
+  assert.deepEqual(place(waiting[0]), ["backlog", "Backlog"]);
+});
+
+test("a ticket sent to Triage or created at the moment it is turned off lands in Backlog", async () => {
+  const { all, done, ok, ticket, place, history, rightBefore, first } = await samsTeams();
+  const off = () => all("UPDATE teams SET triage = 0 WHERE id = ?", first);
+  const { id } = await ticket();
+  const sent = rightBefore(/^update "work_items"/i, off);
+  assert.equal((await ok("update_work", { id, status: "inbox" })).status, "backlog");
+  sent();
+  assert.deepEqual(place(id), ["backlog", "Backlog"]);
+  assert.match(history(id).at(-1)!, /Moved to backlog$/);
+
+  await done("teams/SAM", "PATCH", { triage: true });
+  const created = rightBefore(/^insert into "work_items"/i, off);
+  const made = await ok("create_work", { project: "app", type: "task", title: "Found" });
+  created();
+  assert.equal(made.status, "backlog");
+  assert.deepEqual(place(made.id), ["backlog", "Backlog"]);
+});
+
+test("a team is put in another place among the teams, and a repo without a team stays with the one that was first", async () => {
+  const { done, all, app, first } = await samsTeams();
+  for (const name of ["Design", "Ops"]) await done("teams", "POST", { name });
+  const order = async () => (await done("teams")).map((team: any) => [team.key, team.position]);
+  assert.equal(all("SELECT team_id FROM projects")[0].team_id, null);
+  assert.equal((await done("teams/OPS", "PATCH", { position: 0 })).position, 0);
+  assert.deepEqual(await order(), [["OPS", 0], ["SAM", 1], ["DES", 2]]);
+  assert.equal(all("SELECT team_id FROM projects WHERE id = ?", app)[0].team_id, first);
+  await done("teams/OPS", "PATCH", { position: 1 });
+  assert.deepEqual(await order(), [["SAM", 0], ["OPS", 1], ["DES", 2]]);
+  await done("teams/SAM", "PATCH", { position: 99 });
+  assert.deepEqual(await order(), [["OPS", 0], ["DES", 1], ["SAM", 2]]);
+});
+
+test("anyone joins and leaves a team, and me says which are theirs and how many tickets wait there", async () => {
+  const { done, refused, ticket, relay, workspace, all } = await samsTeams();
+  await done("teams", "POST", { name: "Design" });
+  for (const title of ["One", "Two", "Three"]) await ticket(title, { status: "inbox" });
+  await done("work/SAM-3", "PATCH", { team: "DES" });
+  const teams = async () => (await done("me")).teams.map((team: any) => [team.key, team.mine, team.inTriage]);
+  assert.deepEqual(await teams(), [["SAM", true, 2], ["DES", true, 1]]);
+  const { id, ...rest } = (await done("me")).teams[1];
+  assert.deepEqual(rest, { name: "Design", key: "DES", triage: true, shipsCode: true, position: 1, mine: true, inTriage: 1 });
+  assert.deepEqual(await done("teams"), (await done("me")).teams);
+
+  for (let i = 0; i < 2; i++) await done("teams/DES/members/me", "DELETE");
+  // Another team's tickets aren't counted while they aren't in the sidebar.
+  assert.deepEqual(await teams(), [["SAM", true, 2], ["DES", false, 0]]);
+  await done("teams/SAM/members/me", "DELETE");
+  assert.deepEqual(await teams(), [["SAM", false, 2], ["DES", false, 1]], "in no team, all of them show");
+  for (let i = 0; i < 2; i++) await done("teams/des/members/me", "POST");
+  assert.deepEqual(await teams(), [["SAM", false, 0], ["DES", true, 1]]);
+  assert.deepEqual(await refused("teams/NONE/members/me", "POST"), [404, "Team not found"]);
+  assert.deepEqual(await refused("teams/NONE/members/me", "DELETE"), [404, "Team not found"]);
+
+  // Someone else's membership is their own.
+  await relay.devSignIn("ana@example.com", "Ana");
+  await relay.joinWorkspace(workspace);
+  assert.deepEqual(await teams(), [["SAM", false, 2], ["DES", false, 1]]);
+  await done("teams/SAM/members/me", "POST");
+  assert.equal(all("SELECT * FROM team_members WHERE team_id = ?", `team_${workspace}`).length, 1);
+});
+
+test("a plain member manages teams and columns, but deletes no team", async () => {
+  const { done, refused, relay, workspace, all } = await samsTeams();
+  await relay.devSignIn("ana@example.com", "Ana");
+  await relay.joinWorkspace(workspace);
+  await done("teams", "POST", { name: "Design" });
+  await done("teams/DES", "PATCH", { name: "Product design", triage: false });
+  const { id } = await done("teams/DES/columns", "POST", { name: "In review", status: "built" });
+  await done(`columns/${id}`, "PATCH", { name: "In QA" });
+  await done(`columns/${id}`, "DELETE");
+  assert.deepEqual(await refused("teams/DES", "DELETE", { moveTo: "SAM" }), [403, "Only owners can delete a team"]);
+  assert.equal(all("SELECT id FROM teams WHERE workspace_id = ?", workspace).length, 2);
+});
+
+test("another workspace's team or column is not found", async () => {
+  const { done, refused, relay, all, first, workspace } = await samsTeams();
+  await done("teams", "POST", { name: "Design" });
+  const { id: column } = await done("teams/DES/columns", "POST", { name: "Soon", status: "next" });
+  const tables = ["teams", "team_keys", "team_members", "board_columns", "work_items"];
+  const theirs = () => tables.map((table) => all(`SELECT * FROM ${table} WHERE workspace_id = ? ORDER BY 1, 2, 3`, workspace));
+  const before = theirs();
+  await relay.devSignIn("ana@example.com", "Ana");
+  const mine = await done("work", "POST", { type: "task", title: "Mine" });
+  for (const team of ["DES", first]) {
+    const asks: Array<[string, string, unknown?]> = [
+      [`teams/${team}`, "GET"], [`teams/${team}`, "PATCH", { name: "Mine" }], [`teams/${team}`, "DELETE", { moveTo: "ANA" }],
+      [`teams/${team}/members/me`, "POST"], [`teams/${team}/members/me`, "DELETE"], [`teams/${team}/columns`, "POST", { name: "X", status: "next" }],
+      [`work/${mine.id}`, "PATCH", { team }],
+    ];
+    for (const [path, method, body] of asks) assert.deepEqual(await refused(path, method, body), [404, "Team not found"], `${method} ${path}`);
+  }
+  await done("teams", "POST", { name: "Ops" });
+  assert.deepEqual(await refused("teams/OPS", "DELETE", { moveTo: first }), [404, "Team not found"]);
+  assert.deepEqual(await refused(`columns/${column}`, "PATCH", { name: "Mine" }), [404, "Column not found"]);
+  assert.deepEqual(await refused(`columns/${column}`, "DELETE"), [404, "Column not found"]);
+  assert.deepEqual(await refused(`work/${mine.id}`, "PATCH", { columnId: column }), [404, "Column not found"]);
+  assert.deepEqual(theirs(), before);
+  assert.deepEqual((await done("teams")).map((team: any) => team.key), ["ANA", "OPS"]);
+});
+
+test("a team's page has its columns, its open tickets of every repo, the 50 latest finished ones and how many there are", async () => {
+  const { done, ticket, all } = await samsTeams();
+  await done("teams", "POST", { name: "Design" });
+  const site = await done("repos", "POST", { name: "Site" });
+  const open = [(await ticket("One")).id, (await ticket("Two", { repoId: site.id, status: "inbox" })).id, (await ticket("Three", { repoId: null })).id];
+  const released: string[] = [];
+  for (let n = 0; n < 55; n++) released.push((await ticket(`Released ${n}`, { status: "released" })).id);
+  released.forEach((id, n) => all("UPDATE work_items SET updated_at = ? WHERE id = ?", n, id));
+  const dropped = (await ticket("Dropped", { status: "dropped" })).id;
+  const { id: theirs } = await ticket("Theirs");
+  await done(`work/${theirs}`, "PATCH", { team: "DES" });
+
+  const page = await done("teams/SAM");
+  assert.deepEqual(Object.keys(page), ["team", "columns", "items", "closed"]);
+  assert.deepEqual([page.team.key, page.columns.length, page.columns.every((column: any) => column.teamId === page.team.id)], ["SAM", 8, true]);
+  assert.deepEqual(page.items.map((item: any) => item.id), [...open, ...released.slice(5).reverse(), dropped]);
+  assert.deepEqual(page.closed, { released: 55, dropped: 1 });
+  assert.equal(page.items[0].number, "SAM-1");
+  assert.deepEqual((await done("teams/DES")).items.map((item: any) => item.id), [theirs]);
+});
+
+test("nothing on teams reads finished tickets it doesn't show, or goes through other customers' rows", async () => {
+  const { relay, done, ticket, plansOf, db, workspace } = await samsTeams();
+  await done("teams", "POST", { name: "Design" });
+  const { id: column } = await done("teams/DES/columns", "POST", { name: "Soon", status: "next" });
+  for (const status of ["inbox", "next", "released"]) await ticket(status, { status });
+  const asks: Array<[string, () => Promise<unknown>]> = [
+    ["me", () => done("me")],
+    ["the teams", () => done("teams")],
+    ["a team", () => done("teams/SAM")],
+    ["a key", () => done("teams/DES", "PATCH", { key: "UX", triage: false, position: 0 })],
+    ["joining", () => done("teams/DES/members/me", "POST")],
+    ["leaving", () => done("teams/DES/members/me", "DELETE")],
+    ["a column's place", () => done(`columns/${column}`, "PATCH", { name: "Later", position: 0 })],
+    ["another column", () => done(`work/SAM-2`, "PATCH", { team: "DES", columnId: column })],
+    ["a column gone", () => done(`columns/${column}`, "DELETE")],
+    ["another team", () => done("work/UX-1", "PATCH", { team: "SAM" })],
+    ["every column", () => columnsOf(db, workspace)],
+    ["a team gone", () => done("teams/UX", "DELETE", { moveTo: "SAM" })],
+  ];
+  // What was there before teams: members and tokens of a user, and so on.
+  const ours = /\b(teams|team_keys|team_members|board_columns|former_numbers|work_items)\b/;
+  for (const [name, ask] of asks) {
+    const plans = (await plansOf(ask)).filter(({ sql }) => ours.test(sql));
+    assert.ok(plans.length, name);
+    for (const { sql, plan } of plans) {
+      assert.deepEqual(scans(plan), [], `${name}\n${sql}\n${plan.join("\n")}`);
+      assert.deepEqual(plan.filter((step) => /work_items .*\(workspace_id=\?\)/.test(step)), [], `${name}\n${sql}`);
+    }
+  }
+  await relay.settled();
+  const page = (await plansOf(() => done("teams/SAM"))).filter(({ sql }) => /from "work_items"/.test(sql) && !/"work_items"\."id" (in|=)/.test(sql));
+  assert.ok(page.some(({ plan }) => plan.some((step) => /idx_work_team \(team_id=\? AND status=\?/.test(step))));
 });

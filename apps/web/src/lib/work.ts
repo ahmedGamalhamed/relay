@@ -3,11 +3,14 @@ import { COLUMN_NAMES, parseNumber, PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_
 import type { Db } from "../db";
 import { activity, members, users, workItems } from "../db/schema";
 import { recordActivity } from "./activity";
-import { landing } from "./columns";
-import { activityRow, insertIf } from "./handoff";
+import { KEEPS_CHANGING, TRIES } from "./as-read";
+import { findColumn, landing, type Column } from "./columns";
+import { activityRow } from "./handoff";
 import { id, now } from "./ids";
+import { insertIf } from "./insert-if";
 import { notifyUser } from "./notify";
-import { insertNumbered, teamsOf, ticketFrom, ticketId } from "./teams";
+import { moveToTeam } from "./team-moves";
+import { findTeam, insertNumbered, teamsOf, ticketFrom, ticketId } from "./teams";
 import { repoOf, setTicketRepo } from "./ticket-repo";
 import { firstVerdict, setStatus, type By } from "./work-status";
 
@@ -25,6 +28,10 @@ type Fields = {
   assigneeId?: string | null;
   repoId?: string | null; // null or empty for none
 };
+type Change = Fields & {
+  team?: string; // a key or an id
+  columnId?: string; // one of the team it is in, or goes to. One of another status is a change of status
+};
 
 /**
  * For the app: a ticket with its number as people write it, and without what only the merge check needs, which would make
@@ -40,15 +47,17 @@ export function assertAllowed(field: string, value: unknown, allowed: readonly s
 }
 
 /**
- * The workspace check for a query on one repo's tickets. With the plus, SQLite can't look them up by workspace, and so
- * go through the tickets of all its repos.
+ * The workspace check for a query on one repo's or team's tickets. With the plus, SQLite can't look them up by workspace,
+ * and so go through all of its tickets.
  */
 export const alsoInWorkspace = (workspaceId: string) => sql`+${workItems.workspaceId} = ${workspaceId}`;
 
-type Where = { repoId?: string; type?: string };
-const having = (workspaceId: string, statuses: readonly string[], { repoId, type }: Where) =>
+type Where = { repoId?: string; teamId?: string; type?: string };
+const having = (workspaceId: string, statuses: readonly string[], { repoId, teamId, type }: Where) =>
   and(
-    repoId === undefined ? eq(workItems.workspaceId, workspaceId) : and(alsoInWorkspace(workspaceId), eq(workItems.repoId, repoId)),
+    repoId === undefined && teamId === undefined ? eq(workItems.workspaceId, workspaceId) : alsoInWorkspace(workspaceId),
+    repoId === undefined ? undefined : eq(workItems.repoId, repoId),
+    teamId === undefined ? undefined : eq(workItems.teamId, teamId),
     inArray(workItems.status, statuses as string[]),
     type === undefined ? undefined : eq(workItems.type, type),
   );
@@ -116,8 +125,8 @@ export async function createWorkItem(
   workspaceId: string,
   actor: Actor,
   input: Fields & { type: string; title: string },
-  // Apart from input, which the app's request body fills: only fileFollowUp has checked this.
-  followsId: string | null = null,
+  // The ticket it follows. Apart from input, which the app's request body fills: only fileFollowUp has checked this.
+  follows: Pick<WorkRow, "id" | "teamId"> | null = null,
 ): Promise<WorkRow> {
   if (!input.type) throw new Error(`Invalid type: ${input.type || "(none)"}. Use one of ${WORK_TYPES.join(", ")}`);
   validate(input);
@@ -126,10 +135,9 @@ export async function createWorkItem(
   const repo = await repoOf(db, workspaceId, input.repoId);
   const parentId = await parentOf(db, workspaceId, input.parentId);
   await assertAssignee(db, workspaceId, input.assigneeId);
-  const [team] = await teamsOf(db, workspaceId);
   const created = now();
   // Triage holds what no person has looked at.
-  const status = landing(team, input.status || (actor.type === "human" ? "backlog" : "inbox"));
+  const status = input.status || (actor.type === "human" ? "backlog" : "inbox");
   const item = {
     id: id("wrk"),
     workspaceId,
@@ -143,7 +151,7 @@ export async function createWorkItem(
     severity: input.severity || (input.type === "issue" ? "medium" : null),
     assigneeId: input.assigneeId || null,
     createdBy: actor.userId,
-    followsId,
+    followsId: follows?.id ?? null,
     mergedAt: null,
     mergedPr: null,
     mergedUrl: null,
@@ -152,12 +160,17 @@ export async function createWorkItem(
     mergeCheckedAt: null,
     createdAt: created,
     updatedAt: created,
-    teamId: team.id,
     repoChangedAt: null,
     ...(await firstVerdict(db, workspaceId, repo, status, actor)),
   };
-  await insertNumbered(db, item);
-  // Read again for the number and the column it got.
+  // A follow-up is in the team of its ticket. One that is deleted in between takes no ticket, so then it is another.
+  for (let tries = 1, number: number | null = null; number === null; tries++) {
+    if (tries > TRIES) throw new Error(KEEPS_CHANGING);
+    const teams = await teamsOf(db, workspaceId);
+    const team = teams.find((one) => one.id === follows?.teamId) ?? teams[0];
+    number = await insertNumbered(db, { ...item, status: landing(team, status), teamId: team.id });
+  }
+  // Read again for the number, the status and the column it got.
   const [, [saved]] = await db.batch([
     db.insert(activity).values(activityRow(item, actor.name, "create", `Created ${item.type}`)),
     db.select().from(workItems).where(eq(workItems.id, item.id)),
@@ -165,15 +178,29 @@ export async function createWorkItem(
   return saved;
 }
 
+/**
+ * Puts a ticket in another column of the status it has, with no new verdict and no effect on its merges. False, with
+ * nothing written, when it doesn't have that status or isn't in that team any more, or when the column is gone.
+ */
+async function putInColumn(db: Db, item: WorkRow, column: Column, actor: Actor): Promise<boolean> {
+  const fits = sql`id = ${item.id} AND team_id = ${column.teamId} AND status = ${column.status} AND EXISTS (SELECT 1 FROM board_columns WHERE id = ${column.id})`;
+  const elsewhere = sql`EXISTS (SELECT 1 FROM work_items WHERE ${fits} AND column_id IS NOT ${column.id})`;
+  const [, put] = await db.batch([
+    insertIf(db, activity, activityRow(item, actor.name, "column", `Moved to ${column.name}`), elsewhere),
+    db.update(workItems).set({ columnId: column.id, updatedAt: now() }).where(fits).returning({ id: workItems.id }),
+  ]);
+  return put.length > 0;
+}
+
 export async function updateWorkItem(
   db: Db,
   workspaceId: string,
   itemId: string,
   actor: Actor,
-  change: Fields,
+  change: Change,
   // Apart from change, which the app's request body fills: only a merge moves an item on a condition.
   merge?: { fields: MergeFields; onlyIf: SQL | undefined },
-): Promise<{ status: string; says?: string }> {
+): Promise<{ status: string; says?: string; number?: string }> {
   const item = await db
     .select()
     .from(workItems)
@@ -185,8 +212,15 @@ export async function updateWorkItem(
   if (parentId === item.id) throw new Error("Parent not found");
   await assertAssignee(db, workspaceId, change.assigneeId);
   const repo = change.repoId === undefined ? undefined : await repoOf(db, workspaceId, change.repoId);
+  const team = change.team ? await findTeam(db, workspaceId, String(change.team)) : undefined;
+  const column = change.columnId ? await findColumn(db, workspaceId, String(change.columnId)) : undefined;
+  if (column && column.teamId !== (team?.id ?? item.teamId)) throw new Error("Invalid column: it belongs to another team");
+  if (column && change.status && column.status !== change.status) throw new Error(`Invalid column: ${column.name} isn't a column for ${change.status}`);
+  const number = team && (await moveToTeam(db, item, team, actor));
+  // Of the ticket's own status, a column is only another place for it. Else the ticket gets the column's status.
+  const status = column && !change.status && !(await putInColumn(db, item, column, actor)) ? column.status : change.status;
   // First, as an agent can be refused this. With a status it is written together with that.
-  if (repo !== undefined && !change.status) await setTicketRepo(db, item, repo?.id ?? null, actor);
+  if (repo !== undefined && !status) await setTicketRepo(db, item, repo?.id ?? null, actor);
   // Undefined leaves a column out, so what someone else saved since the item was read stays.
   const fields = {
     title: change.title?.trim() || undefined,
@@ -198,9 +232,10 @@ export async function updateWorkItem(
     type: change.type || undefined,
     ...merge?.fields,
   };
-  const edited: { status: string; says?: string; was?: string } = change.status
-    ? await setStatus(db, item, change.status, actor, {
+  const edited: { status: string; says?: string; was?: string } = status
+    ? await setStatus(db, item, status, actor, {
         fields,
+        column: column?.id,
         repo,
         onlyIf: merge?.onlyIf,
         also: (still, { status: from }, status) => ({
@@ -227,7 +262,7 @@ export async function updateWorkItem(
       href: `/app/work/${item.id}`,
     });
   }
-  if (change.status === "blocked" && edited.was !== "blocked") {
+  if (status === "blocked" && edited.was !== "blocked") {
     await notifyUser(db, {
       workspaceId,
       userId: item.assigneeId || actor.userId,
@@ -236,5 +271,5 @@ export async function updateWorkItem(
       href: `/app/work/${item.id}`,
     });
   }
-  return edited;
+  return { ...edited, number };
 }

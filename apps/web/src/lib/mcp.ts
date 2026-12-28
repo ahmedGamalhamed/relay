@@ -12,11 +12,11 @@ import {
   assertHandoffExists,
   getLastSession,
   getLatestHandoff,
-  insertIf,
   openSessions,
   startSession,
 } from "./handoff";
 import { id, now } from "./ids";
+import { insertIf } from "./insert-if";
 import { listNotes, notesForBrief, removeNote, saveNote, searchNotes } from "./notes";
 import { READ_ONLY_INSTRUCTIONS, SERVER_INSTRUCTIONS, TOOL_DEFS, describeTool } from "./mcp-tools";
 import type { Who } from "./revisions";

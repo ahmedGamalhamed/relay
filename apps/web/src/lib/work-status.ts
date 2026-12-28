@@ -2,7 +2,7 @@
 import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
-import { agentRuns, repos, runChecks, sessions, teams, workItems } from "../db/schema";
+import { agentRuns, repos, runChecks, sessions, workItems } from "../db/schema";
 import { asRead, KEEPS_CHANGING, TRIES } from "./as-read";
 import { landing } from "./columns";
 import { claimsOf, contentRead, firstClaim, knownCheck, knownContent, offsets, type Facts, type StoredState } from "./facts";
@@ -37,6 +37,9 @@ const needsProof = (repoId: SQL) => sql<number>`(CASE WHEN ${repoId} IS NULL
   THEN EXISTS (SELECT 1 FROM projects WHERE workspace_id = work_items.workspace_id AND require_proof = 1)
   ELSE (SELECT require_proof FROM projects WHERE id = ${repoId}) END)`.as("needs_proof");
 
+/** Whether the ticket's team has Triage. Null for a ticket without a team. */
+const triage = sql<number | null>`(SELECT triage FROM teams WHERE id = work_items.team_id)`.as("triage");
+
 /**
  * Whether no call can come from the run's agent session any more that its plugin sent no check for, though it named the
  * task by number. A main session can finish what its subagent claimed, so it has to have ended or be new enough as well.
@@ -53,7 +56,7 @@ const sendsForNumbers = sql<number>`(agent_runs.stopped IS 'ended' OR agent_runs
 async function readTask(db: Db, { id }: WorkRow, by?: By, to?: RepoRow | null) {
   const repoId = to === undefined ? sql`(SELECT project_id FROM work_items WHERE id = ${id})` : sql`${to?.id ?? null}`;
   const [[current], [repo], allRuns, allChecks, sessionRows] = await db.batch([
-    db.select({ item: workItems, was: asRead(id).as("as_read"), needsProof: needsProof(repoId) }).from(workItems).where(eq(workItems.id, id)),
+    db.select({ item: workItems, was: asRead(id).as("as_read"), triage, needsProof: needsProof(repoId) }).from(workItems).where(eq(workItems.id, id)),
     db.select().from(repos).where(eq(repos.id, repoId)),
     db
       .select({ run: agentRuns, firstClaim, sendsForNumbers })
@@ -74,6 +77,7 @@ async function readTask(db: Db, { id }: WorkRow, by?: By, to?: RepoRow | null) {
   return {
     item,
     was: current.was,
+    triage: current.triage === null || Boolean(current.triage),
     change,
     notAllowed, // why they can't give it that repo
     needsProof: Boolean(current.needsProof),
@@ -320,6 +324,7 @@ async function useUpCheck(db: Db, task: Task) {
 type Writes = { adds: BatchItem<"sqlite">[]; ends?: BatchItem<"sqlite">[] };
 type Options = {
   fields?: Change; // other columns to change with it
+  column?: string; // the column it goes to, if that is one of its team's for the status
   repo?: RepoRow | null; // the repo it gets with it, or null to take it out of its repo
   onlyIf?: SQL; // one more condition on the item for writing it. When it doesn't hold, this throws WorkChanged.
   stays?: string; // an item that has this status by then keeps it, and nothing is written
@@ -327,13 +332,6 @@ type Options = {
   also?: (still: SQL, item: WorkRow, status: string) => Writes | Promise<Writes>;
   instead?: string; // for a refusal: what the agent can still do
 };
-
-/** The status an item really gets when it is given this one, by its own team's triage. */
-async function landingOf(db: Db, { teamId }: WorkRow, status: string) {
-  if (status !== "inbox" || !teamId) return status;
-  const team = await db.select({ triage: teams.triage }).from(teams).where(eq(teams.id, teamId)).get();
-  return team ? landing(team, status) : status;
-}
 
 /**
  * Sets a task's status. Built and released come with a verdict: judged when the task gets there, and kept when a built
@@ -348,11 +346,11 @@ export async function setStatus(
   item: WorkRow,
   asked: string,
   by: By,
-  { fields, repo, onlyIf, stays, also, instead = "" }: Options = {},
+  { fields, column, repo, onlyIf, stays, also, instead = "" }: Options = {},
 ): Promise<{ status: string; proof: Proof | null; says?: string; was: string }> {
-  const status = await landingOf(db, item, asked);
   for (let tries = 0; tries < TRIES; tries++) {
     const task = await readTask(db, item, by, repo);
+    const status = landing(task, asked); // by the team it is in now
     const { change, notAllowed } = task;
     if (notAllowed) {
       await useUpCheck(db, task);
@@ -380,7 +378,7 @@ export async function setStatus(
     };
     const update = db
       .update(workItems)
-      .set({ ...givenStatus(status), ...fields, ...change?.set, ...verdict, updatedAt })
+      .set({ ...givenStatus(status, column), ...fields, ...change?.set, ...verdict, updatedAt })
       .where(and(eq(workItems.id, item.id), still))
       .returning({ id: workItems.id });
     // A status check is good for one call. After the update, which no longer finds the task as it was read.

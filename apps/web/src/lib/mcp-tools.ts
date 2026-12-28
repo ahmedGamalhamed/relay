@@ -214,7 +214,7 @@ export const TOOL_DEFS: ToolDef[] = [
         priority: { type: "string", enum: [...PRIORITIES] },
         severity: { type: "string", enum: [...SEVERITIES] },
         parentId: PARENT,
-        followsId: { type: "string", description: "The item this was found or left over in: its id, its number such as ENG-42, or a link to it. The new one goes to Triage for a person to accept." },
+        followsId: { type: "string", description: "The item this was found or left over in: its id, its number such as ENG-42, or a link to it. The new one goes to Triage for a person to accept, or to Backlog where Triage is off." },
         agent: { type: "string" },
       },
       required: ["project", "type", "title"],

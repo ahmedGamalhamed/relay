@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { startRelay } from "./support/relay.mts";
 
 const { getDb } = await import("../apps/web/src/db/index.ts");
-const { followUpsOf } = await import("../apps/web/src/lib/follow-ups.ts");
+const { fileFollowUp, followUpsOf } = await import("../apps/web/src/lib/follow-ups.ts");
 
 const FULL = "This ticket already has 10 follow-ups. Put the rest in the handoff's remaining list.";
 
@@ -170,4 +170,35 @@ test("leave_handoff asks only when it finishes the ticket", async () => {
   assert.equal("leftovers" in (await handoff({ status: "blocked" })).data, false);
   assert.deepEqual((await handoff({ status: "built" })).data.leftovers.left, REMAINING);
   assert.deepEqual((await handoff({ status: "released", remaining: ["Write the docs"] })).data.leftovers.left, ["Write the docs"]);
+});
+
+test("a follow-up is in its ticket's team, and without a repo only that team's tickets can be the same one", async () => {
+  const { relay, first } = await setup();
+  const db = await getDb(relay.env.DB as any);
+  const [{ workspace_id: workspace, id: userId }] = relay.sqlite.prepare("SELECT m.workspace_id, u.id FROM members m JOIN users u ON u.id = m.user_id").all() as any[];
+  const by = { type: "agent" as const, name: "Codex", userId };
+  const send = async (path: string, method: string, body: unknown) => {
+    const res = await relay.api(path, { method, body });
+    assert.ok(res.ok, `${path} ${res.status}`);
+  };
+  await send("teams", "POST", { name: "Design" });
+  const design = (relay.sqlite.prepare("SELECT team_id FROM team_keys WHERE key = 'DES'").get() as any).team_id;
+  const file = (from: string) => fileFollowUp(db, workspace, by, from, { type: "task", title: "Fix the typecheck" });
+  const ours = await file(first);
+  await send("work", "POST", { type: "task", title: "Theirs" });
+  const { id: theirs } = relay.sqlite.prepare("SELECT id FROM work_items WHERE title = 'Theirs'").get() as any;
+  await send(`work/${theirs}`, "PATCH", { team: "DES" });
+
+  const from = relay.sql().length;
+  const made = await file(theirs);
+  assert.deepEqual([made.existing, made.item.teamId, made.item.status], [false, design, "inbox"]);
+  assert.deepEqual([(await file(theirs)).item.id, (await file(theirs)).existing], [made.item.id, true]);
+  assert.deepEqual([(await file(first)).item.id, ours.item.teamId === design], [ours.item.id, false]);
+  // Tickets without a repo are looked up in the team, not among every customer's.
+  const asked = relay.sql().slice(from).filter((sql) => /"project_id" is null/i.test(sql));
+  assert.ok(asked.length);
+  for (const sql of asked) {
+    const plan = relay.sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((step) => String(step.detail));
+    assert.ok(plan.some((step) => /idx_work_team \(team_id=\? AND status=\?/.test(step)), plan.join("\n"));
+  }
 });

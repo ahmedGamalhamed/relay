@@ -67,7 +67,7 @@ export const teams = sqliteTable("teams", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
   name: text("name").notNull(),
-  position: integer("position").notNull(),
+  position: integer("position").notNull(), // in the workspace. A deleted team keeps its row, far behind the others: DELETED in lib/teams.ts
   triage: integer("triage", { mode: "boolean" }).notNull().default(true),
   shipsCode: integer("ships_code", { mode: "boolean" }).notNull().default(true),
   lastNumber: integer("last_number").notNull().default(0), // the newest ticket's number, also after that ticket is gone
