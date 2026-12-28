@@ -55,12 +55,24 @@ test("an app address keeps the kind of screen and loses what names the work", ()
     "/app/topics/seo": "/app/topics/_",
     "/app/work/wrk_1": "/app/work/_",
     "/app/work/wrk_1?x=secret#secret": "/app/work/_",
+    "/app/repos/secret-plan?tab=issues": "/app/repos/_",
     "/app/projects/secret-plan?tab=issues": "/app/projects/_",
+    "/app/team/SECRET": "/app/team/_",
+    "/app/team/SECRET?x=1#y": "/app/team/_",
+    "/app/team/SECRET/triage": "/app/team/_/triage",
+    "/app/team/SECRET/secret-plan": "/app/_",
+    "/app/team/SECRET/triage/secret-plan": "/app/_",
+    "/app/team": "/app/_",
+    "/app/settings/teams/SECRET": "/app/settings/teams/_",
+    "/app/settings/teams": "/app/_",
+    "/app/settings/secret-plan/teams": "/app/_",
     "/app/secret-plan": "/app/_",
     "/app/settings/secret-plan": "/app/_",
     "/app/constructor": "/app/_",
     "/login?next=%2Fapp%2Fwork%2Fwrk_1%3Ftab%3Dx": "/login?next=%2Fapp%2Fwork%2F_",
     "/login?next=/app/projects/secret-plan": "/login?next=%2Fapp%2Fprojects%2F_",
+    "/login?next=/app/repos/secret-plan": "/login?next=%2Fapp%2Frepos%2F_",
+    "/login?next=/app/team/SECRET/triage": "/login?next=%2Fapp%2Fteam%2F_%2Ftriage",
   };
   for (const [from, to] of Object.entries(clean)) assert.equal(cleanAddress(site + from, site), site + to, from);
 });
@@ -90,15 +102,29 @@ test("a topic's name never reaches Google: the list is Topics and one of them is
   assert.doesNotMatch(page.sent(), /seo/i);
 });
 
+test("an address never sends a repo's or a team's name to analytics", () => {
+  const page = open("/app/team/SECRET");
+  for (const to of ["/app/team/SECRET/triage", "/app/settings/teams/SECRET", "/app/repos/secret-plan"]) {
+    page.go(to);
+    trackScreen();
+  }
+  const views = page.commands().filter(([, event]) => event === "page_view").map(([, , fields]) => fields as Record<string, string>);
+  assert.deepEqual(page.commands()[0], ["set", { page_location: `${site}/app/team/_`, page_title: "Board" }]);
+  assert.deepEqual(views.map(({ page_location, page_title }) => [page_location.slice(site.length), page_title]), [
+    ["/app/team/_/triage", "Triage"], ["/app/settings/teams/_", "Team settings"], ["/app/repos/_", "Repo"],
+  ]);
+  assert.doesNotMatch(page.sent(), /secret/i);
+});
+
 test("moving between screens sends a page view for each, with the last screen as its referrer", () => {
   const page = open("/app/work/wrk_1");
-  page.go("/app/projects/secret-plan?tab=issues");
+  page.go("/app/repos/secret-plan?tab=issues");
   trackScreen();
   page.go("/app/settings");
   trackScreen();
-  const project = { page_location: `${site}/app/projects/_`, page_title: "Project", page_referrer: `${site}/app/work/_` };
-  const settings = { page_location: `${site}/app/settings`, page_title: "Settings", page_referrer: `${site}/app/projects/_` };
-  assert.deepEqual(page.commands().slice(3), [["set", project], ["event", "page_view", project], ["set", settings], ["event", "page_view", settings]]);
+  const repo = { page_location: `${site}/app/repos/_`, page_title: "Repo", page_referrer: `${site}/app/work/_` };
+  const settings = { page_location: `${site}/app/settings`, page_title: "Settings", page_referrer: `${site}/app/repos/_` };
+  assert.deepEqual(page.commands().slice(3), [["set", repo], ["event", "page_view", repo], ["set", settings], ["event", "page_view", settings]]);
   assert.doesNotMatch(page.sent(), /wrk_1|secret/i);
 });
 

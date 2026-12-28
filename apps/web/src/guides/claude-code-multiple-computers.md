@@ -55,7 +55,7 @@ If you forgot to push before leaving, the commits and edits are still on the fir
 
 The handoff is the part people forget, because it has to happen at the end of a session, on the computer you're about to walk away from. [Versolle](/) makes it part of every session instead. Connect each computer once ([connect commands](/docs)), and then:
 
-- each session's first call, `open_project`, finds the project by the repo's git remote, so the laptop and the desktop open the same project with the same rules, notes and context;
+- each session's first call, `open_project`, finds the repo in Versolle by its git remote, so the laptop and the desktop get the same rules, notes and context;
 - the agent leaves a handoff before it stops, and the next session on either computer starts from it;
 - a task can only be held by one session at a time, and a second session is told which agent on which computer has it;
 - with the optional git hook, if a session stops without a handoff, the next one is told how many commits it made, the branch to read, and that uncommitted changes may still be on the other computer.

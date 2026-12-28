@@ -55,7 +55,7 @@ You can keep these in files both agents read, such as AGENTS.md plus a `docs/not
 
 Or keep them in a service both agents reach over MCP. That's what [Versolle](/) does. You connect Claude Code with its plugin and Codex with one block in `config.toml`, once per computer ([connect commands](/docs)). Then, in either agent:
 
-- the session starts with the project's rules, notes, context, open work and latest handoff, found by the repo's git remote;
+- the session starts with the repo's rules, notes, context, open work and latest handoff, found by the repo's git remote;
 - the agent claims a task before changing code, so Claude Code and Codex never work on the same task at once;
 - before stopping, it leaves a handoff, and the next session (in either agent, on any computer) starts from it;
 - notes, rules and context are versioned, so a bad edit by either agent can be restored.
@@ -64,8 +64,8 @@ The MCP server gives both agents this routine when they connect, so there's noth
 
 ## A day that switches agents
 
-1. Morning, Claude Code on your laptop: it opens the project, claims "Add CSV export", builds most of it and leaves a handoff: "Export works; large files time out. Next: stream rows instead of building the file in memory."
-2. Afternoon, Claude Code hits its 5-hour limit. You open Codex on the same repo. It opens the project, reads that handoff, claims the task and streams the rows.
+1. Morning, Claude Code on your laptop: it opens the repo in Versolle, claims "Add CSV export", builds most of it and leaves a handoff: "Export works; large files time out. Next: stream rows instead of building the file in memory."
+2. Afternoon, Claude Code hits its 5-hour limit. You open Codex on the same repo. It opens the repo in Versolle, reads that handoff, claims the task and streams the rows.
 3. Evening, on your desktop: either agent starts from Codex's handoff, with the same rules both followed all day.
 
 If running out of usage is what sends you to the other agent, see [what to do when you hit the Claude Code usage limit](/guides/claude-code-usage-limit).

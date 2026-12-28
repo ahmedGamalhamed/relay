@@ -123,8 +123,8 @@ test("the Claude Code prompt installs the plugin, and keeps the old server until
   at("e. Only if Node.js or Claude Code is missing or too old, or a command in b failed.");
   assert.ok(at("claude plugin list shows versolle@versolle") < at(commands.claude));
   at("If that command fails too, tell me that this computer isn't connected, and why.");
-  assert.ok(!claude.includes("\nThen tell me the project's name. From the next session on"), "claims no more than what worked");
-  at("Only if b or e worked, also tell me that from the next session on, every repo that has a project in Versolle starts with its brief, and that I can ask you to add any other repo.");
+  assert.ok(!claude.includes("\nThen tell me the repo's name in Versolle. From the next session on"), "claims no more than what worked");
+  at("Only if b or e worked, also tell me that from the next session on, every repo that is in Versolle starts with its brief, and that I can ask you to add any other repo.");
   // The plugin creates nothing by itself, and a verdict stays as it was when the task was marked built.
   assert.ok(!claude.includes("uses Versolle on its own"));
   at("finished work shows whether my checks passed on the code as it was when it was marked built");
@@ -137,5 +137,7 @@ test("the Claude Code prompt installs the plugin, and keeps the old server until
   assert.ok(at("claude mcp remove --scope user relay") < at(commands.claude));
   assert.match(claude, /without automatic handoffs or proof/);
   assert.ok(!codex.includes("plugin"), "Codex stays as it is");
-  assert.ok(codex.endsWith("Then tell me the project's name. From the next session on, every repo on this computer uses Versolle on its own."));
+  // The words that open_project's reply starts its hint with.
+  for (const prompt of [claude, codex]) assert.match(prompt, /If it says "New repo", call write_context/);
+  assert.ok(codex.endsWith("Then tell me the repo's name in Versolle. From the next session on, every repo on this computer uses Versolle on its own."));
 });

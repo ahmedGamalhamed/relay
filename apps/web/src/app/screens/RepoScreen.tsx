@@ -1,0 +1,235 @@
+import { CLOSED_STATUSES, COLUMN_NAMES, type WorkStatus } from "@relay/shared";
+import { ExternalLink } from "lucide-react";
+import { useId, useState } from "react";
+import { useLocation, useParams, useSearchParams } from "react-router";
+import { Button, LinkButton } from "../../components/ui/Button";
+import { Field, Input, Select, Textarea } from "../../components/ui/controls";
+import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
+import { siteName } from "../../lib/site";
+import { api, useApi, useWorkspace } from "../api";
+import { Board, Filters, NO_FILTER, passes, useBoard } from "../Board";
+import FormDialog from "../FormDialog";
+import { agentName, ago, boardColumns, changedFields, closedOf, count, isMissing, latestOf, type BoardColumn } from "../logic";
+import { CaptureDialog } from "../Overlays";
+import { Checks, Missing, PageHead, Panel, useKeptFocus, useKnownColumns, WorkList } from "../parts";
+import type { GithubData, Repo, RepoData, Untracked } from "../types";
+import { ContextAndRules } from "./ContextScreen";
+import { NotesPanel } from "./NotesPanel";
+import { RecentChanges } from "./RecentChanges";
+
+const tabs = ["board", "list", "issues", "github", "context", "notes"] as const;
+const tabNames = { board: "Board", list: "List", issues: "Issues", github: "GitHub", context: "Context", notes: "Notes" };
+
+export default function RepoScreen() {
+  const { slug = "" } = useParams();
+  return <RepoView key={slug} slug={slug} />;
+}
+
+function RepoView({ slug }: { slug: string }) {
+  const { me } = useWorkspace();
+  const { data, error, reload, moveError, ...board } = useBoard<RepoData>(`repos/${slug}`);
+  useKnownColumns(data?.items);
+  useKeptFocus();
+  const [params, setParams] = useSearchParams();
+  const tab = tabs.find((name) => name === params.get("tab")) || "board";
+  const [editing, setEditing] = useState(false);
+  const [adding, setAdding] = useState<BoardColumn | null>(null); // The column it goes to.
+  const [filter, setFilter] = useState(NO_FILTER);
+  const [tick, setTick] = useState(0);
+  const changed = () => setTick((n) => n + 1);
+  if (isMissing(error)) return <Missing title="This repo doesn't exist"><p>It may be in another workspace.</p></Missing>;
+  if (!data) return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="repo" />;
+
+  const { repo } = data;
+  const issuesOnly = tab === "issues";
+  const items = data.items.filter((item) => passes(item, issuesOnly ? { ...filter, type: "issue" } : filter));
+  // Tickets of every team, so only with one team are its own columns the right ones.
+  const columns = boardColumns(me.teams, me.columns);
+  const closed = closedOf(data, boardColumns([], [])); // By status, for the list.
+  const latest = (status: WorkStatus) => closed[status] && latestOf({ shown: items.filter((item) => item.status === status).length, ...closed[status] });
+
+  return (
+    <>
+      <PageHead title={repo.name} note={repo.description}>
+        {repo.repoUrl && <a href={repo.repoUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center gap-1.5 px-2 text-sm text-muted hover:text-fg">Open repo<ExternalLink aria-hidden className="size-3.5" /></a>}
+        <Button kind="quiet" onClick={() => setEditing(true)}>Edit</Button>
+      </PageHead>
+      <ErrorNote message={error?.message} retry={reload} className="mb-6" />
+      {repo.repoUrl && repo.mergesProblem === "no_access" && (
+        <Panel className="mb-6">
+          <p className="text-sm leading-relaxed text-muted"><span className="text-fg">{siteName} can't see this repo's merges.</span> Sign in with GitHub using an account that can open the repo, and it checks again within a few minutes.</p>
+          <div className="mt-4"><GithubSignIn /></div>
+        </Panel>
+      )}
+      <nav aria-label="Repo" className="-mx-5 mb-6 flex overflow-x-auto border-b border-line px-5 lg:-mx-9 lg:px-9">
+        {tabs.map((name) => (
+          <button key={name} type="button" aria-current={tab === name ? "page" : undefined} onClick={() => setParams(name === "board" ? {} : { tab: name })}
+            className={`min-h-11 shrink-0 cursor-pointer border-b px-3 text-sm transition-colors focus-visible:-outline-offset-2 ${tab === name ? "border-fg text-fg" : "border-transparent text-muted hover:text-fg"}`}>{tabNames[name]}</button>
+        ))}
+      </nav>
+      {(tab === "board" || tab === "list" || issuesOnly) && (
+        <>
+          <Filters filter={filter} onChange={setFilter} issuesOnly={issuesOnly}>
+            <Button className="ml-auto" onClick={() => setAdding(columns.find(({ status }) => status === "backlog")!)}>{issuesOnly ? "Add issue" : "Add work"}</Button>
+          </Filters>
+          <ErrorNote message={moveError} className="mb-5" />
+          {tab === "board" ? <Board {...board} columns={columns} items={items} all={data.items} closed={closedOf(data, columns)} onAdd={setAdding} /> : (
+            <>
+              <WorkList items={items} empty={data.items.length ? "Nothing matches" : "Nothing here yet"} />
+              {CLOSED_STATUSES.map((status) => latest(status) && <p key={status} className="mt-3 text-[13px] text-muted">{COLUMN_NAMES[status]}: {latest(status)}</p>)}
+            </>
+          )}
+          {tab === "board" && !!data.untracked.length && <UntrackedSessions sessions={data.untracked} />}
+        </>
+      )}
+      {tab === "github" && (repo.repoUrl ? <Github slug={slug} /> : (
+        <Empty title="Connect a GitHub repo">
+          <p>Add the repo's address to see its branches, pull requests and issues here.</p>
+          <Button className="mt-5" onClick={() => setEditing(true)}>Add address</Button>
+        </Empty>
+      ))}
+      {tab === "context" && <><ContextAndRules repoId={repo.id} refresh={tick} onChanged={changed} /><RecentChanges repoId={repo.id} refresh={tick} onChanged={changed} /></>}
+      {tab === "notes" && <><NotesPanel repoId={repo.id} refresh={tick} onChanged={changed} /><RecentChanges repoId={repo.id} refresh={tick} onChanged={changed} /></>}
+      {adding && <CaptureDialog adding={issuesOnly ? "issue" : "work"} repoId={repo.id} column={adding} onClose={() => setAdding(null)} />}
+      {editing && <EditRepo repo={repo} onClose={() => setEditing(false)} />}
+    </>
+  );
+}
+
+function EditRepo({ repo, onClose }: { repo: Repo; onClose: () => void }) {
+  const { me, refresh } = useWorkspace();
+  // As the dialog opened. Only what changed is sent: "yes" starts a check on GitHub, the page can be a moment old, and
+  // nobody else's change since is undone.
+  const [before] = useState({
+    description: repo.description || "",
+    repoUrl: repo.repoUrl || "",
+    mergeReleases: repo.mergeReleases || "",
+    requiredChecks: repo.requiredChecks.join("\n"),
+    requireProof: repo.requireProof ? "yes" : "",
+    team: repo.teamId ?? me.teams[0]?.id ?? "",
+  });
+  const [now, setNow] = useState<Record<keyof typeof before, string>>(before);
+  const set = (name: keyof typeof before, value: string) => setNow({ ...now, [name]: value });
+  const field = (name: keyof typeof before) => ({
+    value: now[name],
+    onChange: (event: { target: { value: string } }) => set(name, event.target.value),
+  });
+  const id = useId();
+  return (
+    <FormDialog
+      title={`Edit ${repo.name}`}
+      action="Save repo"
+      onClose={onClose}
+      save={async () => {
+        const change = changedFields(before, now);
+        if (!change) return;
+        const { mergeReleases, requiredChecks, requireProof } = change;
+        const body = {
+          ...change,
+          ...(mergeReleases !== undefined && { mergeReleases: mergeReleases || null }),
+          ...(requiredChecks !== undefined && { requiredChecks: requiredChecks.split("\n") }),
+          ...(requireProof !== undefined && { requireProof: requireProof === "yes" }),
+        };
+        await api(`repos/${repo.slug}`, { method: "PATCH", body });
+        await refresh();
+      }}
+    >
+      <Field label="Description"><Textarea {...field("description")} /></Field>
+      <Field label="GitHub repo"><Input {...field("repoUrl")} placeholder="https://github.com/org/repo" /></Field>
+      {me.teams.length > 1 && (
+        <Field label="Team for new tickets">
+          <Select {...field("team")}>
+            {me.teams.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+          </Select>
+        </Field>
+      )}
+      <Field label="When a pull request is merged">
+        <Select {...field("mergeReleases")}>
+          <option value="">Ask me</option>
+          <option value="yes">Mark its ticket released</option>
+          <option value="no">Leave its ticket built</option>
+        </Select>
+      </Field>
+      <div className="grid gap-1.5">
+        <Field label="Checks that prove a task"><Textarea {...field("requiredChecks")} aria-describedby={`${id}-checks`} spellCheck={false} placeholder="pnpm test" className="font-mono" /></Field>
+        <p id={`${id}-checks`} className="text-[13px] text-muted">One per line. Leave empty to use any full test run.</p>
+      </div>
+      <div className="flex gap-3">
+        <input id={`${id}-require`} type="checkbox" checked={now.requireProof === "yes"} onChange={(event) => set("requireProof", event.target.checked ? "yes" : "")} aria-describedby={`${id}-people`} className="mt-0.5 size-4 shrink-0 cursor-pointer accent-fg" />
+        <div className="grid gap-1">
+          <label htmlFor={`${id}-require`} className="cursor-pointer text-sm">Require proof before a task is built</label>
+          <p id={`${id}-people`} className="text-[13px] text-muted">Agents without the Claude Code plugin can't meet this. People always can in the app.</p>
+        </div>
+      </div>
+    </FormDialog>
+  );
+}
+
+const SEEN = { limit: "stopped at a usage limit", error: "stopped on an error", ended: "ended" };
+
+/** What agents did without claiming a task, so that it isn't lost. */
+function UntrackedSessions({ sessions }: { sessions: Untracked[] }) {
+  return (
+    <section className="mt-8">
+      <h2 className="text-sm font-medium">Sessions without a task <span className="ml-1 font-normal text-faint">{sessions.length}</span></h2>
+      <p className="mt-1 mb-3 text-[13px] text-muted">From the last 30 days. Add a task for any work here you want to follow.</p>
+      <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+        {sessions.map((session) => {
+          const did = [
+            session.branch && `branch ${session.branch}`,
+            session.commits && count(session.commits, "commit"),
+            session.uncommitted && count(session.uncommitted, "uncommitted file"),
+            session.unpushed && `${count(session.unpushed, "commit")} not pushed`,
+          ].filter(Boolean).join(" · ");
+          return (
+            <li key={session.id} className="px-4 py-3">
+              <p className="text-sm font-medium wrap-anywhere">{[agentName(session.agent), session.machine].filter(Boolean).join(" · ")}</p>
+              <p className="mt-0.5 text-[13px] wrap-anywhere text-muted">{session.stopped ? SEEN[session.stopped] : "last seen"} {ago(session.lastSeenAt)}{did && ` · ${did}`}</p>
+              {session.shared && <p className="mt-0.5 text-[13px] text-muted">May include another session's changes.</p>}
+              {!!session.checks.length && <div className="mt-2"><Checks checks={session.checks} /></div>}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+/** Comes back to this page afterwards. */
+function GithubSignIn() {
+  const { pathname, search } = useLocation();
+  return <LinkButton size="small" href={`/api/auth/github?next=${encodeURIComponent(pathname + search)}`}>Sign in with GitHub</LinkButton>;
+}
+
+function Github({ slug }: { slug: string }) {
+  const { data, error, reload } = useApi<GithubData>(`repos/${slug}/github`);
+  if (error) return <ErrorNote message={error.message} retry={reload} />;
+  if (!data) return <Loading what="GitHub" />;
+  if (data.signInRequired) {
+    return (
+      <Empty title="Sign in with GitHub again">
+        <p>{siteName}'s access to your GitHub account has ended. Sign in again to see this repo's branches, pull requests and issues.</p>
+        <div className="mt-5"><GithubSignIn /></div>
+      </Empty>
+    );
+  }
+  const groups = [
+    { title: "Open pull requests", empty: "No open pull requests", links: data.pulls.map((pull) => ({ text: `#${pull.number} ${pull.title}`, url: pull.url })) },
+    { title: "Open issues", empty: "No open issues", links: data.issues.map((issue) => ({ text: `#${issue.number} ${issue.title}`, url: issue.url })) },
+    { title: "Branches", empty: "No branches", links: data.branches.map((branch) => ({ text: branch.name, url: branch.url })) },
+  ];
+  return (
+    <>
+      <p className="mb-5 text-sm break-words text-muted"><span className="font-medium text-fg">{data.repo.fullName}</span> · default branch {data.repo.defaultBranch}{data.repo.description ? ` · ${data.repo.description}` : ""}</p>
+      <div className="grid items-start gap-5 lg:grid-cols-3">
+        {groups.map(({ title, empty, links }) => (
+          <Panel key={title} title={title}>
+            {links.length
+              ? <ul className="grid gap-1">{links.map((link) => <li key={link.url}><a href={link.url} target="_blank" rel="noreferrer" className="block py-1.5 text-sm break-words text-muted hover:text-fg">{link.text}</a></li>)}</ul>
+              : <p className="text-sm text-faint">{empty}</p>}
+          </Panel>
+        ))}
+      </div>
+    </>
+  );
+}

@@ -1,4 +1,4 @@
-import { COLUMN_NAMES, WORK_STATUSES, WORK_TYPES, type WorkStatus } from "@relay/shared";
+import { WORK_TYPES } from "@relay/shared";
 import { useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { Button } from "../components/ui/Button";
@@ -7,9 +7,9 @@ import { Field, Input, Select } from "../components/ui/controls";
 import { ErrorNote } from "../components/ui/feedback";
 import { api, useApi, useWorkspace } from "./api";
 import FormDialog from "./FormDialog";
-import { capitalize, workPath } from "./logic";
+import { boardColumns, capitalize, columnChange, newTicketColumn, newTicketTeam, workPath, type BoardColumn } from "./logic";
 import { WorkList } from "./parts";
-import type { Project, WorkItem } from "./types";
+import type { Repo, WorkItem } from "./types";
 
 export function SearchDialog({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState("");
@@ -26,21 +26,28 @@ export function SearchDialog({ onClose }: { onClose: () => void }) {
 }
 
 type CaptureProps = {
-  projectId?: string;
-  /** Opened from a project, which settles the project, and the type too for an issue. */
+  /** What is on screen, to start with. */
+  repoId?: string;
+  teamId?: string;
+  /** Opened from a page with tickets. A repo's page settles the repo, and the type too for an issue. */
   adding?: "work" | "issue";
   /** The column it was opened from. */
-  status?: WorkStatus;
+  column?: Pick<BoardColumn, "id" | "status">;
   onClose: () => void;
 };
 const captureTitles = { work: "Add work", issue: "Add issue" };
+const BACKLOG = { id: "backlog", status: "backlog" } as const;
 
-export function CaptureDialog({ projectId: first, adding, status: column = "backlog", onClose }: CaptureProps) {
+export function CaptureDialog({ repoId: onPage, teamId, adding, column: from = BACKLOG, onClose }: CaptureProps) {
   const { me, refresh } = useWorkspace();
-  const [chosen, setChosen] = useState(first || me.projects[0]?.id);
-  const projectId = chosen || me.projects[0]?.id; // The first project can arrive while this is open.
+  // With several repos nobody can tell which one is meant, and an agent can't correct a wrong one.
+  const [repoId, setRepoId] = useState(onPage ?? (me.repos.length === 1 ? me.repos[0].id : ""));
+  const [chosenTeam, setChosenTeam] = useState(() => newTicketTeam(me, { repoId: onPage, teamId })?.id);
+  const team = newTicketTeam(me, { teamId: chosenTeam }); // It can be deleted while this is open.
   const [type, setType] = useState(adding === "issue" ? "issue" : adding === "work" ? "task" : "idea");
-  const [status, setStatus] = useState(column);
+  const [wanted, setWanted] = useState(from);
+  const columns = boardColumns(team ? [team] : [], me.columns);
+  const column = newTicketColumn(columns, wanted);
   const [title, setTitle] = useState("");
   const [saved, setSaved] = useState<WorkItem | null>(null);
   const savedId = useId();
@@ -53,30 +60,32 @@ export function CaptureDialog({ projectId: first, adding, status: column = "back
       </Dialog>
     );
   }
-  if (!me.projects.length) {
-    return (
-      <Dialog title="Capture work" onClose={onClose}>
-        <p className="text-sm text-muted">There's no project to save it in yet. Your agent creates one the first time it opens a repo, or you can make one with New project on Home.</p>
-      </Dialog>
-    );
-  }
   return (
     <FormDialog
       stay
       title={heading}
-      action={`Save to ${COLUMN_NAMES[status]}`}
+      action={column.name.length > 30 ? "Save" : `Save to ${column.name}`}
       onClose={onClose}
       save={async () => {
-        setSaved(await api<WorkItem>("work", { method: "POST", body: { projectId, type, title, status } }));
+        const body = { repoId: repoId || null, team: team?.id, type, title, status: column.status, ...columnChange(column, column) };
+        setSaved(await api<WorkItem>("work", { method: "POST", body }));
         await refresh();
       }}
     >
       <Field label="What needs to happen?"><Input required value={title} onChange={(event) => setTitle(event.target.value)} /></Field>
       <div className="grid gap-4 sm:grid-cols-2">
-        {!adding && (
-          <Field label="Project">
-            <Select value={projectId} onChange={(event) => setChosen(event.target.value)}>
-              {me.projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+        {me.teams.length > 1 && (
+          <Field label="Team">
+            <Select value={team?.id} onChange={(event) => setChosenTeam(event.target.value)}>
+              {me.teams.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+            </Select>
+          </Field>
+        )}
+        {!(adding && onPage) && me.repos.length > 0 && (
+          <Field label="Repo">
+            <Select value={repoId} onChange={(event) => setRepoId(event.target.value)}>
+              <option value="">No repo</option>
+              {me.repos.map((repo) => <option key={repo.id} value={repo.id}>{repo.name}</option>)}
             </Select>
           </Field>
         )}
@@ -88,8 +97,8 @@ export function CaptureDialog({ projectId: first, adding, status: column = "back
           </Field>
         )}
         <Field label="Column">
-          <Select value={status} onChange={(event) => setStatus(event.target.value as WorkStatus)}>
-            {WORK_STATUSES.map((item) => <option key={item} value={item}>{COLUMN_NAMES[item]}</option>)}
+          <Select value={column.id} onChange={(event) => setWanted(columns.find(({ id }) => id === event.target.value)!)}>
+            {columns.filter(({ off }) => !off).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
           </Select>
         </Field>
       </div>
@@ -97,19 +106,19 @@ export function CaptureDialog({ projectId: first, adding, status: column = "back
   );
 }
 
-export function NewProjectDialog({ onClose }: { onClose: () => void }) {
+export function AddRepoDialog({ onClose }: { onClose: () => void }) {
   const { refresh } = useWorkspace();
   const navigate = useNavigate();
   const [name, setName] = useState("");
   return (
     <FormDialog
-      title="New project"
-      action="Create project"
+      title="Add repo"
+      action="Add repo"
       onClose={onClose}
       save={async () => {
-        const project = await api<Project>("projects", { method: "POST", body: { name } });
+        const repo = await api<Repo>("repos", { method: "POST", body: { name } });
         await refresh();
-        navigate(`/app/projects/${project.slug}`);
+        navigate(`/app/repos/${repo.slug}`);
       }}
     >
       <Field label="Name"><Input required value={name} onChange={(event) => setName(event.target.value)} /></Field>

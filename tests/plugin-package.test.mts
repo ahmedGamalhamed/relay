@@ -39,7 +39,7 @@ test("the plugin runs its script with node at every event, and waits for each", 
 
 test("the tool hooks run for shell commands and for Versolle's tools, whatever the server is called", () => {
   const before = ["mark_built", "leave_handoff", "update_work"];
-  const after = ["claim_work", "resume_work", "open_project", "create_project"];
+  const after = ["claim_work", "resume_work", "open_project"];
   for (const server of ["relay", "plugin_versolle_relay", "other"]) {
     for (const name of [...before, ...after]) {
       assert.equal(runsFor("PreToolUse", `mcp__${server}__${name}`), before.includes(name), `before ${server} ${name}`);
@@ -49,7 +49,7 @@ test("the tool hooks run for shell commands and for Versolle's tools, whatever t
   }
   for (const event of ["PreToolUse", "PostToolUse", "PostToolUseFailure"]) {
     for (const tool of ["Bash", "PowerShell"]) assert.ok(runsFor(event, tool), `${event} ${tool}`);
-    for (const tool of ["BashOutput", "Read", "Edit", "mcp__x__claim_work_item", "mcp__x__mark_built_now", "mcp__x__get_work"]) assert.ok(!runsFor(event, tool), `${event} ${tool}`);
+    for (const tool of ["BashOutput", "Read", "Edit", "mcp__x__claim_work_item", "mcp__x__mark_built_now", "mcp__x__get_work", "mcp__x__create_project"]) assert.ok(!runsFor(event, tool), `${event} ${tool}`);
   }
 });
 

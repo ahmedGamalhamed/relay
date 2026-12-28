@@ -9,7 +9,7 @@ export type Candidate = {
   commit: string | null;
   createdAt: number;
   handoffAt: number | null;
-  /** Another ticket in the project, whatever its status, has work on this branch. */
+  /** Another ticket in the repo, whatever its status, has work on this branch. */
   shared: boolean;
 };
 /** `head` is the pull request's last commit. A merge read back from the ticket doesn't have it. */

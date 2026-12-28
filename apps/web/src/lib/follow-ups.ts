@@ -4,8 +4,9 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { OPEN_STATUSES } from "@relay/shared";
 import type { Db } from "../db";
 import { teamKeys, workItems } from "../db/schema";
+import { placeTicket } from "./placement";
 import { keyOfTicket, written } from "./teams";
-import { createWorkItem, type WorkRow } from "./work";
+import { alsoInWorkspace, createWorkItem, noRepo, type WorkRow } from "./work";
 
 // So one ticket can't fill Triage.
 const LIMIT = 10;
@@ -20,20 +21,21 @@ export async function fileFollowUp(
   input: Parameters<typeof createWorkItem>[3],
 ): Promise<{ item: WorkRow; existing: boolean }> {
   const inWorkspace = eq(workItems.workspaceId, workspaceId);
-  const source = await db.select({ id: workItems.id }).from(workItems).where(and(eq(workItems.id, followsId), inWorkspace)).get();
-  if (!source) throw new Error("Work item not found");
+  const { team, repo } = await placeTicket(db, workspaceId, { team: input.team, repo: input.repoId ?? undefined, followsId, parentId: input.parentId ?? undefined });
+  // Without a repo, the one that is there already is in the same team.
+  const alike = repo ? and(inWorkspace, eq(workItems.repoId, repo.id)) : and(alsoInWorkspace(workspaceId), eq(workItems.teamId, team.id), noRepo);
   // Compared here, not in SQL: SQLite's lower() only handles ASCII.
   const open = await db
     .select()
     .from(workItems)
-    .where(and(inWorkspace, eq(workItems.projectId, input.projectId), inArray(workItems.status, OPEN_STATUSES)))
+    .where(and(alike, inArray(workItems.status, OPEN_STATUSES)))
     .orderBy(asc(workItems.createdAt));
   const found = open.find((row) => sameAs(row.title) === sameAs(input.title));
   if (found) return { item: found, existing: true };
-  if ((await followUpsOf(db, workspaceId, source.id)).length >= LIMIT) {
+  if ((await followUpsOf(db, workspaceId, followsId)).length >= LIMIT) {
     throw new Error(`This ticket already has ${LIMIT} follow-ups. Put the rest in the handoff's remaining list.`);
   }
-  return { item: await createWorkItem(db, workspaceId, actor, { ...input, status: "inbox" }, source.id), existing: false };
+  return { item: await createWorkItem(db, workspaceId, actor, { ...input, status: "inbox" }, followsId), existing: false };
 }
 
 // What a finished ticket left undone and nobody has filed yet, so it isn't lost in the handoff.

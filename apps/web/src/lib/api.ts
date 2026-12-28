@@ -18,10 +18,11 @@ import {
   invites,
   members,
   notifications,
-  projects,
+  repos,
   rules,
   sessions,
   teamKeys,
+  teamMembers,
   users,
   workItems,
   workspaces,
@@ -42,6 +43,7 @@ import {
 import { isReadOnly, READ_ONLY_REFUSAL } from "./access";
 import { recordActivity } from "./activity";
 import { handleAdmin, isAdmin, ownerReadsContent } from "./admin";
+import { addColumn, columnsOf, deleteColumn, findColumn, updateColumn } from "./columns";
 import { notifyUser } from "./notify";
 import { getWorkspaceBrief } from "./brief";
 import {
@@ -61,9 +63,10 @@ import { parseGithubRepo, repoKey } from "./github-url";
 import { json, jsonWithTag, readJson, readText, redirect } from "./http";
 import { id, inBatches, now, slugify } from "./ids";
 import { checkMerges } from "./merges";
-import { createProject, publicProject, updateProject, type ProjectChange } from "./projects";
+import { createRepo, publicRepo, updateRepo, type RepoChange } from "./repos";
+import { ADDRESS_TAKEN } from "./repo-conflict";
 import { matchesWords } from "./text-match";
-import { asAdded, countWork, createWorkItem, publicWork, readWork, searchedNumber, total, updateWorkItem } from "./work";
+import { asAdded, countWork, createWorkItem, publicWork, readWork, searchedNumber, total, totalBy, updateWorkItem } from "./work";
 import { checksSoFar, DONE, leaveHandoff, type By } from "./work-status";
 import { sessionBrief } from "./brief-text";
 import { FORGET_AFTER, parseReport, parseStart, reportRun } from "./runs";
@@ -81,7 +84,8 @@ import {
   workspacePaymentOverdue,
 } from "./paddle";
 import { siteName } from "./site";
-import { firstTeamWrites, joinTeam, keyOfTicket, numbering, teamsOf, ticketFrom, ticketId, written } from "./teams";
+import { deleteTeam } from "./team-moves";
+import { createTeam, findTeam, firstTeamWrites, joinTeam, keyOfTicket, leaveTeam, numbering, teamsFor, teamsOf, ticketFrom, ticketId, updateTeam, written } from "./teams";
 import { getNote, listNotes, removeNote, saveNote, TOPIC_FULL } from "./notes";
 import { writeContext, writeRule } from "./pages";
 import { listTopics, removeTopic, saveTopic, TOPIC_REMOVED, TOPICS_FULL, updateTopic } from "./topics";
@@ -95,7 +99,7 @@ function listed<T extends { proof: string | null }>(item: T) {
   return { ...item, proof: verdict ? JSON.stringify({ verdict }) : null };
 }
 
-// Looked up apart from the items: an origin can be dropped, released or in another project.
+// Looked up apart from the items: an origin can be dropped, released or in another repo.
 async function withFollows(db: Awaited<ReturnType<typeof getDb>>, workspaceId: string, items: WorkRow[]) {
   const ids = [...new Set(items.flatMap((item) => item.followsId || []))];
   const found = (
@@ -114,8 +118,25 @@ async function withFollows(db: Awaited<ReturnType<typeof getDb>>, workspaceId: s
   return items.map((item) => ({ ...publicWork(numbered(item)), follows: origins.get(item.followsId || "") || null }));
 }
 
-// Of each finished status, the tickets that a project's page gets. Their number only grows.
+// Of each finished status, the tickets that a repo's or a team's page gets. Their number only grows.
 const CLOSED_SHOWN = 50;
+
+/** The tickets for the page of a repo or a team: the open ones, the latest finished ones, and how many of those there are. */
+async function pageItems(db: Awaited<ReturnType<typeof getDb>>, workspaceId: string, where: { repoId: string } | { teamId: string }) {
+  const latest = (status: WorkStatus) => readWork(db, workspaceId, [status], where).orderBy(desc(workItems.updatedAt)).limit(CLOSED_SHOWN);
+  const [open, released, dropped, closed] = await db.batch([
+    readWork(db, workspaceId, OPEN_STATUSES, where).orderBy(asAdded),
+    latest("released"),
+    latest("dropped"),
+    countWork(db, workspaceId, CLOSED_STATUSES, where),
+  ]);
+  return {
+    items: await withDetails(db, workspaceId, [...open, ...released, ...dropped]),
+    closed: { released: total(closed, "released"), dropped: total(closed, "dropped") },
+    // As stored. The page puts each in the column where it shows such a ticket.
+    closedByColumn: closed.map(({ status, columnId, many }) => ({ status, columnId, many })),
+  };
+}
 
 // Lists don't show what was recorded for a handoff, and it can be long.
 const { facts: _, ...listedHandoff } = getTableColumns(handoffs);
@@ -158,7 +179,7 @@ const matchesQuery = (item: WorkRow, query: string) =>
   matchesWords(query, `${item.title} ${item.body} ${item.type} ${COLUMN_NAMES[item.status as WorkStatus]}`);
 
 const who = (user: { name: string }): Who => ({ name: user.name, machine: null });
-// Work and project routes take the app's own sign-in and no token, so whoever uses them is a person.
+// Work and repo routes take the app's own sign-in and no token, so whoever uses them is a person.
 const person = (user: { name: string }): By => ({ type: "human", name: user.name });
 
 // The app's cards name the person who wrote a row. An agent's row carries the agent's name already.
@@ -171,6 +192,10 @@ async function withCreators<T extends { agent: string | null; createdByUserId: s
   return rows.map((row) => ({ ...row, createdBy: (!row.agent && names.get(row.createdByUserId ?? "")) || null }));
 }
 
+// Tabs opened before the code said "repo" still send projectId, and without it they would reach the whole workspace.
+// Can go once such tabs are gone.
+const sentRepoId = (sent: { repoId?: string | null; projectId?: string | null }) => sent.repoId ?? sent.projectId ?? null;
+
 // Turns the errors the writers throw on purpose into the right status.
 async function writeAs(run: () => Promise<Response>): Promise<Response> {
   try {
@@ -179,7 +204,7 @@ async function writeAs(run: () => Promise<Response>): Promise<Response> {
     const message = error instanceof Error ? error.message : "Request failed";
     if (message.endsWith("not found")) return json({ error: message }, 404);
     if (message.startsWith("Invalid ") || [TOPICS_FULL, TOPIC_REMOVED, TOPIC_FULL].includes(message)) return json({ error: message }, 400);
-    if (message === "Another project already uses this repo") return json({ error: message }, 409);
+    if (message === ADDRESS_TAKEN) return json({ error: message }, 409);
     if (message.startsWith("Nothing was saved: ")) return json({ error: message }, 409);
     if (message === "Nothing to restore" || message === "Title is required") return json({ error: message }, 400);
     throw error;
@@ -211,7 +236,7 @@ async function ensureWorkspaceForUser(
   await db.insert(contextPages).values({
     id: id("ctx"),
     workspaceId,
-    projectId: null,
+    repoId: null,
     title: "Workspace context",
     body: "Describe how this workspace works, who is involved, and what good shipping looks like.",
     updatedAt: created,
@@ -219,7 +244,7 @@ async function ensureWorkspaceForUser(
   await db.insert(rules).values({
     id: id("rule"),
     workspaceId,
-    projectId: null,
+    repoId: null,
     title: "Leave a handoff",
     body: "Before stopping, record what is done, what remains, and the next action.",
     enforcement: "Agents must call leave_handoff before ending a session.",
@@ -507,7 +532,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
 
   if (route === "me" && method === "GET") {
     const workspace = await db.select().from(workspaces).where(eq(workspaces.id, user.workspaceId)).get();
-    const projectRows = await db.select().from(projects).where(eq(projects.workspaceId, user.workspaceId));
+    const repoRows = await db.select().from(repos).where(eq(repos.workspaceId, user.workspaceId));
     const memberRows = await db.select().from(members).where(eq(members.workspaceId, user.workspaceId));
     const memberUsers = memberRows.length
       ? await db
@@ -525,6 +550,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       .from(apiTokens)
       .where(and(eq(apiTokens.workspaceId, user.workspaceId), eq(apiTokens.userId, user.id), isNotNull(apiTokens.lastUsedAt)))
       .get();
+    const repoList = repoRows.map(publicRepo);
     return json({
       user: { ...user, admin: isAdmin(user) },
       ownerNotice: ownerReadsContent(),
@@ -535,7 +561,11 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         name: row.name,
         role: memberships.find((item) => item.workspaceId === row.id)?.role || "member",
       })),
-      projects: projectRows.map(publicProject),
+      repos: repoList,
+      // The same for a tab opened before the code said "repo", which goes blank without it. Can go with Release 3.
+      projects: repoList,
+      teams: await teamsFor(db, user.workspaceId, user.id),
+      columns: await columnsOf(db, user.workspaceId),
       members: memberRows.map((row) => ({
         ...row,
         user: memberUsers.find((item) => item.id === row.userId) || null,
@@ -603,109 +633,169 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const shown = OPEN_STATUSES.filter((status) => status !== "backlog");
     const items = await withDetails(db, user.workspaceId, await readWork(db, user.workspaceId, shown).orderBy(asAdded));
     const backlog = await countWork(db, user.workspaceId, ["backlog"]);
-    const projectRows = await db.select().from(projects).where(eq(projects.workspaceId, user.workspaceId));
+    const repoRows = await db.select().from(repos).where(eq(repos.workspaceId, user.workspaceId));
+    const repoList = repoRows.map(publicRepo);
+    const backlogByRepo = totalBy(backlog, "repoId");
     const reply = await jsonWithTag(request, {
-      projects: projectRows.map(publicProject),
+      repos: repoList,
+      // Both for a tab opened before the code said "repo", which goes blank without the first. Can go with Release 3.
+      projects: repoList,
+      backlogByProject: backlogByRepo,
       needsYou: items.filter((item) => item.status === "blocked" || item.status === "built"),
       inFlight: await openSessions(db, user.workspaceId),
       next: items.filter((item) => item.status === "next"),
       inbox: items.filter((item) => item.status === "inbox"),
       active: items.filter((item) => item.status === "active"),
       backlog: total(backlog),
-      backlogByProject: Object.fromEntries(backlog.map((row) => [row.projectId, row.many])),
+      backlogByRepo,
+      backlogByTeam: totalBy(backlog, "teamId"),
     });
-    waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(items.map((item) => item.projectId))]));
+    waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(items.flatMap((item) => item.repoId ?? []))]));
     return reply;
   }
 
-  if (route === "projects" && method === "GET") {
-    const rows = await db.select().from(projects).where(eq(projects.workspaceId, user.workspaceId));
-    return json(rows.map(publicProject));
+  if (route === "repos" && method === "GET") {
+    const rows = await db.select().from(repos).where(eq(repos.workspaceId, user.workspaceId));
+    return json(rows.map(publicRepo));
   }
 
-  if (route === "projects" && method === "POST") {
+  if (route === "repos" && method === "POST") {
     const body = await readJson<{ name: string; description?: string; repoUrl?: string }>(request);
     if (!body.name?.trim()) return json({ error: "Name is required" }, 400);
-    return writeAs(async () => json(publicProject(await createProject(db, user.workspaceId, body, who(user))), 201));
+    return writeAs(async () => json(publicRepo(await createRepo(db, user.workspaceId, body, who(user), user.id)), 201));
   }
 
-  const projectMatch = route.match(/^projects\/([^/]+)(?:\/(.*))?$/);
-  if (projectMatch) {
-    const slug = projectMatch[1];
-    const rest = projectMatch[2] || "";
-    const project = await db
+  const repoMatch = route.match(/^repos\/([^/]+)(?:\/(.*))?$/);
+  if (repoMatch) {
+    const slug = repoMatch[1];
+    const rest = repoMatch[2] || "";
+    const repo = await db
       .select()
-      .from(projects)
-      .where(and(eq(projects.workspaceId, user.workspaceId), eq(projects.slug, slug)))
+      .from(repos)
+      .where(and(eq(repos.workspaceId, user.workspaceId), eq(repos.slug, slug)))
       .get();
-    if (!project) return json({ error: "Project not found" }, 404);
+    if (!repo) return json({ error: "Repo not found" }, 404);
 
     if (!rest && method === "GET") {
-      const where = { projectId: project.id };
-      const latest = (status: WorkStatus) => readWork(db, user.workspaceId, [status], where).orderBy(desc(workItems.updatedAt)).limit(CLOSED_SHOWN);
-      const [open, released, dropped, closed] = await db.batch([
-        readWork(db, user.workspaceId, OPEN_STATUSES, where).orderBy(asAdded),
-        latest("released"),
-        latest("dropped"),
-        countWork(db, user.workspaceId, CLOSED_STATUSES, where),
-      ]);
-      const items = await withDetails(db, user.workspaceId, [...open, ...released, ...dropped]);
-      const brief = await getWorkspaceBrief(db, user.workspaceId, project.id);
-      const untracked = await untrackedRuns(db, user.workspaceId, project.id, now() - FORGET_AFTER);
+      const { items, closed, closedByColumn } = await pageItems(db, user.workspaceId, { repoId: repo.id });
+      const brief = await getWorkspaceBrief(db, user.workspaceId, repo.id);
+      const untracked = await untrackedRuns(db, user.workspaceId, repo.id, now() - FORGET_AFTER);
       const reply = await jsonWithTag(request, {
-        project: publicProject(project),
+        repo: publicRepo(repo),
         items,
-        closed: { released: total(closed, "released"), dropped: total(closed, "dropped") },
+        closed,
+        closedByColumn,
         untracked,
         brief,
       });
-      waitUntil(checkMerges(db, user.workspaceId, user.id, [project.id]));
+      waitUntil(checkMerges(db, user.workspaceId, user.id, [repo.id]));
       return reply;
     }
 
     if (!rest && method === "PATCH") {
-      const body = await readJson<ProjectChange>(request);
+      const body = await readJson<RepoChange>(request);
       return writeAs(async () => {
-        await updateProject(db, user.workspaceId, project.id, body, who(user));
+        await updateRepo(db, user.workspaceId, repo.id, body, who(user));
         const reply = json({ ok: true });
-        if (body.mergeReleases === "yes") waitUntil(checkMerges(db, user.workspaceId, user.id, [project.id], "at once"));
+        if (body.mergeReleases === "yes") waitUntil(checkMerges(db, user.workspaceId, user.id, [repo.id], "at once"));
         return reply;
       });
     }
 
     if (rest === "brief" && method === "GET") {
-      return json(await getWorkspaceBrief(db, user.workspaceId, project.id));
+      return json(await getWorkspaceBrief(db, user.workspaceId, repo.id));
     }
 
     if (rest === "github" && method === "GET") {
-      if (!parseGithubRepo(project.repoUrl)) {
+      if (!parseGithubRepo(repo.repoUrl)) {
         return json({ error: "Add a GitHub repo URL to sync branches, pull requests, and issues" }, 400);
       }
       try {
-        return json(await withGithubToken(db, user.id, (token) => getGithubOverview(project.repoUrl, token)));
+        return json(await withGithubToken(db, user.id, (token) => getGithubOverview(repo.repoUrl, token)));
       } catch (error) {
         return json({ error: error instanceof Error ? error.message : "GitHub sync failed" }, 400);
       }
     }
   }
 
+  if (route === "teams" && method === "GET") {
+    return json(await teamsFor(db, user.workspaceId, user.id));
+  }
+
+  if (route === "teams" && method === "POST") {
+    const { name, key, shipsCode } = await readJson<Parameters<typeof createTeam>[2]>(request);
+    return writeAs(async () => json(await createTeam(db, user.workspaceId, { name, key, shipsCode }, [user.id]), 201));
+  }
+
+  const teamMatch = route.match(/^teams\/([^/]+)(?:\/(.*))?$/);
+  if (teamMatch) {
+    const rest = teamMatch[2] || "";
+    if (!rest && method === "DELETE" && user.role !== "owner") return json({ error: "Only owners can delete a team" }, 403);
+    return writeAs(async () => {
+      const team = await findTeam(db, user.workspaceId, teamMatch[1]);
+      if (!rest && method === "GET") {
+        const { items, closed, closedByColumn } = await pageItems(db, user.workspaceId, { teamId: team.id });
+        const reply = await jsonWithTag(request, { team, columns: await columnsOf(db, user.workspaceId, team.id), items, closed, closedByColumn });
+        // As on Home, for the repos of the tickets that a merge can still move.
+        const waiting = items.filter((item) => !CLOSED_STATUSES.includes(item.status as WorkStatus));
+        waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(waiting.flatMap((item) => item.repoId ?? []))]));
+        return reply;
+      }
+      if (rest === "triage" && method === "GET") {
+        const waiting = await readWork(db, user.workspaceId, ["inbox"], { teamId: team.id }).orderBy(desc(workItems.updatedAt));
+        return jsonWithTag(request, { team, items: await withDetails(db, user.workspaceId, waiting) });
+      }
+      if (!rest && method === "PATCH") {
+        const { name, key, triage, position } = await readJson<Parameters<typeof updateTeam>[3]>(request);
+        return json(await updateTeam(db, user.workspaceId, team.id, { name, key, triage, position }, user));
+      }
+      if (!rest && method === "DELETE") {
+        const { moveTo } = await readJson<{ moveTo?: string }>(request).catch(() => ({}) as { moveTo?: string });
+        await deleteTeam(db, user.workspaceId, team.id, String(moveTo ?? ""), user);
+        return json({ ok: true });
+      }
+      if (rest === "members/me" && (method === "POST" || method === "DELETE")) {
+        await (method === "POST" ? joinTeam(db, user.workspaceId, team.id, user.id) : leaveTeam(db, user.workspaceId, team.id, user.id));
+        return json({ ok: true });
+      }
+      if (rest === "columns" && method === "POST") {
+        return json(await addColumn(db, team.id, await readJson<Parameters<typeof addColumn>[2]>(request)), 201);
+      }
+      return json({ error: "Not found" }, 404);
+    });
+  }
+
+  const columnMatch = route.match(/^columns\/([^/]+)$/);
+  if (columnMatch && (method === "PATCH" || method === "DELETE")) {
+    return writeAs(async () => {
+      const column = await findColumn(db, user.workspaceId, columnMatch[1]);
+      if (method === "DELETE") {
+        await deleteColumn(db, column.id);
+        return json({ ok: true });
+      }
+      const { name, position, hidden, status } = await readJson<Parameters<typeof updateColumn>[2] & { status?: string }>(request);
+      if (status !== undefined && status !== column.status) throw new Error("Invalid status: a column keeps the one it was made with");
+      return json(await updateColumn(db, column.id, { name, position, hidden }));
+    });
+  }
+
   if (route === "context" && method === "GET") {
-    const projectId = url.searchParams.get("projectId");
-    const rows = projectId
+    const repoId = sentRepoId(Object.fromEntries(url.searchParams));
+    const rows = repoId
       ? await db
           .select()
           .from(contextPages)
-          .where(and(eq(contextPages.workspaceId, user.workspaceId), eq(contextPages.projectId, projectId)))
+          .where(and(eq(contextPages.workspaceId, user.workspaceId), eq(contextPages.repoId, repoId)))
       : await db
           .select()
           .from(contextPages)
-          .where(and(eq(contextPages.workspaceId, user.workspaceId), isNull(contextPages.projectId)));
+          .where(and(eq(contextPages.workspaceId, user.workspaceId), isNull(contextPages.repoId)));
     return json(rows);
   }
 
   if (route === "context" && method === "POST") {
-    const body = await readJson<{ title: string; body: string; projectId?: string | null }>(request);
-    return writeAs(async () => json(await writeContext(db, user.workspaceId, { ...body }, who(user)), 201));
+    const body = await readJson<{ title: string; body: string; repoId?: string | null }>(request);
+    return writeAs(async () => json(await writeContext(db, user.workspaceId, { ...body, repoId: sentRepoId(body) }, who(user)), 201));
   }
 
   const contextMatch = route.match(/^context\/([^/]+)$/);
@@ -718,22 +808,22 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "rules" && method === "GET") {
-    const projectId = url.searchParams.get("projectId");
-    const rows = projectId
+    const repoId = sentRepoId(Object.fromEntries(url.searchParams));
+    const rows = repoId
       ? await db
           .select()
           .from(rules)
-          .where(and(eq(rules.workspaceId, user.workspaceId), eq(rules.projectId, projectId)))
+          .where(and(eq(rules.workspaceId, user.workspaceId), eq(rules.repoId, repoId)))
       : await db
           .select()
           .from(rules)
-          .where(and(eq(rules.workspaceId, user.workspaceId), isNull(rules.projectId)));
+          .where(and(eq(rules.workspaceId, user.workspaceId), isNull(rules.repoId)));
     return json(rows);
   }
 
   if (route === "rules" && method === "POST") {
-    const body = await readJson<{ title: string; body: string; enforcement?: string; projectId?: string | null }>(request);
-    return writeAs(async () => json(await writeRule(db, user.workspaceId, { ...body }, who(user)), 201));
+    const body = await readJson<{ title: string; body: string; enforcement?: string; repoId?: string | null }>(request);
+    return writeAs(async () => json(await writeRule(db, user.workspaceId, { ...body, repoId: sentRepoId(body) }, who(user)), 201));
   }
 
   const ruleMatch = route.match(/^rules\/([^/]+)$/);
@@ -748,18 +838,18 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "notes" && method === "GET") {
     const removed = url.searchParams.get("removed") === "1";
     const topicId = url.searchParams.get("topicId") || undefined;
-    const rows = await listNotes(db, user.workspaceId, url.searchParams.get("projectId") || null, { removed, topicId });
+    const rows = await listNotes(db, user.workspaceId, sentRepoId(Object.fromEntries(url.searchParams)) || null, { removed, topicId });
     return json(await withCreators(db, rows));
   }
 
   if (route === "notes" && method === "POST") {
-    const body = await readJson<{ title: string; body: string; projectId?: string | null; topicId?: string | null }>(request);
+    const body = await readJson<{ title: string; body: string; repoId?: string | null; topicId?: string | null }>(request);
     return writeAs(async () =>
       json(
         await saveNote(db, user.workspaceId, user.id, who(user), {
           title: String(body.title || "").trim(),
           body: String(body.body ?? ""),
-          projectId: body.projectId || null,
+          repoId: sentRepoId(body) || null,
           topicId: body.topicId ? String(body.topicId) : null,
         }),
         201,
@@ -777,7 +867,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         id: note.id,
         title: body.title ?? note.title,
         body: body.body ?? note.body,
-        projectId: note.projectId,
+        repoId: note.repoId,
       });
       return json({ ok: true });
     });
@@ -845,17 +935,17 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "changes" && method === "GET") {
-    return json(await recentChanges(db, user.workspaceId, url.searchParams.get("projectId")));
+    return json(await recentChanges(db, user.workspaceId, sentRepoId(Object.fromEntries(url.searchParams))));
   }
 
   if (route === "work" && method === "GET") {
     const status = url.searchParams.get("status");
     const type = url.searchParams.get("type");
-    const projectId = url.searchParams.get("projectId");
+    const repoId = sentRepoId(Object.fromEntries(url.searchParams));
     const priority = url.searchParams.get("priority");
     const assigneeId = url.searchParams.get("assigneeId");
     const query = (url.searchParams.get("q") || "").trim();
-    const where = { projectId: projectId || undefined, type: type || undefined };
+    const where = { repoId: repoId || undefined, type: type || undefined };
     let rows = await readWork(db, user.workspaceId, status ? [status] : OPEN_STATUSES, where).orderBy(desc(workItems.updatedAt));
     if (priority) rows = rows.filter((item) => item.priority === priority || item.severity === priority);
     if (assigneeId) rows = rows.filter((item) => item.assigneeId === assigneeId);
@@ -874,7 +964,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "work" && method === "POST") {
     const body = await readJson<Parameters<typeof createWorkItem>[3]>(request);
     return writeAs(async () => {
-      const item = await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, body);
+      const item = await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, { ...body, repoId: sentRepoId(body) });
       return json(publicWork((await numbering(db, user.workspaceId))(item)), 201);
     });
   }
@@ -906,12 +996,12 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         .from(sessions)
         .where(eq(sessions.workItemId, item.id))
         .orderBy(desc(sessions.startedAt));
-      const project = await db
+      const repo = await db
         .select()
-        .from(projects)
-        .where(and(eq(projects.id, item.projectId), eq(projects.workspaceId, user.workspaceId)))
+        .from(repos)
+        .where(and(eq(repos.id, item.repoId ?? ""), eq(repos.workspaceId, user.workspaceId)))
         .get();
-      const brief = await getWorkspaceBrief(db, user.workspaceId, item.projectId);
+      const brief = await getWorkspaceBrief(db, user.workspaceId, item.repoId);
       const left = itemHandoffs.map(serializeHandoff);
       const latestHandoff = left[0] ?? null;
       const handedOver = left.find((handoff) => handoff.facts)?.facts ?? undefined;
@@ -919,7 +1009,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         item: (await withFollows(db, user.workspaceId, [item]))[0],
         // A built task's are in its proof.
         checks: DONE.includes(item.status) ? [] : await checksSoFar(db, item, handedOver),
-        project: project ? publicProject(project) : null,
+        repo: repo ? publicRepo(repo) : null,
         followUps: await followUpsOf(db, user.workspaceId, item.id),
         comments: itemComments,
         handoffs: left,
@@ -939,7 +1029,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (rest === "resume" && method === "GET") {
       const latestHandoff = await getLatestHandoff(db, item.id);
       const lastSession = await getLastSession(db, item.id);
-      const brief = await getWorkspaceBrief(db, user.workspaceId, item.projectId);
+      const brief = await getWorkspaceBrief(db, user.workspaceId, item.repoId);
       return json({
         item: publicWork((await numbering(db, user.workspaceId))(item)),
         latestHandoff,
@@ -952,8 +1042,8 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!rest && method === "PATCH") {
       const body = await readJson<Parameters<typeof updateWorkItem>[4]>(request);
       return writeAs(async () => {
-        await updateWorkItem(db, user.workspaceId, item.id, { ...person(user), userId: user.id }, body);
-        return json({ ok: true });
+        const { number } = await updateWorkItem(db, user.workspaceId, item.id, { ...person(user), userId: user.id }, body);
+        return json({ ok: true, number });
       });
     }
 
@@ -1085,8 +1175,11 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const member = await db.select().from(members).where(eq(members.id, memberId)).get();
     if (!member || member.workspaceId !== user.workspaceId) return json({ error: "Member not found" }, 404);
     if (member.userId === user.id) return json({ error: "Owners cannot remove themselves" }, 400);
-    await db.delete(apiTokens).where(and(eq(apiTokens.workspaceId, member.workspaceId), eq(apiTokens.userId, member.userId)));
-    await db.delete(members).where(eq(members.id, member.id));
+    await db.batch([
+      db.delete(apiTokens).where(and(eq(apiTokens.workspaceId, member.workspaceId), eq(apiTokens.userId, member.userId))),
+      db.delete(teamMembers).where(and(eq(teamMembers.workspaceId, member.workspaceId), eq(teamMembers.userId, member.userId))),
+      db.delete(members).where(eq(members.id, member.id)),
+    ]);
     return json({ ok: true });
   }
 
@@ -1142,7 +1235,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "brief" && method === "GET") {
-    return json(await getWorkspaceBrief(db, user.workspaceId, url.searchParams.get("projectId")));
+    return json(await getWorkspaceBrief(db, user.workspaceId, sentRepoId(Object.fromEntries(url.searchParams))));
   }
 
   return json({ error: "Not found" }, 404);

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { MCP_TOOLS } from "../packages/shared/src/index.ts";
 import { startRelay } from "./support/relay.mts";
 
-const READERS = ["open_project", "get_workspace_brief", "get_now", "list_projects", "list_work", "get_work", "search_notes", "list_topics", "read_topic"];
+const READERS = ["open_project", "get_workspace_brief", "get_now", "list_projects", "list_teams", "list_work", "get_work", "search_notes", "list_topics", "read_topic"];
 const UNLISTED = ["create_issue", "create_task", "capture_idea", "resume_work", "update_progress"];
 const REFUSED = "This connection is read-only. Ask the person to connect with full access if you need to change something.";
 
@@ -74,7 +74,7 @@ test("a token is created with full access unless read-only is asked for", async 
 test("opening a repo through a read-only connection never creates a project", async () => {
   const { relay, reader } = await setup();
   const before = contents(relay);
-  const refusal = "No project for this repo yet, and this connection is read-only so it can't create one.";
+  const refusal = "This repo isn't in Versolle yet, and this connection is read-only so it can't add it.";
   assert.equal((await relay.call(reader, "open_project", { repoUrl: "https://github.com/acme/new.git" })).error, refusal);
   assert.equal((await relay.call(reader, "open_project", { folder: "new", create: true })).error, refusal);
   assert.deepEqual(contents(relay), before);
@@ -82,7 +82,7 @@ test("opening a repo through a read-only connection never creates a project", as
 
 test("a read-only connection finds the project a full one would, and saves nothing on it", async () => {
   const { relay, reader } = await setup();
-  await relay.api("projects", { method: "POST", body: { name: "Shop" } }); // Made by hand: no repo yet.
+  await relay.api("repos", { method: "POST", body: { name: "Shop" } }); // Made by hand: no repo yet.
   await relay.addProject("acme/old");
   relay.sqlite.exec("UPDATE projects SET repo_key = NULL WHERE repo_url LIKE '%acme/old'"); // From before repo keys.
   const before = contents(relay);
@@ -95,7 +95,7 @@ test("a read-only connection finds the project a full one would, and saves nothi
 
 test("with no remote, a read-only connection isn't told to create a project", async () => {
   const { relay, reader } = await setup();
-  await relay.api("projects", { method: "POST", body: { name: "Shop" } });
+  await relay.api("repos", { method: "POST", body: { name: "Shop" } });
   const out = await relay.call(reader, "open_project", { folder: "shop" });
   assert.deepEqual(out.data.choose.map((project: any) => project.slug), ["app", "shop"]);
   assert.match(out.data.next, /one of these/);
@@ -108,7 +108,7 @@ test("with no projects at all, a read-only connection is told it can't make one"
   const { token } = await relay.token("reader", "read");
   const out = await relay.call(token, "open_project", {});
   assert.deepEqual(out.data.choose, []);
-  assert.match(out.data.next, /no projects yet/);
+  assert.match(out.data.next, /no repos yet/);
   assert.doesNotMatch(out.data.next, /one of these|create: true/);
 });
 

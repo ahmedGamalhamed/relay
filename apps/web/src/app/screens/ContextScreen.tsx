@@ -3,6 +3,7 @@ import { Button } from "../../components/ui/Button";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useApi, useReloadOn } from "../api";
 import { EntryCard, EntryDialog } from "../entries";
+import { repoFields, repoQuery } from "../logic";
 import { PageHead } from "../parts";
 import type { Page } from "../types";
 import { HistoryDialog } from "./HistoryDialog";
@@ -14,14 +15,14 @@ const kinds = {
   rules: { title: "Rules", add: "Add rule", edit: "Edit rule", body: "What agents must do" },
 };
 
-function NoteList({ kind, hint, projectId, refresh, onChanged }: { kind: keyof typeof kinds; hint: string; projectId?: string; refresh?: number; onChanged?: () => void }) {
+function NoteList({ kind, hint, repoId, refresh, onChanged }: { kind: keyof typeof kinds; hint: string; repoId?: string; refresh?: number; onChanged?: () => void }) {
   const [history, setHistory] = useState<string | null>(null);
   const [editing, setEditing] = useState<Page | "new" | null>(null);
   const words = kinds[kind];
-  const { data, error, reload } = useApi<Page[]>(`${kind}${projectId ? `?projectId=${projectId}` : ""}`);
+  const { data, error, reload } = useApi<Page[]>(`${kind}${repoId ? `?${repoQuery(repoId)}` : ""}`);
   useReloadOn(refresh, reload);
   const save = async (change: Record<string, string>) => {
-    if (editing === "new") await api(kind, { method: "POST", body: { ...change, projectId: projectId || null } });
+    if (editing === "new") await api(kind, { method: "POST", body: { ...change, ...repoFields(repoId) } });
     else if (editing) await api(`${kind}/${editing.id}`, { method: "PATCH", body: change });
     await reload();
     onChanged?.();
@@ -52,12 +53,12 @@ function NoteList({ kind, hint, projectId, refresh, onChanged }: { kind: keyof t
   );
 }
 
-export function ContextAndRules({ projectId, refresh, onChanged }: { projectId?: string; refresh?: number; onChanged?: () => void }) {
-  const where = projectId ? "this project" : "every project";
+export function ContextAndRules({ repoId, refresh, onChanged }: { repoId?: string; refresh?: number; onChanged?: () => void }) {
+  const where = repoId ? "this repo" : "every repo";
   return (
     <div className="grid items-start gap-10 xl:grid-cols-2">
-      <NoteList kind="context" hint={`What agents should know about ${where}.`} projectId={projectId} refresh={refresh} onChanged={onChanged} />
-      <NoteList kind="rules" hint={`What agents must follow in ${where}.`} projectId={projectId} refresh={refresh} onChanged={onChanged} />
+      <NoteList kind="context" hint={`What agents should know about ${where}.`} repoId={repoId} refresh={refresh} onChanged={onChanged} />
+      <NoteList kind="rules" hint={`What agents must follow in ${where}.`} repoId={repoId} refresh={refresh} onChanged={onChanged} />
     </div>
   );
 }
@@ -67,7 +68,7 @@ export default function ContextScreen() {
   const changed = () => setTick((n) => n + 1);
   return (
     <>
-      <PageHead title="Context and rules" note="Every agent gets these with its task, in all your projects." />
+      <PageHead title="Context and rules" note="Every agent gets these with its task, in all your repos." />
       <ContextAndRules refresh={tick} onChanged={changed} />
       <div className="mt-10"><NotesPanel refresh={tick} onChanged={changed} /></div>
       <RecentChanges refresh={tick} onChanged={changed} />

@@ -75,7 +75,7 @@ Trackers assign work to people. They don't stop two sessions of yours from start
 
 - An agent **claims** a task before changing code. Another session that tries is refused and told who has it.
 - It leaves a **handoff** when it stops: what's done, what remains and the next action. That's the part a list of open issues doesn't record.
-- Every session starts with the project's **rules, notes and open work**, in Claude Code, Codex or another MCP client.
+- Every session starts with the repo's **rules, notes and open work**, in Claude Code, Codex or another MCP client.
 - People get the same board in the browser, with work that's **waiting on them** marked as blocked.
 
 What it doesn't do: track dependencies between tasks or tell an agent what's ready next. It has no command-line tool, it needs a connection, and there's no Beads importer. For a short list, ask your agent to read `bd list` and create the open items.

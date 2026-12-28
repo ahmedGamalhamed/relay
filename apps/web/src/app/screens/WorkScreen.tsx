@@ -1,5 +1,5 @@
-import { COLUMN_NAMES, PRIORITIES, WORK_STATUSES } from "@relay/shared";
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { PRIORITIES } from "@relay/shared";
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Link, useParams } from "react-router";
 import { Button, buttonClass, dimmed } from "../../components/ui/Button";
 import { CopyButton } from "../../components/ui/CodeBox";
@@ -12,9 +12,9 @@ import { siteName } from "../../lib/site";
 import { claudeLink, startPrompt } from "../../lib/start-link";
 import { api, useAction, useApi, useWorkspace } from "../api";
 import FormDialog from "../FormDialog";
-import { ago, asksAboutReleases, capitalize, mergeLabel, openTicketMerge, releaseNote, tooSoonAfterChange, workPath } from "../logic";
-import { HandoffCard, Missing, Named, PageHead, Panel, passFocusTo, SavedText, Status } from "../parts";
-import type { Project, Session, WorkData, WorkItem } from "../types";
+import { ago, asksAboutReleases, boardColumns, capitalize, columnChange, columnOn, mergeLabel, openTicketMerge, readTicket, releaseNote, repoWarning, tooSoonAfterChange, workPath } from "../logic";
+import { HandoffCard, Missing, Named, PageHead, Panel, passFocusTo, SavedText, Status, useFocusLeaves, useKnownColumns } from "../parts";
+import type { Repo, Session, WorkData, WorkItem } from "../types";
 import { ProofPanel } from "./ProofPanel";
 
 export default function WorkScreen() {
@@ -26,9 +26,13 @@ function WorkView({ id }: { id: string }) {
   const { me, refresh } = useWorkspace();
   const change = useAction();
   const [savingBody, setSavingBody] = useState(0); // Saves on their way. A second can start before the first ends.
-  const { data, error, reload } = useApi<WorkData>(`work/${id}`, { live: true, paused: change.busy || savingBody > 0 });
+  const { data: reply, error, reload } = useApi<Record<string, unknown>>(`work/${id}`, { live: true, paused: change.busy || savingBody > 0 });
+  const data = useMemo(() => reply && readTicket(reply), [reply]);
   // The session the dialog asks about. It stays the same when the ticket's own session changes meanwhile.
   const [takingOver, setTakingOver] = useState<Session | null>(null);
+  // A change of repo or team that is asked about first.
+  const [moving, setMoving] = useState<{ title: string; says: string; action: string; body: Record<string, string | null> } | null>(null);
+  useKnownColumns(data ? [data.item] : undefined);
   // New data can add or take away what's above Start and Claim, and put one under a pointer that was aimed at the other.
   // Claiming by mistake would shut out the agent the person was about to start.
   const changedAt = useRef(0);
@@ -40,7 +44,7 @@ function WorkView({ id }: { id: string }) {
     return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="work" />;
   }
 
-  const { item, project, followUps, latestHandoff, lastSession } = data;
+  const { item, repo, followUps, latestHandoff, lastSession } = data;
   const held = lastSession?.status === "active" ? lastSession : null;
   const branch = latestHandoff?.gitBranch;
   const merged = mergeLabel(item);
@@ -60,6 +64,22 @@ function WorkView({ id }: { id: string }) {
       await api(`work/${id}/claim`, { method: "POST", body: { machine: "web app", takeover: agreed !== undefined && agreed.id === lastSession?.id } });
       await refresh();
     });
+  const columns = boardColumns(me.teams.filter(({ id }) => id === item.teamId), me.columns);
+  const column = columnOn(item, columns);
+  const chooseRepo = (repoId: string) => {
+    const to = me.repos.find((one) => one.id === repoId) ?? null;
+    const warning = repoWarning(item, to);
+    if (warning) setMoving({ title: to ? `Move to ${to.name}?` : "Take it out of its repo?", says: warning, action: "Change repo", body: { repoId: to?.id ?? null } });
+    else void patch({ repoId: repoId || null });
+  };
+  // Each move uses up a number, and arrow keys change a select at once.
+  const chooseTeam = (team: string) =>
+    setMoving({
+      title: `Move to ${me.teams.find(({ id }) => id === team)!.name}?`,
+      says: `It gets a new number there. ${item.number ?? "Its old number"} still opens it.`,
+      action: "Move ticket",
+      body: { team },
+    });
   const saveBody = async (body: Record<string, string>) => {
     setSavingBody((n) => n + 1);
     try {
@@ -77,9 +97,9 @@ function WorkView({ id }: { id: string }) {
         note={
           <>
             <span className="flex flex-wrap gap-x-2 gap-y-1">
-              {project && <><Link to={`/app/projects/${project.slug}`} className="min-w-0 break-words hover:text-fg">{project.name}</Link><span aria-hidden>·</span></>}
+              {repo && <><Link to={`/app/repos/${repo.slug}`} className="min-w-0 break-words hover:text-fg">{repo.name}</Link><span aria-hidden>·</span></>}
               <span>{capitalize(item.type)}</span>
-              {project?.repoUrl && <><span aria-hidden>·</span><a href={branch ? `${project.repoUrl.replace(/\/$/, "")}/tree/${branch}` : project.repoUrl} target="_blank" rel="noreferrer" className="min-w-0 break-words hover:text-fg">{branch ? `Branch ${branch}` : "Open repo"}</a></>}
+              {repo?.repoUrl && <><span aria-hidden>·</span><a href={branch ? `${repo.repoUrl.replace(/\/$/, "")}/tree/${branch}` : repo.repoUrl} target="_blank" rel="noreferrer" className="min-w-0 break-words hover:text-fg">{branch ? `Branch ${branch}` : "Open repo"}</a></>}
               {merged && <><span aria-hidden>·</span>{item.mergedUrl ? <a href={item.mergedUrl} target="_blank" rel="noreferrer" className="hover:text-fg">{merged}</a> : <span>{merged}</span>}</>}
             </span>
             {item.follows && <span className="mt-1 block break-words">From: <Link to={workPath(item.follows)} className="text-fg underline underline-offset-4"><Named item={item.follows} /></Link></span>}
@@ -93,12 +113,12 @@ function WorkView({ id }: { id: string }) {
           <Panel>
             <div className="grid grid-cols-2 gap-4 lg:grid-cols-1">
               {held && holder}
-              {canStart && <StartWithClaude prompt={startPrompt(item, project?.repoUrl, window.location.origin)} changedAt={changedAt} />}
+              {canStart && <StartWithClaude prompt={startPrompt(item, repo?.repoUrl, window.location.origin)} changedAt={changedAt} />}
               <Button size="large" kind={canStart ? "quiet" : "main"} className="col-span-full" disabled={change.busy} onClick={(event) => { if (!tooSoonAfterChange(event, changedAt.current)) held ? setTakingOver(held) : void claim(); }}>{held ? "Take over" : latestHandoff ? "Resume" : "Claim"}</Button>
               {!held && holder}
-              <Field label="Status">
-                <Select disabled={change.busy} value={item.status} onChange={(event) => void patch({ status: event.target.value })}>
-                  {WORK_STATUSES.map((status) => <option key={status} value={status}>{COLUMN_NAMES[status]}</option>)}
+              <Field label="Column">
+                <Select disabled={change.busy} value={column?.id} onChange={(event) => void patch(columnChange(item, columns.find(({ id }) => id === event.target.value)!))}>
+                  {columns.filter((one) => !one.off || one === column).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
                 </Select>
               </Field>
               <Field label="Priority">
@@ -106,6 +126,22 @@ function WorkView({ id }: { id: string }) {
                   {PRIORITIES.map((priority) => <option key={priority} value={priority}>{capitalize(priority)}</option>)}
                 </Select>
               </Field>
+              {me.teams.length > 1 && item.teamId && (
+                <Field label="Team">
+                  <Select disabled={change.busy} value={item.teamId} onChange={(event) => chooseTeam(event.target.value)}>
+                    {me.teams.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                  </Select>
+                </Field>
+              )}
+              {(me.repos.length > 0 || repo) && (
+                <Field label="Repo">
+                  <Select disabled={change.busy} value={item.repoId || ""} onChange={(event) => chooseRepo(event.target.value)}>
+                    <option value="">No repo</option>
+                    {repo && !me.repos.some(({ id }) => id === repo.id) && <option value={repo.id}>{repo.name}</option>}
+                    {me.repos.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                  </Select>
+                </Field>
+              )}
               <div className="col-span-full">
                 <Field label="Assignee">
                   <Select disabled={change.busy} value={item.assigneeId || ""} onChange={(event) => void patch({ assigneeId: event.target.value || null })}>
@@ -120,7 +156,7 @@ function WorkView({ id }: { id: string }) {
         </aside>
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6">
           {stillOpen && <p className="text-sm break-words text-muted">{stillOpen}</p>}
-          <ReleaseQuestion item={item} project={project} />
+          <ReleaseQuestion item={item} repo={repo} />
           <ProofPanel item={item} checks={data.checks} handoff={latestHandoff} />
           {latestHandoff && <HandoffCard handoff={latestHandoff} latest />}
           <SavedText name="body" label="Details" value={item.body} multiline placeholder="What needs to happen, and how you'll know it's done" save={saveBody} />
@@ -156,6 +192,15 @@ function WorkView({ id }: { id: string }) {
           <div className="lg:hidden"><Rules data={data} /></div>
         </div>
       </div>
+      {moving && (
+        <Dialog title={moving.title} onClose={() => setMoving(null)}>
+          <p className="text-sm leading-relaxed text-muted">{moving.says}</p>
+          <div className="mt-6 flex justify-end gap-2">
+            <Button kind="quiet" onClick={() => setMoving(null)}>Cancel</Button>
+            <Button onClick={() => { setMoving(null); void patch(moving.body); }}>{moving.action}</Button>
+          </div>
+        </Dialog>
+      )}
       {takingOver && (
         <Dialog title="Take over this work?" onClose={() => setTakingOver(null)}>
           <p className="text-sm leading-relaxed text-muted">{takingOver.actorName} is still working on this{takingOver.machine ? ` on ${takingOver.machine}` : ""}. Take over only if that session is gone. {siteName} will continue from its last commit.</p>
@@ -169,26 +214,15 @@ function WorkView({ id }: { id: string }) {
   );
 }
 
-/** When new data takes these buttons away while focus is in them, moves it to the heading, not to the top of the page. */
-function useFocusLeaves(box: RefObject<HTMLElement | null>, done?: RefObject<boolean>) {
-  // A layout effect's cleanup runs while they're still in the page.
-  useLayoutEffect(() => {
-    const element = box.current;
-    return () => {
-      if (!done?.current && element?.contains(document.activeElement)) passFocusTo(document.querySelector("h1"));
-    };
-  }, []);
-}
-
-type Releases = NonNullable<Project["mergeReleases"]>;
+type Releases = NonNullable<Repo["mergeReleases"]>;
 
 /** Stays on the page after the answer, to say what happens next. */
-function ReleaseQuestion({ item, project }: { item: WorkItem; project: Project | null }) {
+function ReleaseQuestion({ item, repo }: { item: WorkItem; repo: Repo | null }) {
   const [answer, setAnswer] = useState<Releases | null>(null);
-  const saved = project?.mergeReleases ?? null;
+  const saved = repo?.mergeReleases ?? null;
   const [shown, setShown] = useState(saved);
   const line = useRef<HTMLParagraphElement>(null);
-  // Compared only when it changes: right after the answer, the page still has the project from before it.
+  // Compared only when it changes: right after the answer, the page still has the repo from before it.
   if (saved !== shown) {
     setShown(saved);
     if (saved !== answer) setAnswer(null); // A teammate answered something else.
@@ -199,11 +233,11 @@ function ReleaseQuestion({ item, project }: { item: WorkItem; project: Project |
       if (document.activeElement === document.body) line.current?.focus();
     } else if (document.activeElement === line.current) passFocusTo(document.querySelector("h1"));
   }, [answer]);
-  const asking = asksAboutReleases(item, project);
+  const asking = asksAboutReleases(item, repo);
   return (
     <div className={asking || answer ? "min-w-0" : "hidden"}>
-      {project && asking && !answer && <AskAboutReleases slug={project.slug} onAnswer={setAnswer} />}
-      <p ref={line} role="status" tabIndex={-1} className="text-sm text-muted">{project && answer && releaseNote(answer, item, project)}</p>
+      {repo && asking && !answer && <AskAboutReleases slug={repo.slug} onAnswer={setAnswer} />}
+      <p ref={line} role="status" tabIndex={-1} className="text-sm text-muted">{repo && answer && releaseNote(answer, item, repo)}</p>
     </div>
   );
 }
@@ -236,7 +270,7 @@ function AskAboutReleases({ slug, onAnswer }: { slug: string; onAnswer: (answer:
   const send = (mergeReleases: Releases) => {
     if (busy) return;
     void run(async () => {
-      await api(`projects/${slug}`, { method: "PATCH", body: { mergeReleases } });
+      await api(`repos/${slug}`, { method: "PATCH", body: { mergeReleases } });
       answered.current = true;
       onAnswer(mergeReleases);
       await refresh();
@@ -244,8 +278,8 @@ function AskAboutReleases({ slug, onAnswer }: { slug: string; onAnswer: (answer:
   };
   return (
     <Panel>
-      <h2 className="text-sm font-medium">Does merging to main release this project?</h2>
-      <p className="mt-1 text-[13px] text-muted">You can change this in the project's settings.</p>
+      <h2 className="text-sm font-medium">Does merging to main release this repo?</h2>
+      <p className="mt-1 text-[13px] text-muted">You can change this under Edit on the repo's page.</p>
       <div ref={buttons} className="mt-4 flex flex-wrap gap-2">
         <Button className={dimmed} aria-disabled={busy} onClick={() => send("yes")}>Yes, release merged tickets</Button>
         <Button kind="quiet" className={dimmed} aria-disabled={busy} onClick={() => send("no")}>No</Button>

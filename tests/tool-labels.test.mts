@@ -42,7 +42,7 @@ function rows(relay: ReturnType<typeof startRelay>) {
 const stillThere = (old: Row, after: Row[]) => after.some((row) => Object.entries(old).every(([key, value]) => value === null || row[key] === value));
 
 const args = (work: string) => ({
-  id: work, project: "app", scope: "project", type: "task", status: "next", title: "New", name: "New", body: "New", query: "",
+  id: work, project: "app", repo: "app", scope: "repo", type: "task", status: "next", title: "New", name: "New", body: "New", query: "",
   summary: "Done", nextAction: "Ship", reason: "Stuck", agent: "codex", machine: "laptop", topic: "seo",
 });
 
@@ -61,7 +61,7 @@ test("every listed tool has its own title and says whether it reads or can chang
 test("a tool labelled read-only changes nothing, even with full access", async () => {
   const { relay, full, work, tools } = await setup();
   const readers = (await tools(full)).filter((tool) => tool.annotations?.readOnlyHint).map((tool) => tool.name);
-  assert.deepEqual(readers.sort(), ["get_now", "get_work", "get_workspace_brief", "list_projects", "list_topics", "list_work", "read_topic", "search_notes"]);
+  assert.deepEqual(readers.sort(), ["get_now", "get_work", "get_workspace_brief", "list_projects", "list_teams", "list_topics", "list_work", "read_topic", "search_notes"]);
   const before = rows(relay);
   for (const name of readers) {
     assert.equal((await relay.call(full, name, args(work))).error, undefined, name);

@@ -55,7 +55,7 @@ Leave out what changes every day. Instruction files are read at the start of eve
 
 Instruction files live in each repo. A rule you want everywhere, like "use pnpm" or "run the tests before every commit", has to be copied into every repo, or into each agent's global file on each computer: `~/.claude/CLAUDE.md` for Claude Code and `~/.codex/AGENTS.md` for Codex.
 
-[Versolle](/) keeps rules in one place, at two levels: workspace rules for every project, and project rules for one repo. Claude Code and Codex get both from `open_project` at the start of each session and with each task they claim, on any computer where you've connected them. Rule changes are versioned, and an older version can be restored in the app. Keep AGENTS.md for what belongs in the repo, like build commands, and Versolle for rules that follow you across repos and computers. [Using Claude Code and Codex together](/guides/claude-code-and-codex) shows the whole setup.
+[Versolle](/) keeps rules in one place, at two levels: workspace rules for every repo, and repo rules for just one. Claude Code and Codex get both from `open_project` at the start of each session and with each task they claim, on any computer where you've connected them. Rule changes are versioned, and an older version can be restored in the app. Keep AGENTS.md for what belongs in the repo, like build commands, and Versolle for rules that follow you across repos and computers. [Using Claude Code and Codex together](/guides/claude-code-and-codex) shows the whole setup.
 
 ## Questions
 

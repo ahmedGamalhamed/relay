@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterSignIn, asksAboutReleases, changedField, changedFields, errorText, mergeLabel, noteByline, opensCapture, openTicketMerge, projectsKey, releaseNote, restoreMovesNote, signInPath, tooSoonAfterChange } from "../apps/web/src/app/logic.ts";
+import { afterSignIn, asksAboutReleases, changedField, changedFields, errorText, mergeLabel, noteByline, opensCapture, openTicketMerge, reposKey, releaseNote, restoreMovesNote, signInPath, tooSoonAfterChange } from "../apps/web/src/app/logic.ts";
 
 test("signing in again returns to the same screen", () => {
   const path = signInPath({ pathname: "/app/work/1", search: "?a=1" });
@@ -71,11 +71,11 @@ test("a click right after the list changed doesn't count, and a key press always
 test("projects count as other ones when one is added, gone, renamed or gets another repo", () => {
   const app = { id: "p1", name: "App", slug: "app", repoUrl: null, mergeReleases: null };
   const site = { id: "p2", name: "Site", slug: "site", repoUrl: "https://github.com/org/site", mergeReleases: null };
-  const key = projectsKey([app, site]);
-  assert.equal(projectsKey([site, app]), key);
-  assert.equal(projectsKey([{ ...app, mergeReleases: "yes" }, site] as (typeof app)[]), key);
+  const key = reposKey([app, site]);
+  assert.equal(reposKey([site, app]), key);
+  assert.equal(reposKey([{ ...app, mergeReleases: "yes" }, site] as (typeof app)[]), key);
   for (const other of [[], [app], [{ ...app, id: "p3" }, site], [{ ...app, name: "Apps" }, site], [{ ...app, slug: "apps" }, site], [{ ...app, repoUrl: "https://github.com/org/app" }, site]]) {
-    assert.notEqual(projectsKey(other), key);
+    assert.notEqual(reposKey(other), key);
   }
 });
 
@@ -108,16 +108,16 @@ test("a note a person wrote keeps their name after someone else changes it", () 
 });
 
 test("a note's history says when restoring a version would also move the note", () => {
-  const inProject = { projectId: "p1", topicId: null };
-  const inTopic = { projectId: null, topicId: "t1" };
+  const inProject = { repoId: "p1", topicId: null };
+  const inTopic = { repoId: null, topicId: "t1" };
   const version = (snapshot: Record<string, unknown> | null, entityType = "note") => ({ entityType, snapshot });
   assert.equal(restoreMovesNote(version({ title: "A", ...inProject }), inProject), false);
-  assert.equal(restoreMovesNote(version({ projectId: null, topicId: null }), inTopic), true);
-  assert.equal(restoreMovesNote(version({ projectId: null, topicId: "t2" }), inTopic), true);
-  assert.equal(restoreMovesNote(version(inProject), { projectId: "p2", topicId: null }), true);
+  assert.equal(restoreMovesNote(version({ repoId: null, topicId: null }), inTopic), true);
+  assert.equal(restoreMovesNote(version({ repoId: null, topicId: "t2" }), inTopic), true);
+  assert.equal(restoreMovesNote(version(inProject), { repoId: "p2", topicId: null }), true);
   assert.equal(restoreMovesNote(version(null), inTopic), false);
   assert.equal(restoreMovesNote(version({ name: "seo" }, "topic"), inTopic), false);
   // A version from before notes had topics has no topicId.
-  assert.equal(restoreMovesNote(version({ projectId: "p1" }), inProject), false);
-  assert.equal(restoreMovesNote(version({ projectId: null }), { projectId: null, topicId: null }), false);
+  assert.equal(restoreMovesNote(version({ repoId: "p1" }), inProject), false);
+  assert.equal(restoreMovesNote(version({ repoId: null }), { repoId: null, topicId: null }), false);
 });

@@ -136,10 +136,10 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
               <Command key={commands.claude} text={commands.claude} />
             </>
           ),
-          start: "Then start a session in a repo. In a repo that Versolle doesn't know yet, ask Claude to track the work there, and it creates the project.",
-          after: "After this, a session in a repo that has a project starts with what earlier sessions learned and records its progress. A new repo gets its project when you ask Claude to track work there.",
+          start: "Then start a session in a repo. In a repo that Versolle doesn't know yet, ask Claude to track the work there, and it adds the repo.",
+          after: "After this, a session in a repo that is in Versolle starts with what earlier sessions learned and records its progress. A new repo is added when you ask Claude to track work there.",
           gets: "With the plugin, a new session on any computer also picks up where the last one stopped, even after a crash or a usage limit, and finished work shows whether your checks passed on the code as it was when it was marked built.",
-          sends: <>From a repo you haven't added, the plugin reports only that a session started: the repo's address, your computer's name and a few technical ids. Once a session has a project, it also reports the branch, commits, file names and checks. These reports never contain code or command output. <a className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg" href="/docs#plugin-privacy">What it sends</a>. <a className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg" href="/docs#plugin-off">Turn it off in one repo</a>.</>,
+          sends: <>From a repo you haven't added, the plugin reports only that a session started: the repo's address, your computer's name and a few technical ids. Once the repo is added, it also reports the branch, commits, file names and checks. These reports never contain code or command output. <a className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg" href="/docs#plugin-privacy">What it sends</a>. <a className="text-fg underline decoration-faint underline-offset-4 hover:decoration-fg" href="/docs#plugin-off">Turn it off in one repo</a>.</>,
           signIn: {
             by: "Run this in a terminal once on each computer:",
             command: signIn.claude,
@@ -153,8 +153,8 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
           command: commands.codex,
           by: "Or paste this into ~/.codex/config.toml yourself:",
           more: null,
-          start: "Then start a session in any repo. Your agent creates its project the first time.",
-          after: "After this, every session in every repo finds its project, reads what earlier sessions learned and records its progress. You don't set anything up.",
+          start: "Then start a session in any repo. Your agent adds it the first time.",
+          after: "After this, every session in every repo finds that repo in Versolle, reads what earlier sessions learned and records its progress. You don't set anything up.",
           gets: null,
           sends: null,
           signIn: {
@@ -172,7 +172,7 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
 
   return (
     <div className="max-w-[720px]">
-      <PageHead title="Connect your coding agent" note="Paste this into your agent once on each computer, in any repo. It installs Versolle for every repo and creates the project for the one you're in." />
+      <PageHead title="Connect your coding agent" note="Paste this into your agent once on each computer, in any repo. It installs Versolle for every repo and adds the one you're in." />
       <ErrorNote message={error} retry={() => void create()} className="mb-6" />
       {!token && !error && <Loading what="your command" />}
       {agent && (

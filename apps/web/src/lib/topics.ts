@@ -61,7 +61,7 @@ function assertLengths(description: string | undefined, guide: string | undefine
 function record(db: Db, action: "create" | "update" | "remove", topic: TopicRow, before: TopicRow | null, who: Who, reason?: string) {
   return recordRevision(db, {
     workspaceId: topic.workspaceId,
-    projectId: null,
+    repoId: null,
     entityType: "topic",
     entityId: topic.id,
     action,

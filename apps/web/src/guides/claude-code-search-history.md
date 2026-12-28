@@ -77,7 +77,7 @@ People mostly search old sessions for three things: a decision and its reason, a
 - **A decision about the code** fits in the commit message or a doc in the repo.
 - **Where you stopped** belongs in [a handoff](/guides/claude-code-handoff).
 
-[Versolle](/) gives the rest a place that every agent can search. During a session, the agent saves notes: single facts such as "the staging database resets every Sunday". It leaves a handoff on the task when it stops, and handoffs aren't deleted after 30 days. A later session in Claude Code or Codex, on any computer, gets the project's notes when it starts and can search them by word.
+[Versolle](/) gives the rest a place that every agent can search. During a session, the agent saves notes: single facts such as "the staging database resets every Sunday". It leaves a handoff on the task when it stops, and handoffs aren't deleted after 30 days. A later session in Claude Code or Codex, on any computer, gets the repo's notes when it starts and can search them by word.
 
 It doesn't store your conversations, and it can't find something nobody saved. For that, keep the transcripts and use the searches above.
 

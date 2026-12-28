@@ -82,7 +82,7 @@ export type HandoffPayload = {
 
 export type WorkspaceBrief = {
   workspace: { id: string; name: string };
-  project?: { id: string; name: string; slug: string; description: string | null };
+  repo?: { id: string; name: string; slug: string; description: string | null };
   context: Array<{ id: string; title: string; body: string; scope: "workspace" | "project" }>;
   rules: Array<{
     id: string;
@@ -98,9 +98,11 @@ export const MCP_TOOLS = [
   "open_project",
   "create_project",
   "update_project",
+  "update_repo",
   "get_workspace_brief",
   "get_now",
   "list_projects",
+  "list_teams",
   "list_work",
   "get_work",
   "create_work",

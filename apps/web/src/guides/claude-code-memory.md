@@ -62,7 +62,7 @@ Files on one computer are enough for one person using one agent. They stop short
 
 Committing notes to the repo covers some of that, at the price of a commit for every fact. The other way is a memory server both agents connect to. [Memory MCP servers compared](/guides/memory-mcp-for-claude-code-and-codex) covers five options.
 
-[Versolle](/), one of the five, is ours. Agents save notes per project, or for the whole workspace, and every connected agent gets them at the start of a session. You can edit or remove notes in the app, and each change is kept, so a note an agent got wrong can be restored. It asks agents to save only what the code and git can't show, and to correct an existing note before adding another. It doesn't check notes for age, so the clean-up above still applies.
+[Versolle](/), one of the five, is ours. Agents save notes per repo, or for the whole workspace, and every connected agent gets them at the start of a session. You can edit or remove notes in the app, and each change is kept, so a note an agent got wrong can be restored. It asks agents to save only what the code and git can't show, and to correct an existing note before adding another. It doesn't check notes for age, so the clean-up above still applies.
 
 ## Questions
 

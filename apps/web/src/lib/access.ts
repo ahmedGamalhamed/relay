@@ -10,6 +10,7 @@ const READ_TOOLS: readonly (typeof MCP_TOOLS)[number][] = [
   "get_workspace_brief",
   "get_now",
   "list_projects",
+  "list_teams",
   "list_work",
   "get_work",
   "search_notes",

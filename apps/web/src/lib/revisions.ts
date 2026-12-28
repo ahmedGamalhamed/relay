@@ -1,8 +1,8 @@
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Db } from "../db";
-import { contextPages, notes, projects, revisions, rules, topics } from "../db/schema";
+import { contextPages, notes, repos, revisions, rules, topics } from "../db/schema";
 import { canonicalRepoUrl, repoKey } from "./github-url";
-import { isRepoConflict } from "./repo-conflict";
+import { ADDRESS_TAKEN, isRepoConflict } from "./repo-conflict";
 import { id, now } from "./ids";
 import { TOPIC_LIMITS } from "@relay/shared";
 import { assertNameFree, assertRoomForTopic } from "./topics";
@@ -12,12 +12,18 @@ export type Who = { name: string; machine: string | null };
 export type EntityType = "note" | "context" | "rule" | "project" | "topic";
 export type Revision = Omit<typeof revisions.$inferSelect, "snapshot"> & { snapshot: Record<string, any> | null };
 
-/** For a project whose repo changed: the last merge check was about another one. */
+/** For a repo whose address changed: the last merge check was about another one. */
 export const NEVER_CHECKED = { mergesCheckedAt: null, mergesProblem: null };
+
+// The stored name is projectId.
+const readSnapshot = (text: string): Record<string, any> => {
+  const { projectId, ...snapshot } = JSON.parse(text);
+  return projectId === undefined ? snapshot : { repoId: projectId, ...snapshot };
+};
 
 const parse = (row: typeof revisions.$inferSelect): Revision => ({
   ...row,
-  snapshot: row.snapshot ? JSON.parse(row.snapshot) : null,
+  snapshot: row.snapshot ? readSnapshot(row.snapshot) : null,
 });
 
 // Newest first. Revisions made in the same millisecond keep the order they were written in.
@@ -27,7 +33,7 @@ export async function recordRevision(
   db: Db,
   input: {
     workspaceId: string;
-    projectId: string | null;
+    repoId: string | null;
     entityType: EntityType;
     entityId: string;
     action: "create" | "update" | "remove" | "restore";
@@ -37,18 +43,19 @@ export async function recordRevision(
     reason?: string;
   },
 ): Promise<void> {
-  // A project's proof settings are rules, not content: they aren't kept here, and a restore leaves them alone. Its last
+  // A repo's proof settings are rules, not content: they aren't kept here, and a restore leaves them alone. Its last
   // merge check is bookkeeping, not part of the version.
-  const { requiredChecks: _, requireProof: __, mergesCheckedAt: ___, ...before } = input.before ?? {};
+  const { requiredChecks: _, requireProof: __, mergesCheckedAt: ___, repoId, ...before } = input.before ?? {};
   await db.insert(revisions).values({
     id: id("rev"),
     workspaceId: input.workspaceId,
-    projectId: input.projectId,
+    repoId: input.repoId,
     entityType: input.entityType,
     entityId: input.entityId,
     action: input.action,
     title: input.title,
-    snapshot: input.before ? JSON.stringify(before) : null,
+    // Stored as projectId, like the database's columns: a Worker from before may restore it.
+    snapshot: input.before ? JSON.stringify({ ...before, projectId: repoId }) : null,
     reason: input.reason ?? null,
     changedBy: input.who.name,
     machine: input.who.machine,
@@ -79,7 +86,7 @@ export async function listRevisions(
 export async function recentChanges(
   db: Db,
   workspaceId: string,
-  projectId: string | null,
+  repoId: string | null,
   limit = 30,
 ): Promise<Revision[]> {
   const rows = await db
@@ -88,7 +95,7 @@ export async function recentChanges(
     .where(
       and(
         eq(revisions.workspaceId, workspaceId),
-        projectId ? eq(revisions.projectId, projectId) : isNull(revisions.projectId),
+        repoId ? eq(revisions.repoId, repoId) : isNull(revisions.repoId),
       ),
     )
     .orderBy(...newestFirst)
@@ -108,7 +115,7 @@ export async function restoreRevision(
     .where(and(eq(revisions.id, revisionId), eq(revisions.workspaceId, workspaceId)))
     .get();
   if (!row) throw new Error("Revision not found");
-  const snapshot = row.snapshot ? (JSON.parse(row.snapshot) as Record<string, any>) : null;
+  const snapshot = row.snapshot ? readSnapshot(row.snapshot) : null;
   if (!snapshot) throw new Error("Nothing to restore");
   const entityType = row.entityType as EntityType;
   const entityId = row.entityId;
@@ -116,7 +123,7 @@ export async function restoreRevision(
 
   let current: Record<string, any> | undefined;
   let title: string;
-  let projectId: string | null;
+  let repoId: string | null;
   if (entityType === "context") {
     current = await db
       .select()
@@ -129,7 +136,7 @@ export async function restoreRevision(
       .set({ title: snapshot.title, body: snapshot.body, updatedAt: stamp })
       .where(eq(contextPages.id, entityId));
     title = snapshot.title;
-    projectId = current.projectId;
+    repoId = current.repoId;
   } else if (entityType === "rule") {
     current = await db
       .select()
@@ -142,7 +149,7 @@ export async function restoreRevision(
       .set({ title: snapshot.title, body: snapshot.body, enforcement: snapshot.enforcement ?? null, updatedAt: stamp })
       .where(eq(rules.id, entityId));
     title = snapshot.title;
-    projectId = current.projectId;
+    repoId = current.repoId;
   } else if (entityType === "note") {
     current = await db
       .select()
@@ -150,15 +157,15 @@ export async function restoreRevision(
       .where(and(eq(notes.id, entityId), eq(notes.workspaceId, workspaceId)))
       .get();
     if (!current) throw new Error("Note not found");
-    // The version's place comes back with its text, unless the note would have to move to a project that is gone, or to
+    // The version's place comes back with its text, unless the note would have to move to a repo that is gone, or to
     // a topic that is gone or removed, where nobody would find it. Old versions have no topicId.
-    let place = { projectId: snapshot.projectId ?? null, topicId: snapshot.topicId ?? null };
-    const projectGone =
-      place.projectId &&
+    let place = { repoId: snapshot.repoId ?? null, topicId: snapshot.topicId ?? null };
+    const repoGone =
+      place.repoId &&
       !(await db
-        .select({ id: projects.id })
-        .from(projects)
-        .where(and(eq(projects.id, place.projectId), eq(projects.workspaceId, workspaceId)))
+        .select({ id: repos.id })
+        .from(repos)
+        .where(and(eq(repos.id, place.repoId), eq(repos.workspaceId, workspaceId)))
         .get());
     const topicGone =
       place.topicId &&
@@ -168,7 +175,7 @@ export async function restoreRevision(
         .from(topics)
         .where(and(eq(topics.id, place.topicId), eq(topics.workspaceId, workspaceId), isNull(topics.removedAt)))
         .get());
-    if (projectGone || topicGone) place = { projectId: current.projectId, topicId: current.topicId };
+    if (repoGone || topicGone) place = { repoId: current.repoId, topicId: current.topicId };
     const removedAt = snapshot.removedAt ?? null;
     // Coming back to life in a topic, or moving into one, takes one of its places.
     const joins = !removedAt && place.topicId && (current.removedAt || current.topicId !== place.topicId);
@@ -179,7 +186,7 @@ export async function restoreRevision(
       .where(eq(notes.id, entityId));
     await touchTopics(db, current.topicId, place.topicId);
     title = snapshot.title;
-    projectId = current.projectId;
+    repoId = current.repoId;
   } else if (entityType === "topic") {
     current = await db
       .select()
@@ -194,18 +201,18 @@ export async function restoreRevision(
       .set({ name: snapshot.name, description: snapshot.description, guide: snapshot.guide, removedAt: snapshot.removedAt ?? null, updatedAt: stamp, updatedBy: who.name })
       .where(eq(topics.id, entityId));
     title = snapshot.name;
-    projectId = null;
+    repoId = null;
   } else {
     current = await db
       .select()
-      .from(projects)
-      .where(and(eq(projects.id, entityId), eq(projects.workspaceId, workspaceId)))
+      .from(repos)
+      .where(and(eq(repos.id, entityId), eq(repos.workspaceId, workspaceId)))
       .get();
-    if (!current) throw new Error("Project not found");
+    if (!current) throw new Error("Repo not found");
     const repoUrl = canonicalRepoUrl(snapshot.repoUrl);
     try {
       await db
-        .update(projects)
+        .update(repos)
         .set({
           name: snapshot.name,
           description: snapshot.description ?? null,
@@ -215,20 +222,20 @@ export async function restoreRevision(
           mergeReleases: snapshot.mergeReleases,
           ...(repoUrl !== current.repoUrl && NEVER_CHECKED),
         })
-        .where(eq(projects.id, entityId));
+        .where(eq(repos.id, entityId));
     } catch (error) {
       if (isRepoConflict(error)) {
-        throw new Error("Another project already uses this repo");
+        throw new Error(ADDRESS_TAKEN);
       }
       throw error;
     }
     title = snapshot.name;
-    projectId = entityId;
+    repoId = entityId;
   }
 
   await recordRevision(db, {
     workspaceId,
-    projectId,
+    repoId,
     entityType,
     entityId,
     action: "restore",

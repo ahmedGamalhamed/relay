@@ -22,7 +22,7 @@ test("an agent fills a new project's context and it is versioned", async () => {
   });
   assert.equal(wrote.error, undefined);
   const project = (await relay.sqlite.prepare("SELECT id FROM projects WHERE slug = 'shop'").get()) as any;
-  const pages = await json(await relay.api(`context?projectId=${project.id}`));
+  const pages = await json(await relay.api(`context?repoId=${project.id}`));
   assert.ok(pages.some((p: any) => p.id === page.id && p.body === "Astro on Workers"));
   const history = await json(await relay.api(`revisions?entityType=context&entityId=${page.id}`));
   assert.equal(history[0].action, "update");
@@ -102,7 +102,7 @@ test("a rule an agent adds shows in recent changes with its machine", async () =
     title: "Use pnpm", body: "Always", scope: "project", project: "app", agent: "codex", machine: "desktop",
   });
   assert.equal(added.error, undefined);
-  const changes = await json(await relay.api(`changes?projectId=${project.id}`));
+  const changes = await json(await relay.api(`changes?repoId=${project.id}`));
   assert.equal(changes[0].changedBy, "codex");
   assert.equal(changes[0].machine, "desktop");
 });
@@ -112,7 +112,7 @@ test("a work item needs a type", async () => {
   const project = await json(await relay.addProject());
   const out = await relay.call(token, "create_work", { project: "app", title: "X" });
   assert.match(out.error!, /^Invalid type: \(none\)\. Use one of /);
-  const res = await relay.api("work", { method: "POST", body: { projectId: project.id, title: "X" } });
+  const res = await relay.api("work", { method: "POST", body: { repoId: project.id, title: "X" } });
   assert.equal(res.status, 400);
 });
 
@@ -120,14 +120,14 @@ test("an assignee must belong to the workspace", async () => {
   const { relay, token } = await setup();
   const project = await json(await relay.addProject());
   const mine = (await relay.sqlite.prepare("SELECT id FROM users").get()) as any;
-  const made = await json(await relay.api("work", { method: "POST", body: { projectId: project.id, type: "task", title: "X", assigneeId: mine.id } }));
+  const made = await json(await relay.api("work", { method: "POST", body: { repoId: project.id, type: "task", title: "X", assigneeId: mine.id } }));
   assert.equal(made.assigneeId, mine.id);
   await relay.devSignIn("other@example.com", "Other");
   const outsider = (await relay.sqlite.prepare("SELECT id FROM users WHERE email = 'other@example.com'").get()) as any;
   await relay.devSignIn();
   const bad = await relay.api(`work/${made.id}`, { method: "PATCH", body: { assigneeId: outsider.id } });
   assert.equal(bad.status, 404);
-  const create = await relay.api("work", { method: "POST", body: { projectId: project.id, type: "task", title: "Y", assigneeId: outsider.id } });
+  const create = await relay.api("work", { method: "POST", body: { repoId: project.id, type: "task", title: "Y", assigneeId: outsider.id } });
   assert.equal(create.status, 404);
   const cleared = await relay.api(`work/${made.id}`, { method: "PATCH", body: { assigneeId: null } });
   assert.equal(cleared.status, 200);

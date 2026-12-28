@@ -33,21 +33,30 @@ const screens = new Map([
   ["connect", "Connect"],
   ["settings", "Settings"],
 ]);
+// The same for the ones that show one thing. Its name in the address is the underscore.
 const named = new Map([
-  ["projects", "Project"],
-  ["work", "Ticket"],
-  ["topics", "Topic"],
+  ["repos/_", "Repo"],
+  ["projects/_", "Repo"], // its address from before, which leads to the one above
+  ["work/_", "Ticket"],
+  ["topics/_", "Topic"],
+  ["team/_", "Board"],
+  ["team/_/triage", "Triage"],
+  ["settings/teams/_", "Team settings"],
 ]);
 
 const inApp = (path: string) => /^\/app(\/|$)/.test(path);
 
-/** An app screen without the ticket, project or topic it shows. An address we don't know may hold anything, so none of it is kept. */
+/** An app screen without the ticket, repo, team or topic it shows. An address we don't know may hold anything, so none of it is kept. */
 function appScreen(path: string) {
-  const [first = "", name, ...more] = path.split("/").slice(2);
+  const parts = path.split("/").slice(2);
+  const [first = "", name, ...more] = parts;
   // The owner's area names people and workspaces in its addresses, at any depth.
   if (first === "admin") return { path: "/app/admin", title: "Admin" };
   if (!name && !more.length && screens.has(first)) return { path: first ? `/app/${first}` : "/app", title: screens.get(first)! };
-  if (name && !more.length && named.has(first)) return { path: `/app/${first}/_`, title: named.get(first)! };
+  for (const [screen, title] of named) {
+    const pattern = screen.split("/");
+    if (parts.length === pattern.length && pattern.every((part, i) => (part === "_" ? parts[i] : parts[i] === part))) return { path: `/app/${screen}`, title };
+  }
   return { path: "/app/_", title: "Other" };
 }
 

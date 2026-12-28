@@ -1070,8 +1070,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
     const at = new Date(Date.now() - days * 86_400_000);
     for (const file of w.files().filter((file) => file.includes("sessions"))) utimesSync(join(w.data, file), at, at);
   };
-  const createProject = (w: World, reply: Json = { slug: "app", name: "App", repoUrl: "https://github.com/acme/app" }) =>
-    w.quietly("mcp-claim", { tool_name: "mcp__plugin_versolle_relay__create_project", tool_input: {}, tool_response: [{ type: "text", text: JSON.stringify(reply) }] });
+  const openRepo = (w: World, slug = "app") => w.quietly("mcp-claim", { tool_name: "mcp__plugin_versolle_relay__open_project", tool_input: {}, tool_response: opened(slug) });
 
   /** A session that has run already, without running it: its repo has no project, or nobody knows if `has` is null. */
   const ranBefore = (w: World, id = "s1", has: boolean | null = false) => {
@@ -1115,13 +1114,12 @@ describe("the script", { concurrency: TOGETHER }, () => {
     const w = await noProject(t);
     const session = ranBefore(w);
     const ranAt = [keep(session, "failed"), keep(session, "passed")];
-    // Other services have tools of these names. The server doesn't know their projects, and never hears a name.
-    await createProject(w, { slug: "client-merger", name: "Merger", repoUrl: null, id: 7 });
+    // Other services have tools of this name. The server doesn't know their projects, and never hears a name.
+    await openRepo(w, "client-merger");
     assert.deepEqual(w.calls.map(kindOf), ["compact"]);
     assert.ok(!w.calls[0].raw.includes("merger"));
     w.self.answer = () => undefined;
-    // The server decides, so a new field in the answer does no harm.
-    await createProject(w, { slug: "app", name: "App", repoUrl: "https://github.com/acme/app", colour: "red" });
+    await openRepo(w);
     assert.deepEqual(w.checks().map((check) => check.ranAt), ranAt);
     await w.quietly("stop");
     await w.quietly("session-end-exit");
@@ -1154,17 +1152,19 @@ describe("the script", { concurrency: TOGETHER }, () => {
     });
   }
 
-  test("a folder without a remote remembers the project made for it, if the server knows it", async (t) => {
+  test("create_project says nothing about the folder: a project is a goal, and open_project opens a repo", async (t) => {
     const w = await noProject(t);
     w.git("remote", "remove", "origin");
     ranBefore(w);
-    await createProject(w, { slug: "client-merger", name: "Merger", repoUrl: null });
-    await w.hook("session-start-startup", { session_id: "s2" });
-    await w.settled();
-    assert.equal(w.calls.at(-1)!.body.project, undefined);
     w.self.answer = ({ path, body }) => (path.endsWith("start") ? { body: { text: "B", project: body.project ?? null, checks: [] } } : undefined);
-    await createProject(w, { slug: "my-app", name: "My app", repoUrl: null });
-    await w.hook("session-start-startup", { session_id: "s3" });
+    for (const repoUrl of [null, "https://github.com/acme/app"]) {
+      const reply = [{ type: "text", text: JSON.stringify({ slug: "launch", name: "Launch", repoUrl }) }];
+      await w.quietly("mcp-claim", { tool_name: "mcp__plugin_versolle_relay__create_project", tool_input: {}, tool_response: reply });
+    }
+    assert.deepEqual(w.calls, []);
+    assert.ok(!w.stored().includes("launch"));
+    await openRepo(w, "my-app");
+    await w.hook("session-start-startup", { session_id: "s2" });
     await w.settled();
     assert.equal(w.calls.at(-1)!.body.project, "my-app");
   });
@@ -1250,7 +1250,7 @@ describe("the script", { concurrency: TOGETHER }, () => {
     await w.quietly("user-prompt");
     await w.quietly("pre-compact");
     w.self.answer = () => undefined;
-    await createProject(w);
+    await openRepo(w);
     await w.quietly("session-end-exit");
     assert.deepEqual(w.reports().map((report) => [report.stopped, report.open]), [["ended", true]]);
   });
@@ -2226,9 +2226,25 @@ describe("with the real API", { concurrency: false }, () => {
     assert.ok(w.calls.every((call) => !call.raw.includes("SECRET")));
   });
 
+  test("a ticket without a repo that is claimed in one gets that repo, and is proven there", async (t) => {
+    const { relay, w, start, tool, command, run } = await real(t);
+    assert.equal((await relay.api("repos/app", { method: "PATCH", body: { requireProof: true } })).status, 200);
+    await start("session-start-startup", "s1");
+    const { id, repo } = await tool("create_work", { type: "task", title: "Search" });
+    assert.equal(repo, undefined);
+    await tool("claim_work", { id });
+    const repos = () => relay.sqlite.prepare("SELECT p.slug FROM work_items w LEFT JOIN projects p ON p.id = w.project_id WHERE w.id = ?").get(id) as Json;
+    assert.equal(repos().slug, "app");
+    await run("user-prompt");
+    w.write("a.ts", "done\n");
+    await command("bash-pass");
+    await tool("leave_handoff", { id, summary: "Done", nextAction: "None" });
+    assert.equal((await tool("mark_built", { id })).proof, "Verified. Checks passed on the current code.");
+  });
+
   test("a task finished by its number, or a link with it, is Verified", async (t) => {
     const { relay, start, tool, command, run, task } = await real(t);
-    assert.equal((await relay.api("projects/app", { method: "PATCH", body: { requireProof: true } })).status, 200);
+    assert.equal((await relay.api("repos/app", { method: "PATCH", body: { requireProof: true } })).status, 200);
     await start("session-start-startup", "s1");
     await run("user-prompt");
     for (const [title, id] of [["Search", "LOC-1"], ["Filters", "https://relay.test/app/work/loc-2"]]) {
@@ -2242,7 +2258,7 @@ describe("with the real API", { concurrency: false }, () => {
 
   test("a resumed session whose check is held back by number is told the id, and is Verified by it", async (t) => {
     const { relay, w, start, tool, command, task } = await real(t);
-    assert.equal((await relay.api("projects/app", { method: "PATCH", body: { requireProof: true } })).status, 200);
+    assert.equal((await relay.api("repos/app", { method: "PATCH", body: { requireProof: true } })).status, 200);
     // Another task's failure is lost.
     await start("session-start-startup", "s2");
     await task("Filters");
@@ -2347,7 +2363,7 @@ describe("with the real API", { concurrency: false }, () => {
   const without = async (t: TestContext) => {
     const r = await real(t);
     r.w.git("remote", "set-url", "origin", "https://github.com/client/other.git");
-    assert.match(await r.start("session-start-startup", "s1"), /^No Versolle project/);
+    assert.match(await r.start("session-start-startup", "s1"), /^This repo isn't in Versolle/);
     await r.run("user-prompt");
     await r.w.command("bash-fail", { command: "pnpm lint", extra: r.extra });
     await r.run("stop");
@@ -2371,12 +2387,10 @@ describe("with the real API", { concurrency: false }, () => {
 
   test("a failure from before there was a project counts for the task that is claimed then", async (t) => {
     await assertCounts(await without(t), "a claim alone", true);
-    for (const name of ["open_project", "create_project"]) {
-      const r = await without(t);
-      await r.tool(name, { name: "Other", repoUrl: "https://github.com/client/other", agent: "claude-code" });
-      assert.equal(r.w.checks().length, 1, `${name} lets the check go`);
-      if (name === "open_project") await assertCounts(r, name);
-    }
+    const r = await without(t);
+    await r.tool("open_project", { repoUrl: "https://github.com/client/other", agent: "claude-code" });
+    assert.equal(r.w.checks().length, 1, "open_project lets the check go");
+    await assertCounts(r, "open_project");
   });
 
   test("it counts too in a session that ended, or crashed two weeks ago, and then went on", async (t) => {
@@ -2616,7 +2630,7 @@ describe("with the real API", { concurrency: false }, () => {
 
   /** Each case gets a session of its own, which knows the checks listed then. A step is what happened to a command, or an edit. */
   const verdictAfter = async (r: Awaited<ReturnType<typeof real>>, name: string, listed: string[], steps: Array<[how: "fail" | "pass" | "edit", what: string]>, later = listed) => {
-    const list = async (requiredChecks: string[]) => assert.equal((await r.relay.api("projects/app", { method: "PATCH", body: { requiredChecks } })).status, 200);
+    const list = async (requiredChecks: string[]) => assert.equal((await r.relay.api("repos/app", { method: "PATCH", body: { requiredChecks } })).status, 200);
     await list(listed);
     await r.start("session-start-startup", name);
     const id = await r.task(name);
@@ -2651,7 +2665,7 @@ describe("with the real API", { concurrency: false }, () => {
     const r = await real(t);
     const { w, relay, start, tool, task, extra } = r;
     const [chain] = ENV_CHAINS;
-    assert.equal((await relay.api("projects/app", { method: "PATCH", body: { requiredChecks: [chain] } })).status, 200);
+    assert.equal((await relay.api("repos/app", { method: "PATCH", body: { requiredChecks: [chain] } })).status, 200);
     await start("session-start-startup", "s1");
     const FAILED = /^Built, but Unverified\. pnpm test failed and hasn't passed since\./;
     // [what was noted, what ran, what is sent, what is said once the chain has passed]
@@ -2698,7 +2712,7 @@ describe("with the real API", { concurrency: false }, () => {
     const r = await real(t);
     const { w, relay, start, tool, task, extra } = r;
     const command = "git submodule update --init && pnpm test";
-    assert.equal((await relay.api("projects/app", { method: "PATCH", body: { requiredChecks: [command], requireProof: true } })).status, 200);
+    assert.equal((await relay.api("repos/app", { method: "PATCH", body: { requiredChecks: [command], requireProof: true } })).status, 200);
     await start("session-start-startup", "s1");
     const id = await task("Submodules");
     await tool("claim_work", { id });

@@ -5,9 +5,9 @@ export function Loading({ what }: { what: string }) {
   return <p role="status" className="py-10 text-sm text-faint">Loading {what}…</p>;
 }
 
-export function Empty({ title, children }: { title: string; children?: ReactNode }) {
+export function Empty({ title, children, className = "" }: { title: string; children?: ReactNode; className?: string }) {
   return (
-    <div className="rounded-xl border border-dashed border-line px-6 py-12 text-center">
+    <div className={`rounded-xl border border-dashed border-line px-6 py-12 text-center ${className}`}>
       <p className="font-medium">{title}</p>
       {children && <div className="mx-auto mt-2 max-w-[440px] text-sm leading-relaxed text-muted">{children}</div>}
     </div>

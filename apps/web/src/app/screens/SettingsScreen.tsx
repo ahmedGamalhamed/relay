@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import { Button } from "../../components/ui/Button";
+import { Button, dimmed, touch } from "../../components/ui/Button";
 import { CopyButton } from "../../components/ui/CodeBox";
 import Dialog from "../../components/ui/Dialog";
 import { Field, Input, Select } from "../../components/ui/controls";
@@ -12,6 +12,7 @@ import FormDialog from "../FormDialog";
 import { capitalize } from "../logic";
 import { PageHead, Panel } from "../parts";
 import type { Invite, Me, Token } from "../types";
+import { Movers, NewTeamDialog } from "./TeamSettings";
 
 export default function SettingsScreen() {
   const { me } = useWorkspace();
@@ -27,7 +28,7 @@ export default function SettingsScreen() {
         <Button kind="quiet" disabled={busy} onClick={signOut}>Sign out</Button>
       </PageHead>
       <ErrorNote message={error} className="mb-6" />
-      <div className="grid gap-6"><Tokens /><Team /><Billing /></div>
+      <div className="grid gap-6"><Tokens /><People /><Teams /><Billing /></div>
     </div>
   );
 }
@@ -130,7 +131,7 @@ function Tokens() {
   );
 }
 
-function Team() {
+function People() {
   const { me, refresh } = useWorkspace();
   const invites = useApi<Invite[]>("invites");
   const [inviting, setInviting] = useState(false);
@@ -153,7 +154,7 @@ function Team() {
       await invites.reload();
     });
   return (
-    <Panel title="Team">
+    <Panel title="People">
       <ul className="divide-y divide-line">
         {me.members.map((member) => {
           const name = member.user?.name || "Member";
@@ -199,6 +200,42 @@ function Team() {
           </div>
         </Dialog>
       )}
+    </Panel>
+  );
+}
+
+function Teams() {
+  const { me, refresh } = useWorkspace();
+  const [creating, setCreating] = useState(false);
+  const { run, busy, error } = useAction();
+  const several = me.teams.length > 1;
+  const send = (path: string, options: Parameters<typeof api>[1]) => {
+    if (busy) return;
+    void run(async () => {
+      await api(`teams/${path}`, options);
+      await refresh();
+    });
+  };
+  if (!me.teams.length) return null; // An old Worker's reply, during a deploy.
+  return (
+    <Panel title="Teams">
+      <p className="text-sm leading-relaxed text-muted">A team has its own board, columns and ticket numbers. {several ? "Your sidebar shows the teams you're in, or all of them when you're in none. Everyone can open every team." : "Add one for people who work apart from the rest, such as design."}</p>
+      <ErrorNote message={error} className="mt-4" />
+      <ul className="mt-3 divide-y divide-line">
+        {me.teams.map(({ id, name, key, mine }, at) => (
+          <li key={id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2.5">
+            <Link to={`/app/settings/teams/${key}`} className="flex min-h-11 min-w-0 items-center gap-2 text-sm hover:underline lg:min-h-9"><span className="min-w-0 font-medium break-words">{name}</span><span className="text-faint">{key}</span></Link>
+            {several && (
+              <div className="flex items-center gap-2">
+                <Movers name={name} at={at} last={me.teams.length - 1} busy={busy} onMove={(position) => send(id, { method: "PATCH", body: { position } })} />
+                <Button kind="quiet" className={`${dimmed} ${touch}`} aria-disabled={busy} aria-label={`${mine ? "Leave" : "Join"} ${name}`} onClick={() => send(`${id}/members/me`, { method: mine ? "DELETE" : "POST" })}>{mine ? "Leave" : "Join"}</Button>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      <Button className={`mt-4 ${touch}`} onClick={() => setCreating(true)}>New team</Button>
+      {creating && <NewTeamDialog onClose={() => setCreating(false)} />}
     </Panel>
   );
 }

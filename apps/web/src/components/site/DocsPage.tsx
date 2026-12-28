@@ -12,7 +12,7 @@ const List = ({ children }: { children: ReactNode }) => <ul className="list-disc
 
 // What a built task says, in the words the app uses.
 const verdicts: [string, string][] = [
-  ["Verified", "A full test run, or every check your project lists, passed on the code as it was when the agent marked the task built. For a task that a person marked built, that is the code as the agent last reported it. For one that a merge moved, it is the code of that pull request. No check's latest result was a failure."],
+  ["Verified", "A full test run, or every check your repo lists in Versolle, passed on the code as it was when the agent marked the task built. For a task that a person marked built, that is the code as the agent last reported it. For one that a merge moved, it is the code of that pull request. No check's latest result was a failure."],
   ["Unverified", "Something is missing: no check ran, or one failed, ran on older code, covered only a part or has no clear result. The task's page says which, and the agent is told what to do about it."],
   ["No proof recorded", "No session with the plugin worked on the task. Work done in Codex says this, and so does every task from before you installed the plugin."],
 ];
@@ -25,22 +25,33 @@ const recover = guides.find((guide) => guide.slug === "recover-lost-claude-code-
 
 // The MCP tools an agent calls in a normal session, in order. Names match src/lib/mcp-tools.ts.
 const routine: [string, string, string[]][] = [
-  ["When a session starts", "Opens the project that matches the repo's git remote, or creates it the first time, and reads its rules, notes, context, open work and latest handoff. With the Claude Code plugin, a session in a repo that already has a project starts with all of this, without a call. In a repo without a project, the plugin creates nothing. Claude adds the repo when you ask it to track work there.", ["open_project"]],
-  ["Before it changes code", "Claims a task, or creates one for what you asked, so another session can't start the same work.", ["create_work", "claim_work"]],
+  ["When a session starts", "Finds your repo in Versolle by its git remote, or adds it the first time, and reads its rules, notes, context, open work and latest handoff. With the Claude Code plugin, a session in a repo you've added starts with all of this, without a call. In a repo that isn't in Versolle yet, the plugin adds nothing. Claude adds the repo when you ask it to track work there.", ["open_project"]],
+  ["Before it changes code", "Claims a task, or creates one for what you asked, and says which repo it's in, so another session can't start the same work.", ["create_work", "claim_work"]],
   ["When it learns something", "Saves one fact a later session would need, corrects an old note, or searches the ones already there.", ["save_note", "search_notes", "write_context"]],
-  ["When the lesson fits your other projects", "Files it under a topic such as SEO or performance, so agents on every project read it before they start similar work.", ["list_topics", "read_topic", "save_topic", "save_note"]],
+  ["When the lesson fits your other repos", "Files it under a topic such as SEO or performance, so agents in every repo read it before they start similar work.", ["list_topics", "read_topic", "save_topic", "save_note"]],
   ["When it needs you", "Marks the task blocked and says what it's waiting for.", ["block_work"]],
-  ["When it leaves work undone", "Files each piece of real work, left over or found along the way, as its own task in Triage.", ["create_work"]],
+  ["When it leaves work undone", "Files each piece of real work, left over or found along the way, as its own task in Triage, or in Backlog if you turned Triage off.", ["create_work"]],
   ["Before it stops", "Leaves what changed, what remains and the next action, then marks the task built if it's finished.", ["leave_handoff", "mark_built"]],
 ];
 
 // What moves or files tasks without anyone updating them. Matches src/lib/follow-ups.ts and src/lib/merges.ts.
 const upkeep: [string, ReactNode][] = [
-  ["Leftover work waits for your yes", "Your agent is asked to file real work it leaves undone, or finds along the way, as a new task linked to the one it came from. In Triage, press Accept to move it to Next, or Drop. Steps only a person can do stay in the handoff."],
-  ["Merged work moves on", <>When a pull request from a task's branch merges into the default branch, the task shows <InlineCode>{"Merged\u00a0·\u00a0PR\u00a034"}</InlineCode>. A finished task, one whose last handoff lists nothing left, moves to Built, or to Released if merging to main releases the project. Work committed directly on main, without a pull request, is noticed for Built tasks, which show <InlineCode>On main</InlineCode>.</>],
-  ["You decide what a merge releases", "Until you've answered, the page of a merged task in Built asks whether merging to main releases the project. Say yes, and merged tasks in Built move to Released, even if their last handoff still lists work. You can change the answer in the project's Edit dialog, under When a pull request is merged."],
+  ["Leftover work waits for your yes", "Your agent is asked to file real work it leaves undone, or finds along the way, as a new task linked to the one it came from. In Triage, press Accept to move it to Next, or Drop. If you turn Triage off, new tasks go to Backlog instead. Steps only a person can do stay in the handoff."],
+  ["Merged work moves on", <>When a pull request from a task's branch merges into the default branch, the task shows <InlineCode>{"Merged\u00a0·\u00a0PR\u00a034"}</InlineCode>. A finished task, one whose last handoff lists nothing left, moves to Built, or to Released if merging to main releases the repo. Work committed directly on main, without a pull request, is noticed for Built tasks, which show <InlineCode>On main</InlineCode>.</>],
+  ["You decide what a merge releases", "Until you've answered, the page of a merged task in Built asks whether merging to main releases the repo. Say yes, and merged tasks in Built move to Released, even if their last handoff still lists work. You can change the answer in the repo's Edit dialog, under When a pull request is merged."],
   ["What stays where it is", "An active task that has work left, or whose last session ended without a handoff from the agent. Also a blocked task, or one an agent still holds. If you move a task back, the same merge doesn't move it again. When Versolle can't tell that a merge was this task's work, the task doesn't move."],
-  ["What merges need", <>Add the project's GitHub repo. A task also needs its branch or commit in its handoff. The Claude Code plugin fills that in from commits made in the session's folder, never from ones it pulled or ones that belong to an earlier task. When two sessions work on different tasks in one folder, it can't tell whose a commit is, so their handoffs have to name the branch. For other agents, the <a className={link} href="#git-hook">git hook</a> can. For a private repo, someone in the workspace also has to sign in with GitHub with an account that can open it. When self-hosting, a <InlineCode>GITHUB_TOKEN</InlineCode> works too. Versolle looks for merges while someone has Home or the project open, at most every 2 minutes per project.</>],
+  ["What merges need", <>Give the repo its GitHub address in its Edit dialog, if it doesn't have one yet. A task has to be in that repo, and needs its branch or commit in its handoff. The Claude Code plugin fills that in from commits made in the session's folder, never from ones it pulled or ones that belong to an earlier task. When two sessions work on different tasks in one folder, it can't tell whose a commit is, so their handoffs have to name the branch. For other agents, the <a className={link} href="#git-hook">git hook</a> can. For a private repo, someone in the workspace also has to sign in with GitHub with an account that can open it. When self-hosting, a <InlineCode>GITHUB_TOKEN</InlineCode> works too. Versolle looks for merges while someone has Home, the repo or its tasks' board open, at most every 2 minutes per repo.</>],
+];
+
+// What a person sets up in Settings and on the board. Matches src/lib/teams.ts and src/lib/columns.ts.
+const teamwork: [string, ReactNode][] = [
+  ["Point an agent at a ticket", <>Every ticket has a number, such as ENG-42. Type it to your agent, search for it in the app, or open <InlineCode>/app/work/ENG-42</InlineCode>. A ticket that moves to another team gets a new number, and the old one still opens it.</>],
+  ["Name columns the way you work", "On a board, press Edit columns to rename, hide or add them. You choose what a new column counts as, so In review can count as Active. Agents, merges and proof go by that, so a new name changes nothing for them. What a column counts as can't be changed later. A hidden column keeps its tickets, and the board says how many."],
+  ["Give design or support its own board", "In Settings, press New team and choose its name and its key, the letters its ticket numbers start with. A team that doesn't ship code starts with Blocked and Built hidden, and its Released column is called Done. Agents can move tickets between teams, but only people can add or change a team or its columns."],
+  ["Send a repo's tickets to the right team", <>Once you have a second team, set <span className="text-fg">Team for new tickets</span> in the repo's Edit dialog. New tickets for that repo go there, also the ones agents file, unless another team is chosen. A follow-up goes to the team of the ticket it came from.</>],
+  ["Keep everything visible", "Everyone in the workspace can open every team. Joining one puts it in your sidebar and doesn't limit who sees its work, so don't use a team to hide anything."],
+  ["Track work that has no code", "A ticket can do without a repo, such as one for a launch post. Merges don't move it. If any repo in the workspace requires proof, an agent can't mark it built or released, but you can."],
+  ["Get Verified on tickets finished by number", <>This needs version 0.2.0 or later of the Claude Code plugin. With an older one, a ticket that Claude marks built by its number says Unverified. <a className={link} href="#plugin-updates">Update the plugin</a>.</>],
 ];
 
 type Boxes = Record<"claude" | "removeOld" | "claudeOnly" | "updatePlugin" | "turnOffHere" | "codex" | "signInClaude" | "signInCodex" | "signInUrl" | "allow" | "bridge" | "hook", ReactNode>;
@@ -92,11 +103,11 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
       text: "Claude asks before it uses Versolle until you allow it in Claude's own settings. Allow it once, and your sessions read and save their progress without waiting for you. That includes changing and removing notes and rules, which you can restore in the app.",
       box: alwaysAllow,
     },
-    { id: "read-only", title: "Let an agent look but not change anything", text: <>Choose Read only on the approval page, or when you create a token in <a className={link} href="/app/settings">Settings</a>. The agent sees your projects, rules, notes and work, and Versolle refuses every change it tries to make. To change an agent's access later, disconnect it and connect it again.</> },
+    { id: "read-only", title: "Let an agent look but not change anything", text: <>Choose Read only on the approval page, or when you create a token in <a className={link} href="/app/settings">Settings</a>. The agent sees your teams, repos, rules, notes and work, and Versolle refuses every change it tries to make. To change an agent's access later, disconnect it and connect it again.</> },
     {
       id: "what-agents-do",
       title: "What your agent does once connected",
-      text: "Claude Code and Codex get this routine from the server when they connect, so you don't have to prompt for it. Changes to notes, context, rules and projects are versioned, and you can restore them in the app.",
+      text: "Claude Code and Codex get this routine from the server when they connect, so you don't have to prompt for it. Changes to notes, context, rules, topics and repos are versioned, and you can restore them in the app.",
       box: (
         <dl className="divide-y divide-line border-y border-line">
           {routine.map(([when, what, tools]) => (
@@ -122,12 +133,12 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
           <Part title="Choose which checks count">
             <p>At first, a full test run counts if Versolle knows the command. That is the <InlineCode>test</InlineCode> script in {testScripts.slice(0, -1).join(", ")} or {testScripts.at(-1)}, or one of these, run directly:</p>
             <p className="flex flex-wrap gap-1.5 text-sm">{testCommands.map((command) => <InlineCode key={command}>{command}</InlineCode>)}</p>
-            <p>If your project uses anything else, such as <InlineCode>bundle exec rspec</InlineCode> or <InlineCode>pnpm exec playwright test</InlineCode>, list it. Do the same for a monorepo, or if your test script runs only some of the tests, because Versolle takes the script at its word. Open the project, press Edit and fill in <span className="text-fg">Checks that prove a task</span>, one per line. All of them then have to pass.</p>
+            <p>If your project uses anything else, such as <InlineCode>bundle exec rspec</InlineCode> or <InlineCode>pnpm exec playwright test</InlineCode>, list it in Versolle. Do the same for a monorepo, or if your test script runs only some of the tests, because Versolle takes the script at its word. Open the repo in Versolle, press Edit and fill in <span className="text-fg">Checks that prove a task</span>, one per line. All of them then have to pass.</p>
             <List>
               <li>Every listed check has to run from the repo's root. For a subfolder, list it with the move: <InlineCode>cd web && pnpm test</InlineCode>.</li>
               <li>Put a chain such as <InlineCode>pnpm build && pnpm test</InlineCode> on one line. It counts only when the agent runs it as listed from the repo's root, with nothing added except a <InlineCode>cd</InlineCode> to that root before it or <InlineCode>{"2>&1"}</InlineCode> after it. If your tests need the build first, add a rule that says to run the whole chain.</li>
               <li>Checks have to run without a pipe. After <InlineCode>pnpm test | tail</InlineCode>, nobody can tell whether the tests passed.</li>
-              <li>Turn on <span className="text-fg">Require proof before a task is built</span> to stop agents from marking a task built or released until it's Verified. Agents without the plugin, such as Codex, can't meet this. People always can in the app. A merged pull request also still <a className={link} href="#follow-ups-and-merges">moves finished work</a>, and the task's page then says whether it was proven.</li>
+              <li>Turn on <span className="text-fg">Require proof before a task is built</span> to stop agents from marking a task built or released until it's Verified. Agents without the plugin, such as Codex, can't meet this. While it's on for any repo, no agent can finish a task that has no repo either. People always can in the app. A merged pull request also still <a className={link} href="#follow-ups-and-merges">moves finished work</a>, and the task's page then says whether it was proven.</li>
             </List>
           </Part>
           <Part title="Get Verified in a git worktree">
@@ -145,7 +156,7 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
       box: (
         <div className="space-y-4 leading-relaxed text-muted">
           <p>From a repo you haven't added, the plugin reports only that a session started: the repo's address, your computer's name and a few technical ids. Its branch, commits, file names and checks aren't sent. Check results wait on your computer for up to 30 days, in case you add it.</p>
-          <p>Once a session has a project, the plugin reports names and results: the branch, commit titles, which of those commits were made in that folder, when and on which branch, when they were first written, file names, and which checks passed or failed. That includes other repos the same session works in.</p>
+          <p>Once a session has a repo in Versolle, the plugin reports names and results: the branch, commit titles, which of those commits were made in that folder, when and on which branch, when they were first written, file names, and which checks passed or failed. That includes other repos the same session works in.</p>
           <p>These automatic reports never contain your code, command output or conversations. Claude also uses the plugin's tools to write notes, tasks, comments and handoffs. Those hold whatever Claude writes in them. The <a className={link} href="/privacy#the-claude-code-plugin">privacy policy</a> lists every field.</p>
         </div>
       ),
@@ -187,10 +198,25 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
     {
       id: "follow-ups-and-merges",
       title: "Keep tasks current without updating them",
-      text: "Leftover work becomes its own task, and a merged pull request moves finished work along for you. An open Home, project or task page updates about every 15 seconds, and a merge can take a couple of minutes to show.",
+      text: "Leftover work becomes its own task, and a merged pull request moves finished work along for you. Home, a board, a repo or a task that's open updates about every 15 seconds, and a merge can take a couple of minutes to show.",
       box: (
         <dl className="divide-y divide-line border-y border-line">
           {upkeep.map(([what, how]) => (
+            <div key={what} className="py-4">
+              <dt className="font-medium">{what}</dt>
+              <dd className="mt-1 leading-relaxed text-muted">{how}</dd>
+            </div>
+          ))}
+        </dl>
+      ),
+    },
+    {
+      id: "teams",
+      title: "Find any ticket by number, and give each team its own board",
+      text: "Tell an agent to finish ENG-42 and it opens the right ticket. Your workspace starts with one team and one board, so there's nothing to set up. Add a team when some of your work needs its own columns and numbers.",
+      box: (
+        <dl className="divide-y divide-line border-y border-line">
+          {teamwork.map(([what, how]) => (
             <div key={what} className="py-4">
               <dt className="font-medium">{what}</dt>
               <dd className="mt-1 leading-relaxed text-muted">{how}</dd>
@@ -239,7 +265,7 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
         </nav>
         <div className="min-w-0">
           <h1 className="text-[36px] leading-[1.08] font-medium tracking-[-0.035em] text-balance sm:text-[48px]">Connect Claude Code, Codex or another agent</h1>
-          <p className="mt-6 text-lg leading-relaxed text-muted">Every session starts with what the last one learned: the project's rules, notes, context, open work and latest handoff.</p>
+          <p className="mt-6 text-lg leading-relaxed text-muted">Every session starts with what the last one learned: your repo's rules, notes, context, open work and latest handoff.</p>
           <p className="mt-4 text-lg leading-relaxed text-muted">Connect once on each computer, and it covers every repo there. Either create a token in <a className={link} href="/app/settings">Settings</a> and run the commands for your agent, or <a className={link} href="#sign-in">sign in from your agent</a> with no token at all.</p>
           {sections.map(({ id, title, text, box }) => (
             <section key={id} id={id} className="scroll-mt-24 pt-16">

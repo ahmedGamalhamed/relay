@@ -1,18 +1,23 @@
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Route, Routes } from "react-router";
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router";
 import { Loading } from "../components/ui/feedback";
 import { useWorkspace } from "./api";
+import { repoAddress } from "./logic";
 import { Missing } from "./parts";
 import ConnectScreen from "./screens/ConnectScreen";
 import ContextScreen from "./screens/ContextScreen";
 import { InviteScreen, SignInScreen } from "./screens/entry";
 import { HomeScreen, InboxScreen, InFlightScreen, NeedsYouScreen, NotificationsScreen } from "./screens/lists";
-import ProjectScreen from "./screens/ProjectScreen";
+import RepoScreen from "./screens/RepoScreen";
 import SettingsScreen from "./screens/SettingsScreen";
+import TeamScreen, { TriageScreen } from "./screens/TeamScreen";
+import TeamSettings from "./screens/TeamSettings";
 import TopicScreen from "./screens/TopicScreen";
 import TopicsScreen from "./screens/TopicsScreen";
 import WorkScreen from "./screens/WorkScreen";
 import Shell from "./Shell";
+
+const ToRepo = () => <Navigate replace to={repoAddress(useLocation())} />;
 
 // Loaded only for the site's owner.
 const AdminScreen = lazy(() => import("./screens/AdminScreen"));
@@ -42,7 +47,11 @@ export default function App() {
           <Route path="notifications" element={<NotificationsScreen />} />
           <Route path="connect" element={<ConnectScreen />} />
           <Route path="settings" element={<SettingsScreen />} />
-          <Route path="projects/:slug" element={<ProjectScreen />} />
+          <Route path="settings/teams/:key" element={<TeamSettings />} />
+          <Route path="team/:key" element={<TeamScreen />} />
+          <Route path="team/:key/triage" element={<TriageScreen />} />
+          <Route path="repos/:slug" element={<RepoScreen />} />
+          <Route path="projects/:slug" element={<ToRepo />} />
           <Route path="work/:id" element={<WorkScreen />} />
           <Route path="admin/*" element={<Admin />} />
           <Route path="*" element={nothingHere} />

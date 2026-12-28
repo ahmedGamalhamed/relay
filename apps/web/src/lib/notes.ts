@@ -8,7 +8,7 @@ import { matchesWords } from "./text-match";
 import { liveTopic } from "./topics";
 
 export type NoteRow = typeof notes.$inferSelect;
-type Scope = "project" | "workspace";
+type Scope = "repo" | "workspace";
 
 // How many characters of note bodies the brief carries in full; the rest is listed by title.
 export const NOTES_BUDGET = 4000;
@@ -59,7 +59,7 @@ export async function saveNote(
   workspaceId: string,
   userId: string,
   who: Who,
-  input: { id?: string; title: string; body: string; projectId: string | null; topicId?: string | null; byAgent?: boolean },
+  input: { id?: string; title: string; body: string; repoId: string | null; topicId?: string | null; byAgent?: boolean },
 ): Promise<NoteRow> {
   if (input.id) {
     const old = await getNote(db, workspaceId, input.id);
@@ -71,14 +71,14 @@ export async function saveNote(
       title: input.title || old.title,
       body: input.body,
       topicId,
-      projectId: moved ? null : old.projectId,
+      repoId: moved ? null : old.repoId,
       updatedAt: now(),
       updatedBy: who.name,
     };
     if (topicId) await assertFitsTopic(db, workspaceId, topicId, next.title, next.body, moved);
     await recordRevision(db, {
       workspaceId,
-      projectId: old.projectId,
+      repoId: old.repoId,
       entityType: "note",
       entityId: old.id,
       action: "update",
@@ -97,7 +97,7 @@ export async function saveNote(
   const note: NoteRow = {
     id: id("note"),
     workspaceId,
-    projectId: topicId ? null : input.projectId,
+    repoId: topicId ? null : input.repoId,
     topicId,
     title: input.title,
     body: input.body,
@@ -112,7 +112,7 @@ export async function saveNote(
   await db.insert(notes).values(note);
   await recordRevision(db, {
     workspaceId,
-    projectId: note.projectId,
+    repoId: note.repoId,
     entityType: "note",
     entityId: note.id,
     action: "create",
@@ -137,7 +137,7 @@ export async function removeNote(db: Db, workspaceId: string, id: string, who: W
   if (!old) throw new Error("Note not found");
   await recordRevision(db, {
     workspaceId,
-    projectId: old.projectId,
+    repoId: old.repoId,
     entityType: "note",
     entityId: old.id,
     action: "remove",
@@ -151,11 +151,11 @@ export async function removeNote(db: Db, workspaceId: string, id: string, who: W
 }
 
 /**
- * Without a topic: the notes outside topics, which is what a project and the workspace show. Not sent until it is awaited,
+ * Without a topic: the notes outside topics, which is what a repo and the workspace show. Not sent until it is awaited,
  * so it can also go in a batch.
  */
-export function listNotes(db: Db, workspaceId: string, projectId: string | null, opts: { removed?: boolean; topicId?: string } = {}) {
-  const scope = projectId ? or(eq(notes.projectId, projectId), isNull(notes.projectId)) : isNull(notes.projectId);
+export function listNotes(db: Db, workspaceId: string, repoId: string | null, opts: { removed?: boolean; topicId?: string } = {}) {
+  const scope = repoId ? or(eq(notes.repoId, repoId), isNull(notes.repoId)) : isNull(notes.repoId);
   const where = opts.topicId
     ? and(eq(notes.topicId, opts.topicId), reachable(db, workspaceId))
     : and(isNull(notes.topicId), scope);
@@ -170,16 +170,16 @@ export function listNotes(db: Db, workspaceId: string, projectId: string | null,
 export async function searchNotes(
   db: Db,
   workspaceId: string,
-  projectId: string | null,
+  repoId: string | null,
   query: string,
   topicId?: string,
 ): Promise<NoteRow[]> {
-  // No project: search every live note in the workspace, so an agent can find a fact without knowing where it was filed.
-  // Topic notes have no project, so a project's search takes them in with the workspace's.
+  // No repo: search every live note in the workspace, so an agent can find a fact without knowing where it was filed.
+  // Topic notes have no repo, so a repo's search takes them in with the workspace's.
   const scope = topicId
     ? eq(notes.topicId, topicId)
-    : projectId
-      ? or(eq(notes.projectId, projectId), isNull(notes.projectId))
+    : repoId
+      ? or(eq(notes.repoId, repoId), isNull(notes.repoId))
       : undefined;
   const rows = await db
     .select()
@@ -196,9 +196,9 @@ export async function searchNotes(
 }
 
 export function notesForBrief(notes: NoteRow[], budget = NOTES_BUDGET) {
-  const scopeOf = (note: NoteRow): Scope => (note.projectId ? "project" : "workspace");
+  const scopeOf = (note: NoteRow): Scope => (note.repoId ? "repo" : "workspace");
   const ordered = [...notes].sort(
-    (a, b) => Number(!!b.projectId) - Number(!!a.projectId) || b.updatedAt - a.updatedAt,
+    (a, b) => Number(!!b.repoId) - Number(!!a.repoId) || b.updatedAt - a.updatedAt,
   );
   let left = budget;
   const full = [];

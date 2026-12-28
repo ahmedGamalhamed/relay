@@ -91,7 +91,7 @@ You get to read the note before the old context goes, and it works in another se
 `/clear` feels risky when the task exists only in the chat. [Versolle](/) keeps it outside. Connect Claude Code once per computer ([docs](/docs)), and each task holds its own handoffs, decisions and notes:
 
 - before you clear, say "leave the handoff", and Claude records what changed, what remains and the next action on the task;
-- after you clear, the new session calls `open_project` and gets that handoff with the project's rules and notes, with no file to manage;
+- after you clear, the new session calls `open_project` and gets that handoff with the repo's rules and notes, with no file to manage;
 - after a compact, Claude can read the task again instead of trusting the summary;
 - Codex and your other computers see the same task.
 
