@@ -50,7 +50,7 @@ export type WorkLink = { id: string; number: string | null; title: string };
 export type WorkItem = {
   id: string;
   number: string | null;
-  repoId: string;
+  repoId: string | null;
   type: string;
   title: string;
   body: string;

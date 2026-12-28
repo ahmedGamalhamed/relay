@@ -128,8 +128,7 @@ export const rules = sqliteTable("rules", {
 export const workItems = sqliteTable("work_items", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
-  // The database takes null, for a ticket without a repo. The app makes none yet and counts on there being one.
-  repoId: text("project_id").notNull(),
+  repoId: text("project_id"), // null = a ticket without a repo
   parentId: text("parent_id"),
   type: text("type").notNull(),
   title: text("title").notNull(),
@@ -158,6 +157,7 @@ export const workItems = sqliteTable("work_items", {
   teamId: text("team_id"),
   number: integer("number"),
   columnId: text("column_id"),
+  // When it last left a repo, for another or for none. Work from before then can be about another repo.
   repoChangedAt: integer("repo_changed_at"),
 });
 

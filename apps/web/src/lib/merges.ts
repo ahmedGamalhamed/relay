@@ -11,6 +11,7 @@ import { parseGithubRepo } from "./github-url";
 import { inBatches, now, parseJsonArray } from "./ids";
 import { hostedBillingEnabled } from "./paddle";
 import type { RepoRow } from "./repos";
+import { repoOfWork } from "./ticket-repo";
 import { asAdded, updateWorkItem, type WorkRow } from "./work";
 import { WorkChanged, type By } from "./work-status";
 
@@ -85,7 +86,10 @@ function logFailure(where: string, error: unknown) {
   console.error(`Merge check failed for ${where}: ${cause instanceof Error ? cause.message : "unknown error"}`);
 }
 
-/** The repos' active and built tickets that have a branch or commit, the longest unchecked first. */
+/**
+ * The repos' active and built tickets that have a branch or commit, the longest unchecked first. Only work done in the repo
+ * a ticket has now counts, or a branch of the same name could move a ticket that came from another repo.
+ */
 async function readTickets(db: Db, workspaceId: string, repoIds: string[]): Promise<Ticket[]> {
   const batches = inBatches(repoIds);
   const candidates = (
@@ -99,7 +103,11 @@ async function readTickets(db: Db, workspaceId: string, repoIds: string[]): Prom
         .select({
           id: handoffs.id,
           workItemId: handoffs.workItemId,
-          repoId: workItems.repoId,
+          ticketRepoId: workItems.repoId,
+          repoChangedAt: workItems.repoChangedAt,
+          // Named apart from the handoff's id and the ticket's repo.
+          sessionId: sql<string | null>`${sessions.id}`.as("claim_id"),
+          sessionRepoId: sql<string | null>`${sessions.repoId}`.as("claim_repo"),
           branch: handoffs.gitBranch,
           commit: handoffs.gitCommit,
           remaining: handoffs.remaining,
@@ -108,6 +116,7 @@ async function readTickets(db: Db, workspaceId: string, repoIds: string[]): Prom
         })
         .from(handoffs)
         .innerJoin(workItems, eq(workItems.id, handoffs.workItemId))
+        .leftJoin(sessions, eq(sessions.id, handoffs.sessionId))
         .where(inArray(workItems.repoId, ids))
         .orderBy(asc(handoffs.createdAt), sql`${handoffs}.rowid`),
     ),
@@ -130,13 +139,21 @@ async function readTickets(db: Db, workspaceId: string, repoIds: string[]): Prom
     .from(sessions)
     .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active")))
     .orderBy(asc(sessions.startedAt), sql`${sessions}.rowid`);
-  const [handoffRows, checkpointRows, sessionRows] = await Promise.all([handedOff.then((found) => found.flat()), committed, holding]);
+  const [allHandoffs, checkpointRows, sessionRows] = await Promise.all([handedOff.then((found) => found.flat()), committed, holding]);
+  // `repoId` is the repo that the work was done in.
+  const handoffRows = allHandoffs.map(({ ticketRepoId, repoChangedAt, sessionId, sessionRepoId, ...one }) => ({
+    ...one,
+    repoId: repoOfWork({ repoId: ticketRepoId, repoChangedAt }, sessionId ? { repoId: sessionRepoId } : undefined, one.at),
+  }));
+  const repoOfTicket = new Map(candidates.map((row) => [row.id, row.repoId]));
+  const counts = (one: { workItemId: string | null; repoId?: string | null }) => one.repoId === repoOfTicket.get(one.workItemId ?? "");
 
   // Oldest first, so the latest one of each ticket stays.
-  const latestHandoffs = new Map(handoffRows.map((one) => [one.workItemId, one]));
+  const newestHandoffs = new Map(handoffRows.map((one) => [one.workItemId, one.id]));
+  const latestHandoffs = new Map(handoffRows.filter(counts).map((one) => [one.workItemId, one]));
   // A session with no commit of its own doesn't change which work the ticket is about, whoever wrote its handoff.
-  const latestGit = new Map(handoffRows.filter((one) => one.branch || one.commit).map((one) => [one.workItemId, one]));
-  const latestCheckpoints = new Map(checkpointRows.map((one) => [one.workItemId, one]));
+  const latestGit = new Map(handoffRows.filter((one) => counts(one) && (one.branch || one.commit)).map((one) => [one.workItemId, one]));
+  const latestCheckpoints = new Map(checkpointRows.filter(counts).map((one) => [one.workItemId, one]));
   const holders = new Map(sessionRows.map((one) => [one.workItemId, one.id]));
   const work = [...handoffRows, ...checkpointRows];
 
@@ -160,7 +177,7 @@ async function readTickets(db: Db, workspaceId: string, repoIds: string[]): Prom
         row,
         remaining: handoff && !handoff.automatic ? parseJsonArray(handoff.remaining) : null,
         holder: holders.get(row.id) ?? null,
-        handoffId: handoff?.id ?? null,
+        handoffId: newestHandoffs.get(row.id) ?? null,
         checkpoint: checkpoint ?? null,
       };
     })
@@ -348,6 +365,8 @@ function unchanged(ticket: Ticket, repo: RepoRow) {
   const inRepo = sql`from ${repos} where ${repos.id} = ${workItems.repoId}`;
   return and(
     eq(workItems.status, ticket.status),
+    eq(workItems.repoId, repo.id),
+    sql`${workItems.repoChangedAt} is ${ticket.row.repoChangedAt}`,
     sql`${workItems.mergeActed} is ${ticket.row.mergeActed}`,
     sql`${workItems.mergedUrl} is ${ticket.row.mergedUrl}`,
     sql`${holder} is ${ticket.holder}`,

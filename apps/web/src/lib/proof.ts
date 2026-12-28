@@ -25,7 +25,7 @@ export type Proof = {
   checks: Array<{ shown: string; subdir: string; result: CheckRow["result"]; full: boolean; ranOn: RanOn; ranAt: number }>;
   merge?: { pr: number | null; to: string }; // the merge on GitHub that moved the task to a status. No pr: a commit on main
 };
-
+export const NO_PROOF: Proof = { verdict: "none", reason: "No proof recorded.", rerun: null, checks: [] };
 
 const ON = { current: "", older: " on older code", elsewhere: " in another folder", unknown: ", but it isn't known on which code" };
 

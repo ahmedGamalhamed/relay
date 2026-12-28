@@ -81,12 +81,12 @@ export const readSessions = (db: Db, which: SQL | undefined) =>
     .leftJoin(checkpoints, eq(checkpoints.sessionId, sessions.id))
     .where(which);
 
-/** The open sessions of a workspace, or of one repo, newest first. Each comes with the ticket it holds, whatever its status. */
+/** The open sessions of a workspace, or on one repo's tickets, newest first. Each comes with the ticket it holds, whatever its status. */
 export async function openSessions(db: Db, workspaceId: string, repoId?: string) {
-  const inRepo = repoId === undefined ? undefined : eq(sessions.repoId, repoId);
   const found = await db
     .select({
       session: sessions,
+      ticketRepoId: sql<string | null>`${workItems.repoId}`.as("ticket_repo"), // not the session's, once the ticket has moved
       title: workItems.title,
       status: sql<string>`${workItems.status}`.as("work_status"), // or it would have the same name as the session's
       number: workItems.number,
@@ -95,9 +95,10 @@ export async function openSessions(db: Db, workspaceId: string, repoId?: string)
     .from(sessions)
     .leftJoin(workItems, eq(workItems.id, sessions.workItemId))
     .leftJoin(teamKeys, keyOfTicket)
-    .where(and(eq(sessions.workspaceId, workspaceId), inRepo, eq(sessions.status, "active")))
+    .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active")))
     .orderBy(desc(sessions.startedAt));
-  return found.map(({ session, title, status, number, key }) => ({
+  // Few are open at a time, so the repo's own are picked here.
+  return found.filter((row) => repoId === undefined || row.ticketRepoId === repoId).map(({ session, title, status, number, key }) => ({
     ...session,
     workItem: title === null ? null : { number: written(key, number), title, status },
   }));
@@ -119,13 +120,14 @@ export async function openSession(
   who: Who,
   log: { kind: string; body: string },
   status = "active",
-  also: (session: SessionRow, started: SQL) => BatchItem<"sqlite">[] = () => [],
+  also: (session: { id: string }, started: SQL) => BatchItem<"sqlite">[] = () => [],
   only: SQL = sql`1`,
 ): Promise<SessionRow | null> {
   const session = {
     id: id("ses"),
     workspaceId: item.workspaceId,
-    repoId: item.repoId,
+    // The one the ticket has by then. The session's work counts only for that repo.
+    repoId: sql<string | null>`(SELECT project_id FROM work_items WHERE id = ${item.id})`,
     workItemId: item.id,
     ...who,
     status: "active",
@@ -136,13 +138,13 @@ export async function openSession(
   const free = sql`NOT EXISTS (SELECT 1 FROM sessions WHERE workspace_id = ${item.workspaceId} AND status = 'active' AND work_item_id = ${item.id})`;
   const started = sql`EXISTS (SELECT 1 FROM sessions WHERE id = ${session.id})`;
   const [opened] = await db.batch([
-    insertIf(db, sessions, session, sql`${free} AND ${only}`).returning({ id: sessions.id }),
+    insertIf(db, sessions, session, sql`${free} AND ${only}`).returning(),
     // Work goes on, so an earlier verdict no longer holds.
     db.update(workItems).set({ ...givenStatus(status), proof: null, builtBy: null }).where(and(eq(workItems.id, item.id), started)),
     insertIf(db, activity, activityRow(item, who.actorName, log.kind, log.body), started),
     ...also(session, started),
   ]);
-  return opened.length ? session : null;
+  return opened[0] ?? null;
 }
 
 /** Starts a session, or refuses while another one holds the work. A takeover ends that one first. */
@@ -197,8 +199,10 @@ function handoffRow(workItemId: string, sessionId: string | null, written: Writt
     gitCommit: written.gitCommit || null,
     machine: written.machine || null,
     agent: written.agent || null,
-    // Later than the task's others, so that the one written last is the latest, even within a millisecond.
-    createdAt: sql<number>`max(${t}, coalesce((SELECT max(created_at) + 1 FROM handoffs WHERE work_item_id = ${workItemId}), 0))`,
+    // Later than the task's others, so that the one written last is the latest, even within a millisecond. And later than
+    // the last change of its repo, as what came before that doesn't count.
+    createdAt: sql<number>`max(${t}, coalesce((SELECT max(created_at) + 1 FROM handoffs WHERE work_item_id = ${workItemId}), 0),
+      coalesce((SELECT repo_changed_at + 1 FROM work_items WHERE id = ${workItemId}), 0))`,
     facts: facts && JSON.stringify(facts),
     automatic,
   };
@@ -235,10 +239,11 @@ export async function getHandoff(db: Db, handoffId: string) {
  * What to write for a handoff: the handoff with the facts and git details recorded for its session, its activity, and
  * the end of the open session. For one batch, `adds` before `ends`. Nothing is written unless `only` holds.
  */
-export async function handoffWrites(db: Db, item: { id: string; workspaceId: string }, written: WrittenHandoff, only: SQL = sql`1`) {
+export async function handoffWrites(db: Db, item: Pick<Item, "id" | "workspaceId" | "repoId">, written: WrittenHandoff, only: SQL = sql`1`) {
   const last = await getLastSession(db, item.id);
   const open = last?.status === "active" ? last : null;
-  const known = last && (await readClaim(db, item.id, last.id));
+  // What a claim that is over did in another repo says nothing about this one.
+  const known = last && (open || last.repoId === item.repoId) ? await readClaim(db, item.id, last.id) : null;
   const named = gitDetails(written, open && known ? known.saved : null);
   // The claim can have ended already, as when an agent corrects its handoff.
   const own = known?.facts && !named.gitBranch && !named.gitCommit ? latestGit(known.saved, known.facts) : null;

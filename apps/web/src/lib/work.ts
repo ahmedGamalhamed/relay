@@ -1,13 +1,14 @@
 import { and, count, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { COLUMN_NAMES, parseNumber, PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES, type WorkStatus } from "@relay/shared";
 import type { Db } from "../db";
-import { activity, members, repos, users, workItems } from "../db/schema";
+import { activity, members, users, workItems } from "../db/schema";
 import { recordActivity } from "./activity";
 import { landing } from "./columns";
 import { activityRow, insertIf } from "./handoff";
 import { id, now } from "./ids";
 import { notifyUser } from "./notify";
 import { insertNumbered, teamsOf, ticketFrom, ticketId } from "./teams";
+import { repoOf, setTicketRepo } from "./ticket-repo";
 import { firstVerdict, setStatus, type By } from "./work-status";
 
 export type WorkRow = typeof workItems.$inferSelect;
@@ -22,6 +23,7 @@ type Fields = {
   severity?: string;
   parentId?: string | null;
   assigneeId?: string | null;
+  repoId?: string | null; // null or empty for none
 };
 
 /**
@@ -113,7 +115,7 @@ export async function createWorkItem(
   db: Db,
   workspaceId: string,
   actor: Actor,
-  input: Fields & { repoId: string; type: string; title: string },
+  input: Fields & { type: string; title: string },
   // Apart from input, which the app's request body fills: only fileFollowUp has checked this.
   followsId: string | null = null,
 ): Promise<WorkRow> {
@@ -121,12 +123,7 @@ export async function createWorkItem(
   validate(input);
   const title = String(input.title || "").trim();
   if (!title) throw new Error("Title is required");
-  const repo = await db
-    .select()
-    .from(repos)
-    .where(and(eq(repos.id, input.repoId), eq(repos.workspaceId, workspaceId)))
-    .get();
-  if (!repo) throw new Error("Project not found");
+  const repo = await repoOf(db, workspaceId, input.repoId);
   const parentId = await parentOf(db, workspaceId, input.parentId);
   await assertAssignee(db, workspaceId, input.assigneeId);
   const [team] = await teamsOf(db, workspaceId);
@@ -136,7 +133,7 @@ export async function createWorkItem(
   const item = {
     id: id("wrk"),
     workspaceId,
-    repoId: repo.id,
+    repoId: repo?.id ?? null,
     parentId: parentId || null,
     type: input.type,
     title,
@@ -157,7 +154,7 @@ export async function createWorkItem(
     updatedAt: created,
     teamId: team.id,
     repoChangedAt: null,
-    ...firstVerdict(repo, status, actor),
+    ...(await firstVerdict(db, workspaceId, repo, status, actor)),
   };
   await insertNumbered(db, item);
   // Read again for the number and the column it got.
@@ -187,6 +184,9 @@ export async function updateWorkItem(
   const parentId = await parentOf(db, workspaceId, change.parentId);
   if (parentId === item.id) throw new Error("Parent not found");
   await assertAssignee(db, workspaceId, change.assigneeId);
+  const repo = change.repoId === undefined ? undefined : await repoOf(db, workspaceId, change.repoId);
+  // First, as an agent can be refused this. With a status it is written together with that.
+  if (repo !== undefined && !change.status) await setTicketRepo(db, item, repo?.id ?? null, actor);
   // Undefined leaves a column out, so what someone else saved since the item was read stays.
   const fields = {
     title: change.title?.trim() || undefined,
@@ -201,6 +201,7 @@ export async function updateWorkItem(
   const edited: { status: string; says?: string; was?: string } = change.status
     ? await setStatus(db, item, change.status, actor, {
         fields,
+        repo,
         onlyIf: merge?.onlyIf,
         also: (still, { status: from }, status) => ({
           adds: status === from ? [] : [insertIf(db, activity, activityRow(item, actor.name, "status", `Moved to ${COLUMN_NAMES[status as WorkStatus].toLowerCase()}`), still)],

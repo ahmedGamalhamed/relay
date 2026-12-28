@@ -116,9 +116,9 @@ export function isOwn(made: SeenCommit["made"], claim: Claim, offset: number, st
   return (made.wrote > claim.at || stints.some(isBefore)) && !stints.some(isUnclear);
 }
 
-// The checks that the repo of the run's task lists.
-const required = sql<string | null>`(SELECT required_checks FROM projects
-  WHERE id = coalesce((SELECT project_id FROM work_items WHERE id = agent_runs.work_item_id), agent_runs.project_id))`.as("required");
+// The checks that the repo of the run's task lists. A task without a repo has none.
+const required = sql<string | null>`(SELECT required_checks FROM projects WHERE id = CASE WHEN agent_runs.work_item_id IS NULL
+  THEN agent_runs.project_id ELSE (SELECT project_id FROM work_items WHERE id = agent_runs.work_item_id) END)`.as("required");
 const stints = stintsOf(sql`(SELECT json_extract(value, '$.work') FROM json_each(agent_runs.claims))`).as("stints");
 
 const findRuns = (db: Db, which: SQL | undefined, most = 1) =>

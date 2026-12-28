@@ -82,6 +82,10 @@ export const closedIn = ({ closed }: { closed?: Record<string, number> }, status
 export const backlogOf = <T extends { id: string }>({ repos, backlogByRepo: counts }: { repos: T[]; backlogByRepo?: Record<string, number> }) =>
   counts ? repos.flatMap((repo) => (counts[repo.id] ? [{ repo, many: counts[repo.id] }] : [])) : null;
 
+/** How many tickets in Backlog have no repo, so that the list adds up to the count above it. */
+export const backlogWithoutRepo = ({ backlog = 0, backlogByRepo = {} }: { backlog?: number; backlogByRepo?: Record<string, number> }) =>
+  backlog - Object.values(backlogByRepo).reduce((sum, many) => sum + many, 0);
+
 export const isDone = (status: string) => status === "built" || status === "released";
 
 const VERDICTS = { verified: "Verified", unverified: "Unverified", none: "No proof recorded" };

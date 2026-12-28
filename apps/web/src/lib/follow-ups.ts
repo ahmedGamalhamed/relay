@@ -1,6 +1,6 @@
 // Work an agent finds while on one ticket. It goes to Triage, where a person accepts or drops it, or to Backlog in a team
 // without triage.
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { OPEN_STATUSES } from "@relay/shared";
 import type { Db } from "../db";
 import { teamKeys, workItems } from "../db/schema";
@@ -22,11 +22,12 @@ export async function fileFollowUp(
   const inWorkspace = eq(workItems.workspaceId, workspaceId);
   const source = await db.select({ id: workItems.id }).from(workItems).where(and(eq(workItems.id, followsId), inWorkspace)).get();
   if (!source) throw new Error("Work item not found");
+  const inRepo = input.repoId ? eq(workItems.repoId, input.repoId) : isNull(workItems.repoId);
   // Compared here, not in SQL: SQLite's lower() only handles ASCII.
   const open = await db
     .select()
     .from(workItems)
-    .where(and(inWorkspace, eq(workItems.repoId, input.repoId), inArray(workItems.status, OPEN_STATUSES)))
+    .where(and(inWorkspace, inRepo, inArray(workItems.status, OPEN_STATUSES)))
     .orderBy(asc(workItems.createdAt));
   const found = open.find((row) => sameAs(row.title) === sameAs(input.title));
   if (found) return { item: found, existing: true };

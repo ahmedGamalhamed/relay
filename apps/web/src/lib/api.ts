@@ -612,9 +612,9 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       inbox: items.filter((item) => item.status === "inbox"),
       active: items.filter((item) => item.status === "active"),
       backlog: total(backlog),
-      backlogByRepo: Object.fromEntries(backlog.map((row) => [row.repoId, row.many])),
+      backlogByRepo: Object.fromEntries(backlog.flatMap((row) => (row.repoId ? [[row.repoId, row.many]] : []))),
     });
-    waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(items.map((item) => item.repoId))]));
+    waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(items.flatMap((item) => item.repoId ?? []))]));
     return reply;
   }
 
@@ -874,7 +874,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if (route === "work" && method === "POST") {
     const body = await readJson<Parameters<typeof createWorkItem>[3]>(request);
     return writeAs(async () => {
-      const item = await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, body);
+      const item = await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, { ...body, repoId: sentRepoId(body) });
       return json(publicWork((await numbering(db, user.workspaceId))(item)), 201);
     });
   }
@@ -909,7 +909,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       const repo = await db
         .select()
         .from(repos)
-        .where(and(eq(repos.id, item.repoId), eq(repos.workspaceId, user.workspaceId)))
+        .where(and(eq(repos.id, item.repoId ?? ""), eq(repos.workspaceId, user.workspaceId)))
         .get();
       const brief = await getWorkspaceBrief(db, user.workspaceId, item.repoId);
       const left = itemHandoffs.map(serializeHandoff);

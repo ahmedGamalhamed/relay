@@ -4,7 +4,7 @@ import { Link } from "react-router";
 import { Button, buttonClass, dimmed } from "../../components/ui/Button";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { api, useAction, useApi, useWorkspace } from "../api";
-import { ago, backlogOf, count, reposKey, tooSoonAfterChange, workPath } from "../logic";
+import { ago, backlogOf, backlogWithoutRepo, count, reposKey, tooSoonAfterChange, workPath } from "../logic";
 import { NewProjectDialog } from "../Overlays";
 import { Named, PageHead, Panel, passFocusTo, useKeptFocus, WorkList } from "../parts";
 import ConnectScreen from "./ConnectScreen";
@@ -126,10 +126,11 @@ export function HomeScreen() {
 function Backlog({ home }: { home: HomeData }) {
   const having = backlogOf(home);
   if (!having) return null;
+  const without = backlogWithoutRepo(home);
   return (
     <section>
       <h2 className="mb-3 text-sm font-medium">Backlog <span className="ml-1 font-normal text-faint">{home.backlog}</span></h2>
-      {having.length ? (
+      {having.length || without ? (
         <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
           {having.map(({ repo, many }) => (
             <li key={repo.id}>
@@ -139,6 +140,12 @@ function Backlog({ home }: { home: HomeData }) {
               </Link>
             </li>
           ))}
+          {without > 0 && (
+            <li className="flex min-h-11 items-center justify-between gap-4 px-4 py-2 text-sm">
+              <span className="text-muted">No repo</span>
+              <span className="shrink-0 text-muted">{count(without, "ticket")}</span>
+            </li>
+          )}
         </ul>
       ) : <WorkList items={[]} />}
     </section>

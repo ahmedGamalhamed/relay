@@ -21,7 +21,7 @@ export const TOPICS_BRIEF_BUDGET = 3000;
 type Item = {
   id: string;
   number: string | null;
-  repoId: string;
+  repoId: string | null;
   type: string;
   title: string;
   body: string;
