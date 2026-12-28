@@ -46,7 +46,7 @@ const brief = {
 
 test("a work list leaves out descriptions and bookkeeping fields", () => {
   assert.deepEqual(listReply([item()], projects), {
-    work: [{ id: "wrk_1", number: "ENG-42", title: "Filter search", type: "task", status: "active", priority: "high", project: "relay" }],
+    work: [{ id: "wrk_1", number: "ENG-42", title: "Filter search", type: "task", status: "active", priority: "high", repo: "relay" }],
   });
 });
 
@@ -267,7 +267,7 @@ test("found notes keep today's shape, and topic notes stop carrying bodies past 
   const rows = [row("a", 9000, { repoId: "prj_1" }), ...["b", "c", "d"].map((id) => row(id, 4000, { topicId: "top_1" }))];
   const full = (id: string) => ({ id, title: id, body: "x".repeat(4000), scope: "topic", topic: "seo" });
   assert.deepEqual(notesFound(rows, new Map([["top_1", "seo"]])), [
-    { id: "a", title: "a", body: "x".repeat(9000), scope: "project" },
+    { id: "a", title: "a", body: "x".repeat(9000), scope: "repo" },
     full("b"),
     full("c"),
     { id: "d", title: "d", scope: "topic", topic: "seo" },

@@ -68,7 +68,7 @@ test("search finds notes by body text, case-insensitive", async () => {
   const saved = await saveProjectNote(relay, token);
   const found = await relay.call(token, "search_notes", { query: "MIGRATE" });
   assert.deepEqual(found.data, [
-    { id: saved.id, title: "Tests need migrations", body: "Run pnpm db:migrate:local first", scope: "project" },
+    { id: saved.id, title: "Tests need migrations", body: "Run pnpm db:migrate:local first", scope: "repo" },
   ]);
 });
 

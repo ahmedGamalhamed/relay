@@ -1069,7 +1069,7 @@ test("a status check that arrives while an older one is judged stays, also when 
   }
 });
 
-test("a call refused for another reason, or about another task, leaves the status check", async () => {
+test("a call with a status that isn't one, or about another task, leaves the status check, and mark_built without a handoff uses it up", async () => {
   const { relay, token } = await setup();
   await requireProof(relay);
   const other = await worked(relay, token);
@@ -1077,12 +1077,14 @@ test("a call refused for another reason, or about another task, leaves the statu
   await send(token, { checks: [check()], state: state() });
   await send(token, { before: work, state: state() });
   const before = everything(relay);
-  assert.match((await relay.call(token, "mark_built", { id: work })).error!, /Leave a handoff before/);
   assert.match((await relay.call(token, "update_work", { id: work, status: "finished" })).error!, /^Invalid status/);
   assert.match((await handOff(relay, token, work, { status: "finished" })).error!, /^Invalid status/);
   assert.match((await relay.call(token, "mark_built", { id: other })).error!, REFUSED);
   assert.deepEqual(everything(relay), before);
   await relay.call(token, "update_work", { id: other, status: "next" });
+  assert.match((await relay.call(token, "mark_built", { id: work })).error!, /Leave a handoff before/);
+  assert.equal(checkedAt(relay, work), null);
+  await send(token, { before: work, state: state() });
   assert.match((await handOff(relay, token, work, { status: "built" })).data.proof, /^Verified/);
 });
 

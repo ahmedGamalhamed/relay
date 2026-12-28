@@ -266,16 +266,16 @@ type Choice = { slug: string; name: string; repoUrl: string | null };
 /** Every repo, with its address to tell them apart. A chat has no repo, and may be about any of them. */
 const choices = (rows: RepoRow[]): Choice[] => rows.map(({ slug, name, repoUrl }) => ({ slug, name, repoUrl }));
 
-/** The one that has this address, or else one made by hand for it. */
-function forRepo(rows: RepoRow[], repoUrl: string | undefined) {
+/** The one that has this address. */
+function withAddress(rows: RepoRow[], repoUrl: string | undefined) {
   const key = repoKey(repoUrl);
   if (!key) return undefined;
-  return (
-    rows.find((row) => row.repoKey === key) ??
-    rows.find((row) => !row.repoKey && repoKey(row.repoUrl) === key) ??
-    madeByHand(rows, canonicalRepoUrl(repoUrl)!)
-  );
+  return rows.find((row) => row.repoKey === key) ?? rows.find((row) => !row.repoKey && repoKey(row.repoUrl) === key);
 }
+
+/** The one that has this address, or else one made by hand for it. */
+const forRepo = (rows: RepoRow[], repoUrl: string | undefined) =>
+  repoKey(repoUrl) ? (withAddress(rows, repoUrl) ?? madeByHand(rows, canonicalRepoUrl(repoUrl)!)) : undefined;
 
 /** The repo a folder belongs to: the one named, or the one for its address. Finds, never creates or changes. */
 export async function matchRepo(
@@ -286,13 +286,16 @@ export async function matchRepo(
   return pickRepo(await reposByAge(db, workspaceId), input);
 }
 
-/** The repo that someone means by its slug, its id, a link to its page or its git address. */
+/**
+ * The repo that someone means by its slug, its id, a link to its page or its git address. One made by hand with only the
+ * same name can be another repo, so open_project alone takes that for it.
+ */
 export function repoMeant(rows: RepoRow[], given: string): RepoRow | undefined {
   const text = given.trim();
   const link = appLink(text);
   if (link?.page === "work") return undefined;
   const key = link?.key ?? text;
-  return rows.find((row) => row.id === key || row.slug === key) ?? (link ? undefined : forRepo(rows, text));
+  return rows.find((row) => row.id === key || row.slug === key) ?? (link ? undefined : withAddress(rows, text));
 }
 
 export async function repoNamed(db: Db, workspaceId: string, given: string): Promise<RepoRow> {

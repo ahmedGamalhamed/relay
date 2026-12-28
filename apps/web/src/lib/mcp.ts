@@ -39,7 +39,7 @@ import { appLink, numbering, teamNamed, teamOfRepo, teamsOf, ticketFrom, written
 import { repoOf } from "./ticket-repo";
 import { getTopicByName, listTopicNames, listTopics, liveTopic, saveTopic } from "./topics";
 import { assertAllowed, assertStatusOf, countWork, createWorkItem, readWork, searchedNumber, total, updateWorkItem, type WorkRow } from "./work";
-import { leaveHandoff, refusedEarly, setStatus, type By } from "./work-status";
+import { DONE, leaveHandoff, orUseUpCheck, setStatus, type By } from "./work-status";
 import { siteName } from "./site";
 import { resourceMetadataUrl } from "./oauth";
 
@@ -164,30 +164,23 @@ async function createWork(
   return { ...reply, ...(item.proof && { proof: (JSON.parse(item.proof) as Proof).reason }) };
 }
 
-const FINISHED = ["built", "released"];
-
 /** The team, repo and column that an update names. */
 async function namedIn(db: Db, workspaceId: string, item: WorkRow, args: Record<string, unknown>) {
   const [toTeam, toRepo, toColumn, status] = [args.team, args.repo, args.column, args.status].map(text);
   let column: Column | undefined;
-  try {
-    const team = toTeam ? await teamNamed(db, workspaceId, toTeam) : undefined;
-    if (toColumn) {
-      const columns = await columnsOf(db, workspaceId, team?.id ?? item.teamId ?? undefined);
-      column = columns.find(({ name }) => name.toLowerCase() === toColumn.toLowerCase());
-      if (!column) throw new Error(`Invalid column: this team has ${columns.map(({ name }) => name).join(", ")}`);
-      // The plugin sends the facts for a verdict only when it sees one of these statuses in the call.
-      if (FINISHED.includes(column.status) && status !== column.status && item.status !== column.status) {
-        throw new Error(`Invalid column: "${column.name}" means ${column.status}. Send status "${column.status}" with it.`);
-      }
-      if (status) assertStatusOf(column, status);
+  const team = toTeam ? await teamNamed(db, workspaceId, toTeam) : undefined;
+  if (toColumn) {
+    const columns = await columnsOf(db, workspaceId, team?.id ?? item.teamId ?? undefined);
+    column = columns.find(({ name }) => name.toLowerCase() === toColumn.toLowerCase());
+    if (!column) throw new Error(`Invalid column: this team has ${columns.map(({ name }) => name).join(", ")}`);
+    // The plugin sends the facts for a verdict only when it sees one of these statuses in the call.
+    if (DONE.includes(column.status) && status !== column.status && item.status !== column.status) {
+      throw new Error(`Invalid column: "${column.name}" means ${column.status}. Send status "${column.status}" with it.`);
     }
-    const repo = toRepo ? await repoNamed(db, workspaceId, toRepo) : undefined;
-    return { team, repo, column };
-  } catch (error) {
-    if (FINISHED.includes(status ?? "")) await refusedEarly(db, item);
-    throw error;
+    if (status) assertStatusOf(column, status);
   }
+  const repo = toRepo ? await repoNamed(db, workspaceId, toRepo) : undefined;
+  return { team, repo, column };
 }
 
 async function inFlight(db: Db, workspaceId: string, repoId?: string) {
@@ -201,13 +194,13 @@ async function unfiled(db: Db, workspaceId: string, workItemId: string, remainin
   return found ? { leftovers: found } : {};
 }
 
-/** The word for a repo in a reply about a note, a page or a rule: "project", as before, unless the call says "repo". */
-const scopeWord = (args: Record<string, unknown>) => (args.scope === "repo" ? "repo" : "project");
+/** The word for a repo in a reply about a note, a page or a rule: "repo", unless the call itself says "project". */
+const scopeWord = (args: Record<string, unknown>) => (args.scope === "project" ? "project" : "repo");
 
 // Notes, pages and rules belong to one repo or to the whole workspace.
 async function scopeRepo(db: Db, workspaceId: string, args: Record<string, unknown>, what: string) {
   if (args.scope === "workspace") return null;
-  const word = args.scope === "project" ? "project" : "repo";
+  const word = scopeWord(args);
   const named = text(args.repo);
   if (!named) throw new Error(`${word} is required for a ${word} ${what}`);
   return (await repoNamed(db, workspaceId, named)).id;
@@ -447,20 +440,23 @@ async function callTool(
     : null;
   if (name === "update_work") {
     if (!item) throw new Error("Work item not found");
-    const { team, repo, column } = await namedIn(db, workspaceId, item, args);
-    const { status, says, number } = await updateWorkItem(db, workspaceId, item.id, actor, {
-      team: team?.id,
-      repoId: repo?.id,
-      columnId: column?.id,
-      title: text(args.title),
-      body: typeof args.body === "string" ? args.body : undefined,
-      type: text(args.type),
-      status: text(args.status),
-      priority: text(args.priority),
-      severity: text(args.severity),
-      parentId: args.parentId === undefined ? undefined : text(args.parentId) ?? null,
-    });
-    return { id: item.id, ...(team && { number }), status, ...(await columnNow(db, workspaceId, item.id, status)), ...(says && { proof: says }) };
+    const save = async () => {
+      const { team, repo, column } = await namedIn(db, workspaceId, item, args);
+      return updateWorkItem(db, workspaceId, item.id, actor, {
+        team: team?.id,
+        repoId: repo?.id,
+        columnId: column?.id,
+        title: text(args.title),
+        body: typeof args.body === "string" ? args.body : undefined,
+        type: text(args.type),
+        status: text(args.status),
+        priority: text(args.priority),
+        severity: text(args.severity),
+        parentId: args.parentId === undefined ? undefined : text(args.parentId) ?? null,
+      });
+    };
+    const { status, says, number } = await (DONE.includes(text(args.status) ?? "") ? orUseUpCheck(db, item, save) : save());
+    return { id: item.id, ...(number && { number }), status, ...(await columnNow(db, workspaceId, item.id, status)), ...(says && { proof: says }) };
   }
   if (name === "write_context") {
     const edits = args.edits === undefined ? undefined : parseEdits(args.edits);
@@ -599,7 +595,7 @@ async function callTool(
   }
   if (name === "mark_built") {
     if (!item) throw new Error("Work item not found");
-    const latest = await assertHandoffExists(db, item.id);
+    const latest = await orUseUpCheck(db, item, () => assertHandoffExists(db, item.id));
     // A merge can release the ticket between the handoff and this call, and that is the newer news.
     const { status, says } = await setStatus(db, item, "built", by, { stays: "released" });
     return { ok: true, status, ...(await columnNow(db, workspaceId, item.id, status)), proof: says, ...(await unfiled(db, workspaceId, item.id, latest.remaining)) };

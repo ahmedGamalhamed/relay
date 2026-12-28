@@ -8,7 +8,7 @@ import { matchesWords } from "./text-match";
 import { liveTopic } from "./topics";
 
 export type NoteRow = typeof notes.$inferSelect;
-type Scope = "project" | "workspace";
+type Scope = "repo" | "workspace";
 
 // How many characters of note bodies the brief carries in full; the rest is listed by title.
 export const NOTES_BUDGET = 4000;
@@ -196,7 +196,7 @@ export async function searchNotes(
 }
 
 export function notesForBrief(notes: NoteRow[], budget = NOTES_BUDGET) {
-  const scopeOf = (note: NoteRow): Scope => (note.repoId ? "project" : "workspace");
+  const scopeOf = (note: NoteRow): Scope => (note.repoId ? "repo" : "workspace");
   const ordered = [...notes].sort(
     (a, b) => Number(!!b.repoId) - Number(!!a.repoId) || b.updatedAt - a.updatedAt,
   );

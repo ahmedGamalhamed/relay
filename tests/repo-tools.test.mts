@@ -32,7 +32,7 @@ test("every call from before the change still works", async () => {
   for (const project of ["app", app, "https://relay.test/app/projects/app"]) {
     const made = await ok("create_work", { project, type: "task", title: "Search", status: "next" });
     assert.deepEqual(made, { id: made.id, number: made.number, status: "next", team: FIRST, repo: "app" });
-    assert.ok((await ok("list_work", { project })).work.some((item: any) => item.id === made.id && item.project === "app"));
+    assert.ok((await ok("list_work", { project })).work.some((item: any) => item.id === made.id && item.repo === "app" && !("project" in item)));
   }
   for (const [name, type] of [["create_issue", "issue"], ["create_task", "task"], ["capture_idea", "idea"]]) {
     const { id } = await ok(name, { project: "site", title: name });
@@ -42,7 +42,7 @@ test("every call from before the change still works", async () => {
 
   const note = await ok("save_note", { title: "Tests", body: "pnpm test", scope: "project", project: "app" });
   assert.deepEqual(note, { id: note.id, title: "Tests", scope: "project" });
-  assert.deepEqual(await ok("search_notes", { query: "tests", project: "app" }), [{ id: note.id, title: "Tests", body: "pnpm test", scope: "project" }]);
+  assert.deepEqual(await ok("search_notes", { query: "tests", project: "app" }), [{ id: note.id, title: "Tests", body: "pnpm test", scope: "repo" }]);
   assert.deepEqual(await ok("search_notes", { query: "tests", project: "site" }), []);
   const page = await ok("write_context", { title: "Stack", body: "Astro", scope: "project", project: "app" });
   assert.deepEqual(page, { id: page.id, title: "Stack", scope: "project" });
@@ -95,6 +95,40 @@ test("repo and scope repo do what project did, and the reply uses the word of th
   // Some clients fill in what they don't use. The new name counts when both are there.
   assert.equal((await ok("create_work", { type: "task", title: "T", repo: "site", project: "app" })).repo, "site");
   assert.equal((await ok("create_work", { type: "task", title: "T", repo: null, project: "app" })).repo, "app");
+});
+
+test("a git address names only the repo that has it, not one that is called the same", async () => {
+  const { ok, error, done, ticket, stored, repoOf, all } = await setup();
+  await done("repos", "POST", { name: "Docs" });
+  const { id } = await ticket("Search", { repoId: null, team: "SAM" });
+  const repos = () => all("SELECT * FROM projects ORDER BY id");
+  const before = [stored(), repos()];
+  const repo = "git@github.com:stranger/docs.git";
+  for (const [name, args] of [["claim_work", { id }], ["update_work", { id }], ["create_work", { type: "task", title: "T" }], ["update_repo", { name: "Theirs" }]] as const) {
+    assert.equal(await error(name, { ...args, repo }), "Repo not found", name);
+    assert.deepEqual([stored(), repos()], before, name);
+  }
+  // open_project gives the address to the one that was added by hand, and from then on it names it.
+  assert.equal((await ok("open_project", { repoUrl: repo })).project.slug, "docs");
+  await ok("claim_work", { id, repo: "https://github.com/stranger/docs" });
+  assert.equal(repoOf(id), "docs");
+  // Rows from before repo_key have only the address.
+  all("UPDATE projects SET repo_key = NULL");
+  assert.equal((await ok("create_work", { type: "task", title: "T", repo })).repo, "docs");
+});
+
+test("a reply says repo to a call without scope project", async () => {
+  const { ok } = await setup();
+  const { id } = await ok("save_note", { title: "Tests", body: "pnpm test", scope: "project", project: "app" });
+  assert.equal((await ok("search_notes", { query: "tests" }))[0].scope, "repo");
+  assert.equal((await ok("open_project", { project: "app" })).notes.full[0].scope, "repo");
+  await ok("save_note", { id, title: "Tests", body: "x".repeat(5000), scope: "repo", repo: "app" });
+  assert.equal((await ok("open_project", { project: "app" })).notes.index[0].scope, "repo");
+  const page = await ok("write_context", { title: "Stack", body: "Astro", scope: "repo", repo: "app" });
+  assert.equal((await ok("write_context", { id: page.id, edits: [{ oldText: "Astro", newText: "Astro 5" }] })).scope, "repo");
+  await ok("create_work", { type: "task", title: "T", repo: "app", status: "next" });
+  const [row] = (await ok("get_now", {})).next.work;
+  assert.deepEqual([row.repo, "project" in row], ["app", false]);
 });
 
 test("create_work says which team, number and repo the ticket got", async () => {
@@ -348,20 +382,36 @@ test("the listed arguments have the new names, and the old ones only where the t
   for (const tool of listed) assert.ok(!tool.inputSchema.properties.scope?.enum.includes("project"), tool.name);
 });
 
-test("a refusal over a name uses up the status check that came with it", async () => {
-  const { ok, error, ticket, column, all, report } = await setup();
+test("a refused call that finishes a ticket uses up the status check that came with it, whatever the reason", async () => {
+  const { ok, error, ticket, column, all, report, rightBefore } = await setup();
   await column("SAM", "In review", "built");
   const state = { repo: "https://github.com/acme/app", branch: "main", commit: "a".repeat(40), commits: [], files: [], uncommitted: [], unpushed: 0, contentId: "content-1" };
   const { id } = await ticket();
   const { session } = await ok("claim_work", { id });
   await report({ claimed: { work: id, session }, state });
   const checkAt = () => all("SELECT status_check_at FROM agent_runs")[0].status_check_at;
-  for (const change of [{ team: "nope" }, { repo: "nope" }, { repo: "site" }, { column: "nope" }, { column: "Next" }]) {
+  const refusals: Array<[string, Record<string, unknown>, RegExp]> = [
+    ...[{ team: "nope" }, { repo: "nope" }, { repo: "site" }, { column: "nope" }, { column: "Next" }].map((change): [string, object, RegExp] => ["update_work", change, /./]),
+    ["update_work", { priority: "nope" }, /^Invalid priority/],
+    ["update_work", { type: "nope" }, /^Invalid type/],
+    ["update_work", { severity: "nope" }, /^Invalid severity/],
+    ["update_work", { parentId: "SAM-9" }, /^Parent not found$/],
+    ["update_work", { parentId: id }, /^Parent not found$/],
+    ["update_work", { status: "released", priority: "nope" }, /^Invalid priority/],
+    ["mark_built", {}, /handoff/i],
+  ];
+  for (const [name, change, why] of refusals) {
     await report({ before: id, state });
     assert.ok(checkAt());
-    assert.ok(await error("update_work", { id, status: "built", ...change }), JSON.stringify(change));
-    assert.equal(checkAt(), null, JSON.stringify(change));
+    assert.match((await error(name, { id, status: "built", ...change }))!, why, JSON.stringify(change));
+    assert.equal(checkAt(), null, `${name} ${JSON.stringify(change)}`);
   }
+  // A check that comes with another call at that moment stays for it.
+  await report({ before: id, state });
+  const newer = rightBefore(/^update "agent_runs"/i, () => all("UPDATE agent_runs SET status_check_at = status_check_at + 50"));
+  assert.equal(await error("update_work", { id, status: "built", repo: "site" }), ONLY_A_PERSON);
+  newer();
+  assert.ok(checkAt());
   // One that finishes nothing leaves another call's check alone.
   await report({ before: id, state });
   assert.ok(await error("update_work", { id, column: "nope" }));

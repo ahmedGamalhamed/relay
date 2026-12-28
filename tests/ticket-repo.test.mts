@@ -623,9 +623,9 @@ test("home, the ticket page, its brief and get_work load for a ticket without a 
 
   assert.equal((await call("get_work", { id })).data.work.title, "Write the launch post");
   const now = (await call("get_now", {})).data;
-  assert.deepEqual([now.needsYou.work[0].id, now.needsYou.work[0].project], [id, undefined]);
+  assert.deepEqual([now.needsYou.work[0].id, now.needsYou.work[0].repo], [id, undefined]);
   assert.equal((await call("list_work", { query: "launch" })).data.work[0].id, id);
-  assert.deepEqual((await call("list_work", { project: "app" })).data.work.map((entry: any) => entry.project), ["app"]);
+  assert.deepEqual((await call("list_work", { project: "app" })).data.work.map((entry: any) => entry.repo), ["app"]);
   assert.equal((await call("block_work", { id, reason: "Waiting" })).data.status, "blocked");
   assert.equal((await call("comment_work", { id, body: "Hi" })).data.ok, true);
   assert.equal((await claim(id)).slice(0, 4), "ses_");

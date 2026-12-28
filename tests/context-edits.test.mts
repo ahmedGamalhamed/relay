@@ -19,7 +19,7 @@ async function setup() {
 test("an edit changes its own text and leaves the rest of the page", async () => {
   const { relay, id, write, page } = await setup();
   const out = await write({ edits: [{ oldText: "npm test", newText: "pnpm test" }], agent: "codex" });
-  assert.deepEqual(out.data, { id, title: "Guide", scope: "project" });
+  assert.deepEqual(out.data, { id, title: "Guide", scope: "repo" });
   assert.equal(page().body, "# Stack\nAstro on Workers\n\n# Tests\npnpm test\n");
   const history = (await (await relay.api(`revisions?entityType=context&entityId=${id}`)).json()) as any;
   assert.equal(history[0].changedBy, "codex");

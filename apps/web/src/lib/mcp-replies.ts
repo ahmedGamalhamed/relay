@@ -79,7 +79,7 @@ export function listReply(
     status: item.status,
     ...(item.column && { column: item.column }),
     priority: item.priority,
-    project: repos.find((repo) => repo.id === item.repoId)?.slug,
+    repo: repos.find((repo) => repo.id === item.repoId)?.slug,
   }));
   return rows.length > end ? { work, more: rows.length - end } : { work };
 }
@@ -199,7 +199,7 @@ type FoundNote = { id: string; title: string; body: string; repoId: string | nul
 export function notesFound(rows: FoundNote[], topicNames: Map<string, string>, budget = TOPIC_BUDGET): object[] {
   let used = 0;
   return rows.map(({ id, title, body, repoId, topicId }) => {
-    if (!topicId) return { id, title, body, scope: repoId ? "project" : "workspace" };
+    if (!topicId) return { id, title, body, scope: repoId ? "repo" : "workspace" };
     const fits = (used += body.length) <= budget;
     return { id, title, ...(fits ? { body } : {}), scope: "topic", topic: topicNames.get(topicId) };
   });

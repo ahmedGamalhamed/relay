@@ -326,8 +326,19 @@ async function useUpCheck(db: Db, task: Task) {
     .where(and(eq(agentRuns.id, run.id), sql`${agentRuns.statusCheckAt} - coalesce(${agentRuns.clockOffset}, 0) = ${run.onComputer(run.statusCheckAt)}`));
 }
 
-/** For a call that is refused before it gets to setStatus. The check that came with it is used up then too. */
-export const refusedEarly = async (db: Db, item: WorkRow) => useUpCheck(db, await readTask(db, item));
+/**
+ * For a call that finishes a ticket and can fail before setStatus judges it. The check that came with it is used up then
+ * too. It is read first, as one that arrives while this runs came with another call.
+ */
+export async function orUseUpCheck<T>(db: Db, item: WorkRow, run: () => Promise<T>): Promise<T> {
+  const task = await readTask(db, item);
+  try {
+    return await run();
+  } catch (error) {
+    await useUpCheck(db, task);
+    throw error;
+  }
+}
 
 /** `adds` are inserts, held to the condition they are given. `ends` are written after them and need one of their own. */
 type Writes = { adds: BatchItem<"sqlite">[]; ends?: BatchItem<"sqlite">[] };
