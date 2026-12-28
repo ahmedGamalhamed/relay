@@ -211,3 +211,9 @@ test("every screen in the app has a name for Google Analytics", () => {
   assert.ok(paths.length >= 9);
   for (const path of paths) assert.notEqual(cleanAddress(`${site}/app/${path.replace(/:\w+/, "x")}`, site), `${site}/app/_`, path);
 });
+
+test("the requests board is reported as Requests, without its tab or the request it was opened at", () => {
+  const page = open("/app/requests?tab=yours&id=req_secret");
+  assert.deepEqual(page.commands()[0], ["set", { page_location: `${site}/app/requests`, page_title: "Requests" }]);
+  assert.doesNotMatch(page.sent(), /yours|secret/i);
+});

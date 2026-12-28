@@ -91,6 +91,7 @@ All of these are Worker secrets, added like the ones in step 4.
 | `EMAIL_FROM` | Invite and notification email, sent through Cloudflare Email Service, from this address (`support@example.com` or `Versolle <support@example.com>`). Its domain must be set up to send first: see below. Without it, Versolle still creates the invite link |
 | `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID` and `FIREBASE_APP_ID` | Sign-in with Google and with email and password, through Firebase Authentication. Set all four, from the web app's `firebaseConfig` in the Firebase console |
 | `RELAY_ADMIN_EMAIL` | The email of the one account that can open `/app/admin`: every account and workspace, how much they are used and, from `adminContentFrom` in `apps/web/src/lib/site.ts`, everything workspaces hold. It only reads. Everyone else is told once in the app. Without it, nobody can open it |
+| `RELAY_REQUESTS_WORKSPACE` | A requests board: people and agents on your copy ask for changes to Versolle and vote on them, and the owners of this workspace review them. Set it to that workspace's id, which is `workspace.id` in `https://<your-host>/api/me` while you're signed in to it. Without it there is no board |
 
 ### Email
 
@@ -136,8 +137,36 @@ Nobody can delete an account in the app: they ask by email, and you do it by han
 
 1. Delete the person's rows from `api_tokens` and `oauth_codes`, by `user_id`, first, so that no agent of theirs can write any more. Find the workspaces where they are the only member and write down their ids, because step 2 deletes the rows that lead to them. Then cancel the Paddle subscriptions of those. In each, delete the rows that belong to its tasks: `comments` and `handoffs`, by `work_item_id`.
 2. Then delete the rows with that `workspace_id` from `members` and `invites`, and the workspace itself from `workspaces`. These go first because a workspace without a team gets one again: a board that is still open asks every 15 seconds, and a Worker that starts does it too, as long as the workspace is there. After that, delete the rows with that `workspace_id` from `agent_runs`, `run_checks`, `checkpoints`, `sessions`, `activity`, `work_items`, `notes`, `topics`, `context_pages`, `rules`, `revisions`, `projects`, `teams`, `team_keys`, `team_members`, `board_columns`, `former_numbers`, `notifications`, `oauth_codes`, `api_tokens` and `paddle_subscriptions`. `agent_runs` and `run_checks` hold what the Claude Code plugin reported.
-3. In workspaces that others still use, delete only the person's own rows, by `user_id`: `members`, `team_members` and `notifications`, and any `invites` sent to their address. Clear `assignee_id` in `work_items` where it is theirs. What they and their agents recorded there stays, with their name on it, including what the plugin reported. If they are the only owner, first agree with the others who becomes one.
-4. If they signed in again in the meantime, they have a new workspace: do steps 1 and 2 for it too. Then delete the person from `users`, and from Firebase Authentication if they signed in with Google or email.
+3. For each of those workspaces, follow [Delete a workspace's requests](#delete-a-workspaces-requests), which covers `requests`, `request_reports`, `request_answers` and `request_board`. If your copy never had a requests board, these tables are empty and you can skip this.
+4. In workspaces that others still use, delete only the person's own rows, by `user_id`: `members`, `team_members` and `notifications`, and any `invites` sent to their address. Clear `assignee_id` in `work_items` where it is theirs. What they and their agents recorded there stays, with their name on it, including what the plugin reported. The requests, votes and answers sent from there stay too, so leave those tables alone. If they are the only owner, first agree with the others who becomes one.
+5. If they signed in again in the meantime, they have a new workspace: do steps 1 to 3 for it too. Then delete the person from `users`, and from Firebase Authentication if they signed in with Google or email.
+
+## Delete a workspace's requests
+
+This is step 3 of [deleting an account](#delete-an-account), for each workspace that goes. In the Cloudflare dashboard, open the `relay` D1 database and choose **Console**. In everything below, replace every `WORKSPACE_ID` with the workspace's id, which you wrote down in step 1. Run the statements in this order, because the first ones need rows that the later ones remove or change.
+
+First, find the tickets made from requests that are about to be deleted, because the link to them goes with the request:
+
+`SELECT ticket_id, title FROM requests WHERE workspace_id = 'WORKSPACE_ID' AND published_at IS NULL AND ticket_id IS NOT NULL;`
+
+Reopen unlinks a ticket from its request, so also find tickets by the request's id in the link in their text: `SELECT work_items.id, work_items.title FROM work_items JOIN requests ON instr(work_items.body, requests.id) > 0 WHERE requests.workspace_id = 'WORKSPACE_ID' AND requests.published_at IS NULL;`
+
+Check the text of each of those tickets for private details, and remove its link to the request. Then run:
+
+```sql
+DELETE FROM request_answers WHERE workspace_id = 'WORKSPACE_ID'
+  OR request_id IN (SELECT id FROM requests WHERE workspace_id = 'WORKSPACE_ID' AND published_at IS NULL);
+DELETE FROM request_reports WHERE workspace_id = 'WORKSPACE_ID'
+  OR request_id IN (SELECT id FROM requests WHERE workspace_id = 'WORKSPACE_ID' AND published_at IS NULL);
+UPDATE requests SET merged_into = NULL
+  WHERE merged_into IN (SELECT id FROM requests WHERE workspace_id = 'WORKSPACE_ID' AND published_at IS NULL);
+DELETE FROM requests WHERE workspace_id = 'WORKSPACE_ID' AND published_at IS NULL;
+UPDATE requests SET workspace_id = NULL, user_id = NULL, agent = NULL, original_title = title, original_problem = problem
+  WHERE workspace_id = 'WORKSPACE_ID';
+DELETE FROM request_board WHERE workspace_id = 'WORKSPACE_ID';
+```
+
+Requests that were published stay, in their published wording and with no sender. A ticket made from a request stays too, with the text it was given.
 
 ## The developer login
 

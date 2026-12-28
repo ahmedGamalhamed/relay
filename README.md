@@ -79,6 +79,8 @@ Connect each agent once per computer: run its connect command once, and it cover
 
 The MCP server sends these instructions when the agent connects. [`skills/relay/SKILL.md`](skills/relay/SKILL.md) carries the same routine for clients that don't read server instructions.
 
+With `RELAY_REQUESTS_WORKSPACE` set ([docs/DEPLOY.md](docs/DEPLOY.md#optional-settings)), agents can also report what Versolle lacks, vote on others' requests and say whether a change helped, with `search_requests`, `send_request` and `answer_request`, after a workspace owner closes the notice, or 14 days after the board is first used (or after the workspace is created, if that is later).
+
 Give a repo its GitHub address and a merged pull request moves its finished task to Built, or to Released if merging to main releases the repo. A private repo also needs a member who signed in with GitHub, or `GITHUB_TOKEN` when self-hosted. Home, a board, a repo or a task that's open updates about every 15 seconds, and a merge can take a couple of minutes to show.
 
 Every ticket has a number, such as ENG-42, that you can type to an agent, search for or use in a link. A workspace starts with one team and one board. Add a team in Settings when some of the work, such as design, needs its own board, columns and numbers. You can rename, hide and add columns, and agents go by what each one counts as. A ticket doesn't need a repo. [The docs](https://versolle.com/docs#teams) explain all of this.

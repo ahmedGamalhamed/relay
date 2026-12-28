@@ -4,12 +4,15 @@ import { readdirSync, readFileSync } from "node:fs";
 const DRIZZLE = new URL("../../apps/web/drizzle/", import.meta.url);
 export const FILES = readdirSync(DRIZZLE).filter((file) => file.endsWith(".sql")).sort();
 export const PLUGIN = "0010_agent_runs.sql";
+export const REQUESTS = "0015_requests.sql";
 export const TEAMS = "0016_teams.sql";
 
 export const apply = (sqlite: any, files: string[]) => files.forEach((file) => sqlite.exec(readFileSync(new URL(file, DRIZZLE), "utf8")));
 export const drizzle = (sqlite: any, upTo: string) => apply(sqlite, FILES.filter((file) => file.slice(0, 4) <= upTo));
-// versolle.com before teams.
-export const live = (sqlite: any) => apply(sqlite, FILES.filter((file) => file < TEAMS));
+// versolle.com before teams, which came before the requests board there.
+export const beforeTeams = (sqlite: any) => apply(sqlite, FILES.filter((file) => file < TEAMS && file !== REQUESTS));
+// versolle.com before the requests board.
+export const live = (sqlite: any) => apply(sqlite, FILES.filter((file) => file !== REQUESTS));
 // versolle.com once had the files up to 0014 without the plugin's 0010.
 export const beforePlugin = (sqlite: any) => apply(sqlite, FILES.filter((file) => file !== PLUGIN && file.slice(0, 4) <= "0014"));
 

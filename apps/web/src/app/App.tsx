@@ -9,6 +9,7 @@ import ContextScreen from "./screens/ContextScreen";
 import { InviteScreen, SignInScreen } from "./screens/entry";
 import { HomeScreen, InboxScreen, InFlightScreen, NeedsYouScreen, NotificationsScreen } from "./screens/lists";
 import RepoScreen from "./screens/RepoScreen";
+import RequestsScreen from "./screens/RequestsScreen";
 import SettingsScreen from "./screens/SettingsScreen";
 import TeamScreen, { TriageScreen } from "./screens/TeamScreen";
 import TeamSettings from "./screens/TeamSettings";
@@ -44,6 +45,7 @@ export default function App() {
           <Route path="context" element={<ContextScreen />} />
           <Route path="topics" element={<TopicsScreen />} />
           <Route path="topics/:name" element={<TopicScreen />} />
+          <Route path="requests" element={<RequestsScreen />} />
           <Route path="notifications" element={<NotificationsScreen />} />
           <Route path="connect" element={<ConnectScreen />} />
           <Route path="settings" element={<SettingsScreen />} />

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { live, rows } from "./support/databases.mts";
+import { drizzle, rows } from "./support/databases.mts";
 import { startRelay } from "./support/relay.mts";
 import { samsTeams, scans } from "./support/teams.mts";
 
@@ -53,7 +53,7 @@ test("a new workspace gets the same team as one that is upgraded", async () => {
     assert.equal(made.team_keys[0].key, key);
     // The same workspace, in a database from before teams.
     const upgraded = startRelay((sqlite) => {
-      live(sqlite);
+      drizzle(sqlite, "0015");
       for (const table of ["workspaces", "members"]) {
         for (const row of rows(fresh.sqlite, `SELECT * FROM ${table}`)) {
           const names = Object.keys(row);

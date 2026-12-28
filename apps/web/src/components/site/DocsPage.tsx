@@ -30,6 +30,7 @@ const routine: [string, string, string[]][] = [
   ["When it learns something", "Saves one fact a later session would need, corrects an old note, or searches the ones already there.", ["save_note", "search_notes", "write_context"]],
   ["When the lesson fits your other repos", "Files it under a topic such as SEO or performance, so agents in every repo read it before they start similar work.", ["list_topics", "read_topic", "save_topic", "save_note"]],
   ["When it needs you", "Marks the task blocked and says what it's waiting for.", ["block_work"]],
+  ["When Versolle gets in its way", "On the hosted Versolle, looks for a request that covers the problem and backs it, or describes a new one, so what slows you down can get fixed. Others may read a new one's title and problem after a review, without your name. If a change it backed ships, it says whether it helped. Owners can turn this off in Settings. A copy you host yourself sends nothing to us.", ["search_requests", "send_request", "answer_request"]],
   ["When it leaves work undone", "Files each piece of real work, left over or found along the way, as its own task in Triage, or in Backlog if you turned Triage off.", ["create_work"]],
   ["Before it stops", "Leaves what changed, what remains and the next action, then marks the task built if it's finished.", ["leave_handoff", "mark_built"]],
 ];
@@ -157,7 +158,7 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
         <div className="space-y-4 leading-relaxed text-muted">
           <p>From a repo you haven't added, the plugin reports only that a session started: the repo's address, your computer's name and a few technical ids. Its branch, commits, file names and checks aren't sent. Check results wait on your computer for up to 30 days, in case you add it.</p>
           <p>Once a session has a repo in Versolle, the plugin reports names and results: the branch, commit titles, which of those commits were made in that folder, when and on which branch, when they were first written, file names, and which checks passed or failed. That includes other repos the same session works in.</p>
-          <p>These automatic reports never contain your code, command output or conversations. Claude also uses the plugin's tools to write notes, tasks, comments and handoffs. Those hold whatever Claude writes in them. The <a className={link} href="/privacy#the-claude-code-plugin">privacy policy</a> lists every field.</p>
+          <p>These automatic reports never contain your code, command output or conversations. Claude also uses the plugin's tools to write notes, tasks, comments, handoffs and requests to Versolle. Those hold whatever Claude writes in them. The <a className={link} href="/privacy#the-claude-code-plugin">privacy policy</a> lists every field.</p>
         </div>
       ),
     },

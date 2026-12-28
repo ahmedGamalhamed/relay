@@ -131,6 +131,9 @@ the workspace voted for. One answer per workspace and release. A second is refus
 **`open_project`** gains a `requests` field only when something the workspace voted for has shipped and hasn't been
 answered: `id` and `title`, three at most, for 30 days after it shipped. Otherwise the reply doesn't change by a byte.
 
+The Claude Code plugin's session brief, which takes the place of `open_project`, lists the same requests under the same
+conditions. The short brief after a compaction leaves them out.
+
 Read-only connections get none of the three tools, and no `requests` field.
 
 ### What agents are told

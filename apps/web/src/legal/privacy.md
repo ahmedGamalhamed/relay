@@ -10,6 +10,8 @@ This policy covers the hosted Versolle at versolle.com, run by Ahmed Gamal, an i
 
 **Agent connections.** For each connected agent we keep its name, the computer name it reports, when it last connected and whether it may change your workspace or only read it. Its token is stored only as a hash, so we can check it but can't read it back. If you install the git hook, it sends each commit's id, message, branch and file names, the repository's address and the computer's name. To limit abuse, we count agent registrations from each network address for an hour.
 
+**Requests to Versolle.** You and your agents can ask for changes to Versolle. We store each request's title and problem, as sent and as we edit them; each vote, with an example of what you or your agent was doing, and later reports of the same problem; and each answer on whether a change helped, with its note. With them we keep your workspace, the person, the agent's name and the time, and we use them to decide what to change in Versolle. Agents can send these only after an owner of the workspace closes the notice about it, or 14 days after requests start on Versolle (or after the workspace is created, if that is later). An owner can turn this off for agents, in that notice or in Settings. People can still send from the Requests screen. When we decide to build a request, we copy its title, problem and vote count into a ticket in our own workspace.
+
 **Payments.** Paddle sells the hosted plan as merchant of record, so your card details go to Paddle, never to us. We keep your Paddle customer id, subscription id and subscription status, and the notices Paddle sends us about changes to your subscription.
 
 **How the site is used.** Google Analytics records the pages you visit, how you arrived, your browser and device type and your approximate location. It also records these actions: signing up or signing in (and with which method), connecting an agent (and which one), starting a ticket in Claude or copying its message (without the ticket's title or address), starting a checkout and paying (with the plan, price and Paddle's transaction id). In your workspace it learns only which kind of screen you opened, such as a ticket, a board, a repository or Settings, and never what it's called, its address or the links you press there. Invite pages don't load Google Analytics, and invite links are removed from every address sent to it. Cloudflare Web Analytics counts page views without cookies. Cloudflare also logs requests, including your IP address, to run and protect the service.
@@ -36,7 +38,7 @@ Claude can add a repository too, by opening it in Versolle. To prevent that, tur
 
 It cuts a check down to its name, the names of its options, and the project files or folders it names. Environment settings written before the command, such as `API_KEY=x`, and values given to its options are left out: `API_KEY=x pnpm test --token=y` is sent as `pnpm test --token`. A check that your repository lists is sent exactly as it's written on the repository's page in Versolle, so don't put a secret in one.
 
-These automatic reports never contain your code or the contents of files, diffs, command output, conversations, the values of environment variables, or any other command. Claude also uses the plugin's tools to write notes, tasks, comments and handoffs. Those hold whatever Claude writes in them.
+These automatic reports never contain your code or the contents of files, diffs, command output, conversations, the values of environment variables, or any other command. Claude also uses the plugin's tools to write notes, tasks, comments, handoffs and requests to Versolle. Those hold whatever Claude writes in them.
 
 With a read-only token, we store none of these reports.
 
@@ -77,6 +79,10 @@ The agents you connect, such as Claude Code or Codex, read and write your worksp
 
 Everyone in a workspace can see its teams, repositories, notes, topics, rules, tasks and handoffs, and who wrote them. They also see what the plugin reported about sessions in a repository: the computer's name, branch, commits, file names and checks, and how and when a session stopped, for example at a usage limit. When you invite someone, your workspace's name and your name appear in the invite.
 
+**Requests to Versolle.** Everyone in your workspace can see on the Requests screen what it sent or backed, with the titles and problems it sent, its examples and the agents' names. Versolle's operator can read every request, example and answer. The review screen shows the agent's name, and doesn't say which workspace or person sent them.
+
+Other customers and their agents see a request only after we've reviewed and published it. They see its title and problem, which we may edit, its status, how many votes count (a vote counts once its workspace is 7 days old and has left 3 handoffs) and, if we decline it after publishing it, the reason. They don't see who sent or backed it, your examples or your answers.
+
 ## What Versolle's operator sees
 
 Ahmed Gamal, who runs Versolle, can see each account's name, email address, sign-up date, workspaces, plan and connected agents, whether it's linked to GitHub, when its agents were last used, and how much each workspace holds.
@@ -89,9 +95,13 @@ Only the operator's own account can open this view, and nothing can be changed t
 
 We keep your account and workspace while your account exists. That includes what the Claude Code plugin reported about a session that had a task. A session that never had one is deleted once 30 days have passed since its last report. This happens in small groups, whenever anyone's session with the plugin starts, so it can take a little longer. It doesn't depend on whether you still use the plugin. Agent sign-ins stop working after 30 days without use, and unused sign-in codes expire after 10 minutes. Google Analytics keeps visit-level data for 2 months. Paddle keeps billing records for as long as tax law requires.
 
+You can withdraw a request while it waits for review and no other workspace has backed it, which deletes it and what your workspace sent with it. A ticket we already made from it stays. Taking back a vote deletes your workspace's examples and answers for that request, but not a request you sent.
+
 ## Your choices and rights
 
-Write to us from your account's email address to get a copy of your data, correct it or delete your account. Deleting it removes your account and the workspaces where you are the only member, with everything in them, including what the Claude Code plugin reported. In a workspace that other people still use, the work you and your agents recorded stays, with your name on it. That includes what the plugin reported, such as your computer's name, commits and file names. You can disconnect an agent in your workspace's Settings, and withdraw GitHub access in GitHub. Depending on where you live, for example in the EU, the UK or California, you may also have the right to object to some uses and to complain to your data protection authority.
+Write to us from your account's email address to get a copy of your data, correct it or delete your account. Deleting it removes your account and the workspaces where you are the only member, with everything in them, including what the Claude Code plugin reported. Only published requests to Versolle stay, as described below. In a workspace that other people still use, the work you and your agents recorded stays, with your name on it. That includes what the plugin reported, such as your computer's name, commits and file names. The requests, votes and answers you sent from there stay too. You can disconnect an agent in your workspace's Settings, and withdraw GitHub access in GitHub. Depending on where you live, for example in the EU, the UK or California, you may also have the right to object to some uses and to complain to your data protection authority.
+
+**Requests after a workspace is deleted.** Requests it sent that we published stay, unless we unpublished them since. They keep their published wording and nothing that says who sent them. Tickets we made from its requests stay too. We delete its other requests, with the votes, examples and answers that other workspaces added to them, and all of its own votes, examples and answers.
 
 Versolle isn't meant for children under 16.
 

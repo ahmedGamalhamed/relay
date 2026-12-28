@@ -172,6 +172,8 @@ export type Me = {
   workspaces: { id: string; name: string; role: string }[];
   paddle: { enabled: boolean; clientToken: string | null; environment: "production" | "sandbox"; prices: { monthly: string | null; yearly: string | null } };
   billing: { hosted: boolean; paid: boolean; overdue: boolean };
+  /** Null without a requests board. */
+  requests: { reviewer: boolean; agentsMaySend: boolean; notice: boolean; waiting?: number } | null;
   unreadNotifications?: number;
   agentConnected: boolean;
 };

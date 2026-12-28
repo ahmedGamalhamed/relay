@@ -65,6 +65,19 @@ import { id, inBatches, now, slugify } from "./ids";
 import { checkMerges } from "./merges";
 import { createRepo, publicRepo, updateRepo, type RepoChange } from "./repos";
 import { ADDRESS_TAKEN } from "./repo-conflict";
+import { agentAccess, boardWorkspaceId, closeNotice, isReviewer, setAgentsMaySend } from "./request-board";
+import { draftFor, listForReview, review, waitingCount } from "./request-review";
+import {
+  answerRequest,
+  listRequests,
+  listYours,
+  recordShipped,
+  sendRequest,
+  takeBackVote,
+  voteCounts,
+  voteFor,
+  withdrawRequest,
+} from "./requests";
 import { matchesWords } from "./text-match";
 import { asAdded, countWork, createWorkItem, publicWork, readWork, searchedNumber, total, totalBy, updateWorkItem } from "./work";
 import { checksSoFar, DONE, leaveHandoff, type By } from "./work-status";
@@ -202,9 +215,10 @@ async function writeAs(run: () => Promise<Response>): Promise<Response> {
     return await run();
   } catch (error) {
     const message = error instanceof Error ? error.message : "Request failed";
-    if (message.endsWith("not found")) return json({ error: message }, 404);
+    // Before "not found": a refusal can end that way by repeating a reviewer's reason.
     if (message.startsWith("Invalid ") || [TOPICS_FULL, TOPIC_REMOVED, TOPIC_FULL].includes(message)) return json({ error: message }, 400);
     if (message === ADDRESS_TAKEN) return json({ error: message }, 409);
+    if (message.endsWith("not found")) return json({ error: message }, 404);
     if (message.startsWith("Nothing was saved: ")) return json({ error: message }, 409);
     if (message === "Nothing to restore" || message === "Title is required") return json({ error: message }, 400);
     throw error;
@@ -314,7 +328,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!auth) return json({ error: "Unauthorized" }, 401);
     const body = await readText(request, 64 * 1024);
     if (body === null) return json({ error: "A start can be at most 64 KB" }, 413);
-    return writeAs(async () => json(await sessionBrief(db, auth.workspace.id, parseStart(body), auth.token)));
+    return writeAs(async () => json(await sessionBrief(db, auth.workspace, parseStart(body), auth.token)));
   }
 
   if (route === "auth/config" && method === "GET") {
@@ -551,10 +565,23 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       .where(and(eq(apiTokens.workspaceId, user.workspaceId), eq(apiTokens.userId, user.id), isNotNull(apiTokens.lastUsedAt)))
       .get();
     const repoList = repoRows.map(publicRepo);
+    // This also records the board's first use, which starts the 14 days of its notice.
+    const access = workspace ? await agentAccess(db, workspace) : "none";
+    // The switch and the notice reach the app as `requests` below, so the workspace goes without their columns.
+    const { requestsOffAt, requestsNoticeClosedAt, ...shownWorkspace } = workspace ?? {};
     return json({
       user: { ...user, admin: isAdmin(user) },
       ownerNotice: ownerReadsContent(),
-      workspace,
+      workspace: workspace && shownWorkspace,
+      requests:
+        access === "none"
+          ? null
+          : {
+              reviewer: isReviewer(user),
+              agentsMaySend: !requestsOffAt,
+              notice: user.role === "owner" && !requestsNoticeClosedAt,
+              ...(isReviewer(user) && { waiting: await waitingCount(db) }),
+            },
       agentConnected: Boolean(connectedToken),
       workspaces: workspaceRows.map((row) => ({
         id: row.id,
@@ -583,6 +610,90 @@ export async function handleApi(request: Request, path: string): Promise<Respons
           .where(and(eq(notifications.workspaceId, user.workspaceId), eq(notifications.userId, user.id)))
       ).filter((row) => !row.readAt).length,
     });
+  }
+
+  if (route === "requests/settings" && method === "PATCH") {
+    if (!boardWorkspaceId()) return json({ error: "Requests not found" }, 404);
+    if (user.role !== "owner") return json({ error: "Only owners can change this" }, 403);
+    const body = await readJson<{ agentsMaySend?: boolean; closeNotice?: true } | null>(request).catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "Invalid settings: send an object" }, 400);
+    if (body.agentsMaySend !== undefined && typeof body.agentsMaySend !== "boolean") {
+      return json({ error: "Invalid agentsMaySend: send true or false" }, 400);
+    }
+    if (body.agentsMaySend !== undefined) await setAgentsMaySend(db, user.workspaceId, body.agentsMaySend);
+    if (body.closeNotice === true) await closeNotice(db, user.workspaceId);
+    return json({ ok: true });
+  }
+
+  // People can use the board whatever their workspace's switch and notice say: those are about its agents.
+  if (route === "requests" || route.startsWith("requests/")) {
+    if (!boardWorkspaceId()) return json({ error: "Requests not found" }, 404);
+    const sender = { workspaceId: user.workspaceId, userId: user.id, agent: null };
+    if (route === "requests" && method === "GET") {
+      await recordShipped(db);
+      return writeAs(async () =>
+        json(
+          await listRequests(db, user.workspaceId, {
+            query: url.searchParams.get("q") ?? undefined,
+            offset: Number(url.searchParams.get("offset")),
+            status: url.searchParams.get("status") ?? undefined,
+          }),
+        ),
+      );
+    }
+    if (route === "requests" && method === "POST") {
+      const body = await readJson<Parameters<typeof sendRequest>[2]>(request);
+      return writeAs(async () => {
+        const sent = await sendRequest(db, sender, body ?? {});
+        return json({ ...sent, counts: await voteCounts(db, user.workspaceId) }, 201);
+      });
+    }
+    if (route === "requests/yours" && method === "GET") {
+      await recordShipped(db);
+      return json(await listYours(db, user.workspaceId));
+    }
+    const draftMatch = route.match(/^requests\/([^/]+)\/draft$/);
+    const reviewMatch = route.match(/^requests\/([^/]+)\/review$/);
+    const queue = route === "requests/review" && method === "GET";
+    if (queue || (draftMatch && method === "GET") || (reviewMatch && method === "POST")) {
+      if (!isReviewer(user)) return json({ error: "Only reviewers can do this" }, 403);
+      if (queue) {
+        await recordShipped(db);
+        return json(await listForReview(db));
+      }
+      if (draftMatch) return writeAs(async () => json(await draftFor(db, draftMatch[1])));
+      const body = await readJson<Parameters<typeof review>[3]>(request);
+      return writeAs(async () => json(await review(db, { ...person(user), userId: user.id }, reviewMatch![1], body)));
+    }
+    const voteMatch = route.match(/^requests\/([^/]+)\/vote$/);
+    if (voteMatch && method === "POST") {
+      const body = await readJson<{ example: string }>(request);
+      return writeAs(async () => {
+        const vote = await voteFor(db, sender, voteMatch[1], body?.example);
+        return json({ ...vote, counts: await voteCounts(db, user.workspaceId) });
+      });
+    }
+    if (voteMatch && method === "DELETE") {
+      return writeAs(async () => {
+        await takeBackVote(db, user.workspaceId, voteMatch[1]);
+        return json({ ok: true });
+      });
+    }
+    const answerMatch = route.match(/^requests\/([^/]+)\/answer$/);
+    if (answerMatch && method === "POST") {
+      const body = await readJson<Parameters<typeof answerRequest>[3]>(request);
+      return writeAs(async () => {
+        await answerRequest(db, sender, answerMatch[1], body ?? {});
+        return json({ ok: true });
+      });
+    }
+    const requestMatch = route.match(/^requests\/([^/]+)$/);
+    if (requestMatch && method === "DELETE") {
+      return writeAs(async () => {
+        await withdrawRequest(db, user.workspaceId, requestMatch[1]);
+        return json({ ok: true });
+      });
+    }
   }
 
   if (route === "billing/portal" && method === "POST") {

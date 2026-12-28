@@ -165,8 +165,10 @@ export function openReply(input: {
   backlog: number;
   inFlight: Array<{ workItemId: string | null; number: string | null; actorName: string; machine: string | null }>;
   handoffs: Record<string, Handoff>;
+  // What shipped that the workspace voted for and hasn't answered.
+  requests?: Array<{ id: string; title: string }>;
 }) {
-  const { repo, created, team, withoutRepo, brief, notes, topics, work, inbox, backlog, inFlight, handoffs } = input;
+  const { repo, created, team, withoutRepo, brief, notes, topics, work, inbox, backlog, inFlight, handoffs, requests } = input;
   const resumes = Object.fromEntries(Object.entries(handoffs).map(([itemId, handoff]) => [itemId, resume(handoff)]));
   return {
     project: { slug: repo.slug, name: repo.name, repoUrl: repo.repoUrl },
@@ -181,6 +183,7 @@ export function openReply(input: {
     ...(withoutRepo ? { withoutRepo } : {}),
     ...(inFlight.length ? { inFlight } : {}),
     ...(Object.keys(resumes).length ? { handoffs: resumes } : {}),
+    ...(requests?.length ? { requests } : {}),
     ...(created ? { next: `New repo: replace its context page (write_context id=${brief.context.find((page) => page.scope === "project")?.id ?? "<ctx id>"}) with what you learn from the README and the stack.` } : {}),
   };
 }

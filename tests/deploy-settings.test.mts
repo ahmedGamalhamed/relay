@@ -39,6 +39,7 @@ const runtimeSettings = [
   "RELAY_ADMIN_EMAIL",
   "PUBLIC_GA_ID",
   "RELAY_DEV_LOGIN",
+  "RELAY_REQUESTS_WORKSPACE",
 ];
 
 // Cloudflare keeps a Worker's secrets across deploys, so the ones set in its dashboard survive only if a deploy leaves them out.

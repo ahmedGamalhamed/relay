@@ -43,6 +43,10 @@ pnpm run mcp-stdio
 
 Agents should call `claim_work` to start, which also returns the rules, context and latest handoff, and always `leave_handoff` before stopping.
 
+## Requests
+
+Self-hosted copies send nothing to versolle.com. Your copy has no requests board unless you set `RELAY_REQUESTS_WORKSPACE` to the id of one of your workspaces. That runs a board for your own users: their requests are stored in your database, and that workspace's owners review them. See [optional settings](DEPLOY.md#optional-settings).
+
 ## Save commits automatically
 
 The Claude Code plugin already does this. For other agents, install the git hook in each repo they work in. Versolle then records every commit against the open session, with no tokens spent. If a session dies before its handoff, the next agent can take over from its last commit.

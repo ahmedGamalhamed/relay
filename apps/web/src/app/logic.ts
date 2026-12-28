@@ -364,3 +364,48 @@ export function releaseNote(answer: "yes" | "no", item: { status: string }, repo
 /** A date written as 2027-01-15, in words. It is a day and not a moment, so it's the same day everywhere. */
 export const longDay = (day: string, locale?: string) =>
   new Date(day).toLocaleDateString(locale, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+
+/**
+ * What a reviewer can do with a request, in the order of its buttons. Mirrors the server's table, ACTIONS in
+ * lib/request-review.ts, which has the last word.
+ */
+export function reviewActions({ status, publishedBefore }: { status: string; publishedBefore: boolean }) {
+  const fresh = status === "new";
+  const waiting = fresh || status === "open";
+  const offered = {
+    publish: fresh || status === "declined",
+    build: waiting,
+    merge: waiting,
+    decline: waiting,
+    reopen: status === "shipped",
+    edit: true,
+    unpublish: publishedBefore,
+  };
+  return (Object.keys(offered) as (keyof typeof offered)[]).filter((action) => offered[action]);
+}
+
+/** The requests a duplicate can be merged into, narrowed to those whose title has every word typed. */
+export function mergeTargets<T extends { id: string; title: string; status: string }>(list: T[], from: string, query: string) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return list.filter(
+    (one) => one.id !== from && (one.status === "open" || one.status === "planned") && words.every((word) => one.title.toLowerCase().includes(word)),
+  );
+}
+
+type Ticket = { title: string; body: string };
+type RequestText = { title: string; problem: string };
+
+/**
+ * What Build's ticket fields hold, and so what is sent. A field the reviewer hasn't typed in follows their edit of the
+ * request, so that a detail they take out of the request doesn't stay in the ticket.
+ */
+export function shownTicket(draft: Ticket, stored: RequestText, edited: RequestText, typed: Partial<Ticket>): Ticket {
+  // The draft's body is its first line, the problem and the link line, a blank line apart (ticketDraft in
+  // lib/request-review.ts). Cut at the first and last blank line: the problem's words can be in the other two as well.
+  const body =
+    edited.problem === stored.problem
+      ? draft.body
+      : draft.body.slice(0, draft.body.indexOf("\n\n") + 2) + edited.problem.trim() + draft.body.slice(draft.body.lastIndexOf("\n\n"));
+  const title = edited.title === stored.title ? draft.title : edited.title.trim();
+  return { title: typed.title ?? title, body: typed.body ?? body };
+}

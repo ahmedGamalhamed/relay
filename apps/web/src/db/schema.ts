@@ -24,6 +24,9 @@ export const workspaces = sqliteTable("workspaces", {
   paddleCustomerId: text("paddle_customer_id"),
   paddleSubscriptionId: text("paddle_subscription_id"),
   createdAt: integer("created_at").notNull(),
+  // Set while an owner has stopped this workspace's agents from using the requests board.
+  requestsOffAt: integer("requests_off_at"),
+  requestsNoticeClosedAt: integer("requests_notice_closed_at"),
 });
 
 export const members = sqliteTable("members", {
@@ -310,6 +313,58 @@ export const revisions = sqliteTable("revisions", {
   changedBy: text("changed_by"),
   machine: text("machine"),
   changedAt: integer("changed_at").notNull(),
+});
+
+// What agents and people ask Versolle to change. The sender is nullable: deleting a workspace leaves published text.
+export const requests = sqliteTable("requests", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id"),
+  userId: text("user_id"),
+  agent: text("agent"), // null when a person sent it
+  title: text("title").notNull(),
+  problem: text("problem").notNull(),
+  originalTitle: text("original_title").notNull(), // as sent, whatever a reviewer changes
+  originalProblem: text("original_problem").notNull(),
+  state: text("state").notNull().default("new"), // new | open | declined | merged
+  declineReason: text("decline_reason"),
+  ticketId: text("ticket_id"),
+  mergedInto: text("merged_into"),
+  publishedAt: integer("published_at"),
+  shippedAt: integer("shipped_at"),
+  reopenedAt: integer("reopened_at"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+// One row per workspace, request and day. A workspace's reports are its one vote.
+export const requestReports = sqliteTable("request_reports", {
+  id: text("id").primaryKey(),
+  requestId: text("request_id").notNull(),
+  workspaceId: text("workspace_id").notNull(),
+  userId: text("user_id").notNull(),
+  agent: text("agent"),
+  example: text("example").notNull(),
+  day: text("day").notNull(), // YYYY-MM-DD, UTC
+  createdAt: integer("created_at").notNull(),
+});
+
+// Whether a release helped, once per workspace and released ticket.
+export const requestAnswers = sqliteTable("request_answers", {
+  id: text("id").primaryKey(),
+  requestId: text("request_id").notNull(),
+  workspaceId: text("workspace_id").notNull(),
+  ticketId: text("ticket_id").notNull(),
+  userId: text("user_id").notNull(),
+  agent: text("agent"),
+  helped: integer("helped").notNull(), // 0 or 1
+  note: text("note").notNull().default(""),
+  createdAt: integer("created_at").notNull(),
+});
+
+// When the board was first used, in the one row for the workspace that runs it.
+export const requestBoard = sqliteTable("request_board", {
+  workspaceId: text("workspace_id").primaryKey(),
+  openedAt: integer("opened_at").notNull(),
 });
 
 export const paddleEvents = sqliteTable("paddle_events", {

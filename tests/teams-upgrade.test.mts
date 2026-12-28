@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { COLUMN_NAMES, parseNumber, suggestKey, TEAM_KEY, WORK_STATUSES } from "../packages/shared/src/index.ts";
-import { apply, columns, live, objects, rows, TEAMS } from "./support/databases.mts";
+import { apply, beforeTeams, columns, objects, REQUESTS, rows, TEAMS } from "./support/databases.mts";
 import { startRelay } from "./support/relay.mts";
 
 const { ensureSchema } = await import("../apps/web/src/db/migrate.ts");
@@ -28,7 +28,7 @@ const addTicket = (sqlite: any, id: string, workspace = "ws_sam", createdAt = 5)
 
 /** A database from before teams, and D1 on top of it. */
 function database(seed = PEOPLE + TICKETS) {
-  const relay = startRelay((sqlite) => (live(sqlite), sqlite.exec(seed)));
+  const relay = startRelay((sqlite) => (beforeTeams(sqlite), sqlite.exec(seed)));
   return { sqlite: relay.sqlite, db: relay.env.DB as any, trips: relay.trips };
 }
 async function upgraded(seed?: string) {
@@ -259,7 +259,7 @@ test("the SQL file makes the same database, and changes nothing in one that is u
   const { sqlite, db } = await upgraded();
   const byApp = contents(sqlite);
   const file = database();
-  apply(file.sqlite, [TEAMS]);
+  apply(file.sqlite, [TEAMS, REQUESTS]);
   assert.deepEqual(contents(file.sqlite), byApp);
   await ensureSchema(file.db);
   assert.deepEqual(contents(file.sqlite), byApp);

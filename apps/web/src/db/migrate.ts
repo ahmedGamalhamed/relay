@@ -20,7 +20,9 @@ CREATE TABLE IF NOT EXISTS workspaces (
   subscription_status TEXT NOT NULL DEFAULT 'inactive',
   paddle_customer_id TEXT,
   paddle_subscription_id TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  requests_off_at INTEGER,
+  requests_notice_closed_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS members (
   id TEXT PRIMARY KEY,
@@ -340,6 +342,50 @@ CREATE TABLE IF NOT EXISTS run_checks (
   listed TEXT,
   ran_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS requests (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  user_id TEXT,
+  agent TEXT,
+  title TEXT NOT NULL,
+  problem TEXT NOT NULL,
+  original_title TEXT NOT NULL,
+  original_problem TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'new',
+  decline_reason TEXT,
+  ticket_id TEXT,
+  merged_into TEXT,
+  published_at INTEGER,
+  shipped_at INTEGER,
+  reopened_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS request_reports (
+  id TEXT PRIMARY KEY,
+  request_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  agent TEXT,
+  example TEXT NOT NULL,
+  day TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS request_answers (
+  id TEXT PRIMARY KEY,
+  request_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  ticket_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  agent TEXT,
+  helped INTEGER NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS request_board (
+  workspace_id TEXT PRIMARY KEY,
+  opened_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_members_workspace ON members(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_projects_workspace ON projects(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_work_project ON work_items(project_id);
@@ -364,6 +410,11 @@ CREATE INDEX IF NOT EXISTS idx_agent_runs_taskless ON agent_runs(work_item_id, l
 CREATE UNIQUE INDEX IF NOT EXISTS idx_run_checks_once ON run_checks(run_id, tool_use_id, check_id);
 CREATE INDEX IF NOT EXISTS idx_run_checks_work ON run_checks(work_item_id, ran_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_topics_name ON topics(workspace_id, name);
+CREATE INDEX IF NOT EXISTS idx_requests_state ON requests(state);
+CREATE INDEX IF NOT EXISTS idx_requests_workspace ON requests(workspace_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_request_reports_day ON request_reports(request_id, workspace_id, day);
+CREATE INDEX IF NOT EXISTS idx_request_reports_workspace ON request_reports(workspace_id, day);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_request_answers_ticket ON request_answers(request_id, workspace_id, ticket_id);
 CREATE INDEX IF NOT EXISTS idx_teams_workspace ON teams(workspace_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_team_keys_key ON team_keys(workspace_id, key);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_team_keys_current ON team_keys(team_id) WHERE current = 1;
@@ -381,6 +432,7 @@ const ADDED_COLUMNS: Record<string, string[]> = {
     "github_refresh_token_expires_at INTEGER",
     "github_refresh_lock_until INTEGER",
   ],
+  workspaces: ["requests_off_at INTEGER", "requests_notice_closed_at INTEGER"],
   projects: ["repo_key TEXT", "merge_releases TEXT", "merges_checked_at INTEGER", "merges_problem TEXT", "required_checks TEXT NOT NULL DEFAULT '[]'", "require_proof INTEGER NOT NULL DEFAULT 0", "team_id TEXT"],
   work_items: ["follows_id TEXT", "merged_at INTEGER", "merged_pr INTEGER", "merged_url TEXT", "merge_acted TEXT", "merge_basis TEXT", "merge_checked_at INTEGER", "proof TEXT", "built_by TEXT", "team_id TEXT", "number INTEGER", "column_id TEXT", "repo_changed_at INTEGER"],
   sessions: ["run_id TEXT"],

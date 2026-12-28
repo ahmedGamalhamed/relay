@@ -15,6 +15,8 @@ import { READ_ONLY_RULES } from "./mcp-tools";
 import { listNotes, notesForBrief } from "./notes";
 import { clip, hasBreaks, LONGEST_TITLE, oneLine, person, quote, shortTitle } from "./plain-text";
 import { ownChecks, pickRepo, reposByAge, withAddress, type RepoRow } from "./repos";
+import { agentAccess, type WorkspaceRow } from "./request-board";
+import { shippedReads, type Shipped } from "./requests";
 import { startRun, startWrites, type Start } from "./runs";
 import { keyOfTicket, written } from "./teams";
 import { listTopicNames } from "./topics";
@@ -124,7 +126,7 @@ type Own = { work: string | null; session: string | null };
 
 const STALLED = { limit: ", which stopped at a usage limit", quiet: ", which has been quiet for over two hours" };
 
-const named = (item: Item) => `${shortTitle(item.title)} (${item.number ? `${item.number}, ` : ""}${item.id})`;
+const named = (item: { id: string; title: string; number?: string | null }) => `${shortTitle(item.title)} (${item.number ? `${item.number}, ` : ""}${item.id})`;
 function taskLine(item: Item, claim: Claim | undefined, own: Own | undefined) {
   const line = `${named(item)}: ${item.status}`;
   if (claim && claim.id === own?.session) return `${line}, claimed by this session`;
@@ -217,10 +219,11 @@ async function shortBrief(db: Db, workspaceId: string, repo: RepoRow, run: Run |
   return { sections, held: undefined };
 }
 
-async function fullBrief(db: Db, workspaceId: string, repo: RepoRow, run: Run | undefined, writes: BatchItem<"sqlite">[]) {
+async function fullBrief(db: Db, workspaceId: string, repo: RepoRow, run: Run | undefined, writes: BatchItem<"sqlite">[], hasRequests: boolean) {
   // Read again, because the session may just have claimed its task.
   const ownSession = sql`(SELECT session_id FROM agent_runs WHERE id = ${run?.id ?? ""})`;
-  const [r1, r2, r3, r4, r5, r6, notes, topics, openRows, claims, [latest], runs, checks, [own], waiting] = await db.batch([
+  const asking: BatchItem<"sqlite">[] = hasRequests ? shippedReads(db, workspaceId) : [];
+  const [r1, r2, r3, r4, r5, r6, notes, topics, openRows, claims, [latest], runs, checks, [own], waiting, ...rest] = await db.batch([
     ...briefReads(db, workspaceId, repo.id),
     listNotes(db, workspaceId, repo.id),
     listTopicNames(db, workspaceId),
@@ -251,6 +254,7 @@ async function fullBrief(db: Db, workspaceId: string, repo: RepoRow, run: Run | 
     ...tasklessReads(db, workspaceId, repo.id, run?.id ?? ""),
     db.select({ work: agentRuns.workItemId, session: agentRuns.sessionId }).from(agentRuns).where(eq(agentRuns.id, run?.id ?? "")),
     countWork(db, workspaceId, ["inbox", "backlog"], { repoId: repo.id }),
+    ...asking,
     ...writes,
   ]);
   const brief = toBrief([r1, r2, r3, r4, r5, r6]);
@@ -300,6 +304,18 @@ async function fullBrief(db: Db, workspaceId: string, repo: RepoRow, run: Run | 
       where: "list_topics has them all.",
     });
   }
+  // The second of shippedReads. open_project lists the same ones.
+  const shipped = asking.length ? (rest[1] as Shipped[]) : [];
+  if (shipped.length) {
+    sections.push({
+      heading: "## Changes to Versolle that this workspace asked for\nThese shipped. Use one when your work calls for it, then say with answer_request whether it helped.",
+      parts: shipped.map((request) => ({ title: clip(oneLine(request.title), LONGEST_TITLE - 1), text: `- ${named(request)}` })),
+      gap: "\n",
+      what: "request",
+      where: "search_requests finds them.",
+      first: 1000, // all of them, since open_project isn't called to list them
+    });
+  }
   pages("## Context", "page", `get_workspace_brief (repo: "${slug}") has the text.`, brief.context);
   return { sections, held: held[0] };
 }
@@ -307,12 +323,18 @@ async function fullBrief(db: Db, workspaceId: string, repo: RepoRow, run: Run | 
 /** Saves that a session started and returns its brief. A read-only connection gets the brief and stores nothing. */
 export async function sessionBrief(
   db: Db,
-  workspaceId: string,
+  workspace: WorkspaceRow,
   start: Start,
   token: typeof apiTokens.$inferSelect,
 ): Promise<{ text: string; project: string | null; checks: string[]; notice?: string }> {
+  const workspaceId = workspace.id;
   const readOnly = isReadOnly(token);
-  const started = readOnly ? undefined : await startRun(db, workspaceId, start, token);
+  const compact = start.source === "compact";
+  const [started, access] = await Promise.all([
+    readOnly ? undefined : startRun(db, workspaceId, start, token),
+    // As on /mcp, a read-only connection gets nothing of the requests board. Neither does a session that goes on.
+    readOnly || compact ? "none" : agentAccess(db, workspace),
+  ]);
   const { run, notice } = started ?? {};
   const repos = started?.repos ?? (await reposByAge(db, workspaceId));
   const repo =
@@ -322,9 +344,10 @@ export async function sessionBrief(
     return { text: readOnly ? NO_REPO_READ_ONLY : NO_REPO, project: null, checks: [] };
   }
 
-  const compact = start.source === "compact";
   const writes = run ? [...startWrites(db, run, start, repos, repo.id)] : [];
-  const { sections, held } = await (compact ? shortBrief : fullBrief)(db, workspaceId, repo, run, writes);
+  const { sections, held } = compact
+    ? await shortBrief(db, workspaceId, repo, run, writes)
+    : await fullBrief(db, workspaceId, repo, run, writes, access === "on");
   // Only open_project saves the address, and without it a claim in this folder never gives a ticket this repo.
   const lacksAddress = !readOnly && start.repo && !withAddress(repos, start.repo) && repo === pickRepo(repos, { repoUrl: start.repo });
   const opened = lacksAddress
