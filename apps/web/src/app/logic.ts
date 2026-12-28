@@ -235,6 +235,13 @@ export const verdictWords = ({ status, proof }: { status: string; proof?: string
 export const moved = <T extends { status: string; proof?: string | null }>(item: T, status: string): T =>
   ({ ...item, status, proof: item.status === "built" && status === "released" ? item.proof : undefined });
 
+/** What to ask before a ticket goes to another repo, or to none. Null when it loses nothing. */
+export function repoWarning(item: { repoId: string | null; proof?: string | null; mergedAt?: unknown }, to: { requiredChecks: string[] } | null): string | null {
+  const judged = (readProof(item.proof)?.verdict ?? "none") !== "none";
+  if (item.repoId !== null) return judged || item.mergedAt ? "Its proof and merge are from the old repo and won't count here." : null;
+  return judged && to?.requiredChecks.length ? "Its proof was given without this repo's checks and won't count here." : null;
+}
+
 /**
  * Why a built task has its verdict. The server says "current" when it decides, which stops being true later. A mark by a
  * person, `builtBy`, can come after an edit that the agent hasn't reported yet.

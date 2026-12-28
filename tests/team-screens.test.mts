@@ -1,7 +1,7 @@
 // The app's screens for teams, columns and repos: the rules they go by, and the replies made for them.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { backlogRows, boardColumns, closedOf, columnAfter, columnOn, droppedOn, howMany, inColumns, isMissing, newTicketColumn, newTicketTeam, onScreen, readHome, readMe, repoAddress, teamGroups, verdictWords } from "../apps/web/src/app/logic.ts";
+import { backlogRows, boardColumns, closedOf, columnAfter, columnOn, droppedOn, howMany, inColumns, isMissing, newTicketColumn, newTicketTeam, onScreen, readHome, readMe, repoAddress, repoWarning, teamGroups, verdictWords } from "../apps/web/src/app/logic.ts";
 import { samsTeams, scans } from "./support/teams.mts";
 
 const team = (name: string, key: string, over = {}) => ({ id: `team_${key}`, name, key, triage: true, position: 0, mine: true, inTriage: 0, ...over });
@@ -202,5 +202,40 @@ test("the settings say which column a deleted one's tickets go to, as the server
     assert.equal(ticket.columnId, id);
     await done(`columns/${id}`, "DELETE");
     assert.deepEqual([said.name, row(ticket.id).column_id], ["In review", said.id], name);
+  }
+});
+
+test("changing the repo of a ticket asks first when that clears its proof or its merge", () => {
+  const OLD = "Its proof and merge are from the old repo and won't count here.";
+  const [checked, plain] = [{ requiredChecks: ["pnpm test"] }, { requiredChecks: [] }] as any[];
+  const item = { repoId: "prj_1", status: "built", proof: null as string | null, mergedAt: null as number | null };
+  const verified = '{"verdict":"verified"}';
+  assert.equal(repoWarning(item, plain), null);
+  assert.equal(repoWarning({ ...item, proof: '{"verdict":"none"}' }, plain), null);
+  for (const known of [{ proof: verified }, { proof: '{"verdict":"unverified"}' }, { mergedAt: 1 }]) {
+    for (const repo of [plain, checked, null]) assert.equal(repoWarning({ ...item, ...known }, repo), OLD);
+  }
+  // From no repo there is no old one. A verdict stays, unless the repo lists checks that nobody asked for then.
+  assert.equal(repoWarning({ ...item, repoId: null, proof: verified }, plain), null);
+  assert.equal(repoWarning({ ...item, repoId: null, proof: verified }, checked), "Its proof was given without this repo's checks and won't count here.");
+  assert.equal(repoWarning({ ...item, repoId: null }, checked), null);
+});
+
+test("what the page warns of is what the server clears", async () => {
+  const { done, ticket, row, app, all } = await samsTeams();
+  const site = await done("repos", "POST", { name: "Site" });
+  await done("repos/site", "PATCH", { requiredChecks: ["pnpm test"] });
+  const given = async (over: Record<string, unknown>) => {
+    const { id } = await ticket("Search", { status: "built", ...over });
+    all("UPDATE work_items SET proof = ? WHERE id = ?", '{"verdict":"verified","reason":"","checks":[]}', id);
+    return id;
+  };
+  const me = readMe(await done("me"));
+  const repoOf = (id: string | null) => me.repos.find((repo) => repo.id === id) ?? null;
+  for (const [from, to] of [[app, site.id], [app, null], [null, app], [null, site.id]]) {
+    const id = await given({ repoId: from });
+    const warns = repoWarning((await done(`work/${id}`)).item, repoOf(to)) !== null;
+    await done(`work/${id}`, "PATCH", { repoId: to });
+    assert.equal(JSON.parse(row(id).proof).verdict !== "verified", warns, `${from} to ${to}`);
   }
 });

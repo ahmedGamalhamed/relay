@@ -97,7 +97,7 @@ function RepoView({ slug }: { slug: string }) {
 }
 
 function EditRepo({ repo, onClose }: { repo: Repo; onClose: () => void }) {
-  const { refresh } = useWorkspace();
+  const { me, refresh } = useWorkspace();
   // As the dialog opened. Only what changed is sent: "yes" starts a check on GitHub, the page can be a moment old, and
   // nobody else's change since is undone.
   const [before] = useState({
@@ -106,6 +106,7 @@ function EditRepo({ repo, onClose }: { repo: Repo; onClose: () => void }) {
     mergeReleases: repo.mergeReleases || "",
     requiredChecks: repo.requiredChecks.join("\n"),
     requireProof: repo.requireProof ? "yes" : "",
+    team: repo.teamId ?? me.teams[0]?.id ?? "",
   });
   const [now, setNow] = useState<Record<keyof typeof before, string>>(before);
   const set = (name: keyof typeof before, value: string) => setNow({ ...now, [name]: value });
@@ -135,6 +136,13 @@ function EditRepo({ repo, onClose }: { repo: Repo; onClose: () => void }) {
     >
       <Field label="Description"><Textarea {...field("description")} /></Field>
       <Field label="GitHub repo"><Input {...field("repoUrl")} placeholder="https://github.com/org/repo" /></Field>
+      {me.teams.length > 1 && (
+        <Field label="Team for new tickets">
+          <Select {...field("team")}>
+            {me.teams.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+          </Select>
+        </Field>
+      )}
       <Field label="When a pull request is merged">
         <Select {...field("mergeReleases")}>
           <option value="">Ask me</option>

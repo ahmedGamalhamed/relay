@@ -1,4 +1,4 @@
-import { COLUMN_NAMES, PRIORITIES, WORK_STATUSES } from "@relay/shared";
+import { PRIORITIES } from "@relay/shared";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Link, useParams } from "react-router";
 import { Button, buttonClass, dimmed } from "../../components/ui/Button";
@@ -12,8 +12,8 @@ import { siteName } from "../../lib/site";
 import { claudeLink, startPrompt } from "../../lib/start-link";
 import { api, useAction, useApi, useWorkspace } from "../api";
 import FormDialog from "../FormDialog";
-import { ago, asksAboutReleases, capitalize, mergeLabel, openTicketMerge, releaseNote, tooSoonAfterChange, workPath } from "../logic";
-import { HandoffCard, Missing, Named, PageHead, Panel, passFocusTo, SavedText, Status } from "../parts";
+import { ago, asksAboutReleases, boardColumns, capitalize, columnChange, columnOn, mergeLabel, openTicketMerge, releaseNote, repoWarning, tooSoonAfterChange, workPath } from "../logic";
+import { HandoffCard, Missing, Named, PageHead, Panel, passFocusTo, SavedText, Status, useKnownColumns } from "../parts";
 import type { Repo, Session, WorkData, WorkItem } from "../types";
 import { ProofPanel } from "./ProofPanel";
 
@@ -29,6 +29,8 @@ function WorkView({ id }: { id: string }) {
   const { data, error, reload } = useApi<WorkData>(`work/${id}`, { live: true, paused: change.busy || savingBody > 0 });
   // The session the dialog asks about. It stays the same when the ticket's own session changes meanwhile.
   const [takingOver, setTakingOver] = useState<Session | null>(null);
+  const [changingRepo, setChangingRepo] = useState<{ to: Repo | null; warning: string } | null>(null);
+  useKnownColumns(data ? [data.item] : undefined);
   // New data can add or take away what's above Start and Claim, and put one under a pointer that was aimed at the other.
   // Claiming by mistake would shut out the agent the person was about to start.
   const changedAt = useRef(0);
@@ -60,6 +62,14 @@ function WorkView({ id }: { id: string }) {
       await api(`work/${id}/claim`, { method: "POST", body: { machine: "web app", takeover: agreed !== undefined && agreed.id === lastSession?.id } });
       await refresh();
     });
+  const columns = boardColumns(me.teams.filter(({ id }) => id === item.teamId), me.columns);
+  const column = columnOn(item, columns);
+  const chooseRepo = (repoId: string) => {
+    const to = me.repos.find((one) => one.id === repoId) ?? null;
+    const warning = repoWarning(item, to);
+    if (warning) setChangingRepo({ to, warning });
+    else void patch({ repoId: repoId || null });
+  };
   const saveBody = async (body: Record<string, string>) => {
     setSavingBody((n) => n + 1);
     try {
@@ -96,9 +106,9 @@ function WorkView({ id }: { id: string }) {
               {canStart && <StartWithClaude prompt={startPrompt(item, repo?.repoUrl, window.location.origin)} changedAt={changedAt} />}
               <Button size="large" kind={canStart ? "quiet" : "main"} className="col-span-full" disabled={change.busy} onClick={(event) => { if (!tooSoonAfterChange(event, changedAt.current)) held ? setTakingOver(held) : void claim(); }}>{held ? "Take over" : latestHandoff ? "Resume" : "Claim"}</Button>
               {!held && holder}
-              <Field label="Status">
-                <Select disabled={change.busy} value={item.status} onChange={(event) => void patch({ status: event.target.value })}>
-                  {WORK_STATUSES.map((status) => <option key={status} value={status}>{COLUMN_NAMES[status]}</option>)}
+              <Field label="Column">
+                <Select disabled={change.busy} value={column?.id} onChange={(event) => void patch(columnChange(item, columns.find(({ id }) => id === event.target.value)!))}>
+                  {columns.filter((one) => !one.off || one === column).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
                 </Select>
               </Field>
               <Field label="Priority">
@@ -106,6 +116,22 @@ function WorkView({ id }: { id: string }) {
                   {PRIORITIES.map((priority) => <option key={priority} value={priority}>{capitalize(priority)}</option>)}
                 </Select>
               </Field>
+              {me.teams.length > 1 && item.teamId && (
+                <Field label="Team">
+                  <Select disabled={change.busy} value={item.teamId} onChange={(event) => void patch({ team: event.target.value })}>
+                    {me.teams.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                  </Select>
+                </Field>
+              )}
+              {(me.repos.length > 0 || repo) && (
+                <Field label="Repo">
+                  <Select disabled={change.busy} value={item.repoId || ""} onChange={(event) => chooseRepo(event.target.value)}>
+                    <option value="">No repo</option>
+                    {repo && !me.repos.some(({ id }) => id === repo.id) && <option value={repo.id}>{repo.name}</option>}
+                    {me.repos.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                  </Select>
+                </Field>
+              )}
               <div className="col-span-full">
                 <Field label="Assignee">
                   <Select disabled={change.busy} value={item.assigneeId || ""} onChange={(event) => void patch({ assigneeId: event.target.value || null })}>
@@ -156,6 +182,15 @@ function WorkView({ id }: { id: string }) {
           <div className="lg:hidden"><Rules data={data} /></div>
         </div>
       </div>
+      {changingRepo && (
+        <Dialog title={changingRepo.to ? `Move to ${changingRepo.to.name}?` : "Take it out of its repo?"} onClose={() => setChangingRepo(null)}>
+          <p className="text-sm leading-relaxed text-muted">{changingRepo.warning}</p>
+          <div className="mt-6 flex justify-end gap-2">
+            <Button kind="quiet" onClick={() => setChangingRepo(null)}>Cancel</Button>
+            <Button onClick={() => { setChangingRepo(null); void patch({ repoId: changingRepo.to?.id ?? null }); }}>Change repo</Button>
+          </div>
+        </Dialog>
+      )}
       {takingOver && (
         <Dialog title="Take over this work?" onClose={() => setTakingOver(null)}>
           <p className="text-sm leading-relaxed text-muted">{takingOver.actorName} is still working on this{takingOver.machine ? ` on ${takingOver.machine}` : ""}. Take over only if that session is gone. {siteName} will continue from its last commit.</p>
