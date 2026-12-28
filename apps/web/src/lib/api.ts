@@ -41,6 +41,7 @@ import {
 } from "./auth";
 import { isReadOnly, READ_ONLY_REFUSAL } from "./access";
 import { recordActivity } from "./activity";
+import { handleAdmin, isAdmin, ownerReadsContent } from "./admin";
 import { notifyUser } from "./notify";
 import { getWorkspaceBrief } from "./brief";
 import {
@@ -502,6 +503,8 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   if ("error" in auth) return auth.error;
   const user = auth.user;
 
+  if (route.startsWith("admin/")) return handleAdmin(db, user, request, route);
+
   if (route === "me" && method === "GET") {
     const workspace = await db.select().from(workspaces).where(eq(workspaces.id, user.workspaceId)).get();
     const projectRows = await db.select().from(projects).where(eq(projects.workspaceId, user.workspaceId));
@@ -523,7 +526,8 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       .where(and(eq(apiTokens.workspaceId, user.workspaceId), eq(apiTokens.userId, user.id), isNotNull(apiTokens.lastUsedAt)))
       .get();
     return json({
-      user,
+      user: { ...user, admin: isAdmin(user) },
+      ownerNotice: ownerReadsContent(),
       workspace,
       agentConnected: Boolean(connectedToken),
       workspaces: workspaceRows.map((row) => ({

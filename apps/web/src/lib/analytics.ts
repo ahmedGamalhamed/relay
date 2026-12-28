@@ -44,6 +44,8 @@ const inApp = (path: string) => /^\/app(\/|$)/.test(path);
 /** An app screen without the ticket, project or topic it shows. An address we don't know may hold anything, so none of it is kept. */
 function appScreen(path: string) {
   const [first = "", name, ...more] = path.split("/").slice(2);
+  // The owner's area names people and workspaces in its addresses, at any depth.
+  if (first === "admin") return { path: "/app/admin", title: "Admin" };
   if (!name && !more.length && screens.has(first)) return { path: first ? `/app/${first}` : "/app", title: screens.get(first)! };
   if (name && !more.length && named.has(first)) return { path: `/app/${first}/_`, title: named.get(first)! };
   return { path: "/app/_", title: "Other" };
