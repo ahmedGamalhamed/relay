@@ -212,15 +212,11 @@ test("get_work and claim_work say which repo the ticket has, or that it has none
   assert.deepEqual(said(await ok("get_work", { id })), ["app", undefined]);
 });
 
-test("an agent that takes a ticket out of its repo is told that only a person can", async () => {
-  const { ok, error, ticket, repoOf, stored } = await setup();
+test("a client that sends null for the repo it doesn't name can still update a ticket, and the repo stays", async () => {
+  const { ok, ticket, repoOf } = await setup();
   const { id } = await ticket();
-  const before = stored();
-  for (const change of [{ repo: null }, { repo: null, title: "Find" }]) assert.equal(await error("update_work", { id, ...change }), ONLY_A_PERSON, JSON.stringify(change));
-  assert.deepEqual([repoOf(id), stored()], ["app", before]);
-  // One without a repo has nothing to lose.
-  const other = await ticket("Second", { repoId: null, team: "SAM" });
-  assert.equal((await ok("update_work", { id: other.id, repo: null, status: "active" })).status, "active");
+  assert.equal((await ok("update_work", { id, repo: null, team: null, column: null, status: "active" })).status, "active");
+  assert.equal(repoOf(id), "app");
 });
 
 test("a claim with repo and a person's change of repo at that moment never miss each other", async () => {
@@ -420,7 +416,7 @@ test("a refused call that finishes a ticket uses up the status check that came w
   await report({ claimed: { work: id, session }, state });
   const checkAt = () => all("SELECT status_check_at FROM agent_runs")[0].status_check_at;
   const refusals: Array<[string, Record<string, unknown>, RegExp]> = [
-    ...[{ team: "nope" }, { repo: "nope" }, { repo: "site" }, { repo: null }, { column: "nope" }, { column: "Next" }].map((change): [string, object, RegExp] => ["update_work", change, /./]),
+    ...[{ team: "nope" }, { repo: "nope" }, { repo: "site" }, { column: "nope" }, { column: "Next" }].map((change): [string, object, RegExp] => ["update_work", change, /./]),
     ["update_work", { priority: "nope" }, /^Invalid priority/],
     ["update_work", { type: "nope" }, /^Invalid type/],
     ["update_work", { severity: "nope" }, /^Invalid severity/],

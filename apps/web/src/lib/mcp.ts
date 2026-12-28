@@ -449,8 +449,7 @@ async function callTool(
       const { team, repo, column } = await namedIn(db, workspaceId, item, args);
       return updateWorkItem(db, workspaceId, item.id, actor, {
         team: team?.id,
-        // null asks to take the ticket out of its repo. That is refused, or it would look as if it had worked.
-        repoId: args.repo === null ? null : repo?.id,
+        repoId: repo?.id,
         columnId: column?.id,
         title: text(args.title),
         body: typeof args.body === "string" ? args.body : undefined,
