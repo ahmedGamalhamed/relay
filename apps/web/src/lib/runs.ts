@@ -9,9 +9,10 @@ import { canonicalRepoUrl } from "./github-url";
 import { addCommits, moveCommits, nameCommits, openSession, recoverClaim } from "./handoff";
 import { id, now } from "./ids";
 import { person, shortTitle } from "./plain-text";
-import { matchRepo, reposByAge, type RepoRow } from "./repos";
+import { matchRepo, pickRepo, reposByAge, type RepoRow } from "./repos";
 import type { CheckRow } from "./proof";
 import { ticketId } from "./teams";
+import { fillRepo, repoOf } from "./ticket-repo";
 
 /**
  * `made` is only on a commit that was made in the session's folder: when, on the computer's clock, and on which branch.
@@ -380,9 +381,10 @@ const CLOSED = ["built", "released", "dropped"];
 
 /**
  * Claims a resumed session's task again if it is open and free, or says who has it. The claim is dated from the start,
- * so that an end counts by its time: one from before leaves the claim alone, and a later one prevents or ends it.
+ * so that an end counts by its time: one from before leaves the claim alone, and a later one prevents or ends it. `repo`
+ * is the one it started in, for a task without one.
  */
-export async function resumeRun(db: Db, run: Run): Promise<{ held?: string }> {
+export async function resumeRun(db: Db, run: Run, repo?: RepoRow | null): Promise<{ held?: string }> {
   const { workItemId, sessionId } = run;
   if (!workItemId || !sessionId) return {};
   const look = async () => {
@@ -429,6 +431,8 @@ export async function resumeRun(db: Db, run: Run): Promise<{ held?: string }> {
       ];
     },
     running,
+    // Had the last claim a repo, then a person has taken the task out of it since.
+    (previous.repoId === null && repo) || undefined,
   );
   return claimed ? {} : (await look()).held;
 }
@@ -461,6 +465,10 @@ function moveChecks(db: Db, runId: string | SQL, offset: number) {
     .set({ ranAt: sql`${runChecks.ranAt} - ${runOffset} + ${offset}` })
     .where(and(sql`${runChecks.runId} = ${runId}`, sql`${runOffset} > ${offset}`));
 }
+
+/** The repo that a session started in, or else the one its run is about. */
+export const repoOfStart = (repos: RepoRow[], start: Start, run: Run | undefined) =>
+  pickRepo(repos, { repoUrl: start.repo, repo: start.project }) ?? repos.find((repo) => repo.id === run?.repoId);
 
 /**
  * Saves that a session started, and unless it only went on after a compaction, claims its task again. Also returns the
@@ -518,7 +526,7 @@ export async function startRun(
   ]);
   // It can have ended again before its start got here.
   if (goesOn || run.stopped === "ended") return { run, repos };
-  return { run, repos, notice: (await resumeRun(db, run)).held };
+  return { run, repos, notice: (await resumeRun(db, run, repoOfStart(repos, start, run))).held };
 }
 
 export const FORGET_AFTER = 30 * 24 * 60 * 60 * 1000;
@@ -570,14 +578,21 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
   // state renews alone. A later report without a state doesn't shut out an earlier one.
   const previous: (State & { at: number; idAt: number }) | null = run.state ? JSON.parse(run.state) : null;
 
-  const repo =
-    run.repoId || elsewhere
-      ? null
-      : claim?.repoId
-        ? { id: claim.repoId }
-        : state?.repo || report.project
-          ? await matchRepo(db, workspaceId, { repoUrl: state?.repo ?? undefined, repo: report.project })
-          : null;
+  // claim_work doesn't know which repo the session is in, so a ticket without one gets it here.
+  const fills = claim?.status === "active" && claim.repoId === null;
+  const asks = fills || !(run.repoId || elsewhere || claim?.repoId);
+  // Git is often too slow for a claim. Then the folder is where it was before, if the session hasn't moved to another.
+  const sameFolder = !report.folder || report.folder === (run.folderHash ?? main.folderHash);
+  const isSilent = fills && (!state || (partial && !state.repo)) && sameFolder;
+  const last: State | null = isSilent ? JSON.parse(run.state ?? main.state ?? "null") : null;
+  const repoUrl = state?.repo ?? last?.repo ?? undefined;
+  const here =
+    asks && (repoUrl || report.project)
+      ? await matchRepo(db, workspaceId, { repoUrl, repo: report.project })
+      : isSilent
+        ? await repoOf(db, workspaceId, run.repoId ?? main.repoId)
+        : null;
+  const repo = run.repoId || elsewhere ? null : claim?.repoId ? { id: claim.repoId } : here;
 
   // Before the state is stored: if this fails, the next report finds the commits still new.
   const newest = state && !partial && (previous?.at ?? 0) <= sentAt ? state : null;
@@ -733,12 +748,17 @@ export async function reportRun(db: Db, workspaceId: string, report: Report): Pr
       .set({ workItemId: taskAt(run.id, sql`(${runChecks.ranAt} - agent_runs.clock_offset)`) })
       .where(eq(runChecks.runId, run.id)),
   ];
-  const before = [moveChecks(db, run.id, offset), update, ...(link ?? []), ...(unsure ? [cannotTell(db, run.id, sentAt)] : []), ...(isOpenEnd ? [endedOpen(db, run, sentAt)] : [])] as const;
+  // Not for a claim that is over, or whose ticket has had a repo since it was made: a person can have removed that one.
+  const isOpen = sql`EXISTS (SELECT 1 FROM sessions WHERE id = ${claim?.id ?? ""} AND status = 'active' AND project_id IS NULL)`;
+  const filled =
+    claim && fills && here ? fillRepo(db, { id: claim.workItemId!, workspaceId }, here, { name: claim.actorName }, isOpen) : [];
+  const before = [moveChecks(db, run.id, offset), update, ...filled, ...(link ?? []), ...(unsure ? [cannotTell(db, run.id, sentAt)] : []), ...(isOpenEnd ? [endedOpen(db, run, sentAt)] : [])] as const;
   const results: unknown[] = await db.batch([
     ...before,
     ...inserts,
     ...(ended ? writeEnd(db, { workspaceId, agentSessionId: report.session, agentId }, sentAt) : []),
-    db.select({ slug: repos.slug }).from(repos).where(eq(repos.id, claim?.repoId ?? "")),
+    // Read after the writes, which can have given the claim its repo.
+    db.select({ slug: repos.slug }).from(repos).where(eq(repos.id, sql`(SELECT project_id FROM sessions WHERE id = ${claim?.id ?? ""})`)),
     readClaims(db, run),
   ]);
   const claimRows = results.at(-1) as ClaimRow[];

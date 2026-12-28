@@ -48,15 +48,15 @@ export const sessionsFollow = (db: Db, workItemId: string) =>
     .where(and(eq(sessions.workItemId, workItemId), isNull(sessions.repoId)));
 
 /**
- * Gives a ticket that has no repo this one, in the batch of a claim and before it. Nothing is written unless `only` holds
- * and the ticket still has none by then. It leaves the verdict to openSession, which clears it in that batch. Any other
- * use has to clear it as repoChange does, or the ticket keeps one that ignores the repo's own checks.
+ * Gives a ticket that has no repo this one, in the batch of a claim or of its report. Nothing is written unless `only`
+ * holds and the ticket still has none by then. A verdict goes as in repoChange, but by the status it has by then.
  */
 export function fillRepo(db: Db, item: { id: string; workspaceId: string }, repo: RepoRow, by: { name: string }, only: SQL): BatchItem<"sqlite">[] {
   const none = sql`EXISTS (SELECT 1 FROM work_items WHERE id = ${item.id} AND project_id IS NULL)`;
+  const proof = sql`CASE WHEN ${workItems.status} IN ('built', 'released') THEN ${JSON.stringify(NO_PROOF)} ELSE ${workItems.proof} END`;
   return [
     insertIf(db, activity, activityRow(item, by.name, "repo", `Repo set to ${repo.name}`), sql`${only} AND ${none}`),
-    db.update(workItems).set({ repoId: repo.id }).where(and(eq(workItems.id, item.id), isNull(workItems.repoId), only)),
+    db.update(workItems).set({ repoId: repo.id, ...(ownChecks(repo).length > 0 && { proof }) }).where(and(eq(workItems.id, item.id), isNull(workItems.repoId), only)),
     sessionsFollow(db, item.id),
   ];
 }

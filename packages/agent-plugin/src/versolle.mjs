@@ -197,7 +197,7 @@ async function afterTool(input, job) {
   if (input.hook_event_name !== "PostToolUse") return;
   const name = toolName(input.tool_name);
   if (CLAIMS.includes(name)) return claimed(input, job);
-  if (name === "open_project" || name === "create_project") return opened(input, job, name);
+  if (name === "open_project") return opened(input, job);
 }
 
 /** A tool's reply is a list of text blocks, or JSON as a string. */
@@ -409,24 +409,23 @@ async function claimed(input, job) {
 }
 
 /**
- * Remembers which project a folder without a remote belongs to. If the session had no project, it may have one now. The
- * server says so: the tool can be another server's, or another workspace's.
+ * Remembers which repo in Versolle a folder without a remote belongs to. If the session had none, it may have one now.
+ * The server says so: the tool can be another server's, or another workspace's. In names and reports a repo is still
+ * called a project.
  */
-async function opened(input, job, tool) {
-  const isNew = tool === "create_project";
+async function opened(input, job) {
   const reply = readReply(input.tool_response);
-  const { slug, name, repoUrl } = (isNew ? reply : reply?.project) ?? {};
+  const { slug, name, repoUrl } = reply?.project ?? {};
   if (typeof slug !== "string" || !/^[a-z0-9-]{1,100}$/.test(slug)) return;
-  // Other services have tools of these names too, and their project's name mustn't go to Versolle.
-  const isWhole = isNew || (typeof reply.created === "boolean" && Array.isArray(reply.context));
+  // Other services have a tool of this name too, and their project's name mustn't go to Versolle.
+  const isWhole = typeof reply.created === "boolean" && Array.isArray(reply.context);
   if (!isWhole || typeof name !== "string" || !(repoUrl === null || typeof repoUrl === "string")) return;
   const { openStore } = await import("./store.mjs");
   const { projectFolder } = await import("./git.mjs");
   const store = openStore(env);
   if (!store) return;
-  // A new project's answer has less to tell it by, so there the folder waits for the server's answer.
-  if (!isNew) store.rememberProject(store.hash(projectFolder(input.cwd)), slug);
-  if (isNew || !store.session(input.session_id).hasProject()) startSender({ ...job, does: "ask", project: slug });
+  store.rememberProject(store.hash(projectFolder(input.cwd)), slug);
+  if (!store.session(input.session_id).hasProject()) startSender({ ...job, does: "ask", project: slug });
 }
 
 /**

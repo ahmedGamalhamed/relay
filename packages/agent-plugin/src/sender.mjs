@@ -7,7 +7,7 @@ import { hostname } from "node:os";
 import { headCommit, projectFolder, readPlace, readState } from "./git.mjs";
 import { couldHideFailure, log, openStore, settings } from "./store.mjs";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 const LONGEST_BODY = 60_000; // The server takes 64 KB.
 const LONGEST_REPLY = 1_000_000;
 const PATHS = { start: "/api/agent/start", report: "/api/agent/report" };

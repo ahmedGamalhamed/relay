@@ -8,7 +8,7 @@ type Relay = ReturnType<typeof startRelay>;
 const REPO = "https://github.com/acme/app.git";
 const [A, B] = ["a", "b"].map((letter) => letter.repeat(40));
 const DAY = 86_400_000;
-const NO_PROJECT = "No Versolle project for this repo. If the person wants work tracked, call open_project.";
+const NO_REPO = "This repo isn't in Versolle. If the person wants work tracked, call open_project.";
 
 // The script's times never repeat or go back within a session.
 let last = 0;
@@ -112,6 +112,23 @@ test("the brief says open_project has run, names the project, and asks for check
   assert.match(reply.text, /without pipes/);
   assert.deepEqual({ ...reply, text: "" }, { text: "", project: "app", checks: [] });
   assert.equal(all(relay, "SELECT id FROM projects").length, 1);
+});
+
+test("the brief says repo for a codebase, also in what it says to call for the rest", async () => {
+  const { relay, token } = await setup();
+  for (let i = 0; i < 12; i++) {
+    await rule(relay, token, `Rule ${i}`, "r".repeat(900));
+    await note(relay, token, `Note ${i}`, "n".repeat(900));
+    await page(relay, token, `Page ${i}`, "p".repeat(900));
+    for (const part of ["a", "b", "c"]) await task(relay, token, `Task ${i} ${part.repeat(100)}`);
+  }
+  await must(relay, token, "save_topic", { name: "seo", description: "What ranks." });
+  const texts = [await start(token), await start(token, { source: "compact" }), await start((await relay.token("reader", "read")).token)].map(({ text }) => text);
+  const [full] = texts;
+  for (const says of [`The repo's slug is "app".`, 'get_workspace_brief (repo: "app") has the text.', 'list_work (repo: "app") has them all.', 'search_notes (repo: "app") finds them.', "for any repo"]) {
+    assert.ok(full.includes(says), `${says}\n\n${full}`);
+  }
+  for (const text of texts) assert.doesNotMatch(text.replaceAll("open_project", ""), /project/i);
 });
 
 test("rules come first, then the latest handoff with its facts, open work, notes and context", async () => {
@@ -472,9 +489,9 @@ test("an unknown repo gets one line, a run, and no project", async () => {
   const { relay, token } = await setup();
   const before = all(relay, "SELECT * FROM projects");
   for (const source of ["startup", "compact"]) {
-    assert.deepEqual(await start(token, { source, repo: "https://github.com/acme/other" }), { text: NO_PROJECT, project: null, checks: [] });
+    assert.deepEqual(await start(token, { source, repo: "https://github.com/acme/other" }), { text: NO_REPO, project: null, checks: [] });
   }
-  assert.deepEqual(await start(token, { repo: undefined, session: "s2" }), { text: NO_PROJECT, project: null, checks: [] });
+  assert.deepEqual(await start(token, { repo: undefined, session: "s2" }), { text: NO_REPO, project: null, checks: [] });
   assert.deepEqual(all(relay, "SELECT * FROM projects"), before);
   assert.deepEqual([run(relay).project_id, run(relay).folder_hash, run(relay).machine], [null, "f1", "studio"]);
 });
@@ -686,7 +703,7 @@ test("a read-only token gets the brief and stores nothing", async () => {
   assert.match(short.text, /read-only[^]*Never npm\./);
   assert.doesNotMatch(short.text, /this session/i);
   const none = await start(reader, { repo: "https://github.com/acme/other" });
-  assert.equal(none.text, "No Versolle project for this repo, and this connection is read-only, so it can't create one.");
+  assert.equal(none.text, "This repo isn't in Versolle, and this connection is read-only, so it can't add it.");
   assert.deepEqual(contents(relay), before);
   // Its fields are checked all the same.
   assert.equal((await post(reader, "start", input({ sentAt: "now" }))).status, 400);

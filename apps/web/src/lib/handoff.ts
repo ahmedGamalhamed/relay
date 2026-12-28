@@ -137,7 +137,7 @@ export async function openSession(
   const writes = [
     ...filled,
     insertIf(db, sessions, session, may).returning(),
-    // Work goes on, so an earlier verdict no longer holds. fillRepo relies on this too.
+    // Work goes on, so an earlier verdict no longer holds.
     db.update(workItems).set({ ...givenStatus(status), proof: null, builtBy: null }).where(and(eq(workItems.id, item.id), started)),
     insertIf(db, activity, activityRow(item, who.actorName, log.kind, log.body), started),
     ...also(session, started),

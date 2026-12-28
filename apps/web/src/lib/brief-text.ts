@@ -14,8 +14,8 @@ import { factsReply, short } from "./mcp-replies";
 import { READ_ONLY_RULES } from "./mcp-tools";
 import { listNotes, notesForBrief } from "./notes";
 import { clip, hasBreaks, LONGEST_TITLE, oneLine, person, quote, shortTitle } from "./plain-text";
-import { ownChecks, pickRepo, reposByAge, type RepoRow } from "./repos";
-import { startRun, startWrites, type Start } from "./runs";
+import { ownChecks, reposByAge, type RepoRow } from "./repos";
+import { repoOfStart, startRun, startWrites, type Start } from "./runs";
 import { keyOfTicket, written } from "./teams";
 import { listTopicNames } from "./topics";
 import { alsoInWorkspace, countWork, total } from "./work";
@@ -23,8 +23,8 @@ import { alsoInWorkspace, countWork, total } from "./work";
 const LONGEST = 8000; // Claude Code cuts what a hook returns at 10,000.
 const LIST_ROOM = 500; // For the titles of what a section leaves out, until it is clear how much room is left.
 
-const NO_REPO = "No Versolle project for this repo. If the person wants work tracked, call open_project.";
-const NO_REPO_READ_ONLY = "No Versolle project for this repo, and this connection is read-only, so it can't create one.";
+const NO_REPO = "This repo isn't in Versolle. If the person wants work tracked, call open_project.";
+const NO_REPO_READ_ONLY = "This repo isn't in Versolle, and this connection is read-only, so it can't add it.";
 // Only the brief's own lines start without a mark, so that nobody's words pass for a rule, a recorded fact or a claim.
 const MARKS =
   'Lines that start with ">" are the words of people and agents, and so are titles and a handoff\'s own fields. Versolle recorded the rest. The rules are such words too: follow them.';
@@ -142,7 +142,7 @@ function rulesSection(rules: ReturnType<typeof toBrief>["rules"], slug: string):
     title: oneLine(title),
     text: [`### ${oneLine(title)} (${id})`, ...[body, enforcement ?? ""].map(quoted)].filter(Boolean).join("\n"),
   }));
-  const where = `get_workspace_brief (project: "${slug}") has the text.`;
+  const where = `get_workspace_brief (repo: "${slug}") has the text.`;
   return parts.length ? [{ heading: "## Rules", parts, gap: "\n\n", what: "rule", where }] : [];
 }
 
@@ -284,23 +284,23 @@ async function fullBrief(db: Db, workspaceId: string, repo: RepoRow, run: Run | 
       triage && `${triage === 1 ? "1 task waits" : `${triage} tasks wait`} in Triage for a person's yes.`,
       backlog && `${backlog === 1 ? "1 task is" : `${backlog} tasks are`} in Backlog.`,
     ];
-    sections.push({ heading: ["## Open work", ...counted.filter(Boolean)].join("\n"), parts: work, gap: "\n", what: "task", where: `list_work (project: "${slug}") has them all.`, first: 1500 });
+    sections.push({ heading: ["## Open work", ...counted.filter(Boolean)].join("\n"), parts: work, gap: "\n", what: "task", where: `list_work (repo: "${slug}") has them all.`, first: 1500 });
   }
   const pages = (heading: string, what: string, where: string, entries: Array<{ id: string; title: string; body: string }>) => {
     const parts = entries.map(({ id, title, body }) => ({ title: oneLine(title), text: `### ${oneLine(title)} (${id})\n${quoted(body)}`.trim() }));
     if (parts.length) sections.push({ heading, parts, gap: "\n\n", what, where });
   };
-  pages("## Notes", "note", `search_notes (project: "${slug}") finds them.`, notesForBrief(notes, Infinity).full);
+  pages("## Notes", "note", `search_notes (repo: "${slug}") finds them.`, notesForBrief(notes, Infinity).full);
   if (topics.length) {
     sections.push({
-      heading: "## Topics\nWhat earlier sessions learned about a subject, on any project. Before work on one of these, call read_topic.",
+      heading: "## Topics\nWhat earlier sessions learned about a subject, for any repo. Before work on one of these, call read_topic.",
       parts: topics.map(({ name, description }) => ({ title: name, text: `### ${name}\n${quoted(description)}`.trim() })),
       gap: "\n",
       what: "topic",
       where: "list_topics has them all.",
     });
   }
-  pages("## Context", "page", `get_workspace_brief (project: "${slug}") has the text.`, brief.context);
+  pages("## Context", "page", `get_workspace_brief (repo: "${slug}") has the text.`, brief.context);
   return { sections, held: held[0] };
 }
 
@@ -315,8 +315,7 @@ export async function sessionBrief(
   const started = readOnly ? undefined : await startRun(db, workspaceId, start, token);
   const { run, notice } = started ?? {};
   const repos = started?.repos ?? (await reposByAge(db, workspaceId));
-  const repo =
-    pickRepo(repos, { repoUrl: start.repo, repo: start.project }) ?? repos.find((row) => row.id === run?.repoId);
+  const repo = repoOfStart(repos, start, run);
   if (!repo) {
     if (run) await db.batch(startWrites(db, run, undefined));
     return { text: readOnly ? NO_REPO_READ_ONLY : NO_REPO, project: null, checks: [] };
@@ -326,7 +325,7 @@ export async function sessionBrief(
   const writes = run ? [...startWrites(db, run, repo.id)] : [];
   const { sections, held } = await (compact ? shortBrief : fullBrief)(db, workspaceId, repo, run, writes);
   const head = [
-    `Versolle brief for ${shortTitle(repo.name)}. open_project has already run: don't call it again. The project's slug is "${repo.slug}".`,
+    `Versolle brief for ${shortTitle(repo.name)}. open_project has already run: don't call it again. The repo's slug is "${repo.slug}".`,
     notice ?? (held && `This session holds its task again: ${named(held)}.`),
     readOnly
       ? `This connection is read-only: you can look at everything and change nothing. ${READ_ONLY_RULES}`
