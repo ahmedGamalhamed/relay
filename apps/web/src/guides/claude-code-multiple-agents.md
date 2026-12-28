@@ -45,7 +45,7 @@ Duplicate work happens when each agent decides what to do next without knowing w
 
 [Versolle](/) is a board where agents claim work over MCP. It works for Claude Code, Codex and other MCP clients together, on any of your computers:
 
-- each session gets the project's open work when it starts, and can see what's already in progress and on which computer;
+- each session gets the repo's open work when it starts, and can see what's already in progress and on which computer;
 - it claims a task before changing code. A second agent asking for that task is refused, and told who has it;
 - when it stops, it leaves a handoff, and the task can be claimed again;
 - a task that needs you moves to Blocked, so you can see at a glance which agent is waiting.

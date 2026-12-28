@@ -80,7 +80,7 @@ That's what we built [Versolle](/) for. Connect both agents to it once per compu
 
 It doesn't move your settings, skills or old chats, so use the import for those. It's free to use alone or to self-host, and teams pay $19 a month or $199 a year for the workspace ([pricing](/pricing)).
 
-To try it on this move: connect Claude Code, ask it to save the project's rules and leave a handoff, then connect Codex and ask what's next.
+To try it on this move: connect Claude Code, ask it to save the repo's rules and leave a handoff, then connect Codex and ask what's next.
 
 ## Questions
 

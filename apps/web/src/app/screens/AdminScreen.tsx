@@ -179,7 +179,7 @@ function Home() {
         cells={(user) => [<Link to={`/app/admin/users/${user.id}`} className={link}>{user.email}</Link>, user.name, when(user.createdAt), user.github ? "GitHub" : "Google or email", number(user.workspaces), number(user.agents), when(user.lastAgentUse)]}
       />
       <Rows<WorkspaceRow>
-        title="Workspaces" path="admin/workspaces" search="Search by name or email" heads={["Name", "Owner", "Plan", "Members", "Projects", "Tickets", "Claims", "Notes", "Last active", "Created"]}
+        title="Workspaces" path="admin/workspaces" search="Search by name or email" heads={["Name", "Owner", "Plan", "Members", "Repos", "Tickets", "Claims", "Notes", "Last active", "Created"]}
         cells={(row) => [<Link to={`/app/admin/workspaces/${row.id}`} className={link}>{row.name}</Link>, row.owner, plans[row.plan], number(row.members), number(row.projects), number(row.tickets), number(row.claims), number(row.notes), when(row.lastActive), when(row.createdAt)]}
       />
     </>
@@ -232,7 +232,7 @@ function WorkspaceView({ id }: { id: string }) {
         <div role="group" aria-label="Kind" className="flex flex-wrap gap-2">
           {Object.entries(counts).map(([name, many]) => (
             <button key={name} type="button" disabled={!data.contentOpen} aria-pressed={data.contentOpen && kind === name} onClick={() => setKind(name)} className="min-h-9 cursor-pointer rounded-lg border border-line px-3 text-sm text-muted hover:text-fg disabled:cursor-default disabled:hover:text-muted aria-pressed:bg-raised aria-pressed:text-fg">
-              {capitalize(name)} <span className="text-faint tabular-nums">{number(many)}</span>
+              {capitalize(kindName(name))} <span className="text-faint tabular-nums">{number(many)}</span>
             </button>
           ))}
         </div>
@@ -242,10 +242,13 @@ function WorkspaceView({ id }: { id: string }) {
   );
 }
 
+/** What people read for a kind. The kind itself is named after its table. */
+const kindName = (kind: string) => (kind === "projects" ? "repos" : kind);
+
 function Contents({ workspaceId, kind }: { workspaceId: string; kind: string }) {
   const [offset, setOffset] = useState(0);
   const { data, error, reload } = useApi<Page<Content>>(`admin/workspaces/${workspaceId}/content?kind=${kind}&offset=${offset}`);
-  if (!data) return error ? <ErrorNote message={error.message} retry={reload} className="mt-4" /> : <Loading what={kind} />;
+  if (!data) return error ? <ErrorNote message={error.message} retry={reload} className="mt-4" /> : <Loading what={kindName(kind)} />;
   if (!data.rows.length) return <p className="pt-6 pb-2 text-sm text-faint">None</p>;
   return (
     <>

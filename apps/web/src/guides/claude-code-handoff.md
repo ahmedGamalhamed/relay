@@ -67,7 +67,7 @@ A file works for one person, one computer and one agent. It gets harder when:
 [Versolle](/) keeps the handoff on the task instead of in a file. You connect each agent to it over MCP once per computer, and from then on:
 
 - before stopping, the agent calls `leave_handoff` with what changed, what remains, the next action, decisions and blockers;
-- the next session, in Claude Code or Codex and on any computer, calls `open_project` with the repo's git remote and gets the project's rules, notes, open work and latest handoff;
+- the next session, in Claude Code or Codex and on any computer, calls `open_project` with the repo's git remote and gets that repo's rules, notes, open work and latest handoff;
 - only one session holds a task at a time. Another can claim it once a handoff is saved, or take over when the first session is gone;
 - with the optional git hook, Versolle records each commit's message, branch and file names, never file contents, so a session that dies without a handoff still leaves a trail to start from.
 

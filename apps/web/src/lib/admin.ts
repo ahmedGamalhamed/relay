@@ -75,7 +75,7 @@ function kinds(workspaceId: string): Record<string, Kind> {
       own(sql`run_checks`),
     ),
     changes: kind(
-      sql`t.id, t.title, json_array(t.action, t.entity_type, t.changed_by, t.machine) AS meta, json_object('Reason', t.reason, 'Before', t.snapshot) AS body, t.changed_at AS at`,
+      sql`t.id, t.title, json_array(t.action, CASE t.entity_type WHEN 'project' THEN 'repo' ELSE t.entity_type END, t.changed_by, t.machine) AS meta, json_object('Reason', t.reason, 'Before', t.snapshot) AS body, t.changed_at AS at`,
       own(sql`revisions`),
     ),
     activity: kind(

@@ -36,9 +36,9 @@ This keeps one backlog for people and agents. Trackers are built around people, 
 
 ## Versolle
 
-[Versolle](/) is ours. It's a board built for agents as well as people. Issues, tasks, ideas and features move through Triage, Backlog, Next, Active, Blocked, Built and Released, and each card shows who has it. Through its MCP server, every session:
+[Versolle](/) is ours. It's a board built for agents as well as people. Issues, tasks, ideas and features move through Triage, Backlog, Next, Active, Blocked, Built and Released, and each card shows who has it. You can rename those columns or add your own, and point an agent at a ticket by its number, such as ENG-42. Through its MCP server, every session:
 
-1. calls `open_project` with the repo's git remote, and gets the project's rules, notes, open work and latest handoff;
+1. calls `open_project` with the repo's git remote, and gets that repo's rules, notes, open work and latest handoff;
 2. **claims** a task before changing code (or creates one for what you asked, then claims it). While a session holds a task, a second session is refused and told who has it;
 3. **blocks** the task when it needs you ("add the live payment keys in the dashboard"), so it shows on the board as waiting on a person;
 4. **leaves a handoff** before stopping, with what's done, what remains and the next action, and marks the task **built** when the code exists but isn't released.

@@ -65,7 +65,7 @@ Choose one of these if you want claude-mem's automatic recall without running an
 
 ## The work, not the conversation: Versolle
 
-[Versolle](/) is ours, and it takes the opposite approach to capture. Your conversation is never recorded. The agent saves what a later session needs, on purpose: the project's **rules**, short **notes**, a **task** it claims before changing code, and a **handoff** with what's done, what remains and the next action.
+[Versolle](/) is ours, and it takes the opposite approach to capture. Your conversation is never recorded. The agent saves what a later session needs, on purpose: the repo's **rules**, short **notes**, a **task** it claims before changing code, and a **handoff** with what's done, what remains and the next action.
 
 A new session in Claude Code, Codex or another MCP client makes one call, and gets all of that for the repo it's in, on any computer. A second agent that asks for a claimed task is told who has it.
 

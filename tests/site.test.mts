@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { guideImage, guidePath, guides, guidesHub, relatedGuides } from "../apps/web/src/lib/guides.ts";
 import { httpsRedirect } from "../apps/web/src/lib/https.ts";
 import { pricingOnSale, publicPages, shareImage, siteUrl, teamPrice } from "../apps/web/src/lib/site.ts";
-import { SERVER_INSTRUCTIONS } from "../apps/web/src/lib/mcp-tools.ts";
+import { SERVER_INSTRUCTIONS, TOOL_DEFS } from "../apps/web/src/lib/mcp-tools.ts";
 import { SENT } from "./support/sent-fields.mts";
 import { useCaseImage, useCasePath, useCases, useCasesHub } from "../apps/web/src/lib/use-cases.ts";
 
@@ -246,7 +246,7 @@ test("the privacy page says what stays on the computer, and for how long", () =>
   assert.match(saying(plugin, /30 days/), /a week.*30 days after the session was last active.*next Claude Code session that starts with the plugin/);
 });
 
-test("every page that says what the plugin sends also says what it sends from a repo without a project, and that Claude can add one", () => {
+test("every page that says what the plugin sends also says what it sends from a repo you haven't added, and that Claude can add one", () => {
   const plugin = section(repo("apps/web/src/legal/privacy.md"), "The Claude Code plugin");
   const start = saying(plugin, /Repositories you haven't added/);
   // What a start holds. The script's test checks that nothing else goes out.
@@ -323,13 +323,27 @@ test("the docs say what the plugin's words mean, which checks count and what it 
   for (const label of ["Checks that prove a task", "Require proof before a task is built"]) assert.ok(settings.includes(label), label);
 });
 
-test("the pages say that the plugin creates no project by itself, and how to add a repo", () => {
+test("the pages say that the plugin adds no repo by itself, and how to add a repo", () => {
   const connect = repo("apps/web/src/app/screens/ConnectScreen.tsx");
   assert.ok(connect.includes("In a repo that Versolle doesn't know yet, ask Claude to track the work there, and it adds the repo."));
   assert.ok(connect.includes("A new repo is added when you ask Claude to track work there."));
   for (const file of ["README.md", "apps/web/src/components/site/DocsPage.tsx"]) {
-    assert.ok(repo(file).includes("In a repo without a project, the plugin creates nothing. Claude adds the repo when you ask it to track work there."), file);
+    assert.ok(repo(file).includes("In a repo that isn't in Versolle yet, the plugin adds nothing. Claude adds the repo when you ask it to track work there."), file);
   }
+});
+
+test("every tool that the docs, the README and the skill name exists, and every button and column that the docs name is in the app", () => {
+  const known = new Set(TOOL_DEFS.map((tool) => tool.name));
+  const docs = repo("apps/web/src/components/site/DocsPage.tsx");
+  const routine = docs.slice(docs.indexOf("const routine"), docs.indexOf("];", docs.indexOf("const routine")));
+  const named = [
+    ...[...routine.matchAll(/\[("[a-z_]+"(?:, "[a-z_]+")*)\]/g)].flatMap(([, list]) => JSON.parse(`[${list}]`) as string[]),
+    ...["README.md", "skills/relay/SKILL.md"].flatMap((file) => [...repo(file).matchAll(/`([a-z]+_[a-z]+)`/g)].map(([, name]) => name)).filter((name) => name !== "event_id"),
+  ];
+  assert.ok(named.length > 20);
+  for (const name of named) assert.ok(known.has(name), name);
+  const app = ["SettingsScreen", "TeamSettings", "TeamScreen", "RepoScreen"].map((file) => repo(`apps/web/src/app/screens/${file}.tsx`)).join("");
+  for (const label of ["Edit columns", "New team", "Team for new tickets"]) assert.ok(docs.includes(label) && app.includes(label), label);
 });
 
 test("no text says that a verdict is about the code as it is now", () => {
