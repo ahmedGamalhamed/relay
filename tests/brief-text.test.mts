@@ -756,6 +756,21 @@ test("a resumed session claims its task again and sees it first, or hears who ha
   assert.doesNotMatch(text, /claimed by this session/);
 });
 
+test("a brief that is cut short keeps the top of Next, below the task the session holds", async () => {
+  const { relay, token } = await setup();
+  const { work } = await claim(relay, token, "Held task");
+  const top = await task(relay, token, "Dragged to the top");
+  for (let i = 0; i < 60; i++) await task(relay, token, `Task ${i} ${"x".repeat(80)}`);
+  const theirs = await take(relay, token, await task(relay, token, "Their task"), { agent: "Codex", machine: "laptop" });
+  // The one the board has first was changed the longest ago.
+  relay.sqlite.prepare("UPDATE work_items SET place = ?, updated_at = 1 WHERE id = ?").run(-Date.now() * 2, top);
+  relay.sqlite.prepare("UPDATE work_items SET updated_at = 2 WHERE id = ?").run(work);
+  const { text } = await start(token);
+  const lines = text.slice(text.indexOf("## Open work")).split("\n").slice(1, 4);
+  assert.deepEqual(lines.map((line) => line.match(/wrk_[^)]+/)?.[0]), [work, theirs.work, top], text);
+  assert.match(text, /Not shown here: /);
+});
+
 test("two starts of the same session at once make one run and one claim, with no notice", async () => {
   const { relay, token } = await setup();
   await Promise.all([start(token), start(token)]);

@@ -4,6 +4,7 @@ import type { Db } from "../db";
 import { workItems } from "../db/schema";
 import { shownColumn } from "./columns";
 import { now } from "./ids";
+import type { Team } from "./teams";
 import type { WorkRow } from "./work";
 
 /** The ids of the tickets that a dropped one lands between. Neither: the top. */
@@ -21,6 +22,27 @@ export const top = () => -now();
 const placeNow = sql<number>`coalesce(${workItems.place}, -${workItems.createdAt})`;
 /** The order in a column, for a query on tickets. */
 export const byPlace = sql`${placeNow}, ${workItems.id}`;
+
+/** What a list needs of a ticket to put it in order. */
+export type Ordered = Pick<WorkRow, "id" | "status" | "teamId" | "place" | "createdAt" | "updatedAt">;
+export type Order = (a: Ordered, b: Ordered) => number;
+
+/**
+ * The order of a list with Next in it, so that one cut short keeps what matters: active and blocked tickets, then Next as
+ * on the board, then the rest. `teams` are in their order, and a repo's own one goes before them. In Next, tickets go by
+ * place as byPlace has them, and those of no team in the list are last.
+ */
+export function workOrder(teams: Pick<Team, "id">[], ownTeamId?: string | null): Order {
+  const ranks = new Map(teams.map((team, i) => [team.id, team.id === ownTeamId ? -1 : i]));
+  const rank = ({ teamId }: Ordered) => ranks.get(teamId ?? "") ?? teams.length;
+  const place = (item: Ordered) => item.place ?? -item.createdAt;
+  const group = ({ status }: Ordered) => (status === "active" || status === "blocked" ? 0 : status === "next" ? 1 : 2);
+  return (a, b) => {
+    if (group(a) !== group(b)) return group(a) - group(b);
+    if (a.status !== "next") return b.updatedAt - a.updatedAt;
+    return rank(a) - rank(b) || place(a) - place(b) || (a.id < b.id ? -1 : 1);
+  };
+}
 
 /** The tickets a column shows. The team and the status are there for the index. */
 function inColumn(columnId: string) {

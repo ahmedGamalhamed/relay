@@ -40,6 +40,7 @@ import {
   workReply,
 } from "./mcp-replies";
 import { parseEdits, writeContext, writeRule } from "./pages";
+import { workOrder } from "./place";
 import type { Proof } from "./proof";
 import { createRepo, findRepoToOpen, openRepo, repoMeant, repoNamed, reposByAge, updateRepo } from "./repos";
 import { agentAccess } from "./request-board";
@@ -315,7 +316,8 @@ async function callTool(
     const { repo, created } = opened;
     const open = await readWork(db, workspaceId, ["active", "next", "blocked"], { repoId: repo.id });
     const waiting = await countWork(db, workspaceId, ["inbox", "backlog"], { repoId: repo.id });
-    const team = teamOfRepo(await teamsOf(db, workspaceId), repo);
+    const teams = await teamsOf(db, workspaceId);
+    const team = teamOfRepo(teams, repo);
     const withoutRepo = await countWork(db, workspaceId, OPEN_STATUSES, { repoId: null, teamId: team.id });
     const handoffs: Record<string, NonNullable<Awaited<ReturnType<typeof getLatestHandoff>>>> = {};
     for (const item of open.filter((entry) => entry.status === "active")) {
@@ -337,6 +339,7 @@ async function callTool(
       notes: notesForBrief(await listNotes(db, workspaceId, repo.id)),
       topics: topicsForBrief(await listTopicNames(db, workspaceId)),
       work: open.map(await described(db, workspaceId)),
+      order: workOrder(teams, team.id),
       inbox: total(waiting, "inbox"),
       backlog: total(waiting, "backlog"),
       inFlight: await inFlight(db, workspaceId, repo.id),
@@ -462,7 +465,7 @@ async function callTool(
     return {
       needsYou: listReply(items.filter((item) => item.status === "blocked" || item.status === "built"), refs),
       inFlight: await inFlight(db, workspaceId),
-      next: listReply(items, refs, { status: "next" }),
+      next: listReply(items, refs, { status: "next", order: workOrder(await teamsOf(db, workspaceId)) }),
       active: listReply(items, refs, { status: "active" }),
       ...(backlog ? { backlog } : {}),
     };
@@ -489,7 +492,8 @@ async function callTool(
       (!status || named.status === status) &&
       (!where.type || named.type === where.type);
     const describe = await described(db, workspaceId);
-    return listReply(rows.map(describe), refs, { status, query, offset: count(args.offset) }, asked ? describe(named) : undefined);
+    const order = status === "next" ? workOrder(await teamsOf(db, workspaceId), repo?.teamId) : undefined;
+    return listReply(rows.map(describe), refs, { status, query, offset: count(args.offset), order }, asked ? describe(named) : undefined);
   }
   if (name === "get_work") {
     const item = await db

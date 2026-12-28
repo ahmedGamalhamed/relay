@@ -13,12 +13,13 @@ import { now } from "./ids";
 import { factsReply, short } from "./mcp-replies";
 import { READ_ONLY_RULES } from "./mcp-tools";
 import { listNotes, notesForBrief } from "./notes";
+import { workOrder } from "./place";
 import { clip, hasBreaks, LONGEST_TITLE, oneLine, person, quote, shortTitle } from "./plain-text";
 import { ownChecks, pickRepo, reposByAge, withAddress, type RepoRow } from "./repos";
 import { agentAccess, type WorkspaceRow } from "./request-board";
 import { shippedReads, type Shipped } from "./requests";
 import { startRun, startWrites, type Start } from "./runs";
-import { keyOfTicket, written } from "./teams";
+import { keyOfTicket, readTeams, written } from "./teams";
 import { listTopicNames } from "./topics";
 import { alsoInWorkspace, countWork, total } from "./work";
 
@@ -223,12 +224,23 @@ async function fullBrief(db: Db, workspaceId: string, repo: RepoRow, run: Run | 
   // Read again, because the session may just have claimed its task.
   const ownSession = sql`(SELECT session_id FROM agent_runs WHERE id = ${run?.id ?? ""})`;
   const asking: BatchItem<"sqlite">[] = hasRequests ? shippedReads(db, workspaceId) : [];
-  const [r1, r2, r3, r4, r5, r6, notes, topics, openRows, claims, [latest], runs, checks, [own], waiting, ...rest] = await db.batch([
+  const [r1, r2, r3, r4, r5, r6, notes, topics, teams, openRows, claims, [latest], runs, checks, [own], waiting, ...rest] = await db.batch([
     ...briefReads(db, workspaceId, repo.id),
     listNotes(db, workspaceId, repo.id),
     listTopicNames(db, workspaceId),
+    readTeams(db, workspaceId),
     db
-      .select({ id: workItems.id, number: workItems.number, key: teamKeys.key, title: workItems.title, status: workItems.status })
+      .select({
+        id: workItems.id,
+        number: workItems.number,
+        key: teamKeys.key,
+        title: workItems.title,
+        status: workItems.status,
+        teamId: workItems.teamId,
+        place: workItems.place,
+        createdAt: workItems.createdAt,
+        updatedAt: workItems.updatedAt,
+      })
       .from(workItems)
       .leftJoin(teamKeys, keyOfTicket)
       .where(
@@ -240,8 +252,7 @@ async function fullBrief(db: Db, workspaceId: string, repo: RepoRow, run: Run | 
             sql`${workItems.id} = (SELECT work_item_id FROM sessions WHERE id = ${ownSession} AND status = 'active')`,
           ),
         ),
-      )
-      .orderBy(desc(workItems.updatedAt)),
+      ),
     readSessions(db, and(eq(sessions.workspaceId, workspaceId), eq(sessions.status, "active"))),
     // In a batch, two columns with the same name would come back as one.
     db
@@ -274,7 +285,7 @@ async function fullBrief(db: Db, workspaceId: string, repo: RepoRow, run: Run | 
     sections.push({ heading, parts: factParts(facts), gap: "\n", what: "part", where: "No tool returns them.", first: 800 });
   }
 
-  const open = openRows.map(({ key, ...item }) => ({ ...item, number: written(key, item.number) }));
+  const open = openRows.sort(workOrder(teams, repo.teamId)).map(({ key, ...item }) => ({ ...item, number: written(key, item.number) }));
   const claimOf = (item: Item) => claims.find((claim) => claim.workItemId === item.id);
   const isOwn = (item: Item) => Boolean(own?.session) && claimOf(item)?.id === own.session;
   const held = open.filter(isOwn);

@@ -101,6 +101,7 @@ import { deleteTeam } from "./team-moves";
 import { createTeam, findTeam, firstTeamWrites, joinTeam, keyOfTicket, leaveTeam, numbering, teamsFor, teamsOf, ticketFrom, ticketId, updateTeam, written } from "./teams";
 import { getNote, listNotes, removeNote, saveNote, TOPIC_FULL } from "./notes";
 import { writeContext, writeRule } from "./pages";
+import { workOrder } from "./place";
 import { listTopics, removeTopic, saveTopic, TOPIC_REMOVED, TOPICS_FULL, updateTopic } from "./topics";
 import { listRevisions, recentChanges, restoreRevision, type EntityType, type Who } from "./revisions";
 
@@ -754,7 +755,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       backlogByProject: backlogByRepo,
       needsYou: items.filter((item) => item.status === "blocked" || item.status === "built"),
       inFlight: await openSessions(db, user.workspaceId),
-      next: items.filter((item) => item.status === "next"),
+      next: items.filter((item) => item.status === "next").sort(workOrder(await teamsOf(db, user.workspaceId))),
       inbox: items.filter((item) => item.status === "inbox"),
       active: items.filter((item) => item.status === "active"),
       backlog: total(backlog),

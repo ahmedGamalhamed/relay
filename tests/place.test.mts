@@ -9,8 +9,9 @@ const { eq } = await import("../apps/web/node_modules/drizzle-orm/index.js");
 const { createDb } = await import("../apps/web/src/db/index.ts");
 const { ensureSchema } = await import("../apps/web/src/db/migrate.ts");
 const { workItems } = await import("../apps/web/src/db/schema.ts");
+const { handleApi } = await import("../apps/web/src/lib/api.ts");
 const { columnOf, columnsOf } = await import("../apps/web/src/lib/columns.ts");
-const { byPlace, placeFor, setPlace } = await import("../apps/web/src/lib/place.ts");
+const { byPlace, placeFor, setPlace, workOrder } = await import("../apps/web/src/lib/place.ts");
 const { changeTicket } = await import("../apps/web/src/lib/ticket-change.ts");
 const { setStatus } = await import("../apps/web/src/lib/work-status.ts");
 
@@ -47,8 +48,16 @@ async function setup() {
   };
   const addColumn = (id: string, name: string, status: string, position: number, team = first) =>
     all("INSERT INTO board_columns (id, workspace_id, team_id, name, status, position) VALUES (?, ?, ?, ?, ?, ?)", id, workspace, team, name, status, position);
+  /** The titles of the Next tickets in the brief that a session in this repo starts with. */
+  const briefNext = async (repo: string) => {
+    const body = { v: "1.0.0", agent: "claude-code", session: "s1", folder: "f1", machine: "studio", sentAt: Date.now(), source: "startup", project: repo };
+    const headers = { authorization: `Bearer ${sams.token}`, "content-type": "application/json" };
+    const res = await handleApi(new Request("https://relay.test/api/agent/start", { method: "POST", headers, body: JSON.stringify(body) }), "agent/start");
+    const { text } = (await res.json()) as { text: string };
+    return [...text.matchAll(/^- (.+) \(.*wrk_\S+\): next$/gm)].map(([, title]) => title);
+  };
   const without = (id: string, ...names: string[]) => Object.fromEntries(Object.entries(row(id)).filter(([name]) => !names.includes(name)));
-  return { ...sams, column, order, read, drop, fill, addColumn, without };
+  return { ...sams, column, order, read, drop, fill, addColumn, briefNext, without };
 }
 
 test("existing tickets start in the order they show today", async () => {
@@ -352,4 +361,103 @@ test("a drop looks tickets up by an index", async () => {
   const steps = await plansOf(() => placeFor(db, column("next"), { after: upper }));
   assert.ok(steps.some(({ sql }) => /^update/i.test(sql)), "the column is numbered again");
   for (const { sql, plan } of steps) assert.deepEqual(scans(plan), [], sql);
+});
+
+const titles = (list: any[]) => list.map((item) => item.title);
+const nextOf = (list: any[]) => titles(list.filter((item) => item.status === "next"));
+
+test("open_project, the brief, get_now, list_work and home list Next in board order", async () => {
+  const { ok, done, fill, drop, briefNext } = await setup();
+  const { oldest } = await fill(["newest", "middle", "oldest"]);
+  await fill(["at work"], { status: "active" });
+  await drop(oldest, {});
+  const lists = {
+    open_project: nextOf((await ok("open_project", { project: "app" })).work),
+    brief: await briefNext("app"),
+    get_now: titles((await ok("get_now", {})).next.work),
+    list_work: titles((await ok("list_work", { status: "next" })).work),
+    home: titles((await done("home")).next),
+  };
+  for (const [name, list] of Object.entries(lists)) assert.deepEqual(list, ["oldest", "newest", "middle"], name);
+});
+
+test("a repo's own team comes first, and without a repo the teams go by position", async () => {
+  const { db, ok, done, column, read, fill, briefNext } = await setup();
+  const design = await done("teams", "POST", { name: "Design" });
+  await done("teams", "POST", { name: "Support" });
+  const site = await done("repos", "POST", { name: "Site" });
+  await done("repos/site", "PATCH", { team: "DES" });
+  const { d2 } = await fill(["d1", "d2"], { team: "DES", repoId: site.id });
+  await fill(["u1"], { team: "SUP", repoId: site.id });
+  await fill(["s1", "s2"], { team: "SAM", repoId: site.id });
+  await setPlace(db, await read(d2), (await placeFor(db, column("next", design.id), {}))[0]);
+
+  const own = ["d2", "d1", "s1", "s2", "u1"];
+  const byPosition = ["s1", "s2", "d2", "d1", "u1"];
+  assert.deepEqual(nextOf((await ok("open_project", { project: "site" })).work), own);
+  assert.deepEqual(await briefNext("site"), own);
+  assert.deepEqual(titles((await ok("list_work", { repo: "site", status: "next" })).work), own);
+  assert.deepEqual(titles((await ok("list_work", { status: "next" })).work), byPosition);
+  assert.deepEqual(titles((await ok("get_now", {})).next.work), byPosition);
+  assert.deepEqual(titles((await done("home")).next), byPosition);
+});
+
+test("list_work without a status, or with another one, stays newest first", async () => {
+  const { ok, all, fill } = await setup();
+  await fill(["n1", "n2"]);
+  await fill(["a1", "a2"], { status: "active" });
+  await fill(["r1", "r2"], { status: "released" });
+  // The opposite of the order they were changed in.
+  all("UPDATE work_items SET place = updated_at");
+  const list = async (args: Record<string, unknown>) => titles((await ok("list_work", args)).work);
+  assert.deepEqual(await list({}), ["a1", "a2", "n1", "n2"]);
+  assert.deepEqual(await list({ status: "active" }), ["a1", "a2"]);
+  assert.deepEqual(await list({ status: "released" }), ["r1", "r2"]);
+  assert.deepEqual(await list({ status: "next" }), ["n2", "n1"]);
+});
+
+test("list_work with a number keeps that ticket first, whatever its place", async () => {
+  const { ok, row, fill } = await setup();
+  const { low } = await fill(["SAM-1 again", "low"]);
+  const query = `SAM-${row(low).number}`;
+  assert.equal(query, "SAM-1");
+  assert.deepEqual(titles((await ok("list_work", { status: "next", query })).work), ["low", "SAM-1 again"]);
+});
+
+test("a ticket without a place sorts for agents as it does in a query", async () => {
+  const { db, all, first, fill } = await setup();
+  const ids = Object.values(await fill(["A", "B", "C", "D", "E", "F"]));
+  const at = (i: number, place: number | null, created: number) => all("UPDATE work_items SET place = ?, created_at = ? WHERE id = ?", place, created, ids[i]);
+  at(0, null, 500);
+  at(1, -500, 1);
+  at(2, null, 500);
+  at(3, -500.5, 2);
+  at(4, null, 499);
+  at(5, 0, 900);
+  const inSql = (await db.select().from(workItems).orderBy(byPlace)).map((item) => item.id);
+  const inCode = (await db.select().from(workItems)).sort(workOrder([{ id: first } as any])).map((item) => item.id);
+  assert.deepEqual(inCode, inSql);
+  assert.deepEqual([inSql[0], ...inSql.slice(1, 4).sort(), ...inSql.slice(4)], [ids[3], ...[ids[0], ids[1], ids[2]].sort(), ids[4], ids[5]]);
+});
+
+test("active and blocked tickets come before Next, and those of no listed team last in it", () => {
+  const ticket = (id: string, over: Record<string, unknown> = {}) => ({ id, status: "next", teamId: "t1", place: 0, createdAt: 1, updatedAt: 1, ...over });
+  const found = [
+    ticket("no team", { teamId: null, place: -9 }),
+    ticket("gone", { teamId: "t9", place: -8 }),
+    ticket("t2", { teamId: "t2", place: -7 }),
+    ticket("t1 low", { place: 2 }),
+    ticket("t1 top", { place: 1 }),
+    ticket("built", { status: "built", updatedAt: 90 }),
+    ticket("inbox", { status: "inbox", updatedAt: 91 }),
+    ticket("blocked", { status: "blocked", updatedAt: 5 }),
+    ticket("active", { status: "active", updatedAt: 6 }),
+  ];
+  const sorted = (own?: string | null) => [...found].reverse().sort(workOrder([{ id: "t1" }, { id: "t2" }] as any, own)).map((item) => item.id);
+  const [before, after] = [["active", "blocked"], ["no team", "gone", "inbox", "built"]];
+  assert.deepEqual(sorted(), [...before, "t1 top", "t1 low", "t2", ...after]);
+  assert.deepEqual(sorted("t2"), [...before, "t2", "t1 top", "t1 low", ...after]);
+  // A repo whose team is gone.
+  assert.deepEqual(sorted("t9"), sorted());
+  assert.deepEqual(sorted(null), sorted());
 });

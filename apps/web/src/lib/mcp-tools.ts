@@ -99,7 +99,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "get_now",
     title: "See what needs attention",
     effect: "reads",
-    description: "See what needs a human, what is in flight, and what is next, across repos.",
+    description: "See what needs a human, what is in flight, and what is next, across repos. Next is in the order set on the board.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -120,7 +120,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "list_work",
     title: "List or search work",
     effect: "reads",
-    description: "List or search open work, newest first: id, title, type, status, priority. Useful before creating work, to see if the item exists. Released and dropped work is listed when status asks for it, and found by number.",
+    description: "List or search open work, newest first: id, title, type, status, priority. Useful before creating work, to see if the item exists. Released and dropped work is listed when status asks for it, and found by number. Next is in the order set on the board.",
     inputSchema: {
       type: "object",
       properties: {

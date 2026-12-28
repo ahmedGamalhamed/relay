@@ -2,6 +2,7 @@
 // rest of its session, so send what it needs to act on and nothing else.
 import { OPEN_STATUSES, type WorkspaceBrief, type WorkStatus } from "@relay/shared";
 import type { Facts } from "./facts";
+import type { Order, Ordered } from "./place";
 import { checkWords } from "./proof.ts";
 import { matchesWords } from "./text-match.ts";
 
@@ -18,16 +19,13 @@ const NOTE_WRAPPER = 70;
 // Every session reads the topic list, so long descriptions must not fill it.
 export const TOPICS_BRIEF_BUDGET = 3000;
 
-type Item = {
-  id: string;
+type Item = Ordered & {
   number: string | null;
   repoId: string | null;
   type: string;
   title: string;
   body: string;
-  status: string;
   priority: string | null;
-  updatedAt: number;
   column?: string; // only when its status doesn't say it
 };
 type Handoff = {
@@ -58,17 +56,19 @@ export function replyText(data: unknown): string {
   return JSON.stringify(data);
 }
 
+const newestFirst: Order = (a, b) => b.updatedAt - a.updatedAt;
+
 export function listReply(
   items: Item[],
   repos: RepoRef[],
-  filter: { status?: string; query?: string; offset?: number } = {},
+  { order = newestFirst, ...filter }: { status?: string; query?: string; offset?: number; order?: Order } = {},
   first?: Item,
 ) {
   const matches = items
     .filter((item) => item.id !== first?.id)
     .filter((item) => (filter.status ? item.status === filter.status : OPEN_STATUSES.includes(item.status as WorkStatus)))
     .filter((item) => !filter.query || matchesWords(filter.query, `${item.title}\n${item.body}`))
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+    .sort(order);
   const rows = first ? [first, ...matches] : matches;
   const end = (filter.offset ?? 0) + LIST_LIMIT;
   const work = rows.slice(end - LIST_LIMIT, end).map((item) => ({
@@ -161,6 +161,7 @@ export function openReply(input: {
   notes: unknown;
   topics: Array<{ name: string; description?: string }>;
   work: Item[];
+  order: Order;
   inbox: number;
   backlog: number;
   inFlight: Array<{ workItemId: string | null; number: string | null; actorName: string; machine: string | null }>;
@@ -168,7 +169,7 @@ export function openReply(input: {
   // What shipped that the workspace voted for and hasn't answered.
   requests?: Array<{ id: string; title: string }>;
 }) {
-  const { repo, created, team, withoutRepo, brief, notes, topics, work, inbox, backlog, inFlight, handoffs, requests } = input;
+  const { repo, created, team, withoutRepo, brief, notes, topics, work, order, inbox, backlog, inFlight, handoffs, requests } = input;
   const resumes = Object.fromEntries(Object.entries(handoffs).map(([itemId, handoff]) => [itemId, resume(handoff)]));
   return {
     project: { slug: repo.slug, name: repo.name, repoUrl: repo.repoUrl },
@@ -177,7 +178,7 @@ export function openReply(input: {
     ...briefReply(brief, true),
     notes,
     topics,
-    ...listReply(work, []),
+    ...listReply(work, [], { order }),
     ...(inbox ? { inbox } : {}),
     ...(backlog ? { backlog } : {}),
     ...(withoutRepo ? { withoutRepo } : {}),

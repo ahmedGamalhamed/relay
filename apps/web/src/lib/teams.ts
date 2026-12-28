@@ -55,7 +55,8 @@ export function firstTeamWrites(db: Db, { id: workspaceId, name, slug, createdAt
 /** Leaves the keys that teams had before. The index for it needs a plain 1, not a bound value. */
 const isCurrent = sql`${teamKeys.current} = 1`;
 
-const readTeams = (db: Db, workspaceId: string): Promise<Team[]> =>
+/** As teamsOf, for a batch: it is only a read, so a workspace without teams gets none. */
+export const readTeams = (db: Db, workspaceId: string) =>
   db
     .select({ id: teams.id, name: teams.name, key: teamKeys.key, triage: teams.triage, shipsCode: teams.shipsCode, position: teams.position })
     .from(teams)
