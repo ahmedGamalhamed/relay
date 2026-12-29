@@ -4,8 +4,6 @@ import { useLocation, useNavigationType } from "react-router";
 import { withTicket } from "./open-ticket";
 import { keepSpot, spotAt, type Spot } from "./spots";
 
-const listOf = (root: HTMLElement, columnId: string) => root.querySelector<HTMLElement>(`[data-column="${CSS.escape(columnId)}"] [data-list]`);
-
 /** The place to start from, or null on a board that wasn't come back to. */
 export function useSpot() {
   const { pathname, search } = useLocation();
@@ -21,21 +19,24 @@ export function useKeptSpot(root: RefObject<HTMLElement | null>, { address, star
   now.current = { address, opened };
   useLayoutEffect(() => {
     const board = root.current!;
-    const scroller = board.querySelector("[data-scroller]")!;
+    const scrollerNow = () => board.querySelector("[data-scroller]")!; // Another layout has another one.
     if (start) {
+      const scroller = scrollerNow();
       scroller.scrollLeft = start.left;
+      scroller.scrollTop = start.down ?? 0;
       for (const [id, [top]] of Object.entries(start.columns)) {
-        const list = listOf(board, id);
+        const list = board.querySelector(`[data-list="${CSS.escape(id)}"]`);
         if (list) list.scrollTop = top;
       }
       window.scrollTo({ top: start.top, behavior: "instant" });
     }
     const keep = () => {
-      const lists = Array.from(board.querySelectorAll<HTMLElement>("[data-column]"), (column) => [column.dataset.column!, column.querySelector("[data-list]")!] as const);
-      const columns: Spot["columns"] = Object.fromEntries(
-        lists.flatMap(([id, list]) => (list.scrollTop ? [[id, [Math.round(list.scrollTop), list.querySelectorAll("[data-card]").length]]] : [])),
-      );
-      keepSpot(now.current.address, { left: Math.round(scroller.scrollLeft), top: Math.round(scrollY), opened: now.current.opened, columns });
+      const scroller = scrollerNow();
+      const down = Math.round(scroller.scrollTop);
+      const lists = Array.from(board.querySelectorAll<HTMLElement>("[data-list]"), (list) => [list.dataset.list!, Math.round(list.scrollTop), list.querySelectorAll("[data-card]").length] as const);
+      const columns: Spot["columns"] = Object.fromEntries(lists.filter(([, top, drawn]) => top || (down && drawn)).map(([id, top, drawn]) => [id, [top, drawn]]));
+      const rows = board.querySelectorAll("[data-band]").length;
+      keepSpot(now.current.address, { left: Math.round(scroller.scrollLeft), top: Math.round(scrollY), opened: now.current.opened, columns, ...(down && { down, rows }) });
     };
     window.addEventListener("pagehide", keep);
     return () => {

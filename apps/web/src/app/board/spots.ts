@@ -7,11 +7,14 @@ let isOver = false;
 export type Spot = {
   /** Sideways, which on a phone is the column. */
   left: number;
+  /** How far a board that scrolls as a whole was, and how many of its rows were drawn. */
+  down?: number;
+  rows?: number;
   /** The page's own. */
   top: number;
   /** The hidden columns that were shown. */
   opened: string[];
-  /** By column: how far it was scrolled, and how many cards it had drawn by then. */
+  /** By column, or by cell with rows on: how far it was scrolled, and how many cards it had drawn by then. */
   columns: Record<string, [top: number, drawn: number]>;
 };
 

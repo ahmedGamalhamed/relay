@@ -6,9 +6,12 @@ import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { useApi, useWorkspace } from "../api";
 import { Board, fullScreen } from "../Board";
 import { AskFirst } from "../board/AskFirst";
+import { DisplayMenu } from "../board/DisplayMenu";
 import { FilterBar } from "../board/FilterBar";
 import { fromFilter } from "../board/filters";
+import { prefsPage } from "../board/prefs";
 import { useBoard } from "../board/useBoard";
+import { useDisplay } from "../board/useDisplay";
 import { useFilter } from "../board/useFilter";
 import { useOpenTicket } from "../board/useOpenTicket";
 import { boardColumns, boardError, boardPath, isMissing, SAME_PAGE, teamState, yourTeams, type BoardColumn } from "../logic";
@@ -48,6 +51,7 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
   const [busy, setBusy] = useState(false);
   const around = useApi<TeamAround>(`teams/${encodeURIComponent(teamKey)}?items=0`, { paused: busy });
   const { board, error: boardFailed, reload, ahead, isSaving: _, question, again, ...rest } = useBoard({ team: teamKey }, busy, filter.shown);
+  const display = useDisplay({ page: around.data && prefsPage(me.user.id, { team: around.data.team.id }), shared: true, manyRepos: me.repos.length > 1 });
   // Not while a move is being saved: the sidebar would be asked before the server knows of it.
   useKnownTeam(around.data && board && !ahead ? { ...around.data, items: board.cards } : null);
   useKeptFocus();
@@ -71,9 +75,10 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
       </PageHead>
       <ErrorNote message={error && boardError(error)} retry={retry} className="mb-6" />
       <FilterBar filter={filter} left={rest.left} again={again}>
+        <DisplayMenu display={display} shared />
         <Button className={`ml-auto ${touch}`} onClick={() => setAdding(board.columns.find(({ status }) => status === "backlog")!)}>Add work</Button>
       </FilterBar>
-      <Board {...rest} board={board} onClear={filter.clear} repos={me.repos.length > 1} onBusy={setBusy} onAdd={setAdding} beside={beside} />
+      <Board {...rest} board={board} onClear={filter.clear} display={display} teamId={team.id} onBusy={setBusy} onAdd={setAdding} beside={beside} />
       <AskFirst question={question} />
       {adding && <CaptureDialog adding teamId={team.id} column={adding} given={fromFilter(filter.filter)} onClose={() => setAdding(null)} />}
     </div>

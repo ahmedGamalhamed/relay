@@ -3,12 +3,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { atLeast, countLeft, foundTotal, leftBy, movedSince, totalOf, withClosed, withList, withMore } from "../apps/web/src/app/board/closed.ts";
 import { dropAt, scrollSpeed } from "../apps/web/src/app/board/drop.ts";
-import { chips, filterAt, fromFilter, fromIssuesTab, matches, queryOf, readFilter, toggled, writeFilter } from "../apps/web/src/app/board/filters.ts";
+import { chips, filterAt, fromFilter, fromIssuesTab, fromListTab, matches, queryOf, readFilter, toggled, writeFilter } from "../apps/web/src/app/board/filters.ts";
 import { boardAction, findTyped, isUndo, nextFocus, stillThere, type Action } from "../apps/web/src/app/board/keys.ts";
 import { askWords, keyMove, whereWords } from "../apps/web/src/app/board/moves.ts";
 import { cardClick, hasRoom, isCalled, isUnderneath, isUnderneathAsIs, openedOn, withTicket } from "../apps/web/src/app/board/open-ticket.ts";
 import { neighbours, sortCards, staysPut } from "../apps/web/src/app/board/order.ts";
 import { notMoved, settled, withPending, type Pending } from "../apps/web/src/app/board/pending.ts";
+import { firstPrefs, forgetPrefs, keepPrefs, orderNames, prefsPage, readPrefs, type Prefs } from "../apps/web/src/app/board/prefs.ts";
+import { dropChange, inRows, movedWords, rowChange, rowsOf } from "../apps/web/src/app/board/rows.ts";
 import { keepSpot, spotAt } from "../apps/web/src/app/board/spots.ts";
 import { draftOf, forgetDrafts, onDraft } from "../apps/web/src/app/drafts.ts";
 import { agoInWords, boardError, cardName, initials, opensCapture, stateWords } from "../apps/web/src/app/logic.ts";
@@ -252,6 +254,21 @@ test("a closed column takes a drop without a place on any board", () => {
   assert.deepEqual(dropAt({ x: 250, y: 95 }, columns, cardsIn, true), { columnId: "released", index: null });
 });
 
+test("with rows on dropAt gives the row and the place in its cell", () => {
+  const cell = (id: string, row: string | null, top: number, bottom: number, over = {}) => ({ ...box(id, 0, top, 100, bottom), row, ...over });
+  const heading = { ...box("next", 0, 0, 100, 40), unordered: true };
+  // The heading stays on top, and the first row is scrolled under it.
+  const cells = [heading, cell("next", "sam", -100, 200, { list: { top: -60, bottom: 200 } }), cell("next", null, 200, 300), cell("next", "ana", 300, 330, { unordered: true })];
+  const inCell = (_: string, row?: string | null) => (row === "sam" ? [box("a", 0, -50, 100, 30), box("b", 0, 50, 100, 90)] : []);
+  const at = (y: number) => dropAt({ x: 50, y }, cells, inCell, true);
+  assert.deepEqual(at(20), { columnId: "next", index: null }, "the heading: only the column");
+  assert.deepEqual(at(60), { columnId: "next", row: "sam", index: 1 });
+  assert.deepEqual(at(150), { columnId: "next", row: "sam", index: 2 });
+  assert.deepEqual(at(250), { columnId: "next", row: null, index: 0 });
+  assert.deepEqual(at(310), { columnId: "next", row: "ana", index: null }, "a collapsed row has no places");
+  assert.deepEqual(dropAt({ x: 50, y: 60 }, cells, inCell, false), { columnId: "next", row: "sam", index: null });
+});
+
 test("scrolling is faster near the edge, and there is none away from it", () => {
   assert.equal(scrollSpeed(300, 0, 600), 0);
   assert.ok(scrollSpeed(30, 0, 600) < 0 && scrollSpeed(570, 0, 600) > 0);
@@ -343,6 +360,24 @@ test("arrows skip empty columns and stop at the ends", () => {
   assert.equal(nextFocus(rows, "gone", "down"), "gone");
 });
 
+test("with rows on, arrows go down through the cells of a column, and sideways in the row", () => {
+  const rows = [[["a", "b"], [], ["x"]], [["c"], ["m"], []], [[], [], ["y", "z"]]];
+  const columns = [["a", "b", "c"], ["m"], ["x", "y", "z"]];
+  const from = (id: string, ...actions: Action[]) => actions.reduce((at, action) => nextFocus(columns, at, action, rows), id);
+  assert.deepEqual([from("b", "down"), from("c", "up"), from("c", "down"), from("x", "down")], ["c", "b", "c", "y"]);
+  assert.deepEqual([from("b", "right"), from("x", "left"), from("c", "right")], ["x", "a", "m"], "past an empty cell, in the same row");
+  assert.equal(from("m", "right"), "y", "nothing on that side in its row: the nearest row that has something, first below");
+  assert.equal(from("y", "left"), "m");
+  assert.equal(from("a", "left"), "a");
+});
+
+test("in the list, arrows go down past a heading, and sideways to another column", () => {
+  const columns = [["a", "b"], [], ["x", "y"]];
+  const from = (id: string, action: Action) => nextFocus([columns.flat()], id, action, [columns]);
+  assert.deepEqual([from("b", "down"), from("x", "up"), from("y", "down")], ["x", "b", "y"]);
+  assert.deepEqual([from("b", "right"), from("x", "left")], ["y", "a"]);
+});
+
 test("when the card that Tab goes to leaves the board, the one after it takes over", () => {
   const was = [["a", "b", "c"], ["x"]];
   assert.equal(stillThere(was, [["a", "c"], ["x", "b"]], "b"), "b", "it only moved");
@@ -417,6 +452,207 @@ test("the question before something is lost", () => {
   assert.deepEqual(ask([], ["ENG-36"], 1, "Built"), { title: "Change the repo of ENG-36?", text: "Its proof and merge are from the old repo and won't count here.", yes: "Change repo" });
   assert.deepEqual(ask([], ["A-1", "A-2"], 3), { title: "Change the repo of 3 tickets?", text: "2 of these have proof or a merge that won't count in the new repo.", yes: "Change repo" });
   assert.deepEqual(ask(["A-1"], ["A-1", "A-2"], 3), { title: "Move 3 tickets?", text: "1 of these has proof that will be cleared. 2 of these have proof or a merge that won't count in the new repo.", yes: "Move them" });
+});
+
+test("a ticket that loses its proof and its repo is asked about once, for both", () => {
+  assert.deepEqual(askWords({ asks: { verified: ["ENG-36"], repo: ["ENG-36"] }, many: 1, from: "Built" }), {
+    title: "Move ENG-36 out of Built?",
+    text: "Its proof and merge are from the old repo and won't count here.",
+    yes: "Move it",
+  });
+});
+
+// Rows
+
+const known = { people: new Map([["u2", "Sam"], ["u1", "ana"], ["u3", "Zoe"]]), repos: new Map([["r1", "web"], ["r2", "app"]]) };
+const brief = (rows: { key: string | null; name: string; cards: any[] }[]) => rows.map(({ key, name, cards }) => `${name} (${key}): ${ids(cards)}`);
+
+test("rows: names, order, counts, and none that are empty", () => {
+  const cards = [card("a", { assigneeId: "u2", priority: "low" }), card("b", { repoId: "r1", priority: "urgent" }), card("c", { assigneeId: "gone", repoId: "r9" }), card("d", { assigneeId: "u1", repoId: "r2", priority: "low" }), card("e", { assigneeId: "u2", repoId: "r2" })];
+  assert.deepEqual(brief(rowsOf(cards, "person", known)), ["ana (u1): d", "Sam (u2): a e", "Unknown (gone): c", "Nobody (null): b"]);
+  assert.deepEqual(brief(rowsOf(cards, "priority", known)), ["Urgent (urgent): b", "Low (low): a d", "No priority (null): c e"]);
+  assert.deepEqual(brief(rowsOf(cards, "repo", known)), ["app (r2): d e", "web (r1): b", "Unknown (r9): c", "No repo (null): a"]);
+  assert.deepEqual(rowsOf([], "person", known), []);
+  assert.deepEqual(brief(rowsOf(cards, "none", known)), [" (null): a b c d e"]);
+});
+
+test("each row has a cell per column, in the column's order, also an empty one", () => {
+  const [one, two, three] = [card("a", { assigneeId: "u2" }), card("b"), card("c", { assigneeId: "u2" })];
+  const four = card("x", { assigneeId: "u1", columnId: "active", status: "active" });
+  const rows = inRows([on("next", [one, two, three]), on("active", [four])], "person", known);
+  assert.deepEqual(rows.map(({ name, cards, lists }) => [name, cards.length, ...lists.map(({ cards }) => ids(cards))]), [["ana", 1, "", "x"], ["Sam", 2, "a c", ""], ["Nobody", 1, "b", ""]]);
+});
+
+test("a drop in another row changes that too, and Nobody clears it", () => {
+  assert.deepEqual([rowChange("person", "u1"), rowChange("person", null)], [{ assigneeId: "u1" }, { assigneeId: null }]);
+  assert.deepEqual([rowChange("repo", "r1"), rowChange("repo", null), rowChange("priority", "high")], [{ repoId: "r1" }, { repoId: null }, { priority: "high" }]);
+  assert.deepEqual(rowChange("none", null), {});
+});
+
+const boardOf = ["next", "active", "built"].map((id) => ({ id, name: id.toUpperCase(), status: id, hidden: false })) as any[];
+const drop = (moving: any, target: any, cell: any[], over = {}) => dropChange(moving, target, { columns: boardOf, cell, by: "person", names: known, shared: true, ...over });
+
+test("what a drop changes with rows on: the column, the place in the cell, the row, or all of them", () => {
+  const mine = ["s1", "s2"].map((id) => card(id, { assigneeId: "u2" }));
+  const other = card("x", { assigneeId: "u1" });
+  assert.deepEqual(drop(other, { columnId: "next", row: "u2", index: 1 }, mine), { columnId: "next", at: { after: "s1", before: "s2" }, assigneeId: "u2" });
+  assert.deepEqual(drop(other, { columnId: "active", row: null, index: 0 }, []), { columnId: "active", assigneeId: null }, "an empty cell has no neighbours: the top of the column");
+  assert.deepEqual(drop(other, { columnId: "next", row: null, index: 0 }, []), { assigneeId: null }, "and in its own column the place stays");
+  assert.deepEqual(drop(other, { columnId: "next", row: "u2", index: null }, mine), { assigneeId: "u2" }, "a collapsed row");
+  assert.deepEqual(drop(other, { columnId: "active", row: "u2", index: null }, []), { columnId: "active", assigneeId: "u2" });
+  assert.deepEqual(drop(other, { columnId: "active", index: null }, []), { columnId: "active" }, "a heading, or a hidden column: the row stays");
+  assert.deepEqual(drop(other, { columnId: "active", row: null, index: null }, [], { shared: false }), { status: "active", assigneeId: null });
+  assert.deepEqual(drop(mine[0], { columnId: "next", row: "u2", index: 2 }, mine), { columnId: "next", at: { after: "s2" } });
+});
+
+test("a drop in the same cell and place changes nothing, and some rows take nothing", () => {
+  const mine = ["s1", "s2"].map((id) => card(id, { assigneeId: "u2" }));
+  assert.deepEqual([0, 1].map((index) => drop(mine[0], { columnId: "next", row: "u2", index }, mine)), [null, null]);
+  assert.equal(drop(mine[0], { columnId: "next", row: "u2", index: null }, mine), null);
+  assert.equal(drop(mine[0], { columnId: "next", index: null }, mine), null, "its own heading");
+  assert.equal(drop(mine[0], { columnId: "active", row: "gone", index: 0 }, []), null, "someone who left");
+  assert.equal(drop(mine[0], { columnId: "next", row: null, index: 0 }, [], { by: "priority" }), null, "it has no priority already");
+  assert.equal(drop(card("p", { priority: "low" }), { columnId: "next", row: null, index: 0 }, [], { by: "priority" }), null, "a priority can't be taken away");
+  // What is in such a row can still go to another column.
+  const theirs = card("g", { assigneeId: "gone" });
+  assert.deepEqual(drop(theirs, { columnId: "active", row: "gone", index: 0 }, []), { columnId: "active" });
+});
+
+test("without rows a drop is what it was", () => {
+  const list = [a, b, c];
+  const plain = (target: any, over = {}) => drop(b, target, list, { by: "none", ...over });
+  assert.deepEqual(plain({ columnId: "next", index: 3 }), { columnId: "next", at: { after: "c" } });
+  assert.deepEqual([plain({ columnId: "next", index: 1 }), plain({ columnId: "next", index: null })], [null, null]);
+  assert.deepEqual(plain({ columnId: "active", index: null }, { shared: false }), { status: "active" });
+});
+
+test("the message says the column and the row that changed", () => {
+  const says = (to: string | null, row?: [any, string | null]) => movedWords("ENG-4", to, row && { by: row[0], key: row[1], names: known });
+  assert.equal(says("Active, 2 of 5"), "Moved ENG-4 to Active, 2 of 5.");
+  assert.equal(says("Active", ["person", "u2"]), "Moved ENG-4 to Active and assigned it to Sam.");
+  assert.equal(says("Active", ["person", null]), "Moved ENG-4 to Active and unassigned it.");
+  assert.equal(says(null, ["person", "u2"]), "Assigned ENG-4 to Sam.");
+  assert.equal(says(null, ["person", null]), "Unassigned ENG-4.");
+  assert.equal(says("Active", ["priority", "high"]), "Moved ENG-4 to Active and set its priority to high.");
+  assert.equal(says(null, ["priority", "high"]), "Set the priority of ENG-4 to high.");
+  assert.equal(says(null, ["repo", "r2"]), "Changed the repo of ENG-4 to app.");
+  assert.equal(says("Active", ["repo", null]), "Moved ENG-4 to Active and took it out of its repo.");
+  assert.equal(says(null, ["repo", null]), "Took ENG-4 out of its repo.");
+});
+
+test("a drop in another row and column is saved as one change, seen where it was dropped, and undone as one", async () => {
+  const { done, ticket, first } = await samsTeams();
+  const { user } = await done("me");
+  const people = { people: new Map([[user.id, "Sam"]]), repos: new Map<string, string>() };
+  const [mine, theirs, second, moving] = [(await ticket("Mine", { status: "active", assigneeId: user.id })).id, (await ticket("Theirs", { status: "active" })).id, (await ticket("Second", { status: "active", assigneeId: user.id })).id, (await ticket("Moving")).id];
+  const look = async () => {
+    const board = await done("board?team=SAM");
+    const lists = board.columns.map((column: any) => ({ column, cards: board.cards.filter((one: any) => one.columnId === column.id) }));
+    return { ...board, sam: inRows(lists, "person", people).find(({ key }) => key === user.id)!.lists.find(({ column }) => column.status === "active")!.cards, lists };
+  };
+  const before = await look();
+  assert.deepEqual(ids(before.sam), ids([{ id: second }, { id: mine }]), "with a ticket of nobody between them in the column");
+  const active = `col_${first}_active`;
+  const change = dropChange(before.cards.find(({ id }: any) => id === moving), { columnId: active, row: user.id, index: 1 }, { columns: before.columns, cell: before.sam, by: "person", names: people, shared: true })!;
+  assert.deepEqual(change, { columnId: active, at: { after: second, before: mine }, assigneeId: user.id });
+  const { undo, asks } = await done("work/change", "POST", { ids: [moving], ...change });
+  assert.equal(asks, undefined);
+  const after = await look();
+  assert.equal(ids(after.sam), [second, moving, mine].join(" "));
+  assert.equal(ids(after.cards.filter(({ columnId }: any) => columnId === active)), [second, moving, theirs, mine].join(" "));
+  // An empty cell: the row changes, and the place in the column doesn't.
+  const alone = dropChange(after.cards.find(({ id }: any) => id === moving), { columnId: active, row: null, index: 0 }, { columns: after.columns, cell: [], by: "person", names: people, shared: true })!;
+  assert.deepEqual(alone, { assigneeId: null });
+  await done("work/undo", "POST", { undo });
+  const back = (await look()).cards.find(({ id }: any) => id === moving);
+  assert.deepEqual([back.status, back.assigneeId], ["next", null]);
+});
+
+// Display
+
+/** Puts this in place of the browser's storage. */
+const withLocal = (storage: () => unknown) => Object.defineProperty(globalThis, "localStorage", { configurable: true, get: storage });
+function localItems() {
+  const items = new Map<string, string>();
+  withLocal(() => ({ getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => void items.set(key, value), removeItem: (key: string) => void items.delete(key) }));
+  return items;
+}
+const START: Prefs = { layout: "board", order: "shared", rows: "none", show: ["type", "priority", "person"], collapsed: [] };
+
+test("prefs for one page don't change another's, and a broken one falls back", () => {
+  const items = localItems();
+  const [mine, other] = [prefsPage("usr_1", { team: "team_1" }), prefsPage("usr_1", { repo: "team_1" })];
+  keepPrefs(mine, { layout: "list" });
+  keepPrefs(mine, { rows: "person", collapsed: ["person:u2"] });
+  assert.deepEqual(readPrefs(mine, START), { ...START, layout: "list", rows: "person", collapsed: ["person:u2"] });
+  assert.deepEqual(readPrefs(other, START), START);
+  assert.deepEqual(readPrefs(prefsPage("usr_2", { team: "team_1" }), START), START, "another account on this computer");
+  const [key, text] = [...items][0];
+  assert.equal(items.size, 1);
+  // Only what was chosen is kept, so a later repo still shows by itself.
+  assert.deepEqual(readPrefs(mine, { ...START, show: ["repo"] }).show, ["repo"]);
+  for (const [name, broken] of Object.entries({ layout: "grid", rows: "project", order: 3, show: "type", collapsed: [1, {}] })) {
+    items.set(key, text.replace(/\{.*\}/, JSON.stringify({ layout: "list", rows: "person", order: "newest", show: ["repo"], collapsed: [], [name]: broken })));
+    assert.deepEqual(readPrefs(mine, START), { layout: "list", rows: "person", order: "newest", show: ["repo"], collapsed: [], ...(name !== "collapsed" && { [name]: START[name as keyof Prefs] }) }, name);
+  }
+  items.set(key, text.replace(/\{.*\}/, JSON.stringify({ show: ["project", "repo", "repo"] })));
+  assert.deepEqual(readPrefs(mine, START).show, ["repo"]);
+});
+
+test("the prefs of the last pages are kept, and signing out leaves none", () => {
+  const items = localItems();
+  for (let i = 0; i < 80; i++) keepPrefs(prefsPage("usr_1", { repo: `r${i}` }), { layout: "list" });
+  assert.equal(readPrefs(prefsPage("usr_1", { repo: "r79" }), START).layout, "list");
+  assert.equal(readPrefs(prefsPage("usr_1", { repo: "r0" }), START).layout, "board");
+  assert.ok([...items.values()][0].length < 5000);
+  keepPrefs(prefsPage("usr_1", { repo: "r79" }), { collapsed: Array.from({ length: 500 }, (_, i) => `person:u${i}`) });
+  assert.equal(readPrefs(prefsPage("usr_1", { repo: "r79" }), START).collapsed.length, 100);
+  forgetPrefs();
+  assert.equal(items.size, 0);
+});
+
+test("a browser that refuses storage has the first settings", () => {
+  withLocal(() => {
+    throw new Error("The operation is insecure.");
+  });
+  const page = prefsPage("usr_1", { team: "team_1" });
+  keepPrefs(page, { layout: "list" });
+  assert.deepEqual(readPrefs(page, START), START);
+  forgetPrefs();
+  for (const value of ["{", "null", "{}", '["x"]', '[["usr_1/team/team_1",null]]']) {
+    withLocal(() => ({ getItem: () => value, setItem: () => assert.fail("full") }));
+    assert.deepEqual(readPrefs(page, START), START, value);
+    keepPrefs(page, { layout: "list" });
+  }
+});
+
+test("without a shared order the board starts by last updated", () => {
+  localItems();
+  assert.deepEqual(firstPrefs({ shared: true, manyRepos: false }), START);
+  const first = firstPrefs({ shared: false, manyRepos: true });
+  assert.deepEqual([first.order, first.show], ["updated", ["type", "priority", "person", "repo"]]);
+  // It was one team's board when this was chosen.
+  const page = prefsPage("usr_1", { repo: "r1" });
+  keepPrefs(page, { order: "shared" });
+  assert.equal(readPrefs(page, first).order, "updated");
+  assert.equal(readPrefs(page, START).order, "shared");
+});
+
+test("with one team the order is called Your order", () => {
+  assert.deepEqual(orderNames({ shared: true, manyTeams: false }), [["shared", "Your order"], ["priority", "Priority"], ["newest", "Newest"], ["updated", "Last updated"]]);
+  assert.deepEqual(orderNames({ shared: true, manyTeams: true })[0], ["shared", "Your team's order"]);
+  assert.deepEqual(orderNames({ shared: false, manyTeams: true }).map(([order]) => order), ["priority", "newest", "updated"]);
+});
+
+test("a repo's old List tab is its page without a tab", () => {
+  assert.equal(fromListTab("?tab=list&find=csv&ticket=ENG-1"), "?find=csv&ticket=ENG-1");
+  assert.equal(fromListTab("?tab=list"), "");
+  for (const other of ["", "?tab=github", "?find=list"]) assert.equal(fromListTab(other), null);
+});
+
+test("a card's name leaves out what isn't shown on it", () => {
+  const one = card("eng-42", { title: "Password reset", priority: "high" });
+  assert.equal(cardName({ ...one, type: "", priority: null }, {}), "ENG-42 Password reset");
 });
 
 // Filters and Find

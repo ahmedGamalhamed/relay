@@ -114,3 +114,12 @@ export function fromIssuesTab(search: string): string | null {
   params.delete("tab");
   return `?${writeFilter(params, { ...readFilter(params, true), type: ["issue"] }, true)}`;
 }
+
+/** The same for a repo's List tab, which is a layout of its board now. */
+export function fromListTab(search: string): string | null {
+  const params = new URLSearchParams(search);
+  if (params.get("tab") !== "list") return null;
+  params.delete("tab");
+  const query = params.toString();
+  return query && `?${query}`;
+}

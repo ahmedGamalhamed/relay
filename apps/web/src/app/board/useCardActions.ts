@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent, type RefObje
 import { columnOn, type BoardColumn } from "../logic";
 import type { Card } from "../types";
 import type { MenuPage } from "./CardMenu";
-import { boardAction, closesTicket, keysAreTaken, nextFocus } from "./keys";
+import { boardAction, closesTicket, keysAreTaken, type Action } from "./keys";
 import type { Anchor } from "./Menu";
 import { keyMove, type List } from "./moves";
 import { cardAt, type useCardFocus } from "./useCardFocus";
@@ -13,9 +13,10 @@ type Options = Pick<ReturnType<typeof useKeyRun>, "go" | "endNow"> & Pick<Return
   root: RefObject<HTMLElement | null>;
   columns: BoardColumn[];
   cards: Card[];
-  /** The columns as they are shown, and the ids of their cards. */
-  shown: List[];
-  rows: string[][];
+  /** The columns as they are shown for a card: with rows on, the cells of its row. */
+  listsAround: (card: Card) => List[];
+  /** The card that an arrow goes to from this one. */
+  nextTo: (id: string, action: Action) => string;
   /** The ids of all cards of a column, with those that a filter hides. */
   whole: Map<string, string[]>;
   hasOrder: (columnId: string) => boolean;
@@ -25,7 +26,7 @@ type Options = Pick<ReturnType<typeof useKeyRun>, "go" | "endNow"> & Pick<Return
   closeTicket: (() => void) | null;
 };
 
-export function useCardActions({ root, columns, cards, shown, rows, whole, hasOrder, isDragging, onBusy, closeTicket, go, endNow, follow, goTo }: Options) {
+export function useCardActions({ root, columns, cards, listsAround, nextTo, whole, hasOrder, isDragging, onBusy, closeTicket, go, endNow, follow, goTo }: Options) {
   const [menu, setMenu] = useState<{ id: string; start: MenuPage; at: Anchor } | null>(null);
   const openMenu = useCallback((id: string, start: MenuPage, at: Anchor) => {
     endNow();
@@ -80,13 +81,13 @@ export function useCardActions({ root, columns, cards, shown, rows, whole, hasOr
     } else if (action.startsWith("move")) {
       event.preventDefault();
       const columnId = columnOn(card, columns)!.id;
-      const spot = keyMove(action, id, { shown, whole: whole.get(columnId) ?? [], ordered: hasOrder(columnId) });
+      const spot = keyMove(action, id, { shown: listsAround(card), whole: whole.get(columnId) ?? [], ordered: hasOrder(columnId) });
       if (!spot) return;
       onBusy(true);
       go({ id, ...spot });
     } else if (action === "up" || action === "down" || action === "left" || action === "right") {
       event.preventDefault();
-      goTo(nextFocus(rows, id, action));
+      goTo(nextTo(id, action));
     }
   };
   useEffect(() => {

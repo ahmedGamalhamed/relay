@@ -6,8 +6,8 @@ import type { Question } from "./changes.ts";
 import type { Action } from "./keys.ts";
 import { neighbours } from "./order.ts";
 
-/** A column with its cards as they are shown. */
-export type List = { column: BoardColumn; cards: Card[] };
+/** A column with its cards as they are shown, or with rows on one of its cells, with the row's name. */
+export type List = { column: BoardColumn; cards: Card[]; row?: string };
 /** Without `at`, the top of a column that it comes to. */
 export type Spot = { columnId: string; at?: Neighbours };
 
@@ -35,17 +35,19 @@ export function keyMove(action: Action, id: string, { shown, whole, ordered }: {
 }
 
 /** "Active, 2 of 5". `index` is a place in the list as it is shown, with the moving cards still in it. Null: it has no order. */
-export function whereWords({ column, cards }: List, index: number | null, moving: Set<string>, isFiltered = false): string {
-  if (index === null || isFiltered) return column.name; // Among only some of the cards, a place says little.
+export function whereWords({ column, cards, row }: List, index: number | null, moving: Set<string>, isFiltered = false): string {
+  const name = row === undefined ? column.name : `${column.name}, ${row}`;
+  if (index === null || isFiltered) return name; // Among only some of the cards, a place says little.
   const stay = (some: Card[]) => some.filter(({ id }) => !moving.has(id)).length;
-  return `${column.name}, ${stay(cards.slice(0, index)) + 1} of ${stay(cards) + 1}`;
+  return `${name}, ${stay(cards.slice(0, index)) + 1} of ${stay(cards) + 1}`;
 }
 
 /** What to ask before proof or a merge is lost. */
 export function askWords({ asks: { verified, repo }, many, from }: Pick<Question, "asks" | "many" | "from">): { title: string; text: string; yes: string } {
   if (many === 1) {
-    if (verified.length) return { title: `Move ${verified[0]}${from ? ` out of ${from}` : ""}?`, text: "Its proof will be cleared.", yes: "Move it" };
-    return { title: `Change the repo of ${repo[0]}?`, text: "Its proof and merge are from the old repo and won't count here.", yes: "Change repo" };
+    const fromOldRepo = "Its proof and merge are from the old repo and won't count here.";
+    if (verified.length) return { title: `Move ${verified[0]}${from ? ` out of ${from}` : ""}?`, text: repo.length ? fromOldRepo : "Its proof will be cleared.", yes: "Move it" };
+    return { title: `Change the repo of ${repo[0]}?`, text: fromOldRepo, yes: "Change repo" };
   }
   const have = (numbers: string[]) => `${numbers.length} of these ${numbers.length === 1 ? "has" : "have"}`;
   const text = [

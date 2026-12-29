@@ -1,17 +1,18 @@
 // Above a board or a list: Find, the menu with the filters, and what is on now, with how many tickets that leaves.
 import { FILTER_LIMITS, PRIORITIES, WORK_TYPES } from "@relay/shared";
 import { Bot, ListFilter, Search, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { Button, buttonClass, dimmed, touch } from "../../components/ui/Button";
 import { Input } from "../../components/ui/controls";
-import { useAction, useWorkspace } from "../api";
+import { useAction } from "../api";
 import { PriorityMark, TypeIcon } from "./Card";
 import { atLeast, type countLeft } from "./closed";
-import { chips, choiceName, choiceTitles, queryOf, toggled, type Choice, type Names } from "./filters";
+import { chips, choiceName, choiceTitles, queryOf, toggled, type Choice } from "./filters";
 import { boardAction, keysAreTaken } from "./keys";
 import { Menu, type Anchor, type Item } from "./Menu";
 import type { BoardFilter } from "./useFilter";
+import { useNames } from "./useNames";
 
 /** The card that Tab goes to, or the board itself when it has none. */
 const focusBoard = () => (document.querySelector<HTMLElement>('[data-card][tabindex="0"]') ?? document.querySelector<HTMLElement>("[data-scroller]"))?.focus();
@@ -31,11 +32,10 @@ type Props = {
 };
 
 export function FilterBar({ filter: { filter, change, find, keep, clear }, left, again, onRepo = false, children }: Props) {
-  const { me } = useWorkspace();
   const field = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const [menu, setMenu] = useState<Anchor | null>(null);
-  const names = useMemo<Names>(() => ({ people: new Map(me.members.flatMap(({ user }) => (user ? [[user.id, user.name]] : []))), repos: new Map(me.repos.map(({ id, name }) => [id, name])) }), [me.members, me.repos]);
+  const names = useNames();
   const on = chips(filter, names);
 
   useEffect(() => {
@@ -119,7 +119,7 @@ export function FilterBar({ filter: { filter, change, find, keep, clear }, left,
             setMenu({ left, top, bottom });
           }}
         >
-          <ListFilter aria-hidden className="size-4 text-muted" />Filter
+          <ListFilter aria-hidden className="size-4 text-muted" /><span className="max-sm:sr-only">Filter</span>
         </Button>
         {children}
       </div>

@@ -45,7 +45,7 @@ export function useOpenCard({ root, cards, ticket, stop, follow }: Options) {
     if (was.isOpen === isOpen) return;
     const now = held !== null && before !== null ? find(held) : null;
     if (now) {
-      now.closest("[data-list]")!.scrollTop += now.getBoundingClientRect().top - before!;
+      now.closest("[data-scrolls]")!.scrollTop += now.getBoundingClientRect().top - before!;
       now.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
     }
     if (!isOpen) follow(was.id ?? stop ?? "");

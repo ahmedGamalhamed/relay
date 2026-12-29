@@ -9,26 +9,26 @@ export const cardAt = (element: Element | null) => element?.closest("li")?.query
 type Options = {
   root: RefObject<HTMLElement | null>;
   /** The ids of the cards, by column, as they are shown. */
-  rows: string[][];
-  /** Where a card is, also one that isn't shown. */
-  columnOf: (id: string) => string | undefined;
+  columns: string[][];
+  /** What stands for a card that isn't shown, as a selector: the name of its hidden column, or of its collapsed row. */
+  standsFor: (id: string) => string | null;
   /** A card is being moved by key, and has to stay in view. */
   isMoving: boolean;
 };
 
-export function useCardFocus({ root, rows, columnOf, isMoving }: Options) {
+export function useCardFocus({ root, columns, standsFor, isMoving }: Options) {
   const [current, setCurrent] = useState<string | null>(null); // The card that had focus last.
   const [following, setFollowing] = useState<string | null>(null);
-  const was = useRef(rows);
-  const stop = stillThere(was.current, rows, current);
+  const was = useRef(columns);
+  const stop = stillThere(was.current, columns, current);
   useEffect(() => {
-    if (current && stop === current) was.current = rows;
+    if (current && stop === current) was.current = columns;
   });
 
-  /** Puts focus on a card, or on what stands for it: the name of the hidden column it is in, or else the card nearest to it. */
+  /** Puts focus on a card, or on what stands for it, or else on the card nearest to it. */
   function focusOn(id: string) {
-    const places = [`[data-card="${CSS.escape(id)}"]`, `button[data-drop="${CSS.escape(columnOf(id) ?? "")}"]`, `[data-card="${CSS.escape(stop ?? "")}"]`, "[data-scroller]"];
-    const place = places.map((which) => root.current!.querySelector<HTMLElement>(which)).find(Boolean)!;
+    const places = [`[data-card="${CSS.escape(id)}"]`, standsFor(id), `[data-card="${CSS.escape(stop ?? "")}"]`, "[data-scroller]"];
+    const place = places.map((which) => which && root.current!.querySelector<HTMLElement>(which)).find(Boolean) as HTMLElement;
     place.focus({ preventScroll: true });
     // Someone who used a mouse or a finger keeps the part of the board that they were looking at.
     if (place.matches(":focus-visible")) place.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
@@ -39,8 +39,9 @@ export function useCardFocus({ root, rows, columnOf, isMoving }: Options) {
     setFollowing(null);
     const active = document.activeElement;
     const isLost = active === document.body;
-    // Not when the person has moved on. A drop in a hidden column leaves focus on its name.
-    if (following) (isLost || active?.matches("button[data-drop]")) && focusOn(following);
+    // Not when the person has moved on. A drop in a hidden column or a collapsed row leaves focus on its name, and the button
+    // for more tickets moves down with them.
+    if (following) (isLost || active?.matches("button[data-drop], [data-row-name], [data-more] *")) && focusOn(following);
     else if (focused && (isLost || isMoving)) focusOn(focused);
   });
 

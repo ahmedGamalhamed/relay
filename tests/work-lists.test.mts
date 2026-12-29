@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { backlogOf, clock, latestOf, reasonWords, stateWords, verdictWords, workPath } from "../apps/web/src/app/logic.ts";
+import { backlogOf, clock, reasonWords, stateWords, verdictWords, workPath } from "../apps/web/src/app/logic.ts";
 import { withPending } from "../apps/web/src/app/board/pending.ts";
 import type { Card } from "../apps/web/src/app/types.ts";
 import { checkWords, readProof } from "../apps/web/src/lib/proof.ts";
@@ -892,11 +892,4 @@ test("Home can show a reply from before Backlog, which an old Worker sends durin
   const { backlog, backlogByRepo, ...oldHome } = home;
   assert.equal(backlogOf(oldHome), null);
   assert.equal(workPath({ id: "wrk_1" }), "/app/work/wrk_1");
-});
-
-test("a list says when it has only the latest finished tickets", () => {
-  assert.equal(latestOf({ shown: 50, loaded: 50, all: 60 }), "the latest 50 of 60");
-  // With a filter on, older ones can match too.
-  assert.equal(latestOf({ shown: 3, loaded: 50, all: 60 }), "from the latest 50 of 60");
-  assert.equal(latestOf({ shown: 50, loaded: 50, all: 50 }), null);
 });

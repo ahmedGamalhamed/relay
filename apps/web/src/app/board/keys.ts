@@ -53,15 +53,25 @@ export const keysAreTaken = (target: EventTarget | null) =>
 export const closesTicket = (target: EventTarget | null) =>
   !document.querySelector("dialog[open]") && ((target instanceof Element && target.closest("[data-panel]") !== null) || !keysAreTaken(target));
 
-/** The card that an arrow goes to, from the ids of the cards by column. Sideways it stays as far down as the column goes. */
-export function nextFocus(columns: string[][], from: string, action: Action): string {
-  const column = columns.findIndex((ids) => ids.includes(from));
-  if (column < 0) return from;
-  const at = columns[column].indexOf(from);
-  if (action === "up" || action === "down") return columns[column][action === "up" ? at - 1 : at + 1] ?? from;
+/**
+ * The card that an arrow goes to. `stacks` are the ids of the cards that are below each other, which up and down go through:
+ * a column with all its rows, or a whole list. `rows` are the ids by row and then by column, for left and right. Those stay as
+ * far down as the cell goes, and in the row, unless it has nothing on that side. Else some columns couldn't be reached.
+ */
+export function nextFocus(stacks: string[][], from: string, action: Action, rows: string[][][] = [stacks]): string {
+  if (action === "up" || action === "down") {
+    const stack = stacks.find((ids) => ids.includes(from)) ?? [];
+    return stack[stack.indexOf(from) + (action === "up" ? -1 : 1)] ?? from;
+  }
   if (action !== "left" && action !== "right") return from;
-  const beside = action === "left" ? columns.slice(0, column).reverse() : columns.slice(column + 1);
-  const next = beside.find((ids) => ids.length);
+  const row = rows.findIndex((cells) => cells.some((ids) => ids.includes(from)));
+  if (row < 0) return from;
+  const column = rows[row].findIndex((ids) => ids.includes(from));
+  const at = rows[row][column].indexOf(from);
+  const onThatSide = (cells: string[][]) => (action === "left" ? cells.slice(0, column).reverse() : cells.slice(column + 1));
+  const nearest = [rows[row], ...rows.slice(row + 1), ...rows.slice(0, row).reverse()].map(onThatSide);
+  const inRow = nearest[0].find((ids) => ids.length);
+  const next = inRow ?? nearest[0].map((_, away) => nearest.find((cells) => cells[away].length)?.[away]).find(Boolean);
   return next ? next[Math.min(at, next.length - 1)] : from;
 }
 

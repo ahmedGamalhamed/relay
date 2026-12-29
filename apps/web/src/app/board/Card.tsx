@@ -1,9 +1,10 @@
 // A ticket on the board. Everything it shows comes in as plain values, so that it's only drawn again when one changes.
 import { Ban, Bot, CircleDot, CircleQuestionMark, Ellipsis, Lightbulb, Minus, ShieldCheck, Sparkles, SquareCheck } from "lucide-react";
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { Link } from "react-router";
 import { capitalize, cardName, initials, stateWords, workPath } from "../logic";
 import type { CardState, Card as Ticket } from "../types";
+import type { Shown } from "./prefs";
 import { onTicketClick, type OpenTicket } from "./useOpenTicket";
 
 const types = { task: SquareCheck, issue: CircleDot, idea: Lightbulb, feature: Sparkles };
@@ -54,11 +55,13 @@ export function StateLine({ state, now }: { state: CardState; now: number }) {
   );
 }
 
-type Props = {
+export type CardProps = {
   card: Ticket;
-  /** The assignee's name. */
+  /** The assignee's name, and the repo's, when they are shown. */
   person?: string;
   repo?: string;
+  /** What the person wants to see on cards. Always the same list until they change it. */
+  show: Shown[];
   /** For how long ago an agent claimed it. The same for every card that doesn't say so. */
   now: number;
   /** Its copy is under the pointer. */
@@ -81,11 +84,19 @@ const unclipped = "[&_svg]:overflow-visible";
 const beside = "group-hover:pr-6 group-focus-within:pr-6 max-md:pr-7 any-pointer-coarse:pr-7";
 const onDemand = "text-transparent group-hover:text-muted group-focus-within:text-muted max-md:text-muted any-pointer-coarse:text-muted";
 
+type ShellProps = CardProps & {
+  /** For the link, and for the button of the menu. */
+  className: string;
+  menuClass: string;
+  children: ReactNode;
+};
+
 /**
  * A link to the ticket, that can be dragged, and a button for its menu. The link's label has what the marks say, so nothing
  * inside is read out.
  */
-export const Card = memo(function Card({ card, person, repo, now, lifted, isStop, isMenuOpen, isOpen, onOpen, onMenu }: Props) {
+export function TicketShell({ card, person, repo, show, now, isStop, isMenuOpen, isOpen, lifted, onOpen, onMenu, className, menuClass, children }: ShellProps) {
+  const shown = { ...card, type: show.includes("type") ? card.type : "", priority: show.includes("priority") ? card.priority : null };
   return (
     <div className="group relative">
       <Link
@@ -95,18 +106,10 @@ export const Card = memo(function Card({ card, person, repo, now, lifted, isStop
         data-card={card.id}
         aria-current={isOpen || undefined}
         onClick={(event) => onTicketClick(event, card, onOpen)}
-        aria-label={cardName(card, { person, repo }, now)}
-        className={`${unclipped} grid min-w-0 cursor-pointer gap-1.5 rounded-lg border bg-raised px-3 py-2.5 select-none [-webkit-touch-callout:none] [-webkit-user-drag:none] transition-colors hover:border-faint focus-visible:-outline-offset-2 ${isMenuOpen || isOpen ? "border-faint" : "border-line"} ${lifted ? "opacity-35" : ""}`}
+        aria-label={cardName(shown, { person, repo }, now)}
+        className={`${unclipped} min-w-0 cursor-pointer select-none [-webkit-touch-callout:none] [-webkit-user-drag:none] transition-colors focus-visible:-outline-offset-2 ${className} ${lifted ? "opacity-35" : ""}`}
       >
-        <span className={`flex min-h-5 items-center gap-1.5 text-xs text-faint ${isMenuOpen ? "pr-6" : beside}`}>
-          <TypeIcon type={card.type} />
-          <span className="mr-auto whitespace-nowrap">{card.number}</span>
-          {card.priority && <span className="text-muted"><PriorityMark priority={card.priority} /></span>}
-          {person && <Avatar name={person} />}
-        </span>
-        <span className="line-clamp-3 text-sm leading-snug font-medium wrap-anywhere">{card.title}</span>
-        {repo && <span className="truncate text-xs text-faint">{repo}</span>}
-        {card.state && <StateLine state={card.state} now={now} />}
+        {children}
       </Link>
       <button
         type="button"
@@ -115,10 +118,31 @@ export const Card = memo(function Card({ card, person, repo, now, lifted, isStop
         aria-expanded={isMenuOpen}
         tabIndex={isStop ? 0 : -1}
         onClick={(event) => onMenu(card.id, event.currentTarget)}
-        className={`${unclipped} absolute top-1.5 right-1.5 flex size-7 cursor-pointer items-center justify-center rounded-md transition-colors hover:text-fg focus-visible:-outline-offset-2 max-md:top-0 max-md:right-0 max-md:size-11 any-pointer-coarse:top-0 any-pointer-coarse:right-0 any-pointer-coarse:size-11 ${isMenuOpen ? "text-fg" : onDemand}`}
+        className={`${unclipped} absolute flex cursor-pointer items-center justify-center rounded-md transition-colors hover:text-fg focus-visible:-outline-offset-2 ${menuClass} ${isMenuOpen ? "text-fg" : onDemand}`}
       >
         <Ellipsis aria-hidden className="size-4" />
       </button>
     </div>
+  );
+}
+
+export const Card = memo(function Card(props: CardProps) {
+  const { card, person, repo, show, now, isMenuOpen, isOpen } = props;
+  return (
+    <TicketShell
+      {...props}
+      className={`grid gap-1.5 rounded-lg border bg-raised px-3 py-2.5 hover:border-faint ${isMenuOpen || isOpen ? "border-faint" : "border-line"}`}
+      menuClass="top-1.5 right-1.5 size-7 max-md:top-0 max-md:right-0 max-md:size-11 any-pointer-coarse:top-0 any-pointer-coarse:right-0 any-pointer-coarse:size-11"
+    >
+      <span className={`flex min-h-5 items-center gap-1.5 text-xs text-faint ${isMenuOpen ? "pr-6" : beside}`}>
+        {show.includes("type") && <TypeIcon type={card.type} />}
+        <span className="mr-auto whitespace-nowrap">{card.number}</span>
+        {card.priority && show.includes("priority") && <span className="text-muted"><PriorityMark priority={card.priority} /></span>}
+        {person && <Avatar name={person} />}
+      </span>
+      <span className="line-clamp-3 text-sm leading-snug font-medium wrap-anywhere">{card.title}</span>
+      {repo && <span className="truncate text-xs text-faint">{repo}</span>}
+      {card.state && <StateLine state={card.state} now={now} />}
+    </TicketShell>
   );
 });

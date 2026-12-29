@@ -128,13 +128,6 @@ export const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.
 /** Where a ticket's page is. An old Worker's ticket has no number until the next start. */
 export const workPath = ({ id, number }: { id: string; number?: string | null }) => `/app/work/${number ?? id}`;
 
-/**
- * What a list says when it was sent only the latest tickets of a finished status. `shown` are those that the filters
- * leave, and older ones could match them too.
- */
-export const latestOf = ({ shown, loaded, all }: { shown: number; loaded: number; all: number }) =>
-  all > loaded ? `${shown < loaded ? "from the" : "the"} latest ${loaded} of ${all}` : null;
-
 /** The repos with tickets in Backlog, and how many. Null from an old Worker, which doesn't say. */
 export const backlogOf = <T extends { id: string }>({ repos, backlogByRepo: counts }: { repos: T[]; backlogByRepo?: Record<string, number> }) =>
   counts ? repos.flatMap((repo) => (counts[repo.id] ? [{ repo, many: counts[repo.id] }] : [])) : null;

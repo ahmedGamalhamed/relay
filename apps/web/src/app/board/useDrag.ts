@@ -13,7 +13,10 @@ const SETTLE = 160;
 const MENU = 500;
 
 type Options = {
-  /** Holds the columns ([data-drop], their lists [data-list]) and the cards ([data-card]). What scrolls sideways is [data-scroller]. */
+  /**
+   * Holds the columns or their cells ([data-drop], a cell with its [data-row] in a [data-band]; their lists [data-list]) and the
+   * cards ([data-card]). What scrolls sideways is [data-scroller], and up and down [data-scrolls]: the same one, or each list.
+   */
   root: RefObject<HTMLElement | null>;
   /** Whether a card is dropped at a place in a column. */
   ordered: boolean;
@@ -25,14 +28,26 @@ type Options = {
 };
 
 /** A press on a card. Once the card is lifted it has a `copy`, and a `cover` over the page so that nothing under the pointer reacts. */
-type Press = { pointer: number; touch: boolean; id: string; startX: number; startY: number; x: number; y: number; hold?: ReturnType<typeof setTimeout>; copy?: HTMLElement; cover?: HTMLElement; follow?: KeyframeEffect; at?: string };
+type Press = { pointer: number; touch: boolean; id: string; startX: number; startY: number; x: number; y: number; hold?: ReturnType<typeof setTimeout>; copy?: HTMLElement; cover?: HTMLElement; follow?: KeyframeEffect; turn?: string; at?: string };
+
+/** Wider ones, as in a list, are carried straight: turned, their ends would be far from where the pointer has them. */
+const TURNS = 480;
 
 const boxOf = (element: Element, id: string, within?: DOMRect): Box => {
-  const { left, top, right, bottom } = element.getBoundingClientRect();
+  const { left, right, bottom } = element.getBoundingClientRect();
+  const { top } = (element.closest("[data-band]") ?? element).getBoundingClientRect(); // A cell takes what is dropped on its row's name too.
   // What is scrolled out of view can be under something else, such as the sidebar.
-  return within ? { id, top, bottom, left: Math.max(left, within.left), right: Math.min(right, within.right) } : { id, left, top, right, bottom };
+  return within
+    ? { id, top: Math.max(top, within.top), bottom: Math.min(bottom, within.bottom), left: Math.max(left, within.left), right: Math.min(right, within.right) }
+    : { id, left, top, right, bottom };
 };
-const isSame = (a: Target | null, b: Target | null) => a?.columnId === b?.columnId && a?.index === b?.index;
+/** Where the cards of a column show: not under a heading that stays on top. */
+function listOf(element: Element) {
+  const list = element.querySelector("[data-list]")?.getBoundingClientRect();
+  const head = element.querySelector("[data-head]")?.getBoundingClientRect();
+  return list && { top: Math.max(list.top, head?.bottom ?? -Infinity), bottom: list.bottom };
+}
+const isSame = (a: Target | null, b: Target | null) => a?.columnId === b?.columnId && a?.row === b?.row && a?.index === b?.index;
 const isCalm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export function useDrag(options: Options) {
@@ -48,7 +63,7 @@ export function useDrag(options: Options) {
     let frame = 0;
     let drawnAt = 0;
     let columns: { box: ColumnBox; element: HTMLElement }[] = [];
-    let cards = new Map<string, Box[]>(); // By column, for those that the pointer has been over.
+    let cards = new Map<Element, Box[]>(); // By column or cell, for those that the pointer has been over.
     let measured = false;
     let target: Target | null = null;
     let menuTimer: ReturnType<typeof setTimeout>;
@@ -60,18 +75,29 @@ export function useDrag(options: Options) {
       const view = scroller?.getBoundingClientRect();
       columns = Array.from(root.querySelectorAll<HTMLElement>("[data-drop]"), (element) => ({
         element,
-        box: { ...boxOf(element, element.dataset.drop!, scroller?.contains(element) ? view : undefined), unordered: element.dataset.unordered !== undefined, list: element.querySelector("[data-list]")?.getBoundingClientRect() },
+        // The first box counts, and the heads that stay on top come before the cells that scroll under them.
+        box: {
+          ...boxOf(element, element.dataset.drop!, scroller?.contains(element) ? view : undefined),
+          ...(element.dataset.row !== undefined && { row: element.dataset.row || null }),
+          unordered: element.dataset.unordered !== undefined,
+          list: listOf(element),
+        },
       }));
       cards = new Map();
       measured = true;
     }
 
-    function cardsIn(columnId: string) {
-      const known = cards.get(columnId);
+    const placeOf = ({ columnId, row }: Omit<Target, "index">) => columns.find(({ box }) => box.id === columnId && box.row === row)!.element;
+
+    function cardsIn(columnId: string, row?: string | null) {
+      const element = placeOf({ columnId, row });
+      const known = cards.get(element);
       if (known) return known;
-      const { element } = columns.find(({ box }) => box.id === columnId)!;
-      const boxes = Array.from(element.querySelectorAll<HTMLElement>("[data-card]"), (card) => boxOf(card, card.dataset.card!));
-      cards.set(columnId, boxes);
+      const boxes = Array.from(element.querySelectorAll<HTMLElement>("[data-card]"), (card) => {
+        const { left, top, right, bottom } = card.getBoundingClientRect();
+        return { id: card.dataset.card!, left, top, right, bottom };
+      });
+      cards.set(element, boxes);
       return boxes;
     }
 
@@ -82,7 +108,9 @@ export function useDrag(options: Options) {
       return found && accepts(id, found);
     }
 
-    const listAt = (x: number) => columns.find(({ box }) => x >= box.left && x < box.right)?.element.querySelector("[data-list]");
+    /** What scrolls up and down for this part of the board. */
+    const scrollsFor = (element: Element | null | undefined) => element?.closest("[data-scrolls]") ?? element?.querySelector("[data-scrolls]");
+    const listAt = (x: number) => root.querySelector("[data-scroller][data-scrolls]") ?? scrollsFor(columns.find(({ box }) => x >= box.left && x < box.right)?.element);
 
     /** Scrolls what the pointer is near the edge of: the column, then the page, and the board sideways. */
     function scroll({ x, y, startX, startY }: Press, seconds: number) {
@@ -103,7 +131,7 @@ export function useDrag(options: Options) {
 
     /** An animation that stands still. Setting the style would have the browser go through the whole page's layers each time. */
     function follow(by: Press) {
-      const transform = `${spot(by)}${isCalm() ? "" : " rotate(1.5deg)"}`;
+      const transform = `${spot(by)}${by.turn}`;
       if (transform === by.at) return;
       by.at = transform;
       by.follow ??= by.copy!.animate([], { duration: 1e9, fill: "both" }).effect as KeyframeEffect;
@@ -145,13 +173,13 @@ export function useDrag(options: Options) {
       copy.removeAttribute("data-card");
       copy.removeAttribute("href");
       copy.setAttribute("aria-hidden", "true");
-      copy.classList.add("pointer-events-none", "fixed", "z-50", "border-faint", "shadow-[0_12px_32px_rgb(0_0_0/0.55)]");
+      copy.classList.add("pointer-events-none", "fixed", "z-50", "rounded-lg", "border", "border-faint", "bg-raised", "shadow-[0_12px_32px_rgb(0_0_0/0.55)]");
       Object.assign(copy.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`, transition: "none", willChange: "transform", opacity: "" }); // The card is hidden while the copy of its last drag settles.
       const cover = document.createElement("div");
       cover.className = "fixed inset-0 z-40 cursor-grabbing";
       cover.addEventListener("wheel", onWheel, { passive: true });
       document.body.append(cover, copy);
-      Object.assign(by, { copy, cover });
+      Object.assign(by, { copy, cover, turn: isCalm() || width > TURNS ? "" : " rotate(1.5deg)" });
       wasDragged = true;
       target = null;
       measured = false;
@@ -170,7 +198,7 @@ export function useDrag(options: Options) {
     function settle(copy: HTMLElement, id: string, from: string) {
       const card = cardOf(id);
       const to = card?.getBoundingClientRect();
-      const list = card?.closest("[data-list]")?.getBoundingClientRect();
+      const list = scrollsFor(card)?.getBoundingClientRect();
       if (isCalm() || !card || !to || !list || to.bottom < list.top || to.top > list.bottom) return copy.remove();
       const [left, top] = [to.left - parseFloat(copy.style.left), to.top - parseFloat(copy.style.top)];
       card.style.opacity = "0";
@@ -202,18 +230,22 @@ export function useDrag(options: Options) {
       const to = drop ? aim(by) : null;
       const from = spot(by);
       // Else the browser can scroll the list to hold the next card where it was, and the dropped one goes out of view.
-      const list = root.querySelector<HTMLElement>(`[data-drop="${CSS.escape(to?.columnId ?? "")}"] [data-list]`);
+      const place = to && placeOf(to);
+      const list = scrollsFor(place) as HTMLElement | undefined;
       if (list) list.style.overflowAnchor = "none";
+      const top = place?.getBoundingClientRect().top;
       flushSync(() => {
         setLifted(null);
         setOver(null);
         now.current.onEnd(by.id, to);
       });
+      // A row above that the card has left can be lower now, or gone. What it was dropped in stays where it is on the screen.
+      if (list && place!.isConnected) list.scrollTop += place!.getBoundingClientRect().top - top!;
       settle(by.copy, by.id, from);
       if (list) requestAnimationFrame(() => requestAnimationFrame(() => (list.style.overflowAnchor = "")));
-      // In a hidden column the card isn't on the page any more.
-      const place = cardOf(by.id) ?? (to && root.querySelector<HTMLElement>(`button[data-drop="${CSS.escape(to.columnId)}"]`));
-      place?.focus({ preventScroll: true });
+      // In a hidden column or a collapsed row the card isn't on the page any more, and its name is.
+      const name = to && (place!.closest("[data-band]")?.querySelector<HTMLElement>("[data-row-name]") ?? root.querySelector<HTMLElement>(`button[data-drop="${CSS.escape(to.columnId)}"]`));
+      (cardOf(by.id) ?? name)?.focus({ preventScroll: true });
     }
 
     function onDown(event: PointerEvent) {
