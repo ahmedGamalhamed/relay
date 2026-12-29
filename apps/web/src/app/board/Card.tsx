@@ -4,6 +4,7 @@ import { memo } from "react";
 import { Link } from "react-router";
 import { capitalize, cardName, initials, stateWords, workPath } from "../logic";
 import type { CardState, Card as Ticket } from "../types";
+import { onTicketClick, type OpenTicket } from "./useOpenTicket";
 
 const types = { task: SquareCheck, issue: CircleDot, idea: Lightbulb, feature: Sparkles };
 
@@ -65,6 +66,9 @@ type Props = {
   /** Tab goes to one card of the whole board, and arrows from there. */
   isStop: boolean;
   isMenuOpen: boolean;
+  /** The ticket is open beside the board. */
+  isOpen: boolean;
+  onOpen: OpenTicket["open"];
   onMenu: (id: string, button: HTMLElement) => void;
 };
 
@@ -81,7 +85,7 @@ const onDemand = "text-transparent group-hover:text-muted group-focus-within:tex
  * A link to the ticket, that can be dragged, and a button for its menu. The link's label has what the marks say, so nothing
  * inside is read out.
  */
-export const Card = memo(function Card({ card, person, repo, now, lifted, isStop, isMenuOpen, onMenu }: Props) {
+export const Card = memo(function Card({ card, person, repo, now, lifted, isStop, isMenuOpen, isOpen, onOpen, onMenu }: Props) {
   return (
     <div className="group relative">
       <Link
@@ -89,8 +93,10 @@ export const Card = memo(function Card({ card, person, repo, now, lifted, isStop
         draggable={false}
         tabIndex={isStop ? 0 : -1}
         data-card={card.id}
+        aria-current={isOpen || undefined}
+        onClick={(event) => onTicketClick(event, card, onOpen)}
         aria-label={cardName(card, { person, repo }, now)}
-        className={`${unclipped} grid min-w-0 cursor-pointer gap-1.5 rounded-lg border bg-raised px-3 py-2.5 select-none [-webkit-touch-callout:none] [-webkit-user-drag:none] transition-colors hover:border-faint focus-visible:-outline-offset-2 ${isMenuOpen ? "border-faint" : "border-line"} ${lifted ? "opacity-35" : ""}`}
+        className={`${unclipped} grid min-w-0 cursor-pointer gap-1.5 rounded-lg border bg-raised px-3 py-2.5 select-none [-webkit-touch-callout:none] [-webkit-user-drag:none] transition-colors hover:border-faint focus-visible:-outline-offset-2 ${isMenuOpen || isOpen ? "border-faint" : "border-line"} ${lifted ? "opacity-35" : ""}`}
       >
         <span className={`flex min-h-5 items-center gap-1.5 text-xs text-faint ${isMenuOpen ? "pr-6" : beside}`}>
           <TypeIcon type={card.type} />

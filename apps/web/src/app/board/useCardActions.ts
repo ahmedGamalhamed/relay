@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent, type RefObje
 import { columnOn, type BoardColumn } from "../logic";
 import type { Card } from "../types";
 import type { Anchor, MenuPage } from "./CardMenu";
-import { boardAction, keysAreTaken, nextFocus } from "./keys";
+import { boardAction, closesTicket, keysAreTaken, nextFocus } from "./keys";
 import { keyMove, type List } from "./moves";
 import { cardAt, type useCardFocus } from "./useCardFocus";
 import type { useKeyRun } from "./useKeyRun";
@@ -20,9 +20,11 @@ type Options = Pick<ReturnType<typeof useKeyRun>, "go" | "endNow"> & Pick<Return
   hasOrder: (columnId: string) => boolean;
   isDragging: boolean;
   onBusy: (busy: boolean) => void;
+  /** Closes the ticket beside the board, if one is open. */
+  closeTicket: (() => void) | null;
 };
 
-export function useCardActions({ root, columns, cards, shown, rows, whole, hasOrder, isDragging, onBusy, go, endNow, follow, goTo }: Options) {
+export function useCardActions({ root, columns, cards, shown, rows, whole, hasOrder, isDragging, onBusy, closeTicket, go, endNow, follow, goTo }: Options) {
   const [menu, setMenu] = useState<{ id: string; start: MenuPage; at: Anchor } | null>(null);
   const openMenu = useCallback((id: string, start: MenuPage, at: Anchor) => {
     endNow();
@@ -55,8 +57,14 @@ export function useCardActions({ root, columns, cards, shown, rows, whole, hasOr
   const [listsKeys, setListsKeys] = useState(false);
   const onKey = useRef<(event: KeyboardEvent) => void>(() => undefined);
   onKey.current = (event) => {
-    if (event.defaultPrevented || isDragging || menu || keysAreTaken(event.target)) return;
+    if (event.defaultPrevented || isDragging || menu) return;
     const action = boardAction(event);
+    // Not while the key is held, as it can have closed a dialog, nor for a word that is still being composed.
+    if (action === "close" && closeTicket && !event.repeat && !event.isComposing && closesTicket(event.target)) {
+      event.preventDefault();
+      return closeTicket();
+    }
+    if (keysAreTaken(event.target)) return;
     if (action === "help") {
       event.preventDefault();
       return setListsKeys(true);

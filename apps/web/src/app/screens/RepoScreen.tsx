@@ -11,6 +11,7 @@ import { AskFirst } from "../board/AskFirst";
 import { CardList } from "../board/CardList";
 import { sortCards } from "../board/order";
 import { useBoard } from "../board/useBoard";
+import { useOpenTicket, type OpenTicket } from "../board/useOpenTicket";
 import FormDialog from "../FormDialog";
 import { agentName, ago, boardError, changedFields, columnOn, count, isMissing, latestOf, type BoardColumn } from "../logic";
 import { CaptureDialog } from "../Overlays";
@@ -32,6 +33,7 @@ function RepoView({ slug }: { slug: string }) {
   const [busy, setBusy] = useState(false); // In the middle of a drag, nothing may move the board.
   const [isSaving, setIsSaving] = useState(false);
   const { data, error, reload } = useApi<RepoAround>(`repos/${slug}?items=0`, { live: true, paused: busy });
+  const beside = useOpenTicket();
   const [params, setParams] = useSearchParams();
   const tab = tabs.find((name) => name === params.get("tab")) || "board";
   const [editing, setEditing] = useState(false);
@@ -41,6 +43,15 @@ function RepoView({ slug }: { slug: string }) {
   if (!data) return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="repo" />;
 
   const { repo } = data;
+  // The ticket is only beside the board.
+  const goTo = (name: (typeof tabs)[number]) =>
+    setParams((now) => {
+      const next = new URLSearchParams(now);
+      next.delete("ticket");
+      if (name === "board") next.delete("tab");
+      else next.set("tab", name);
+      return next;
+    });
   const isBoard = tab === "board";
   return (
     <div className={isBoard ? fullScreen : ""}>
@@ -57,11 +68,11 @@ function RepoView({ slug }: { slug: string }) {
       )}
       <nav aria-label="Repo" className="-mx-5 mb-6 flex overflow-x-auto border-b border-line px-5 lg:-mx-9 lg:px-9">
         {tabs.map((name) => (
-          <button key={name} type="button" aria-current={tab === name ? "page" : undefined} onClick={() => setParams(name === "board" ? {} : { tab: name })}
+          <button key={name} type="button" aria-current={tab === name ? "page" : undefined} onClick={() => goTo(name)}
             className={`min-h-11 shrink-0 cursor-pointer border-b px-3 text-sm transition-colors focus-visible:-outline-offset-2 ${tab === name ? "border-fg text-fg" : "border-transparent text-muted hover:text-fg"}`}>{tabNames[name]}</button>
         ))}
       </nav>
-      {(isBoard || tab === "list" || tab === "issues" || isSaving) && <Tickets repo={repo} tab={tab} busy={busy} onBusy={setBusy} onSaving={setIsSaving} />}
+      {(isBoard || tab === "list" || tab === "issues" || isSaving) && <Tickets repo={repo} tab={tab} busy={busy} onBusy={setBusy} onSaving={setIsSaving} beside={beside} />}
       {isBoard && !!data.untracked.length && <UntrackedSessions sessions={data.untracked} />}
       {tab === "github" && (repo.repoUrl ? <Github slug={slug} /> : (
         <Empty title="Connect a GitHub repo">
@@ -76,10 +87,10 @@ function RepoView({ slug }: { slug: string }) {
   );
 }
 
-type TicketsProps = { repo: Repo; tab: (typeof tabs)[number]; busy: boolean; onBusy: (busy: boolean) => void; onSaving: (isSaving: boolean) => void };
+type TicketsProps = { repo: Repo; tab: (typeof tabs)[number]; busy: boolean; onBusy: (busy: boolean) => void; onSaving: (isSaving: boolean) => void; beside: OpenTicket };
 
 /** The repo's tickets, on the board or as a list. The other tabs don't ask for them, and only have this until every change is saved: it can have a question. */
-function Tickets({ repo, tab, busy, onBusy, onSaving }: TicketsProps) {
+function Tickets({ repo, tab, busy, onBusy, onSaving, beside }: TicketsProps) {
   const { board, error, reload, ahead: _, isSaving, question, ...rest } = useBoard({ repo: repo.slug }, busy);
   useEffect(() => onSaving(isSaving), [isSaving]);
   // The columns of a board for several teams are statuses.
@@ -99,7 +110,7 @@ function Tickets({ repo, tab, busy, onBusy, onSaving }: TicketsProps) {
       <Filters filter={filter} onChange={setFilter} issuesOnly={issuesOnly}>
         <Button className={`ml-auto ${touch}`} onClick={() => setAdding(board.columns.find(({ status }) => status === "backlog")!)}>{issuesOnly ? "Add issue" : "Add work"}</Button>
       </Filters>
-      {tab === "board" ? <Board {...rest} board={board} filter={filter} onBusy={onBusy} onAdd={setAdding} /> : (
+      {tab === "board" ? <Board {...rest} board={board} filter={filter} onBusy={onBusy} onAdd={setAdding} beside={beside} /> : (
         <>
           <CardList cards={cards} personOf={personOf} empty={board.cards.length ? "Nothing matches" : "Nothing here yet"} />
           {board.columns.map((column) => {

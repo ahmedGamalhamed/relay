@@ -13,11 +13,15 @@ import { KeyList } from "./board/KeyList";
 import { whereWords } from "./board/moves";
 import { neighbours, sortCards, staysPut } from "./board/order";
 import { withPending } from "./board/pending";
+import { TicketPanel } from "./board/TicketPanel";
 import type { ClosedCount, useBoard } from "./board/useBoard";
 import { useCardActions } from "./board/useCardActions";
 import { useCardFocus } from "./board/useCardFocus";
 import { useDrag } from "./board/useDrag";
 import { useKeyRun } from "./board/useKeyRun";
+import { useOpenCard } from "./board/useOpenCard";
+import type { OpenTicket } from "./board/useOpenTicket";
+import { useKeptSpot, useSpot } from "./board/useSpot";
 import { capitalize, columnOn, inColumns, latestOf, type BoardColumn } from "./logic";
 import { Status } from "./parts";
 import type { Card as Ticket } from "./types";
@@ -84,7 +88,7 @@ function useMinute() {
   return now;
 }
 
-type BoardProps = Pick<ReturnType<typeof useBoard>, "closed" | "change" | "showMore"> & {
+type BoardProps = Pick<ReturnType<typeof useBoard>, "closed" | "change" | "showMore" | "isChanging"> & {
   board: NonNullable<ReturnType<typeof useBoard>["board"]>;
   filter: Filter;
   /** Cards name their repo. */
@@ -92,19 +96,22 @@ type BoardProps = Pick<ReturnType<typeof useBoard>, "closed" | "change" | "showM
   /** While a card is dragged or moved by key, or its menu is open. */
   onBusy: (busy: boolean) => void;
   onAdd: (column: BoardColumn) => void;
+  /** The ticket beside it. */
+  beside: OpenTicket;
 };
 
 const nameOf = ({ number, title }: Ticket) => number ?? title;
 
-/** Fills what is left of the screen. Each column scrolls by itself. */
-export function Board({ board, closed, filter, repos, change, showMore, onBusy, onAdd }: BoardProps) {
+/** Fills what is left of the screen, with the open ticket beside the columns. Each column scrolls by itself, and so does the ticket. */
+export function Board({ board, closed, filter, repos, change, showMore, isChanging, onBusy, onAdd, beside }: BoardProps) {
   const { me } = useWorkspace();
   const root = useRef<HTMLDivElement>(null);
   const isWide = useWide();
   const now = useMinute();
   const personOf = usePerson();
   const repoNames = useMemo(() => (repos ? new Map(me.repos.map(({ id, name }) => [id, name])) : null), [repos, me.repos]);
-  const [opened, setOpened] = useState<string[]>([]); // Hidden columns that are shown for now, the last one opened last.
+  const spot = useSpot();
+  const [opened, setOpened] = useState<string[]>(spot.start?.opened ?? []); // Hidden columns that are shown for now, the last one opened last.
   const { columns, shared } = board;
   const isFiltered = Object.values(filter).some(Boolean);
   const hasOrder = (columnId: string) => shared && !closed[columnId];
@@ -167,7 +174,11 @@ export function Board({ board, closed, filter, repos, change, showMore, onBusy, 
   const rows = shown.map((list) => list.cards.map(({ id }) => id));
   const { stop, follow, goTo, onFocus } = useCardFocus({ root, rows, columnOf: (id) => cards.find((card) => card.id === id)?.columnId, isMoving: run !== null });
 
-  const { menu, onMenu, closeMenu, onContextMenu, listsKeys, closeKeys } = useCardActions({ root, columns, cards, shown, rows, whole: all, hasOrder, isDragging: lifted !== null, onBusy, go, endNow, follow, goTo });
+  const { ticket, isNew, open, close } = beside;
+  const openCard = useOpenCard({ root, cards, ticket, stop, follow });
+  useKeptSpot(root, spot, opened);
+
+  const { menu, onMenu, closeMenu, onContextMenu, listsKeys, closeKeys } = useCardActions({ root, columns, cards, shown, rows, whole: all, hasOrder, isDragging: lifted !== null, onBusy, closeTicket: ticket === null ? null : close, go, endNow, follow, goTo });
   // Each step of a card that is moved by key.
   useEffect(() => {
     const list = run && lists.find(({ column }) => column.id === run.columnId);
@@ -213,58 +224,60 @@ export function Board({ board, closed, filter, repos, change, showMore, onBusy, 
   );
 
   return (
-    <div
-      ref={root}
-      onContextMenu={onContextMenu}
-      onFocus={onFocus}
-      className="flex min-h-[75dvh] flex-[1_1_0] flex-col gap-3 md:min-h-[26rem]"
-    >
-      <p role="status" className="sr-only">{heard}</p>
-      <div data-scroller="" role="region" aria-label="Board" tabIndex={stop ? -1 : 0} className={`-mx-5 flex min-h-0 flex-[1_1_0] gap-3 overflow-x-auto overscroll-x-contain px-5 pb-2 ${quietBar} focus-visible:-outline-offset-2 lg:-mx-9 lg:px-9`}>
-        {!shown.length && <p className="flex-1 self-start rounded-xl border border-dashed border-line px-4 py-5 text-sm text-faint">Every column is hidden</p>}
-        {shown.map(({ column, cards: list }) => (
-          <Column
-            key={column.id}
-            column={column}
-            cards={list}
-            many={manyIn(column.id, list.length)}
-            isFiltered={isFiltered}
-            isEmpty={!all.get(column.id)?.length}
-            count={closed[column.id]}
-            isOrdered={hasOrder(column.id)}
-            // The number is all that a column's line depends on, so that only two columns are drawn again when it moves.
-            over={over?.columnId === column.id ? (over.index ?? "all") : null}
-            lifted={list.some(({ id }) => id === lifted) ? lifted : null}
-            stop={list.some(({ id }) => id === stop) ? stop : null}
-            menu={list.some(({ id }) => id === menu?.id) ? menu!.id : null}
-            onMenu={onMenu}
-            now={now}
-            personOf={personOf}
-            repoNames={repoNames}
-            onAdd={onAdd}
-            showMore={showMore}
+    <div className="flex min-h-[75dvh] flex-[1_1_0] gap-4 md:min-h-[26rem]">
+      <div ref={root} onContextMenu={onContextMenu} onFocus={onFocus} className="flex min-w-0 flex-1 flex-col gap-3">
+        <p role="status" className="sr-only">{heard}</p>
+        <div data-scroller="" role="region" aria-label="Board" tabIndex={stop ? -1 : 0} className={`-ml-5 flex min-h-0 flex-[1_1_0] gap-3 overflow-x-auto overscroll-x-contain pb-2 pl-5 ${quietBar} focus-visible:-outline-offset-2 lg:-ml-9 lg:pl-9 ${ticket === null ? "-mr-5 pr-5 lg:-mr-9 lg:pr-9" : ""}`}>
+          {!shown.length && <p className="flex-1 self-start rounded-xl border border-dashed border-line px-4 py-5 text-sm text-faint">Every column is hidden</p>}
+          {shown.map(({ column, cards: list }) => (
+            <Column
+              key={column.id}
+              column={column}
+              cards={list}
+              many={manyIn(column.id, list.length)}
+              isFiltered={isFiltered}
+              isEmpty={!all.get(column.id)?.length}
+              count={closed[column.id]}
+              isOrdered={hasOrder(column.id)}
+              // The number is all that a column's line depends on, so that only two columns are drawn again when it moves.
+              over={over?.columnId === column.id ? (over.index ?? "all") : null}
+              lifted={list.some(({ id }) => id === lifted) ? lifted : null}
+              stop={list.some(({ id }) => id === stop) ? stop : null}
+              menu={list.some(({ id }) => id === menu?.id) ? menu!.id : null}
+              onMenu={onMenu}
+              openId={list.some(({ id }) => id === openCard.id) ? openCard.id : null}
+              onOpen={open}
+              drawn={spot.start?.columns[column.id]?.[1]}
+              now={now}
+              personOf={personOf}
+              repoNames={repoNames}
+              onAdd={onAdd}
+              showMore={showMore}
+            />
+          ))}
+          {isWide && strip}
+        </div>
+        {!isWide && strip}
+        {menu && (
+          <CardMenu
+            key={`${menu.id} ${menu.start}`}
+            card={menu.card}
+            name={nameOf(menu.card)}
+            person={personOf(menu.card)}
+            columns={columns.filter((column) => !column.off || column === menu.column)}
+            column={menu.column}
+            start={menu.start}
+            at={menu.at}
+            onColumn={(column) => act(menu.card, to(column.id), moved(menu.card, lists.find((list) => list.column === column)!, hasOrder(column.id) ? 0 : null))}
+            onAssignee={(assigneeId, name) => act(menu.card, { assigneeId }, name ? `Assigned ${nameOf(menu.card)} to ${name}.` : `Unassigned ${nameOf(menu.card)}.`)}
+            onPriority={(priority) => act(menu.card, { priority }, `Set the priority of ${nameOf(menu.card)} to ${priority}.`)}
+            onOpen={() => open(menu.card)}
+            onClose={closeMenu}
           />
-        ))}
-        {isWide && strip}
+        )}
+        {listsKeys && <KeyList onClose={closeKeys} />}
       </div>
-      {!isWide && strip}
-      {menu && (
-        <CardMenu
-          key={`${menu.id} ${menu.start}`}
-          card={menu.card}
-          name={nameOf(menu.card)}
-          person={personOf(menu.card)}
-          columns={columns.filter((column) => !column.off || column === menu.column)}
-          column={menu.column}
-          start={menu.start}
-          at={menu.at}
-          onColumn={(column) => act(menu.card, to(column.id), moved(menu.card, lists.find((list) => list.column === column)!, hasOrder(column.id) ? 0 : null))}
-          onAssignee={(assigneeId, name) => act(menu.card, { assigneeId }, name ? `Assigned ${nameOf(menu.card)} to ${name}.` : `Unassigned ${nameOf(menu.card)}.`)}
-          onPriority={(priority) => act(menu.card, { priority }, `Set the priority of ${nameOf(menu.card)} to ${priority}.`)}
-          onClose={closeMenu}
-        />
-      )}
-      {listsKeys && <KeyList onClose={closeKeys} />}
+      {ticket !== null && <TicketPanel key={ticket} ticket={ticket} isNew={isNew} number={openCard.number} isChanging={openCard.id !== null && isChanging(openCard.id)} onItem={openCard.onItem} open={open} close={close} />}
     </div>
   );
 }
@@ -289,6 +302,11 @@ type ColumnProps = {
   stop: string | null;
   menu: string | null;
   onMenu: (id: string, button: HTMLElement) => void;
+  /** The card of the ticket that is open beside the board, if it is here. */
+  openId: string | null;
+  onOpen: OpenTicket["open"];
+  /** How many cards to draw to begin with, on a board that was come back to. */
+  drawn?: number;
   now: number;
   personOf: (card: Ticket) => string | undefined;
   repoNames: Map<string, string> | null;
@@ -296,8 +314,8 @@ type ColumnProps = {
   showMore: (columnId: string) => Promise<unknown>;
 };
 
-const Column = memo(function Column({ column, cards, many, isFiltered, isEmpty, count, isOrdered, over, lifted, stop, menu, onMenu, now, personOf, repoNames, onAdd, showMore }: ColumnProps) {
-  const [limit, setLimit] = useState(AT_ONCE);
+const Column = memo(function Column({ column, cards, many, isFiltered, isEmpty, count, isOrdered, over, lifted, stop, menu, onMenu, openId, onOpen, drawn: atFirst = AT_ONCE, now, personOf, repoNames, onAdd, showMore }: ColumnProps) {
+  const [limit, setLimit] = useState(Math.max(atFirst, AT_ONCE));
   // Focus can only go to a card that is drawn.
   const stopAt = stop ? cards.findIndex(({ id }) => id === stop) : -1;
   if (stopAt >= limit) setLimit(stopAt + MORE);
@@ -345,7 +363,7 @@ const Column = memo(function Column({ column, cards, many, isFiltered, isEmpty, 
         {drawn.map((card, index) => (
           <li key={card.id} className="relative">
             {over === index && <DropLine className="inset-x-0 -top-[5.5px]" />}
-            <Card card={card} person={personOf(card)} repo={card.repoId ? repoNames?.get(card.repoId) : undefined} now={card.state?.kind === "agent" ? now : 0} lifted={card.id === lifted} isStop={card.id === stop} isMenuOpen={card.id === menu} onMenu={onMenu} />
+            <Card card={card} person={personOf(card)} repo={card.repoId ? repoNames?.get(card.repoId) : undefined} now={card.state?.kind === "agent" ? now : 0} lifted={card.id === lifted} isStop={card.id === stop} isMenuOpen={card.id === menu} isOpen={card.id === openId} onOpen={onOpen} onMenu={onMenu} />
             {over === index + 1 && index === drawn.length - 1 && <DropLine className="inset-x-0 -bottom-[5.5px]" />}
           </li>
         ))}

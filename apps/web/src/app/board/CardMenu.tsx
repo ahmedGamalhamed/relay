@@ -2,7 +2,6 @@
 import { PRIORITIES } from "@relay/shared";
 import { Check, ChevronLeft, ChevronRight, ExternalLink, FileText, Link2 } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { useNavigate } from "react-router";
 import { track } from "../../lib/analytics";
 import { startPrompt } from "../../lib/start-link";
 import { api, useWorkspace } from "../api";
@@ -36,6 +35,7 @@ type Props = {
   onColumn: (column: BoardColumn) => void;
   onAssignee: (id: string | null, name?: string) => void;
   onPriority: (priority: string) => void;
+  onOpen: () => void;
   onClose: () => void;
 };
 
@@ -52,16 +52,10 @@ async function copy(text: Promise<string>) {
   }
 }
 
-export function CardMenu({ card, name, person, columns, column, start, at, onColumn, onAssignee, onPriority, onClose }: Props) {
-  const { me } = useWorkspace();
-  const navigate = useNavigate();
+/** Copies something of a ticket, called `name`, and says so. */
+export function useCopied(name: string) {
   const say = useMessage();
-  const [page, setPage] = useState(start);
-  const box = useRef<HTMLDivElement>(null);
-  const typed = useRef({ text: "", at: 0 });
-  const from = useRef<MenuPage | null>(null); // The list that was left for the first page.
-
-  function copied(text: Promise<string>, what: string, then?: () => void) {
+  return (text: Promise<string>, what: string, then?: () => void) =>
     void copy(text).then(
       () => {
         say(beside({ text: `Copied the ${what} of ${name}.` }));
@@ -69,7 +63,16 @@ export function CardMenu({ card, name, person, columns, column, start, at, onCol
       },
       (cause) => say(beside({ problem: `The ${what} of ${name} wasn't copied. ${cause?.name === "Error" ? cause.message : "Your browser didn't allow it."}` })),
     );
-  }
+}
+
+export function CardMenu({ card, name, person, columns, column, start, at, onColumn, onAssignee, onPriority, onOpen, onClose }: Props) {
+  const { me } = useWorkspace();
+  const copied = useCopied(name);
+  const [page, setPage] = useState(start);
+  const box = useRef<HTMLDivElement>(null);
+  const typed = useRef({ text: "", at: 0 });
+  const from = useRef<MenuPage | null>(null); // The list that was left for the first page.
+
   const promptOf = async () => {
     const { item, repo } = readTicket(await api<Record<string, unknown>>(`work/${card.id}`));
     return startPrompt(item, repo?.repoUrl, location.origin);
@@ -80,7 +83,7 @@ export function CardMenu({ card, name, person, columns, column, start, at, onCol
       { key: "column", label: "Column", value: column.name, opens: "column" },
       { key: "assignee", label: "Assignee", value: person ?? "Unassigned", opens: "assignee" },
       { key: "priority", label: "Priority", value: card.priority ? capitalize(card.priority) : "None", opens: "priority" },
-      { key: "open", label: "Open", icon: <ExternalLink className="size-4" />, run: () => navigate(workPath(card)) },
+      { key: "open", label: "Open", icon: <ExternalLink className="size-4" />, run: onOpen },
       { key: "link", label: "Copy link", icon: <Link2 className="size-4" />, run: () => copied(Promise.resolve(location.origin + workPath(card)), "link") },
       // As on its page: there is nothing left to start.
       ...(isOver ? [] : [{ key: "prompt", label: "Copy start prompt", icon: <FileText className="size-4" />, run: () => copied(promptOf(), "start prompt", () => track("start_from_ticket", { how: "copy" })) }]),

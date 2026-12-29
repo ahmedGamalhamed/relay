@@ -5,8 +5,11 @@ import { totalOf, withClosed, withList } from "../apps/web/src/app/board/closed.
 import { dropAt, scrollSpeed } from "../apps/web/src/app/board/drop.ts";
 import { boardAction, findTyped, isUndo, nextFocus, stillThere, type Action } from "../apps/web/src/app/board/keys.ts";
 import { askWords, keyMove, whereWords } from "../apps/web/src/app/board/moves.ts";
+import { cardClick, hasRoom, isCalled, isUnderneath, openedOn, withTicket } from "../apps/web/src/app/board/open-ticket.ts";
 import { neighbours, sortCards, staysPut } from "../apps/web/src/app/board/order.ts";
 import { notMoved, settled, withPending, type Pending } from "../apps/web/src/app/board/pending.ts";
+import { keepSpot, spotAt } from "../apps/web/src/app/board/spots.ts";
+import { draftOf, forgetDrafts, onDraft } from "../apps/web/src/app/drafts.ts";
 import { agoInWords, boardError, cardName, initials, opensCapture, stateWords } from "../apps/web/src/app/logic.ts";
 import { samsTeams } from "./support/teams.mts";
 
@@ -412,6 +415,92 @@ test("the question before something is lost", () => {
   assert.deepEqual(ask([], ["ENG-36"], 1, "Built"), { title: "Change the repo of ENG-36?", text: "Its proof and merge are from the old repo and won't count here.", yes: "Change repo" });
   assert.deepEqual(ask([], ["A-1", "A-2"], 3), { title: "Change the repo of 3 tickets?", text: "2 of these have proof or a merge that won't count in the new repo.", yes: "Change repo" });
   assert.deepEqual(ask(["A-1"], ["A-1", "A-2"], 3), { title: "Move 3 tickets?", text: "1 of these has proof that will be cleared. 2 of these have proof or a merge that won't count in the new repo.", yes: "Move them" });
+});
+
+// The ticket beside the board
+
+const click = { button: 0, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false };
+
+test("cardClick", () => {
+  assert.equal(cardClick(click, hasRoom(1024)), "panel");
+  assert.equal(cardClick(click, hasRoom(1023)), "page");
+  for (const held of ["ctrlKey", "metaKey", "shiftKey", "altKey"]) assert.equal(cardClick({ ...click, [held]: true }, true), "browser", held);
+  for (const button of [1, 2]) assert.equal(cardClick({ ...click, button }, true), "browser", `button ${button}`);
+  assert.equal(cardClick({ ...click, ctrlKey: true }, false), "browser", "on a narrow screen too");
+});
+
+test("opening a ticket changes only the ticket in the address", () => {
+  assert.equal(withTicket("", "ENG-42"), "?ticket=ENG-42");
+  assert.equal(withTicket("?tab=board&person=u1&ticket=ENG-1&find=a%26b", "ENG-42"), "?tab=board&person=u1&ticket=ENG-42&find=a%26b");
+  assert.equal(withTicket("?ticket=ENG-1&person=u1", null), "?person=u1");
+  assert.equal(withTicket("?ticket=ENG-1", null), "", "no question mark is left");
+});
+
+test("a ticket is called by its number in the address, in any case, or by its id", () => {
+  const one = { id: "wrk_1", number: "ENG-42" };
+  assert.deepEqual(["ENG-42", "eng-42", "wrk_1", "ENG-4", null].map((name) => isCalled(one, name)), [true, true, true, false, false]);
+  assert.equal(isCalled({ id: "wrk_2", number: null }, "wrk_2"), true);
+});
+
+test("closing goes back only to the board that the ticket was opened on", () => {
+  const state = openedOn("?person=u1");
+  assert.equal(isUnderneath(state, "?person=u1&ticket=ENG-42"), true);
+  assert.equal(isUnderneath(state, "?ticket=ENG-42"), false, "the filters are others by now, and going back would bring the old ones");
+  for (const other of [null, undefined, { samePage: true }]) assert.equal(isUnderneath(other, "?ticket=ENG-42"), false, "a shared address has nothing under it");
+});
+
+test("a comment that wasn't sent is there after another ticket, and gone once sent", () => {
+  draftOf("wrk_1").set("Half a thought");
+  assert.equal(draftOf("wrk_2").get(), "");
+  draftOf("wrk_2").set("Another");
+  assert.equal(draftOf("wrk_1").get(), "Half a thought");
+  assert.equal(draftOf("wrk_1", "details").get(), "", "the details have their own");
+  draftOf("wrk_1").set("");
+  assert.deepEqual([draftOf("wrk_1").get(), draftOf("wrk_2").get()], ["", "Another"]);
+});
+
+test("a box that is open hears of its draft, and signing out leaves none", () => {
+  let heard = 0;
+  const stop = onDraft(() => heard++);
+  draftOf("wrk_1").set("a");
+  forgetDrafts();
+  assert.equal(heard, 2);
+  stop();
+  draftOf("wrk_1").set("b");
+  assert.equal(heard, 2);
+  forgetDrafts();
+  assert.equal(draftOf("wrk_1").get(), "");
+});
+
+/** Puts this in place of the tab's storage. */
+const withStorage = (storage: () => unknown) => Object.defineProperty(globalThis, "sessionStorage", { configurable: true, get: storage });
+
+test("where a board was scrolled to is kept by address, for the last few", () => {
+  const items = new Map<string, string>();
+  withStorage(() => ({ getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => void items.set(key, value) }));
+  const spot = { left: 300, top: 0, opened: ["blocked"], columns: { next: [900, 21] as [number, number] } };
+  assert.equal(spotAt("/app/team/ENG"), null);
+  keepSpot("/app/team/ENG", spot);
+  keepSpot("/app/team/DES", { ...spot, left: 0 });
+  assert.deepEqual(spotAt("/app/team/ENG"), spot);
+  assert.equal(spotAt("/app/team/ENG?person=u1"), null);
+  for (let i = 0; i < 30; i++) keepSpot(`/app/repos/r${i}`, spot);
+  assert.equal(spotAt("/app/team/ENG"), null);
+  assert.equal(JSON.parse([...items.values()][0]).length, 10);
+});
+
+test("a browser that refuses storage, or has something else in it, only forgets the place", () => {
+  const spot = { left: 1, top: 0, opened: [], columns: {} };
+  withStorage(() => {
+    throw new Error("The operation is insecure.");
+  });
+  keepSpot("/app/team/ENG", spot);
+  assert.equal(spotAt("/app/team/ENG"), null);
+  for (const value of ["{", "null", "{}", '["x"]']) {
+    withStorage(() => ({ getItem: () => value, setItem: () => assert.fail("full") }));
+    assert.equal(spotAt("/app/team/ENG"), null, value);
+    keepSpot("/app/team/ENG", spot);
+  }
 });
 
 // What a card says

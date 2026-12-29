@@ -7,6 +7,7 @@ import { useApi, useWorkspace } from "../api";
 import { Board, Filters, fullScreen, NO_FILTER } from "../Board";
 import { AskFirst } from "../board/AskFirst";
 import { useBoard } from "../board/useBoard";
+import { useOpenTicket } from "../board/useOpenTicket";
 import { boardColumns, boardError, boardPath, isMissing, SAME_PAGE, teamState, yourTeams, type BoardColumn } from "../logic";
 import { CaptureDialog } from "../Overlays";
 import { Missing, PageHead, useKeptFocus, WorkList } from "../parts";
@@ -39,6 +40,7 @@ export default function TeamScreen() {
 
 function TeamBoard({ teamKey }: { teamKey: string }) {
   const { me } = useWorkspace();
+  const beside = useOpenTicket();
   const [busy, setBusy] = useState(false);
   const around = useApi<TeamAround>(`teams/${encodeURIComponent(teamKey)}?items=0`, { paused: busy });
   const { board, error: boardFailed, reload, ahead, isSaving: _, question, ...rest } = useBoard({ team: teamKey }, busy);
@@ -68,7 +70,7 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
       <Filters filter={filter} onChange={setFilter}>
         <Button className={`ml-auto ${touch}`} onClick={() => setAdding(board.columns.find(({ status }) => status === "backlog")!)}>Add work</Button>
       </Filters>
-      <Board {...rest} board={board} filter={filter} repos={me.repos.length > 1} onBusy={setBusy} onAdd={setAdding} />
+      <Board {...rest} board={board} filter={filter} repos={me.repos.length > 1} onBusy={setBusy} onAdd={setAdding} beside={beside} />
       <AskFirst question={question} />
       {adding && <CaptureDialog adding="work" teamId={team.id} column={adding} onClose={() => setAdding(null)} />}
     </div>

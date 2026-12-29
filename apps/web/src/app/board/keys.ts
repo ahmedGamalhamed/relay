@@ -49,6 +49,10 @@ export function boardAction(event: Press): Action | null {
 export const keysAreTaken = (target: EventTarget | null) =>
   Boolean((target instanceof Element && target.closest("input, textarea, select, [contenteditable]")) || document.querySelector("dialog[open]"));
 
+/** Whether Escape closes the ticket beside the board: also from its fields, but not from others, which can have a use for it. */
+export const closesTicket = (target: EventTarget | null) =>
+  !document.querySelector("dialog[open]") && ((target instanceof Element && target.closest("[data-panel]") !== null) || !keysAreTaken(target));
+
 /** The card that an arrow goes to, from the ids of the cards by column. Sideways it stays as far down as the column goes. */
 export function nextFocus(columns: string[][], from: string, action: Action): string {
   const column = columns.findIndex((ids) => ids.includes(from));

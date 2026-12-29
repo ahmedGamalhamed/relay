@@ -149,5 +149,7 @@ export function useBoard(page: Page, busy: boolean) {
     ahead: pending.length > 0,
     /** Whether a change still waits for the server, or for the person's answer. */
     isSaving,
+    /** The same for a change to this ticket. */
+    isChanging: (id: string) => pending.some(({ ids, savedAt }) => savedAt === undefined && ids.includes(id)),
   };
 }

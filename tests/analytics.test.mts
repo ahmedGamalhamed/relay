@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { signInPath } from "../apps/web/src/app/logic.ts";
 import { cleanAddress, redactInvites, startAnalytics, track, trackScreen } from "../apps/web/src/lib/analytics.ts";
 
 const site = "https://versolle.com";
@@ -114,6 +115,23 @@ test("an address never sends a repo's or a team's name to analytics", () => {
     ["/app/team/_/triage", "Triage"], ["/app/settings/teams/_", "Team settings"], ["/app/repos/_", "Repo"],
   ]);
   assert.doesNotMatch(page.sent(), /secret/i);
+});
+
+test("an open ticket's number never reaches analytics", () => {
+  const open42 = "/app/team/ENG?ticket=ENG-42";
+  const page = open(open42, { referrer: `${site}${open42}` });
+  assert.deepEqual(page.commands()[0], ["set", { page_location: `${site}/app/team/_`, page_title: "Board", page_referrer: `${site}/app/team/_` }]);
+  for (const to of ["/app/repos/secret-plan?ticket=ENG-42&tab=board", open42, "/app/work/ENG-42"]) {
+    page.go(to);
+    trackScreen();
+    track("start_from_ticket", { how: "claude" });
+  }
+  page.automatic({ event: "gtm.historyChange-v2", "gtm.newUrl": `${site}${open42}` });
+  assert.doesNotMatch(page.sent(), /ENG|42|secret/);
+  // The way back after signing in again.
+  const signIn = open(signInPath(new URL(open42, site)), { referrer: `${site}${open42}` });
+  signIn.automatic({ event: "gtm.formSubmit", "gtm.elementUrl": `${site}${open42}` });
+  assert.doesNotMatch(signIn.sent(), /ENG|42/);
 });
 
 test("moving between screens sends a page view for each, with the last screen as its referrer", () => {

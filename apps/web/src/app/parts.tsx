@@ -12,9 +12,10 @@ import { useAction, useWorkspace } from "./api";
 import { ago, capitalize, changedField, clock, count, mergeLabel, verdictWords, workPath } from "./logic";
 import type { Handoff, WorkItem } from "./types";
 
-export function usePageTitle(title: string) {
+/** Null leaves the page's title as it is. */
+export function usePageTitle(title: string | null) {
   useEffect(() => {
-    document.title = `${title} | ${siteName}`;
+    if (title !== null) document.title = `${title} | ${siteName}`;
   }, [title]);
 }
 
@@ -29,13 +30,16 @@ export function passFocusTo(heading: HTMLElement | null, first: HTMLElement[] = 
   });
 }
 
+/** The heading of what this is a part of: the ticket beside the board, or else the page. */
+export const headingOf = (element: Element | null) => element?.closest("[data-panel]")?.querySelector<HTMLElement>("h2") ?? document.querySelector("h1");
+
 /** When what holds focus leaves the page with this box, moves it to the heading, not to the top of the page. */
 export function useFocusLeaves(box: RefObject<HTMLElement | null>, done?: RefObject<boolean>) {
   // A layout effect's cleanup runs while they're still in the page.
   useLayoutEffect(() => {
     const element = box.current;
     return () => {
-      if (!done?.current && element?.contains(document.activeElement)) passFocusTo(document.querySelector("h1"));
+      if (!done?.current && element?.contains(document.activeElement)) passFocusTo(headingOf(element));
     };
   }, []);
 }
@@ -43,10 +47,11 @@ export function useFocusLeaves(box: RefObject<HTMLElement | null>, done?: RefObj
 /** Keeps focus on a ticket's link when new data moves it to another list or column, which makes it a new element. */
 export function useKeptFocus() {
   const focused = document.activeElement; // Read while rendering: afterwards the old link is gone.
+  const isInPanel = focused?.closest("[data-panel]"); // The board looks after that.
   const opened = useRef(false);
   useLayoutEffect(() => {
     // The first time, it's the link that opened this screen.
-    const gone = opened.current && focused instanceof HTMLAnchorElement && !focused.isConnected;
+    const gone = opened.current && !isInPanel && focused instanceof HTMLAnchorElement && !focused.isConnected;
     opened.current = true;
     if (!gone) return;
     const links = Array.from(document.querySelectorAll<HTMLElement>("main a")).filter((link) => link.getAttribute("href") === focused.getAttribute("href"));
@@ -72,9 +77,17 @@ export function Named({ item: { number, title } }: { item: { number?: string | n
   return <>{number && <span className="font-normal whitespace-nowrap text-muted">{number}</span>} {title}</>;
 }
 
-/** With `number`, the title is a ticket's. */
-export function PageHead({ title, number, note, children }: { title: string; number?: string | null; note?: ReactNode; children?: ReactNode }) {
-  usePageTitle(title);
+/** With `number`, the title is a ticket's. In the panel it heads the ticket and not the page, and the number is above it. */
+export function PageHead({ title, number, note, children, inPanel }: { title: string; number?: string | null; note?: ReactNode; children?: ReactNode; inPanel?: boolean }) {
+  usePageTitle(inPanel ? null : title);
+  if (inPanel) {
+    return (
+      <div className="mb-5">
+        <h2 className="text-lg leading-snug font-medium tracking-[-0.015em] break-words">{title}</h2>
+        {note && <div className="mt-1.5 text-sm text-muted">{note}</div>}
+      </div>
+    );
+  }
   return (
     <div className="mb-7 flex flex-wrap items-start justify-between gap-4">
       <div className="min-w-0">
@@ -87,8 +100,9 @@ export function PageHead({ title, number, note, children }: { title: string; num
 }
 
 /** For an address with nothing behind it. */
-export function Missing({ title, children }: { title: string; children?: ReactNode }) {
-  usePageTitle(title);
+export function Missing({ title, children, inPanel }: { title: string; children?: ReactNode; inPanel?: boolean }) {
+  usePageTitle(inPanel ? null : title);
+  if (inPanel) return <div role="alert"><Empty title={title}>{children}</Empty></div>;
   return (
     <Empty title={title}>
       {children}
@@ -211,7 +225,7 @@ function Rows({ rows, stacked }: { rows: Row[]; stacked?: boolean }) {
   return (
     <dl className="space-y-2.5 text-sm">
       {rows.map(([label, value]) => (
-        <div key={label} className={`grid gap-x-4 gap-y-0.5 ${stacked ? "" : "sm:grid-cols-[110px_1fr]"}`}>
+        <div key={label} className={`grid gap-x-4 gap-y-0.5 ${stacked ? "" : "page-sm:grid-cols-[110px_1fr]"}`}>
           <dt className="text-muted">{label}</dt>
           <dd className="min-w-0 wrap-anywhere">{value}</dd>
         </div>
@@ -300,10 +314,10 @@ export function HandoffCard({ handoff, latest }: { handoff: Handoff; latest?: bo
       {(!facts || automatic) && summary}
       {facts ? (
         <>
-          <div className={`mt-4 grid gap-6 ${split ? "sm:grid-cols-2" : ""}`}>
+          <div className={`mt-4 grid gap-6 ${split ? "page-sm:grid-cols-2" : ""}`}>
             <Recorded facts={facts} git={automatic && git} stacked={split} />
             {split && (
-              <section className={`min-w-0 border-t pt-5 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-6 ${line}`}>
+              <section className={`min-w-0 border-t pt-5 page-sm:border-t-0 page-sm:border-l page-sm:pt-0 page-sm:pl-6 ${line}`}>
                 <h3 className="mb-3 text-sm font-medium">{automatic ? <>From the handoff before <span className="font-normal text-muted">· may be out of date</span></> : says(handoff)}</h3>
                 {!automatic && <div className="mb-4">{summary}</div>}
                 <Rows rows={words} stacked />
@@ -327,16 +341,19 @@ type SavedTextProps = {
   multiline?: boolean;
   placeholder?: string;
   save: (change: Record<string, string>) => Promise<unknown>;
+  /** What was typed here before, and couldn't be saved. */
+  unsaved?: string;
 };
 
-/** Text that saves when you leave it. It sends only its own field, and keeps what you typed when saving fails. */
-export function SavedText({ name, label, value, multiline, placeholder, save }: SavedTextProps) {
-  const [text, setText] = useState(value);
+/** Text that saves when you leave it, or the screen. It sends only its own field, and keeps what you typed when saving fails. */
+export function SavedText({ name, label, value, multiline, placeholder, save, unsaved }: SavedTextProps) {
+  const [text, setText] = useState(unsaved || value);
   const [done, setDone] = useState(false);
   const saved = useRef(value);
   const start = useRef(value); // What was in the box before typing.
   const field = useRef<HTMLLabelElement>(null);
-  const { run, busy, error } = useAction();
+  const { run, busy, error, setError } = useAction();
+  const sending = useRef<string | null>(null);
   const showSaved = () => {
     start.current = saved.current;
     setText(saved.current);
@@ -351,12 +368,21 @@ export function SavedText({ name, label, value, multiline, placeholder, save }: 
     const change = changedField(name, start.current, text);
     // Nothing typed, or typed and undone. Sending it would put the old text over an edit that arrived meanwhile.
     if (!change) return showSaved();
+    if (sending.current === text) return; // Leaving the box and the screen come together.
+    sending.current = text;
     if (await run(() => save(change))) {
       saved.current = text;
       start.current = text;
       setDone(true);
     }
+    if (sending.current === text) sending.current = null;
   }
+  useEffect(() => {
+    if (unsaved) setError("This wasn't saved.");
+  }, []);
+  const leave = useRef(store);
+  leave.current = store;
+  useEffect(() => () => void leave.current(), []);
   const box = {
     value: text,
     placeholder,

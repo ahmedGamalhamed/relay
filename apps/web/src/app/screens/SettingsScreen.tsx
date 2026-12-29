@@ -8,6 +8,7 @@ import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { track } from "../../lib/analytics";
 import { teamPrice } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
+import { forgetDrafts } from "../drafts";
 import FormDialog from "../FormDialog";
 import { capitalize } from "../logic";
 import { PageHead, Panel } from "../parts";
@@ -20,6 +21,7 @@ export default function SettingsScreen() {
   const signOut = () =>
     run(async () => {
       await api("auth/logout", { method: "POST" });
+      forgetDrafts();
       location.assign("/");
     });
   return (

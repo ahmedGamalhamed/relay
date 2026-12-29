@@ -1,5 +1,5 @@
 import { PRIORITIES } from "@relay/shared";
-import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type RefObject } from "react";
 import { Link } from "react-router";
 import { Button, buttonClass, dimmed } from "../components/ui/Button";
 import { CopyButton } from "../components/ui/CodeBox";
@@ -11,13 +11,31 @@ import { splitList } from "../lib/github-url";
 import { siteName } from "../lib/site";
 import { claudeLink, startPrompt } from "../lib/start-link";
 import { api, useAction, useApi, useWorkspace } from "./api";
+import { onTicketClick, type OpenTicket } from "./board/useOpenTicket";
+import { draftOf, onDraft } from "./drafts";
 import FormDialog from "./FormDialog";
 import { ago, asksAboutReleases, boardColumns, capitalize, columnChange, columnOn, mergeLabel, openTicketMerge, readTicket, releaseNote, repoWarning, tooSoonAfterChange, workPath } from "./logic";
-import { HandoffCard, Missing, Named, PageHead, Panel, passFocusTo, SavedText, Status, useFocusLeaves, useKnownColumns } from "./parts";
+import { useMessage } from "./Message";
+import { HandoffCard, headingOf, Missing, Named, PageHead, Panel, passFocusTo, SavedText, Status, useFocusLeaves, useKnownColumns } from "./parts";
 import type { Repo, Session, WorkData, WorkItem } from "./types";
 import { ProofPanel } from "./screens/ProofPanel";
 
-export function TicketView({ id }: { id: string }) {
+type Props = {
+  /** Its number, also one from before, or its id. */
+  id: string;
+  /** Beside the board: one column, and the page stays the board's. */
+  inPanel?: boolean;
+  /** The board is saving a change to it, so what is here will be old. */
+  isChanging?: boolean;
+  /** Hears of the ticket each time that new data of it is shown. Always the same function. */
+  onItem?: (item: WorkItem) => void;
+  /** Opens another ticket in place of this one. */
+  onOpen?: OpenTicket["open"];
+};
+
+/** Everything about one ticket, on its page and beside the board. */
+export function TicketView({ id: name, inPanel, isChanging = false, onItem, onOpen }: Props) {
+  const id = encodeURIComponent(name); // It can come from an address that anybody wrote.
   const { me, refresh } = useWorkspace();
   const change = useAction();
   const [savingBody, setSavingBody] = useState(0); // Saves on their way. A second can start before the first ends.
@@ -33,15 +51,23 @@ export function TicketView({ id }: { id: string }) {
   const changedAt = useRef(0);
   useLayoutEffect(() => {
     changedAt.current = performance.now();
+    if (data) onItem?.(data.item);
   }, [data]);
+  const wasChanging = useRef(isChanging);
+  useEffect(() => {
+    if (wasChanging.current && !isChanging) void reload();
+    wasChanging.current = isChanging;
+  }, [isChanging]);
   if (!data) {
-    if (error?.status === 404) return <Missing title="This work item doesn't exist"><p>It may be in another workspace.</p></Missing>;
+    if (error?.status === 404) return <Missing title="This work item doesn't exist" inPanel={inPanel}><p>It may be in another workspace.</p></Missing>;
     return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="work" />;
   }
 
   const { item, repo, followUps, latestHandoff, lastSession } = data;
   const held = lastSession?.status === "active" ? lastSession : null;
   const branch = latestHandoff?.gitBranch;
+  /** What a link to another ticket does on a click. */
+  const opens = (ticket: { id: string; number?: string | null }) => onOpen && ((event: MouseEvent) => onTicketClick(event, ticket, onOpen));
   const merged = mergeLabel(item);
   const stillOpen = openTicketMerge(item, latestHandoff);
   const canStart = item.status !== "released" && item.status !== "dropped";
@@ -89,6 +115,7 @@ export function TicketView({ id }: { id: string }) {
       <PageHead
         title={item.title}
         number={item.number}
+        inPanel={inPanel}
         note={
           <>
             <span className="flex flex-wrap gap-x-2 gap-y-1">
@@ -97,16 +124,16 @@ export function TicketView({ id }: { id: string }) {
               {repo?.repoUrl && <><span aria-hidden>·</span><a href={branch ? `${repo.repoUrl.replace(/\/$/, "")}/tree/${branch}` : repo.repoUrl} target="_blank" rel="noreferrer" className="min-w-0 break-words hover:text-fg">{branch ? `Branch ${branch}` : "Open repo"}</a></>}
               {merged && <><span aria-hidden>·</span>{item.mergedUrl ? <a href={item.mergedUrl} target="_blank" rel="noreferrer" className="hover:text-fg">{merged}</a> : <span>{merged}</span>}</>}
             </span>
-            {item.follows && <span className="mt-1 block break-words">From: <Link to={workPath(item.follows)} className="text-fg underline underline-offset-4"><Named item={item.follows} /></Link></span>}
+            {item.follows && <span className="mt-1 block break-words">From: <Link to={workPath(item.follows)} onClick={opens(item.follows)} className="text-fg underline underline-offset-4"><Named item={item.follows} /></Link></span>}
           </>
         }
       />
       <ErrorNote message={error?.message} retry={reload} className="mb-6" />
       <ErrorNote message={change.error} className="mb-6" />
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_280px] lg:gap-8">
-        <aside className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 lg:order-2">
+      <div className="grid items-start gap-6 page-lg:grid-cols-[minmax(0,1fr)_280px] page-lg:gap-8">
+        <aside className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 page-lg:order-2">
           <Panel>
-            <div className="grid grid-cols-2 gap-4 lg:grid-cols-1">
+            <div className="grid grid-cols-2 gap-4 page-lg:grid-cols-1">
               {held && holder}
               {canStart && <StartWithClaude prompt={startPrompt(item, repo?.repoUrl, window.location.origin)} changedAt={changedAt} />}
               <Button size="large" kind={canStart ? "quiet" : "main"} className="col-span-full" disabled={change.busy} onClick={(event) => { if (!tooSoonAfterChange(event, changedAt.current)) held ? setTakingOver(held) : void claim(); }}>{held ? "Take over" : latestHandoff ? "Resume" : "Claim"}</Button>
@@ -147,20 +174,20 @@ export function TicketView({ id }: { id: string }) {
               </div>
             </div>
           </Panel>
-          <div className="hidden lg:block"><Rules data={data} /></div>
+          <div className="hidden page-lg:block"><Rules data={data} /></div>
         </aside>
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6">
           {stillOpen && <p className="text-sm break-words text-muted">{stillOpen}</p>}
           <ReleaseQuestion item={item} repo={repo} />
           <ProofPanel item={item} checks={data.checks} handoff={latestHandoff} />
           {latestHandoff && <HandoffCard handoff={latestHandoff} latest />}
-          <SavedText name="body" label="Details" value={item.body} multiline placeholder="What needs to happen, and how you'll know it's done" save={saveBody} />
+          <Details item={item} save={saveBody} />
           {!!followUps.length && (
             <Panel title="Follow-ups">
               <ul className="grid grid-cols-[minmax(0,1fr)] gap-1 text-sm">
                 {followUps.map((entry) => (
                   <li key={entry.id}>
-                    <Link to={workPath(entry)} className="-mx-2 flex min-h-9 items-center justify-between gap-4 rounded-lg px-2 py-1.5 hover:bg-raised">
+                    <Link to={workPath(entry)} onClick={opens(entry)} className="-mx-2 flex min-h-9 items-center justify-between gap-4 rounded-lg px-2 py-1.5 hover:bg-raised">
                       <span className="min-w-0 break-words"><Named item={entry} /></span>
                       <span className="text-muted"><Status status={entry.status} /></span>
                     </Link>
@@ -169,7 +196,7 @@ export function TicketView({ id }: { id: string }) {
               </ul>
             </Panel>
           )}
-          <Comments data={data} id={id} />
+          <Comments data={data} />
           <LeaveHandoff id={id} />
           {data.handoffs.length > 1 && (
             <section className="grid grid-cols-[minmax(0,1fr)] gap-3">
@@ -184,7 +211,7 @@ export function TicketView({ id }: { id: string }) {
               </ol>
             ) : <p className="text-sm text-faint">No activity yet</p>}
           </Panel>
-          <div className="lg:hidden"><Rules data={data} /></div>
+          <div className="page-lg:hidden"><Rules data={data} /></div>
         </div>
       </div>
       {moving && (
@@ -226,7 +253,7 @@ function ReleaseQuestion({ item, repo }: { item: WorkItem; repo: Repo | null }) 
     // Focus that was in the question is on the body now that it's gone. Anywhere else, the person has moved on.
     if (answer) {
       if (document.activeElement === document.body) line.current?.focus();
-    } else if (document.activeElement === line.current) passFocusTo(document.querySelector("h1"));
+    } else if (document.activeElement === line.current) passFocusTo(headingOf(line.current));
   }, [answer]);
   const asking = asksAboutReleases(item, repo);
   return (
@@ -297,10 +324,58 @@ function Rules({ data }: { data: WorkData }) {
   );
 }
 
-function Comments({ data, id }: { data: WorkData; id: string }) {
+/** For text that is still being saved when the person goes on to something else. */
+function useAfterLeaving() {
   const { refresh } = useWorkspace();
-  const [comment, setComment] = useState("");
+  const say = useMessage();
+  const hasLeft = useRef(false);
+  useEffect(() => () => void (hasLeft.current = true), []);
+  return {
+    /** What shows the ticket by now can have loaded it before this was saved. */
+    saved: async () => {
+      if (hasLeft.current) await refresh();
+    },
+    /** `what` failed. The ticket isn't there any more to say so. */
+    failed: (what: string, cause: unknown) => {
+      if (hasLeft.current) say({ problem: `${what} The text is still in its box there. ${cause instanceof Error ? cause.message : ""}` });
+    },
+  };
+}
+
+function Details({ item, save }: { item: WorkItem; save: (change: Record<string, string>) => Promise<unknown> }) {
+  const draft = draftOf(item.id, "details");
+  const [unsaved] = useState(draft.get);
+  const afterLeaving = useAfterLeaving();
+  const saveOrKeep = async (change: Record<string, string>) => {
+    try {
+      await save(change);
+    } catch (cause) {
+      draft.set(change.body);
+      afterLeaving.failed(`The details of ${item.number ?? item.title} weren't saved.`, cause);
+      throw cause;
+    }
+    draft.set("");
+    await afterLeaving.saved();
+  };
+  return <SavedText name="body" label="Details" value={item.body} unsaved={unsaved} multiline placeholder="What needs to happen, and how you'll know it's done" save={saveOrKeep} />;
+}
+
+function Comments({ data }: { data: WorkData }) {
+  const { item } = data;
+  const { refresh } = useWorkspace();
+  const draft = draftOf(item.id);
+  const comment = useSyncExternalStore(onDraft, draft.get);
   const { run, busy, error } = useAction();
+  const afterLeaving = useAfterLeaving();
+  const send = async () => {
+    try {
+      await api(`work/${item.id}/comments`, { method: "POST", body: { body: comment } });
+    } catch (cause) {
+      afterLeaving.failed(`Your comment on ${item.number ?? item.title} wasn't sent.`, cause);
+      throw cause;
+    }
+    if (draft.get() === comment) draft.set(""); // Not what was typed since.
+  };
   return (
     <Panel title="Comments">
       {!!data.comments.length && (
@@ -317,14 +392,10 @@ function Comments({ data, id }: { data: WorkData; id: string }) {
         className="flex gap-2"
         onSubmit={async (event) => {
           event.preventDefault();
-          if (!comment.trim() || busy) return;
-          if (await run(() => api(`work/${id}/comments`, { method: "POST", body: { body: comment } }))) {
-            setComment("");
-            await refresh();
-          }
+          if (comment.trim() && !busy && (await run(send))) await refresh();
         }}
       >
-        <Input aria-label="Comment" value={comment} onChange={(event) => setComment(event.target.value)} placeholder="Add a comment" className="min-w-0" />
+        <Input aria-label="Comment" value={comment} onChange={(event) => draft.set(event.target.value)} placeholder="Add a comment" className="min-w-0" />
         <Button type="submit" kind="quiet" disabled={busy} className="min-h-10">Send</Button>
       </form>
       <ErrorNote message={error} className="mt-3" />
