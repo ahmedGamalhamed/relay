@@ -9,7 +9,9 @@ import { trackScreen, trackSignIn } from "../lib/analytics";
 import { siteName } from "../lib/site";
 import { api, useAction, WorkspaceContext, type ApiError } from "./api";
 import { boardPath, onScreen, opensCapture, readMe, teamGroups, yourTeams } from "./logic";
+import { isLetter, keysAreTaken } from "./board/keys";
 import { MergeNotice } from "./MergeNotice";
+import { MessagePlace } from "./Message";
 import { OwnerNotice } from "./OwnerNotice";
 import { CaptureDialog, SearchDialog } from "./Overlays";
 import { RequestsNotice } from "./RequestsNotice";
@@ -154,12 +156,10 @@ export default function Shell() {
   }, [pathname]);
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      const target = event.target instanceof Element ? event.target : null;
-      const typing = Boolean(target?.closest("input, textarea, select, [contenteditable]"));
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      if ((event.ctrlKey || event.metaKey) && isLetter(event, "k")) {
         event.preventDefault();
         setOpen("search");
-      } else if (opensCapture(event, typing) && !document.querySelector("dialog[open]")) {
+      } else if (opensCapture(event, keysAreTaken(event.target))) {
         event.preventDefault();
         setOpen("capture");
       }
@@ -181,28 +181,30 @@ export default function Shell() {
   const iconButton = "flex size-11 cursor-pointer items-center justify-center rounded-lg hover:bg-raised";
   return (
     <WorkspaceContext.Provider value={{ me, version, refresh }}>
-      <div className="lg:grid lg:min-h-dvh lg:grid-cols-[232px_minmax(0,1fr)]">
-        <aside className="sticky top-0 hidden h-dvh flex-col gap-3 overflow-y-auto border-r border-line bg-surface px-3 pt-3 pb-4 lg:flex">
-          <div className="px-2.5"><Brand /></div>
-          <div className="flex-1">{sidebar}</div>
-        </aside>
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-line bg-bg/90 px-5 backdrop-blur-md lg:hidden">
-          <Brand />
-          <div className="-mr-2 flex">
-            <button type="button" aria-label="Search" onClick={() => setOpen("search")} className={iconButton}><Search aria-hidden className="size-5" /></button>
-            <button type="button" aria-label="Menu" onClick={() => setOpen("menu")} className={iconButton}><Menu aria-hidden className="size-5" /></button>
-          </div>
-        </header>
-        <main ref={main} tabIndex={-1} className="min-w-0 px-5 py-7 outline-none lg:px-9 lg:py-8">
-          <MergeNotice user={me.user} onClose={() => main.current?.focus({ preventScroll: true })} />
-          {me.ownerNotice && !me.user.admin && <OwnerNotice userId={me.user.id} onClose={() => main.current?.focus({ preventScroll: true })} />}
-          {me.requests?.notice && <RequestsNotice refresh={refresh} onClose={() => main.current?.focus({ preventScroll: true })} />}
-          <Outlet />
-        </main>
-      </div>
-      {open === "menu" && <Dialog side title={siteName} onClose={close("menu")}>{sidebar}</Dialog>}
-      {open === "search" && <SearchDialog onClose={close("search")} />}
-      {open === "capture" && <CaptureDialog {...onScreen(pathname, me)} onClose={close("capture")} />}
+      <MessagePlace>
+        <div className="lg:grid lg:min-h-dvh lg:grid-cols-[232px_minmax(0,1fr)]">
+          <aside className="sticky top-0 hidden h-dvh flex-col gap-3 overflow-y-auto border-r border-line bg-surface px-3 pt-3 pb-4 lg:flex">
+            <div className="px-2.5"><Brand /></div>
+            <div className="flex-1">{sidebar}</div>
+          </aside>
+          <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-line bg-bg/90 px-5 backdrop-blur-md lg:hidden">
+            <Brand />
+            <div className="-mr-2 flex">
+              <button type="button" aria-label="Search" onClick={() => setOpen("search")} className={iconButton}><Search aria-hidden className="size-5" /></button>
+              <button type="button" aria-label="Menu" onClick={() => setOpen("menu")} className={iconButton}><Menu aria-hidden className="size-5" /></button>
+            </div>
+          </header>
+          <main ref={main} tabIndex={-1} className="min-w-0 px-5 py-7 outline-none lg:px-9 lg:py-8">
+            <MergeNotice user={me.user} onClose={() => main.current?.focus({ preventScroll: true })} />
+            {me.ownerNotice && !me.user.admin && <OwnerNotice userId={me.user.id} onClose={() => main.current?.focus({ preventScroll: true })} />}
+            {me.requests?.notice && <RequestsNotice refresh={refresh} onClose={() => main.current?.focus({ preventScroll: true })} />}
+            <Outlet />
+          </main>
+        </div>
+        {open === "menu" && <Dialog side title={siteName} onClose={close("menu")}>{sidebar}</Dialog>}
+        {open === "search" && <SearchDialog onClose={close("search")} />}
+        {open === "capture" && <CaptureDialog {...onScreen(pathname, me)} onClose={close("capture")} />}
+      </MessagePlace>
     </WorkspaceContext.Provider>
   );
 }

@@ -47,14 +47,15 @@ export function settled<T extends { savedAt?: number }>(list: T[], askedAt: numb
   return left.length === list.length ? list : left;
 }
 
-export type NotMoved = { number: string; why: string };
+/** `not` is what it wasn't, when that isn't "moved". */
+export type NotMoved = { number: string; why: string; not?: string };
 /** What to say of tickets that weren't moved. */
 export function notMoved(failed: NotMoved[]): string | null {
-  const reasons = [...new Set(failed.map(({ why }) => why))];
-  const words = reasons.map((reason) => {
-    const numbers = [...new Set(failed.filter(({ why }) => why === reason).map(({ number }) => number))];
+  const reasonOf = ({ why, not = "moved" }: NotMoved) => `${not}. ${why}`;
+  const words = [...new Set(failed.map(reasonOf))].map((reason) => {
+    const numbers = [...new Set(failed.filter((one) => reasonOf(one) === reason).map(({ number }) => number))];
     const names = numbers.length > 1 ? `${numbers.slice(0, -1).join(", ")} and ${numbers.at(-1)} weren't` : `${numbers[0]} wasn't`;
-    return `${names} moved. ${reason}`;
+    return `${names} ${reason}`;
   });
   return words.join(" ") || null;
 }

@@ -2,6 +2,7 @@
 import { COLUMN_NAMES, parseNumber, type WorkStatus } from "@relay/shared";
 import { columnOn, type BoardColumn, type Placed } from "../lib/board-columns.ts";
 import { PASSED, readProof, type Proof } from "../lib/proof.ts";
+import { isLetter } from "./board/keys.ts";
 import type { Card, CardState, Column, HomeData, Me, Team, WorkData } from "./types.ts";
 
 export { agentName } from "@relay/shared";
@@ -19,8 +20,8 @@ export function afterSignIn(search: string) {
 }
 
 /** A plain C opens Capture. With Ctrl or Cmd it's a copy. */
-export function opensCapture(event: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean }, typing: boolean) {
-  return !typing && event.key.toLowerCase() === "c" && !event.ctrlKey && !event.metaKey && !event.altKey;
+export function opensCapture(event: { key: string; code: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean }, typing: boolean) {
+  return !typing && isLetter(event, "c") && !event.ctrlKey && !event.metaKey && !event.altKey;
 }
 
 /**

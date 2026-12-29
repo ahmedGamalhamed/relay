@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { totalOf, withClosed, withList } from "../apps/web/src/app/board/closed.ts";
 import { dropAt, scrollSpeed } from "../apps/web/src/app/board/drop.ts";
+import { boardAction, findTyped, nextFocus, stillThere, type Action } from "../apps/web/src/app/board/keys.ts";
+import { askWords, keyMove, whereWords } from "../apps/web/src/app/board/moves.ts";
 import { neighbours, sortCards, staysPut } from "../apps/web/src/app/board/order.ts";
 import { notMoved, settled, withPending, type Pending } from "../apps/web/src/app/board/pending.ts";
-import { agoInWords, boardError, cardName, initials, stateWords } from "../apps/web/src/app/logic.ts";
+import { agoInWords, boardError, cardName, initials, opensCapture, stateWords } from "../apps/web/src/app/logic.ts";
 import { samsTeams } from "./support/teams.mts";
 
 const MINUTE = 60_000;
@@ -115,6 +117,7 @@ test("what is said when changes aren't saved names each ticket once per reason",
   assert.equal(notMoved([{ number: "ENG-4", why: "Try again." }]), "ENG-4 wasn't moved. Try again.");
   assert.equal(notMoved([{ number: "ENG-4", why: "Try again." }, { number: "ENG-9", why: "Try again." }]), "ENG-4 and ENG-9 weren't moved. Try again.");
   assert.equal(notMoved([{ number: "ENG-4", why: "Try again." }, { number: "ENG-9", why: "Column not found" }]), "ENG-4 wasn't moved. Try again. ENG-9 wasn't moved. Column not found");
+  assert.equal(notMoved([{ number: "ENG-4", why: "Try again.", not: "changed" }, { number: "ENG-4", why: "Try again." }]), "ENG-4 wasn't changed. Try again. ENG-4 wasn't moved. Try again.");
 });
 
 test("a card on its way shows what the server says once it is saved", async () => {
@@ -243,6 +246,154 @@ test("scrolling is faster near the edge, and there is none away from it", () => 
   assert.equal(scrollSpeed(-50, 0, 600), scrollSpeed(0, 0, 600), "past the edge it's no faster");
   assert.equal(scrollSpeed(30, 0, 600), -scrollSpeed(570, 0, 600));
   assert.equal(scrollSpeed(50, 0, 100), 0, "a small one still has a calm middle");
+});
+
+// Keys
+
+const press = (over: Record<string, unknown>) => ({ key: "", code: "", altKey: false, shiftKey: false, ctrlKey: false, metaKey: false, ...over });
+
+test("letters work on an Arabic keyboard", () => {
+  assert.equal(boardAction(press({ key: "س", code: "KeyS" })), "column");
+  assert.equal(boardAction(press({ key: "ش", code: "KeyA" })), "assignee");
+  assert.equal(boardAction(press({ key: "ء", code: "KeyX", shiftKey: true })), "selectTo");
+  assert.equal(opensCapture(press({ key: "ؤ", code: "KeyC" }), false), true);
+  assert.equal(boardAction(press({ key: "ظ", code: "Slash" })), "find");
+  assert.equal(boardAction(press({ key: "؟", code: "Slash", shiftKey: true })), "help");
+});
+
+test("on a French keyboard the typed letter counts, not its place", () => {
+  assert.equal(boardAction(press({ key: "a", code: "KeyQ" })), "assignee");
+  assert.equal(boardAction(press({ key: "q", code: "KeyA" })), null);
+  assert.equal(boardAction(press({ key: "?", code: "KeyM", shiftKey: true })), "help");
+  assert.equal(boardAction(press({ key: "/", code: "Period", shiftKey: true })), "find");
+  // Dvorak has a z where others have the slash.
+  assert.equal(boardAction(press({ key: "z", code: "Slash" })), null);
+});
+
+test("every key in the spec's table", () => {
+  const table: [string, Record<string, unknown>, Action][] = [
+    ["Arrow up", { key: "ArrowUp" }, "up"],
+    ["Arrow down", { key: "ArrowDown" }, "down"],
+    ["Arrow left", { key: "ArrowLeft" }, "left"],
+    ["Arrow right", { key: "ArrowRight" }, "right"],
+    ["J", { key: "j", code: "KeyJ" }, "down"],
+    ["K", { key: "k", code: "KeyK" }, "up"],
+    ["Enter", { key: "Enter" }, "open"],
+    ["S", { key: "s", code: "KeyS" }, "column"],
+    ["S with Caps Lock", { key: "S", code: "KeyS" }, "column"],
+    ["A", { key: "a", code: "KeyA" }, "assignee"],
+    ["P", { key: "p", code: "KeyP" }, "priority"],
+    ["Alt and up", { key: "ArrowUp", altKey: true }, "moveUp"],
+    ["Alt and down", { key: "ArrowDown", altKey: true }, "moveDown"],
+    ["Alt, Shift and up", { key: "ArrowUp", altKey: true, shiftKey: true }, "moveTop"],
+    ["Alt, Shift and down", { key: "ArrowDown", altKey: true, shiftKey: true }, "moveBottom"],
+    ["Shift and left", { key: "ArrowLeft", shiftKey: true }, "moveLeft"],
+    ["Shift and right", { key: "ArrowRight", shiftKey: true }, "moveRight"],
+    ["X", { key: "x", code: "KeyX" }, "select"],
+    ["Shift and X", { key: "X", code: "KeyX", shiftKey: true }, "selectTo"],
+    ["Escape", { key: "Escape" }, "close"],
+    ["/", { key: "/", code: "Slash" }, "find"],
+    ["?", { key: "?", code: "Slash", shiftKey: true }, "help"],
+  ];
+  for (const [name, keys, action] of table) assert.equal(boardAction(press(keys)), action, name);
+});
+
+test("Ctrl, Alt or Cmd with a letter is left to the browser", () => {
+  for (const held of ["ctrlKey", "altKey", "metaKey"]) {
+    for (const letter of ["a", "s", "p", "x", "j", "k"]) assert.equal(boardAction(press({ key: letter, code: `Key${letter.toUpperCase()}`, [held]: true })), null, `${held} ${letter}`);
+    assert.equal(boardAction(press({ key: "/", code: "Slash", [held]: true })), null, held);
+  }
+  assert.equal(boardAction(press({ key: "S", code: "KeyS", shiftKey: true })), null, "Shift isn't in the table for it");
+  assert.equal(boardAction(press({ key: "ArrowLeft", altKey: true })), null, "Alt and left goes back a page");
+  assert.equal(boardAction(press({ key: "ArrowUp", shiftKey: true })), null);
+  assert.equal(boardAction(press({ key: "ArrowDown", ctrlKey: true, altKey: true })), null);
+});
+
+test("arrows skip empty columns and stop at the ends", () => {
+  const rows = [["a", "b", "c"], [], ["x"], ["m", "n"], []];
+  const from = (id: string, ...actions: Action[]) => actions.reduce((at, action) => nextFocus(rows, at, action), id);
+  assert.deepEqual([from("a", "down"), from("b", "up"), from("a", "up"), from("c", "down")], ["b", "a", "a", "c"]);
+  assert.equal(from("a", "right"), "x", "past the empty one");
+  assert.equal(from("c", "right"), "x", "the last card of a shorter column");
+  assert.equal(from("b", "right", "right"), "m");
+  assert.deepEqual([from("n", "left"), from("n", "right"), from("a", "left")], ["x", "n", "a"]);
+  assert.equal(from("a", "column"), "a");
+  assert.equal(nextFocus(rows, "gone", "down"), "gone");
+});
+
+test("when the card that Tab goes to leaves the board, the one after it takes over", () => {
+  const was = [["a", "b", "c"], ["x"]];
+  assert.equal(stillThere(was, [["a", "c"], ["x", "b"]], "b"), "b", "it only moved");
+  assert.equal(stillThere(was, [["a", "c"], ["x"]], "b"), "c");
+  assert.equal(stillThere(was, [["a", "b"], ["x"]], "c"), "b", "it was the last");
+  assert.equal(stillThere(was, [[], ["x"]], "b"), "x", "its column is empty now");
+  assert.equal(stillThere(was, [[], []], "b"), null);
+  assert.equal(stillThere([], was, null), "a", "nothing had focus yet");
+});
+
+test("typing in a menu goes to what starts with it", () => {
+  const labels = ["Unassigned", "Sam", "Sara", "أحمد"];
+  assert.equal(findTyped(labels, 0, "s"), 1);
+  assert.deepEqual([findTyped(labels, 1, "s"), findTyped(labels, 2, "s")], [2, 1], "again: the next one, and around");
+  assert.equal(findTyped(labels, 1, "sar"), 2);
+  assert.equal(findTyped(labels, 1, "sam"), 1, "what fits stays");
+  assert.equal(findTyped(labels, 0, "أ"), 3);
+  assert.equal(findTyped(labels, 0, "z"), -1);
+});
+
+// Moves by key, and the words for them
+
+const on = (id: string, cards: any[], over: Record<string, unknown> = {}) => ({ column: { id, name: id.toUpperCase(), status: "next", hidden: false, ...over } as any, cards });
+const [a, b, c, d] = ["a", "b", "c", "d"].map((id) => card(id));
+
+test("a key moves a card past the one that people see", () => {
+  const shown = [on("next", [a, c, d])]; // A filter hides b, which is between a and c.
+  const go = (action: Action, id: string) => keyMove(action, id, { shown, whole: ["a", "b", "c", "d"], ordered: true });
+  assert.deepEqual(go("moveDown", "a"), { columnId: "next", at: { after: "c", before: "d" } });
+  assert.deepEqual(go("moveUp", "d"), { columnId: "next", at: { after: "a", before: "c" } });
+  assert.deepEqual(go("moveUp", "c"), { columnId: "next", at: { before: "a" } });
+  assert.deepEqual([go("moveUp", "a"), go("moveDown", "d")], [null, null]);
+});
+
+test("the top and the bottom are the whole column's, also when a filter hides some of it", () => {
+  const go = (action: Action, id: string, whole: string[]) => keyMove(action, id, { shown: [on("next", [a, b])], whole, ordered: true });
+  assert.deepEqual(go("moveTop", "b", ["a", "b"]), { columnId: "next", at: {} });
+  assert.deepEqual(go("moveBottom", "a", ["a", "b", "z"]), { columnId: "next", at: { after: "z" } });
+  assert.deepEqual(go("moveBottom", "b", ["a", "b", "z"]), { columnId: "next", at: { after: "z" } });
+  assert.deepEqual(go("moveTop", "a", ["z", "a", "b"]), { columnId: "next", at: {} });
+  assert.deepEqual([go("moveTop", "a", ["a", "b"]), go("moveBottom", "b", ["a", "b"])], [null, null]);
+});
+
+test("without an order a card only moves to another column", () => {
+  const shown = [on("next", [a, b]), on("active", [])];
+  const go = (action: Action) => keyMove(action, "b", { shown, whole: ["a", "b"], ordered: false });
+  assert.deepEqual((["moveUp", "moveDown", "moveTop", "moveBottom"] as const).map(go), [null, null, null, null]);
+  assert.deepEqual(go("moveRight"), { columnId: "active" });
+});
+
+test("to the next column: an empty one counts, and one that is turned off doesn't", () => {
+  const shown = [on("inbox", [d], { off: true }), on("next", [a]), on("active", []), on("built", [b])];
+  const go = (action: Action, id: string) => keyMove(action, id, { shown, whole: [], ordered: true });
+  assert.deepEqual([go("moveRight", "a"), go("moveLeft", "b"), go("moveRight", "d")], [{ columnId: "active" }, { columnId: "active" }, { columnId: "next" }]);
+  assert.deepEqual([go("moveLeft", "a"), go("moveRight", "b"), go("moveRight", "gone")], [null, null, null]);
+});
+
+test("where a card is, in words", () => {
+  const next = on("Next", [a, b, c]);
+  assert.equal(whereWords({ ...next, column: { ...next.column, name: "Active" } }, 1, new Set(["x"])), "Active, 2 of 4");
+  assert.equal(whereWords(next, 3, new Set(["a"])), "NEXT, 3 of 3", "it is in the list itself");
+  assert.equal(whereWords(next, null, new Set(["a"])), "NEXT", "no order there");
+  assert.equal(whereWords(on("next", []), 0, new Set(["a"])), "NEXT, 1 of 1");
+});
+
+test("the question before something is lost", () => {
+  const ask = (verified: string[], repo: string[], many: number, from?: string) => askWords({ asks: { verified, repo }, many, from });
+  assert.deepEqual(ask(["ENG-36"], [], 1, "Built"), { title: "Move ENG-36 out of Built?", text: "Its proof will be cleared.", yes: "Move it" });
+  assert.deepEqual(ask(["A-1", "A-2", "A-3"], [], 12, "Built"), { title: "Move 12 tickets?", text: "3 of these have proof that will be cleared.", yes: "Move them" });
+  assert.equal(ask(["A-1"], [], 12, "Built").text, "1 of these has proof that will be cleared.");
+  assert.deepEqual(ask([], ["ENG-36"], 1, "Built"), { title: "Change the repo of ENG-36?", text: "Its proof and merge are from the old repo and won't count here.", yes: "Change repo" });
+  assert.deepEqual(ask([], ["A-1", "A-2"], 3), { title: "Change the repo of 3 tickets?", text: "2 of these have proof or a merge that won't count in the new repo.", yes: "Change repo" });
+  assert.deepEqual(ask(["A-1"], ["A-1", "A-2"], 3), { title: "Move 3 tickets?", text: "1 of these has proof that will be cleared. 2 of these have proof or a merge that won't count in the new repo.", yes: "Move them" });
 });
 
 // What a card says

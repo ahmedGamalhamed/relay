@@ -17,7 +17,7 @@ type Options = {
   ordered: boolean;
   /** The target, or null when a drop there would change nothing. */
   accepts: (id: string, target: Target) => Target | null;
-  onLift: () => void;
+  onLift: (id: string) => void;
   /** The drag is over. Without a target it was cancelled, or changes nothing. */
   onEnd: (id: string, target: Target | null) => void;
 };
@@ -152,7 +152,7 @@ export function useDrag(options: Options) {
       window.addEventListener("scroll", moved, { capture: true, passive: true });
       window.addEventListener("keydown", onKey, true);
       setLifted(by.id);
-      now.current.onLift();
+      now.current.onLift(by.id);
       drawnAt = performance.now();
       draw();
     }
