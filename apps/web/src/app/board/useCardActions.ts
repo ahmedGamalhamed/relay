@@ -1,0 +1,100 @@
+// What can be done with a card without dragging it: by key, or from its menu.
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type RefObject } from "react";
+import { columnOn, type BoardColumn } from "../logic";
+import type { Card } from "../types";
+import type { Anchor, MenuPage } from "./CardMenu";
+import { boardAction, keysAreTaken, nextFocus } from "./keys";
+import { keyMove, type List } from "./moves";
+import { cardAt, type useCardFocus } from "./useCardFocus";
+import type { useKeyRun } from "./useKeyRun";
+
+type Options = Pick<ReturnType<typeof useKeyRun>, "go" | "end"> & Pick<ReturnType<typeof useCardFocus>, "follow" | "goTo"> & {
+  root: RefObject<HTMLElement | null>;
+  columns: BoardColumn[];
+  cards: Card[];
+  /** The columns as they are shown, and the ids of their cards. */
+  shown: List[];
+  rows: string[][];
+  /** The ids of all cards of a column, with those that a filter hides. */
+  whole: Map<string, string[]>;
+  hasOrder: (columnId: string) => boolean;
+  isDragging: boolean;
+  onBusy: (busy: boolean) => void;
+};
+
+export function useCardActions({ root, columns, cards, shown, rows, whole, hasOrder, isDragging, onBusy, go, end, follow, goTo }: Options) {
+  const [menu, setMenu] = useState<{ id: string; start: MenuPage; at: Anchor } | null>(null);
+  const openMenu = useCallback((id: string, start: MenuPage, at: Anchor) => {
+    end();
+    onBusy(true);
+    setMenu({ id, start, at });
+  }, [onBusy]);
+  const closeMenu = () => {
+    onBusy(false);
+    setMenu(null);
+    if (menu) follow(menu.id);
+  };
+  const onMenu = useCallback((id: string, button: HTMLElement) => openMenu(id, "all", button.getBoundingClientRect()), [openMenu]);
+  const card = menu && cards.find(({ id }) => id === menu.id);
+  const column = card && columnOn(card, columns);
+  useEffect(() => {
+    if (menu && !column) closeMenu(); // The ticket left the board.
+  });
+  function onContextMenu(event: MouseEvent) {
+    const target = event.target as Element;
+    const id = cardAt(target);
+    if (!id || event.defaultPrevented) return;
+    event.preventDefault();
+    if ((event.nativeEvent as PointerEvent).pointerType === "touch") return; // Holding a card lifts it.
+    // The menu key and Shift with F10 have no place of their own.
+    const { left, top, bottom } = target.getBoundingClientRect();
+    const isPress = event.button === 2 || event.ctrlKey;
+    openMenu(id, "all", isPress ? { left: event.clientX, top: event.clientY, bottom: event.clientY } : { left, top, bottom });
+  }
+
+  const [listsKeys, setListsKeys] = useState(false);
+  const onKey = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  onKey.current = (event) => {
+    if (event.defaultPrevented || isDragging || menu || keysAreTaken(event.target)) return;
+    const action = boardAction(event);
+    if (action === "help") {
+      event.preventDefault();
+      return setListsKeys(true);
+    }
+    const target = event.target as HTMLElement;
+    const id = root.current?.contains(target) && target.dataset?.card;
+    const card = id && cards.find((one) => one.id === id);
+    if (!action || !card) return;
+    if (action === "column" || action === "assignee" || action === "priority") {
+      event.preventDefault();
+      if (!event.repeat) openMenu(id, action, target.getBoundingClientRect());
+    } else if (action.startsWith("move")) {
+      event.preventDefault();
+      const columnId = columnOn(card, columns)!.id;
+      const spot = keyMove(action, id, { shown, whole: whole.get(columnId) ?? [], ordered: hasOrder(columnId) });
+      if (!spot) return;
+      onBusy(true);
+      go({ id, ...spot });
+    } else if (action === "up" || action === "down" || action === "left" || action === "right") {
+      event.preventDefault();
+      goTo(nextFocus(rows, id, action));
+    }
+  };
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onKey.current(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
+  return {
+    /** The open menu, with the card it is for. */
+    menu: menu && card && column ? { ...menu, card, column } : null,
+    /** Always the same function, so that a card isn't drawn again for it. */
+    onMenu,
+    closeMenu,
+    onContextMenu,
+    /** Whether the list of keys is open. */
+    listsKeys,
+    closeKeys: () => setListsKeys(false),
+  };
+}

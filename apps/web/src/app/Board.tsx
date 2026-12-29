@@ -1,21 +1,21 @@
 // The board of a team or a repo: its columns and cards, moving them, and what is said about that.
 import { PRIORITIES, WORK_TYPES } from "@relay/shared";
-import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Button, dimmed } from "../components/ui/Button";
 import { Select } from "../components/ui/controls";
 import { ErrorNote } from "../components/ui/feedback";
 import type { Change } from "../lib/change-request";
 import { useAction, useWorkspace } from "./api";
 import { Card } from "./board/Card";
-import { CardMenu, type Anchor, type MenuPage } from "./board/CardMenu";
+import { CardMenu } from "./board/CardMenu";
 import { ColumnHead } from "./board/ColumnHead";
 import { KeyList } from "./board/KeyList";
-import { boardAction, keysAreTaken, nextFocus } from "./board/keys";
-import { keyMove, whereWords } from "./board/moves";
+import { whereWords } from "./board/moves";
 import { neighbours, sortCards, staysPut } from "./board/order";
 import { withPending } from "./board/pending";
 import type { ClosedCount, useBoard } from "./board/useBoard";
-import { cardAt, useCardFocus } from "./board/useCardFocus";
+import { useCardActions } from "./board/useCardActions";
+import { useCardFocus } from "./board/useCardFocus";
 import { useDrag } from "./board/useDrag";
 import { useKeyRun } from "./board/useKeyRun";
 import { capitalize, columnOn, inColumns, latestOf, type BoardColumn } from "./logic";
@@ -167,68 +167,7 @@ export function Board({ board, closed, filter, repos, change, showMore, onBusy, 
   const rows = shown.map((list) => list.cards.map(({ id }) => id));
   const { stop, follow, goTo, onFocus } = useCardFocus({ root, rows, columnOf: (id) => cards.find((card) => card.id === id)?.columnId, isMoving: run !== null });
 
-  const [menu, setMenu] = useState<{ id: string; start: MenuPage; at: Anchor } | null>(null);
-  const openMenu = useCallback((id: string, start: MenuPage, at: Anchor) => {
-    endRun();
-    onBusy(true);
-    setMenu({ id, start, at });
-  }, [onBusy]);
-  const closeMenu = () => {
-    onBusy(false);
-    setMenu(null);
-    if (menu) follow(menu.id);
-  };
-  const onMenu = useCallback((id: string, button: HTMLElement) => openMenu(id, "all", button.getBoundingClientRect()), [openMenu]);
-  const menuCard = menu && cards.find(({ id }) => id === menu.id);
-  const menuColumn = menuCard && columnOn(menuCard, columns);
-  useEffect(() => {
-    if (menu && !menuColumn) closeMenu(); // The ticket left the board.
-  });
-  function onContextMenu(event: MouseEvent) {
-    const target = event.target as Element;
-    const id = cardAt(target);
-    if (!id || event.defaultPrevented) return;
-    event.preventDefault();
-    if ((event.nativeEvent as PointerEvent).pointerType === "touch") return; // Holding a card lifts it.
-    // The menu key and Shift with F10 have no place of their own.
-    const { left, top, bottom } = target.getBoundingClientRect();
-    const isPress = event.button === 2 || event.ctrlKey;
-    openMenu(id, "all", isPress ? { left: event.clientX, top: event.clientY, bottom: event.clientY } : { left, top, bottom });
-  }
-
-  const [listsKeys, setListsKeys] = useState(false);
-  const onKey = useRef<(event: KeyboardEvent) => void>(() => undefined);
-  onKey.current = (event) => {
-    if (event.defaultPrevented || lifted || menu || keysAreTaken(event.target)) return;
-    const action = boardAction(event);
-    if (action === "help") {
-      event.preventDefault();
-      return setListsKeys(true);
-    }
-    const target = event.target as HTMLElement;
-    const id = root.current?.contains(target) && target.dataset?.card;
-    const card = id && cards.find((one) => one.id === id);
-    if (!action || !card) return;
-    if (action === "column" || action === "assignee" || action === "priority") {
-      event.preventDefault();
-      if (!event.repeat) openMenu(id, action, target.getBoundingClientRect());
-    } else if (action.startsWith("move")) {
-      event.preventDefault();
-      const columnId = columnOn(card, columns)!.id;
-      const spot = keyMove(action, id, { shown, whole: all.get(columnId) ?? [], ordered: hasOrder(columnId) });
-      if (!spot) return;
-      onBusy(true);
-      go({ id, ...spot });
-    } else if (action === "up" || action === "down" || action === "left" || action === "right") {
-      event.preventDefault();
-      goTo(nextFocus(rows, id, action));
-    }
-  };
-  useEffect(() => {
-    const listener = (event: KeyboardEvent) => onKey.current(event);
-    window.addEventListener("keydown", listener);
-    return () => window.removeEventListener("keydown", listener);
-  }, []);
+  const { menu, onMenu, closeMenu, onContextMenu, listsKeys, closeKeys } = useCardActions({ root, columns, cards, shown, rows, whole: all, hasOrder, isDragging: lifted !== null, onBusy, go, end: endRun, follow, goTo });
   // Each step of a card that is moved by key.
   useEffect(() => {
     const list = run && lists.find(({ column }) => column.id === run.columnId);
@@ -309,23 +248,23 @@ export function Board({ board, closed, filter, repos, change, showMore, onBusy, 
         {isWide && strip}
       </div>
       {!isWide && strip}
-      {menu && menuCard && menuColumn && (
+      {menu && (
         <CardMenu
           key={`${menu.id} ${menu.start}`}
-          card={menuCard}
-          name={nameOf(menuCard)}
-          person={personOf(menuCard)}
-          columns={columns.filter((column) => !column.off || column === menuColumn)}
-          column={menuColumn}
+          card={menu.card}
+          name={nameOf(menu.card)}
+          person={personOf(menu.card)}
+          columns={columns.filter((column) => !column.off || column === menu.column)}
+          column={menu.column}
           start={menu.start}
           at={menu.at}
-          onColumn={(column) => act(menuCard, to(column.id), moved(menuCard, lists.find((list) => list.column === column)!, hasOrder(column.id) ? 0 : null))}
-          onAssignee={(assigneeId, name) => act(menuCard, { assigneeId }, name ? `Assigned ${nameOf(menuCard)} to ${name}.` : `Unassigned ${nameOf(menuCard)}.`)}
-          onPriority={(priority) => act(menuCard, { priority }, `Set the priority of ${nameOf(menuCard)} to ${priority}.`)}
+          onColumn={(column) => act(menu.card, to(column.id), moved(menu.card, lists.find((list) => list.column === column)!, hasOrder(column.id) ? 0 : null))}
+          onAssignee={(assigneeId, name) => act(menu.card, { assigneeId }, name ? `Assigned ${nameOf(menu.card)} to ${name}.` : `Unassigned ${nameOf(menu.card)}.`)}
+          onPriority={(priority) => act(menu.card, { priority }, `Set the priority of ${nameOf(menu.card)} to ${priority}.`)}
           onClose={closeMenu}
         />
       )}
-      {listsKeys && <KeyList onClose={() => setListsKeys(false)} />}
+      {listsKeys && <KeyList onClose={closeKeys} />}
     </div>
   );
 }
