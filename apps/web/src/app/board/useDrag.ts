@@ -9,6 +9,8 @@ const START = 5;
 const HOLD = 300;
 const STILL = 8;
 const SETTLE = 160;
+/** How long after a drag the browser's menu for the hold can still come. Windows opens it when the finger goes up. */
+const MENU = 500;
 
 type Options = {
   /** Holds the columns ([data-drop], their lists [data-list]) and the cards ([data-card]). What scrolls sideways is [data-scroller]. */
@@ -23,7 +25,7 @@ type Options = {
 };
 
 /** A press on a card. Once the card is lifted it has a `copy`, and a `cover` over the page so that nothing under the pointer reacts. */
-type Press = { pointer: number; touch: boolean; card: HTMLElement; id: string; startX: number; startY: number; x: number; y: number; hold?: ReturnType<typeof setTimeout>; copy?: HTMLElement; cover?: HTMLElement; follow?: KeyframeEffect; at?: string };
+type Press = { pointer: number; touch: boolean; id: string; startX: number; startY: number; x: number; y: number; hold?: ReturnType<typeof setTimeout>; copy?: HTMLElement; cover?: HTMLElement; follow?: KeyframeEffect; at?: string };
 
 const boxOf = (element: Element, id: string, within?: DOMRect): Box => {
   const { left, top, right, bottom } = element.getBoundingClientRect();
@@ -49,6 +51,7 @@ export function useDrag(options: Options) {
     let cards = new Map<string, Box[]>(); // By column, for those that the pointer has been over.
     let measured = false;
     let target: Target | null = null;
+    let menuTimer: ReturnType<typeof setTimeout>;
 
     const cardOf = (id: string) => root.querySelector<HTMLElement>(`[data-card="${CSS.escape(id)}"]`);
 
@@ -57,7 +60,7 @@ export function useDrag(options: Options) {
       const view = scroller?.getBoundingClientRect();
       columns = Array.from(root.querySelectorAll<HTMLElement>("[data-drop]"), (element) => ({
         element,
-        box: { ...boxOf(element, element.dataset.drop!, scroller?.contains(element) ? view : undefined), unordered: element.dataset.unordered !== undefined },
+        box: { ...boxOf(element, element.dataset.drop!, scroller?.contains(element) ? view : undefined), unordered: element.dataset.unordered !== undefined, list: element.querySelector("[data-list]")?.getBoundingClientRect() },
       }));
       cards = new Map();
       measured = true;
@@ -134,13 +137,16 @@ export function useDrag(options: Options) {
     }
 
     function lift(by: Press) {
-      const { left, top, width, height } = by.card.getBoundingClientRect();
-      const copy = by.card.cloneNode(true) as HTMLElement;
+      // Looked up now: since the press, the ticket can have gone to another column, or away.
+      const card = cardOf(by.id);
+      if (!card) return stop(false);
+      const { left, top, width, height } = card.getBoundingClientRect();
+      const copy = card.cloneNode(true) as HTMLElement;
       copy.removeAttribute("data-card");
       copy.removeAttribute("href");
       copy.setAttribute("aria-hidden", "true");
       copy.classList.add("pointer-events-none", "fixed", "z-50", "border-faint", "shadow-[0_12px_32px_rgb(0_0_0/0.55)]");
-      Object.assign(copy.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`, transition: "none", willChange: "transform" });
+      Object.assign(copy.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`, transition: "none", willChange: "transform", opacity: "" }); // The card is hidden while the copy of its last drag settles.
       const cover = document.createElement("div");
       cover.className = "fixed inset-0 z-40 cursor-grabbing";
       cover.addEventListener("wheel", onWheel, { passive: true });
@@ -150,6 +156,9 @@ export function useDrag(options: Options) {
       target = null;
       measured = false;
       window.addEventListener("scroll", moved, { capture: true, passive: true });
+      window.addEventListener("resize", moved);
+      clearTimeout(menuTimer);
+      if (by.touch) window.addEventListener("contextmenu", noMenu, true);
       window.addEventListener("keydown", onKey, true);
       setLifted(by.id);
       now.current.onLift(by.id);
@@ -184,18 +193,24 @@ export function useDrag(options: Options) {
       window.removeEventListener("pointerdown", onSecond, true);
       if (!by.copy) return;
       cancelAnimationFrame(frame);
+      menuTimer = setTimeout(() => window.removeEventListener("contextmenu", noMenu, true), MENU);
       window.removeEventListener("scroll", moved, true);
+      window.removeEventListener("resize", moved);
       window.removeEventListener("keydown", onKey, true);
       by.cover?.remove();
       measured = false;
       const to = drop ? aim(by) : null;
       const from = spot(by);
+      // Else the browser can scroll the list to hold the next card where it was, and the dropped one goes out of view.
+      const list = root.querySelector<HTMLElement>(`[data-drop="${CSS.escape(to?.columnId ?? "")}"] [data-list]`);
+      if (list) list.style.overflowAnchor = "none";
       flushSync(() => {
         setLifted(null);
         setOver(null);
         now.current.onEnd(by.id, to);
       });
       settle(by.copy, by.id, from);
+      if (list) requestAnimationFrame(() => requestAnimationFrame(() => (list.style.overflowAnchor = "")));
       // In a hidden column the card isn't on the page any more.
       const place = cardOf(by.id) ?? (to && root.querySelector<HTMLElement>(`button[data-drop="${CSS.escape(to.columnId)}"]`));
       place?.focus({ preventScroll: true });
@@ -206,7 +221,7 @@ export function useDrag(options: Options) {
       const card = (event.target as Element).closest<HTMLElement>("[data-card]");
       if (press || !card || !event.isPrimary || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const { clientX: x, clientY: y } = event;
-      const by: Press = { pointer: event.pointerId, touch: event.pointerType !== "mouse", card, id: card.dataset.card!, startX: x, startY: y, x, y };
+      const by: Press = { pointer: event.pointerId, touch: event.pointerType !== "mouse", id: card.dataset.card!, startX: x, startY: y, x, y };
       press = by;
       if (by.touch) by.hold = setTimeout(() => lift(by), HOLD);
       window.addEventListener("pointermove", onMove);
@@ -259,20 +274,16 @@ export function useDrag(options: Options) {
     const onTouchMove = (event: TouchEvent) => {
       if (press?.copy && event.cancelable) event.preventDefault();
     };
-    // Holding a link opens the browser's menu on Android.
-    const onMenu = (event: Event) => {
-      if (press?.touch) event.preventDefault();
-    };
+    // Holding a finger still opens the browser's menu, for whatever is under it by then: the cover, or where the card was dropped.
+    const noMenu = (event: Event) => event.preventDefault();
 
     root.addEventListener("pointerdown", onDown);
     root.addEventListener("click", onClick, true);
     root.addEventListener("touchmove", onTouchMove, { passive: false });
-    root.addEventListener("contextmenu", onMenu);
     return () => {
       root.removeEventListener("pointerdown", onDown);
       root.removeEventListener("click", onClick, true);
       root.removeEventListener("touchmove", onTouchMove);
-      root.removeEventListener("contextmenu", onMenu);
       // The board left the page in the middle of a drag.
       const by = press;
       press = null;
@@ -285,6 +296,9 @@ export function useDrag(options: Options) {
       window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("pointerdown", onSecond, true);
       window.removeEventListener("scroll", moved, true);
+      window.removeEventListener("resize", moved);
+      clearTimeout(menuTimer);
+      window.removeEventListener("contextmenu", noMenu, true);
       window.removeEventListener("keydown", onKey, true);
     };
   }, []);

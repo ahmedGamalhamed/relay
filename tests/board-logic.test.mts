@@ -231,6 +231,13 @@ test("dropAt: above, between, below, an empty column, and outside", () => {
   assert.equal(at(400, 50), null);
 });
 
+test("a drop on the heading of a scrolled column lands beside the first card that shows", () => {
+  const scrolled = [{ ...box("next", 0, 0, 100, 500), list: { top: 40, bottom: 500 } }];
+  const under = () => [box("a", 0, -60, 100, -10), box("b", 0, 0, 100, 38), box("c", 0, 50, 100, 90)];
+  assert.deepEqual(dropAt({ x: 50, y: 10 }, scrolled, under, true), { columnId: "next", index: 2 });
+  assert.deepEqual(dropAt({ x: 50, y: 95 }, scrolled, under, true), { columnId: "next", index: 3 });
+});
+
 test("without a shared order dropAt gives a column and no index", () => {
   assert.deepEqual(dropAt({ x: 50, y: 95 }, columns, cardsIn, false), { columnId: "next", index: null });
 });

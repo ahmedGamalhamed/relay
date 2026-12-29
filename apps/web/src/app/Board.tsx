@@ -1,19 +1,17 @@
-// The board of a team or a repo: its columns and cards, moving them, and what is asked and said about that.
+// The board of a team or a repo: its columns and cards, moving them, and what is said about that.
 import { PRIORITIES, WORK_TYPES } from "@relay/shared";
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import { Button, dimmed } from "../components/ui/Button";
 import { Select } from "../components/ui/controls";
-import Dialog from "../components/ui/Dialog";
 import { ErrorNote } from "../components/ui/feedback";
 import type { Change } from "../lib/change-request";
 import { useAction, useWorkspace } from "./api";
 import { Card } from "./board/Card";
 import { CardMenu, type Anchor, type MenuPage } from "./board/CardMenu";
-import type { Question } from "./board/changes";
 import { ColumnHead } from "./board/ColumnHead";
 import { KeyList } from "./board/KeyList";
 import { boardAction, keysAreTaken, nextFocus } from "./board/keys";
-import { askWords, keyMove, whereWords } from "./board/moves";
+import { keyMove, whereWords } from "./board/moves";
 import { neighbours, sortCards, staysPut } from "./board/order";
 import { withPending } from "./board/pending";
 import type { ClosedCount, useBoard } from "./board/useBoard";
@@ -86,7 +84,7 @@ function useMinute() {
   return now;
 }
 
-type BoardProps = Pick<ReturnType<typeof useBoard>, "closed" | "change" | "showMore" | "question"> & {
+type BoardProps = Pick<ReturnType<typeof useBoard>, "closed" | "change" | "showMore"> & {
   board: NonNullable<ReturnType<typeof useBoard>["board"]>;
   filter: Filter;
   /** Cards name their repo. */
@@ -99,7 +97,7 @@ type BoardProps = Pick<ReturnType<typeof useBoard>, "closed" | "change" | "showM
 const nameOf = ({ number, title }: Ticket) => number ?? title;
 
 /** Fills what is left of the screen. Each column scrolls by itself. */
-export function Board({ board, closed, filter, repos, change, showMore, question, onBusy, onAdd }: BoardProps) {
+export function Board({ board, closed, filter, repos, change, showMore, onBusy, onAdd }: BoardProps) {
   const { me } = useWorkspace();
   const root = useRef<HTMLDivElement>(null);
   const isWide = useWide();
@@ -328,22 +326,7 @@ export function Board({ board, closed, filter, repos, change, showMore, question
         />
       )}
       {listsKeys && <KeyList onClose={() => setListsKeys(false)} />}
-      {question && <AskFirst key={question.key} question={question} />}
     </div>
-  );
-}
-
-/** Before proof or a merge is lost. Closing it means no. */
-function AskFirst({ question }: { question: Question }) {
-  const { title, text, yes } = askWords(question);
-  return (
-    <Dialog title={title} onClose={() => question.answer(false)}>
-      <p className="text-sm text-muted">{text}</p>
-      <div data-first className="mt-6 flex justify-end gap-2">
-        <Button kind="quiet" onClick={() => question.answer(false)}>Cancel</Button>
-        <Button onClick={() => question.answer(true)}>{yes}</Button>
-      </div>
-    </Dialog>
   );
 }
 

@@ -145,5 +145,7 @@ export function useBoard(page: Page, busy: boolean) {
     question: busy ? null : question,
     /** Whether the cards are ahead of the server. */
     ahead: pending.length > 0,
+    /** Whether a change still waits for the server, or for the person's answer. */
+    isSaving,
   };
 }

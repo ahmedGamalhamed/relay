@@ -5,6 +5,7 @@ import { Button, buttonClass, touch } from "../../components/ui/Button";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { useApi, useWorkspace } from "../api";
 import { Board, Filters, fullScreen, NO_FILTER } from "../Board";
+import { AskFirst } from "../board/AskFirst";
 import { useBoard } from "../board/useBoard";
 import { boardColumns, boardError, boardPath, isMissing, SAME_PAGE, teamState, yourTeams, type BoardColumn } from "../logic";
 import { CaptureDialog } from "../Overlays";
@@ -38,9 +39,9 @@ export default function TeamScreen() {
 
 function TeamBoard({ teamKey }: { teamKey: string }) {
   const { me } = useWorkspace();
-  const around = useApi<TeamAround>(`teams/${encodeURIComponent(teamKey)}?items=0`);
   const [busy, setBusy] = useState(false);
-  const { board, error: boardFailed, reload, ahead, ...rest } = useBoard({ team: teamKey }, busy);
+  const around = useApi<TeamAround>(`teams/${encodeURIComponent(teamKey)}?items=0`, { paused: busy });
+  const { board, error: boardFailed, reload, ahead, isSaving: _, question, ...rest } = useBoard({ team: teamKey }, busy);
   // Not while a move is being saved: the sidebar would be asked before the server knows of it.
   useKnownTeam(around.data && board && !ahead ? { ...around.data, items: board.cards } : null);
   useKeptFocus();
@@ -68,6 +69,7 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
         <Button className={`ml-auto ${touch}`} onClick={() => setAdding(board.columns.find(({ status }) => status === "backlog")!)}>Add work</Button>
       </Filters>
       <Board {...rest} board={board} filter={filter} repos={me.repos.length > 1} onBusy={setBusy} onAdd={setAdding} />
+      <AskFirst question={question} />
       {adding && <CaptureDialog adding="work" teamId={team.id} column={adding} onClose={() => setAdding(null)} />}
     </div>
   );

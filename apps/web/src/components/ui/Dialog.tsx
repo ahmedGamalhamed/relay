@@ -53,7 +53,7 @@ export default function Dialog({ title, onClose, side, keep, busy, children }: P
       <div className="p-5">
         <div className="mb-4 flex items-center justify-between gap-4">
           <h2 id={id} className="min-w-0 text-base font-medium break-words">{title}</h2>
-          <button type="button" aria-label="Close" disabled={busy} onClick={onClose} className="-m-2 flex size-10 cursor-pointer items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg"><X aria-hidden className="size-4" /></button>
+          <button type="button" aria-label="Close" disabled={busy} onClick={onClose} className="-m-2.5 flex size-11 cursor-pointer md:-m-2 md:size-10 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg"><X aria-hidden className="size-4" /></button>
         </div>
         {children}
       </div>
