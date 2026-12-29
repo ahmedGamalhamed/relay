@@ -1,0 +1,422 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { newlyOpened } from "../apps/web/src/app/board/open-ticket.ts";
+import { forgetSpots, keepSpot, spotAt } from "../apps/web/src/app/board/spots.ts";
+import { whenNoDialog } from "../apps/web/src/app/board/when-no-dialog.ts";
+import { draftOf, forgetDrafts, withProblem } from "../apps/web/src/app/drafts.ts";
+import { CHANGED, editOf, forgetEdits, REACHED, showsSaved } from "../apps/web/src/app/edits.ts";
+import { withoutFind } from "../apps/web/src/app/logic.ts";
+
+const OFFLINE = "Couldn't reach the server.";
+const soon = () => new Promise((done) => setTimeout(done));
+let made = 0;
+
+/** A ticket's details box, and a server that answers when the test says so. `saved` is what the page has loaded. */
+function details(saved: string, id = `wrk_${++made}`) {
+  const edit = editOf(id);
+  const sent: string[] = [];
+  const told: string[] = [];
+  const answers: { ok: () => void; no: () => void }[] = [];
+  let loads = 0;
+  const page = {
+    save: (text: string) => {
+      sent.push(text);
+      return new Promise<void>((ok, no) => answers.push({ ok, no: () => no(new Error(OFFLINE)) }));
+    },
+    onSaved: () => void loads++,
+    onFailed: (problem: string) => void told.push(problem),
+  };
+  const answer = async (how: "ok" | "no") => {
+    answers.shift()![how]();
+    await soon();
+  };
+  return {
+    edit, sent, told,
+    loads: () => loads,
+    shows: () => edit.get()?.text ?? saved,
+    problem: () => edit.get()?.problem ?? null,
+    open: () => edit.open(saved),
+    /** The page got this from the server. */
+    arrive(text: string) {
+      saved = text;
+      edit.arrived(text);
+    },
+    type(text: string) {
+      edit.focus(saved);
+      edit.type(text, saved);
+    },
+    blur: () => edit.leave(page),
+    close: () => edit.close(page),
+    tryAgain: () => edit.tryAgain(page),
+    saves: () => answer("ok"),
+    fails: () => answer("no"),
+  };
+}
+
+test("text that is saved goes out once, and what was only looked at doesn't", async () => {
+  const box = details("old");
+  box.open();
+  box.edit.focus("old");
+  box.blur();
+  assert.deepEqual(box.sent, []);
+  box.type("new");
+  box.blur();
+  box.close(); // Leaving the box and the ticket come together.
+  assert.deepEqual(box.sent, ["new"]);
+  await box.saves();
+  assert.equal(box.edit.get(), null, "nothing is kept once it is saved");
+  assert.deepEqual(box.told, []);
+});
+
+test("text that was taken back after a failed save is never sent", async () => {
+  const box = details("original");
+  box.open();
+  box.type("a slip");
+  box.blur();
+  await box.fails();
+  assert.equal(box.problem(), OFFLINE);
+  box.type("original");
+  box.blur();
+  assert.equal(box.problem(), null, "there is nothing that isn't saved");
+  box.close();
+  box.open();
+  box.close();
+  assert.deepEqual(box.sent, ["a slip"]);
+  assert.equal(box.shows(), "original");
+});
+
+test("text that was taken back while it was being saved is put back on the server", async () => {
+  const box = details("original");
+  box.open();
+  box.type("a slip");
+  box.blur();
+  box.type("original");
+  box.blur();
+  await box.saves();
+  assert.deepEqual(box.sent, ["a slip", "original"]);
+  await box.saves();
+  assert.equal(box.shows(), "original");
+});
+
+test("a save whose answer was lost doesn't go over what a teammate added", async () => {
+  const box = details("old");
+  box.open();
+  box.type("mine");
+  box.blur();
+  await box.fails();
+  box.arrive("mine, and theirs");
+  box.close();
+  box.open();
+  box.close();
+  assert.deepEqual(box.sent, ["mine"]);
+});
+
+test("a save whose answer was lost counts as saved once the server has it", async () => {
+  const box = details("old");
+  box.open();
+  box.type("mine");
+  box.blur();
+  await box.fails();
+  box.arrive("mine");
+  assert.equal(box.problem(), null);
+  box.close();
+  assert.deepEqual(box.sent, ["mine"]);
+  assert.equal(box.edit.get(), null);
+});
+
+test("text that was taken back, but whose save had arrived after all, says so", async () => {
+  const box = details("original");
+  box.open();
+  box.type("a slip");
+  box.blur();
+  await box.fails();
+  box.type("original");
+  box.blur();
+  box.arrive("a slip");
+  assert.equal(box.shows(), "original");
+  assert.equal(box.problem(), REACHED);
+  assert.equal(showsSaved(box.edit.get()!), true);
+  assert.deepEqual(box.sent, ["a slip"]);
+});
+
+test("coming back before a save fails shows the text, and that it isn't saved", async () => {
+  const box = details("old");
+  box.open();
+  box.type("a long text");
+  box.close();
+  box.open();
+  assert.equal(box.shows(), "a long text");
+  await box.fails();
+  assert.equal(box.shows(), "a long text");
+  assert.equal(box.problem(), OFFLINE);
+  assert.deepEqual(box.told, [], "the box itself says it");
+  box.type("a long text, and more");
+  box.close();
+  assert.deepEqual(box.sent, ["a long text", "a long text, and more"]);
+});
+
+test("coming back during a slow save goes on from the new text", async () => {
+  const box = details("old");
+  box.open();
+  box.type("old, first");
+  box.close();
+  box.open();
+  box.arrive("old"); // Loaded before the save got there.
+  assert.equal(box.shows(), "old, first");
+  box.type("old, first, second");
+  box.blur();
+  assert.deepEqual(box.sent, ["old, first"], "one at a time, or the older one could arrive last");
+  await box.saves();
+  assert.deepEqual(box.sent, ["old, first", "old, first, second"]);
+  await box.saves();
+  assert.equal(box.shows(), "old, first, second");
+});
+
+test("details that were emptied and not saved stay empty", async () => {
+  const box = details("old");
+  box.open();
+  box.type("");
+  box.close();
+  await box.fails();
+  assert.deepEqual(box.told, [OFFLINE]);
+  box.open();
+  assert.equal(box.shows(), "");
+  assert.equal(box.problem(), OFFLINE);
+  box.tryAgain();
+  assert.deepEqual(box.sent, ["", ""]);
+});
+
+test("a text from before waits for Try again or an edit", async () => {
+  const box = details("old");
+  box.open();
+  box.type("mine");
+  box.close();
+  await box.fails();
+  box.open();
+  box.edit.focus("old");
+  box.close();
+  assert.deepEqual(box.sent, ["mine"], "looking at it doesn't send it");
+  assert.deepEqual(box.told, [OFFLINE], "said once");
+  box.open();
+  box.tryAgain();
+  await box.saves();
+  assert.equal(box.problem(), null);
+  assert.deepEqual(box.sent, ["mine", "mine"]);
+});
+
+test("two tickets each keep their own text that wasn't saved", async () => {
+  const [one, two] = [details("one"), details("two")];
+  one.open();
+  one.type("one, changed");
+  one.close();
+  two.open();
+  two.type("two, changed");
+  two.close();
+  await two.fails();
+  await one.fails();
+  assert.deepEqual([one.shows(), two.shows()], ["one, changed", "two, changed"]);
+  assert.deepEqual([one.told, two.told], [[OFFLINE], [OFFLINE]]);
+  one.open();
+  one.tryAgain();
+  await one.saves();
+  assert.equal(two.shows(), "two, changed");
+  assert.equal(two.problem(), OFFLINE);
+});
+
+test("a save that ends after more was typed leaves that alone", async () => {
+  const box = details("old");
+  box.open();
+  box.type("first");
+  box.blur();
+  box.type("first and second");
+  await box.saves();
+  assert.equal(box.shows(), "first and second");
+  assert.deepEqual(box.sent, ["first"], "still typing");
+  box.arrive("first");
+  assert.equal(box.shows(), "first and second");
+  box.close();
+  assert.deepEqual(box.sent, ["first", "first and second"]);
+});
+
+test("a teammate's edit under a text from before isn't overwritten without a word", async () => {
+  const box = details("old");
+  box.open();
+  box.type("mine");
+  box.close();
+  await box.fails();
+  box.open();
+  box.arrive("theirs");
+  assert.equal(box.shows(), "mine");
+  assert.equal(box.problem(), CHANGED);
+  assert.equal(showsSaved(box.edit.get()!), true);
+  assert.equal(box.edit.get()!.server, "theirs", "to show beside it");
+  box.type("mine, longer");
+  box.close();
+  assert.deepEqual(box.sent, ["mine"], "typing on doesn't agree to it");
+  assert.deepEqual(box.told, [OFFLINE, CHANGED]);
+  box.open();
+  assert.equal(box.shows(), "mine, longer");
+  box.edit.useSaved();
+  assert.equal(box.shows(), "theirs");
+  box.close();
+  assert.deepEqual(box.sent, ["mine"]);
+});
+
+test("the person can still choose their own over a teammate's", async () => {
+  const box = details("old");
+  box.open();
+  box.type("mine");
+  box.arrive("theirs");
+  box.blur();
+  assert.deepEqual(box.sent, []);
+  assert.equal(box.problem(), CHANGED);
+  box.tryAgain();
+  await box.saves();
+  assert.deepEqual(box.sent, ["mine"]);
+  assert.equal(box.shows(), "mine");
+  assert.equal(box.problem(), null);
+});
+
+test("going back to the saved text gives what was saved last, before the page has loaded it", async () => {
+  const box = details("old");
+  box.open();
+  box.type("first");
+  box.blur();
+  await box.saves();
+  box.type("second");
+  box.blur();
+  await box.fails();
+  box.edit.useSaved();
+  assert.equal(box.shows(), "first");
+  assert.equal(box.problem(), null);
+  box.close();
+  assert.deepEqual(box.sent, ["first", "second"]);
+});
+
+test("a teammate's edit shows in a box that nobody typed in, but not under the cursor", () => {
+  const box = details("old");
+  box.open();
+  box.arrive("theirs");
+  assert.equal(box.shows(), "theirs");
+  box.edit.focus("theirs");
+  box.arrive("theirs again");
+  assert.equal(box.shows(), "theirs");
+  box.blur();
+  assert.equal(box.shows(), "theirs again");
+  assert.deepEqual(box.sent, []);
+});
+
+test("a teammate's edit that came during a save shows after it", async () => {
+  const box = details("old");
+  box.open();
+  box.type("mine");
+  box.blur();
+  box.arrive("mine, and theirs");
+  await box.saves();
+  assert.equal(box.shows(), "mine, and theirs");
+  assert.equal(box.loads(), 1);
+});
+
+test("nothing comes back after signing out, also not from a save that fails later", async () => {
+  const box = details("old");
+  box.open();
+  box.type("secret");
+  box.close();
+  forgetEdits();
+  await box.fails();
+  assert.equal(box.edit.get(), null);
+  assert.deepEqual(box.told, []);
+});
+
+test("a comment is sent once, also when its ticket was left and opened again", async () => {
+  const sent: string[] = [];
+  let answer = { ok: () => {}, no: (_: Error) => {} };
+  const post = (text: string) => {
+    sent.push(text);
+    return new Promise<void>((ok, no) => (answer = { ok, no }));
+  };
+  const comment = draftOf("wrk_comment");
+  comment.set("Hello");
+  const first = comment.send(post);
+  assert.equal(draftOf("wrk_comment").isSending(), true);
+  assert.equal(await draftOf("wrk_comment").send(post), false);
+  answer.no(new Error(OFFLINE));
+  await assert.rejects(first, { message: OFFLINE });
+  assert.deepEqual([comment.get(), comment.isSending()], ["Hello", false]);
+  const second = comment.send(post);
+  answer.ok();
+  assert.equal(await second, true);
+  assert.deepEqual([sent, comment.get(), comment.isSending()], [["Hello", "Hello"], "", false]);
+  comment.set("  ");
+  assert.equal(await comment.send(post), false);
+  forgetDrafts();
+});
+
+test("a problem goes beside an Undo and a problem from before", () => {
+  const undo = () => undefined;
+  assert.deepEqual(withProblem("Not sent.")(null), { problem: "Not sent." });
+  assert.deepEqual(withProblem("Not sent.")({ text: "Copied." }), { problem: "Not sent." });
+  assert.deepEqual(withProblem("Not sent.")({ text: "Moved.", undo }), { text: "Moved.", undo, problem: "Not sent." });
+  assert.deepEqual(withProblem("Not sent.")({ problem: "Not moved." }), { problem: "Not moved.\nNot sent." });
+});
+
+test("what is typed in any dialog is waited for", () => {
+  const page = globalThis as unknown as Record<string, unknown>;
+  let isOpen = true;
+  let watched: unknown = null;
+  let change = () => {};
+  page.document = { body: "the body", querySelector: (what: string) => (what === "dialog[open]" && isOpen ? {} : null) };
+  page.MutationObserver = class {
+    constructor(hear: () => void) {
+      change = hear;
+    }
+    observe(what: unknown) {
+      watched = what;
+    }
+    disconnect() {
+      watched = null;
+    }
+  };
+  let went = 0;
+  whenNoDialog(() => went++);
+  change();
+  assert.deepEqual([went, watched], [0, "the body"]);
+  isOpen = false;
+  change();
+  assert.deepEqual([went, watched], [1, null]);
+  whenNoDialog(() => went++);
+  assert.equal(went, 2, "at once without a dialog");
+  isOpen = true;
+  whenNoDialog(() => went++)();
+  assert.deepEqual([went, watched], [2, null], "stopped");
+});
+
+test("only a hidden column that was shown just now is scrolled to", () => {
+  assert.equal(newlyOpened(["a", "b"], ["a", "b"]), null, "the board came back with them");
+  assert.equal(newlyOpened(["a"], ["a", "b"]), "b");
+  assert.equal(newlyOpened(["a", "b"], ["a"]), null);
+  assert.equal(newlyOpened([], ["a"]), "a");
+});
+
+test("the address for a sign-in email leaves out what was typed in Find", () => {
+  const login = (next: string) => `https://versolle.com/login?next=${encodeURIComponent(next)}`;
+  assert.equal(withoutFind(login("/app/team/ENG?find=secret+plan&assignee=u1&ticket=ENG-4")), login("/app/team/ENG?assignee=u1&ticket=ENG-4"));
+  assert.equal(withoutFind(login("/app/team/ENG?find=secret")), login("/app/team/ENG"));
+  assert.equal(withoutFind(login("/app/connect")), login("/app/connect"));
+  assert.equal(withoutFind("https://versolle.com/login"), "https://versolle.com/login");
+});
+
+// Last: the page is over after this.
+test("signing out leaves no board's place, also when the page is left after it", () => {
+  const items = new Map<string, string>();
+  Object.defineProperty(globalThis, "sessionStorage", {
+    configurable: true,
+    value: { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => void items.set(key, value), removeItem: (key: string) => void items.delete(key) },
+  });
+  const spot = { left: 1, top: 0, opened: [], columns: {} };
+  keepSpot("/app/team/ENG?find=secret", spot);
+  assert.deepEqual(spotAt("/app/team/ENG?find=secret"), spot);
+  forgetSpots();
+  keepSpot("/app/team/ENG?find=secret", spot);
+  assert.equal(items.size, 0);
+});

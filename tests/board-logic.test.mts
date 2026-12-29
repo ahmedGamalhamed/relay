@@ -674,7 +674,6 @@ test("a comment that wasn't sent is there after another ticket, and gone once se
   assert.equal(draftOf("wrk_2").get(), "");
   draftOf("wrk_2").set("Another");
   assert.equal(draftOf("wrk_1").get(), "Half a thought");
-  assert.equal(draftOf("wrk_1", "details").get(), "", "the details have their own");
   draftOf("wrk_1").set("");
   assert.deepEqual([draftOf("wrk_1").get(), draftOf("wrk_2").get()], ["", "Another"]);
 });

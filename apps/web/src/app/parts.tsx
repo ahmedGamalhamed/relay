@@ -54,7 +54,7 @@ export function useKeptFocus() {
     const gone = opened.current && !isInPanel && focused instanceof HTMLAnchorElement && !focused.isConnected;
     opened.current = true;
     if (!gone) return;
-    const links = Array.from(document.querySelectorAll<HTMLElement>("main a")).filter((link) => link.getAttribute("href") === focused.getAttribute("href"));
+    const links = Array.from(document.querySelectorAll<HTMLElement>("main a")).filter((link) => link.getAttribute("href") === focused.getAttribute("href") && !link.closest("[data-panel]"));
     // A Triage row that goes may have passed focus to its section's heading already, which is nearer.
     queueMicrotask(() => {
       if (links.length || document.activeElement === document.body) passFocusTo(document.querySelector("h1"), links);
@@ -331,74 +331,5 @@ export function HandoffCard({ handoff, latest }: { handoff: Handoff; latest?: bo
         <div className="mt-4"><Rows rows={words} />{nextRow(false)}</div>
       )}
     </article>
-  );
-}
-
-type SavedTextProps = {
-  name: string;
-  label: string;
-  value: string;
-  multiline?: boolean;
-  placeholder?: string;
-  save: (change: Record<string, string>) => Promise<unknown>;
-  /** What was typed here before, and couldn't be saved. */
-  unsaved?: string;
-};
-
-/** Text that saves when you leave it, or the screen. It sends only its own field, and keeps what you typed when saving fails. */
-export function SavedText({ name, label, value, multiline, placeholder, save, unsaved }: SavedTextProps) {
-  const [text, setText] = useState(unsaved || value);
-  const [done, setDone] = useState(false);
-  const saved = useRef(value);
-  const start = useRef(value); // What was in the box before typing.
-  const field = useRef<HTMLLabelElement>(null);
-  const { run, busy, error, setError } = useAction();
-  const sending = useRef<string | null>(null);
-  const showSaved = () => {
-    start.current = saved.current;
-    setText(saved.current);
-  };
-  useEffect(() => {
-    saved.current = value;
-    // Someone else's edit arrives here. Don't put it over text that isn't saved yet, or under the cursor: leaving the
-    // box shows it.
-    if (text === start.current && !field.current?.contains(document.activeElement)) showSaved();
-  }, [value]);
-  async function store() {
-    const change = changedField(name, start.current, text);
-    // Nothing typed, or typed and undone. Sending it would put the old text over an edit that arrived meanwhile.
-    if (!change) return showSaved();
-    if (sending.current === text) return; // Leaving the box and the screen come together.
-    sending.current = text;
-    if (await run(() => save(change))) {
-      saved.current = text;
-      start.current = text;
-      setDone(true);
-    }
-    if (sending.current === text) sending.current = null;
-  }
-  useEffect(() => {
-    if (unsaved) setError("This wasn't saved.");
-  }, []);
-  const leave = useRef(store);
-  leave.current = store;
-  useEffect(() => () => void leave.current(), []);
-  const box = {
-    value: text,
-    placeholder,
-    onBlur: store,
-    onChange: (event: { target: { value: string } }) => {
-      setText(event.target.value);
-      setDone(false);
-    },
-  };
-  return (
-    <div className="grid gap-1.5">
-      <label ref={field} className="grid gap-1.5 text-sm text-muted">
-        <span className="flex justify-between gap-3">{label}<span role="status" className="text-faint">{busy ? "Saving…" : done && !error ? "Saved" : ""}</span></span>
-        {multiline ? <Textarea {...box} /> : <Input {...box} />}
-      </label>
-      <ErrorNote message={error} retry={store} />
-    </div>
   );
 }

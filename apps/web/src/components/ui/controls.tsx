@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import type { ComponentProps, ReactNode, SelectHTMLAttributes } from "react";
 
 // 16px text on phones, or iOS zooms in when a field gets focus.
 const box = "w-full rounded-lg border border-line bg-bg text-base text-fg placeholder:text-faint sm:text-sm";
@@ -11,7 +11,7 @@ export function Input({ className = "", ...rest }: ComponentProps<"input">) {
   return <input className={`${box} min-h-10 px-3 ${className}`} {...rest} />;
 }
 
-export function Textarea({ className = "", ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+export function Textarea({ className = "", ...rest }: ComponentProps<"textarea">) {
   return <textarea className={`${box} min-h-24 resize-y px-3 py-2.5 leading-relaxed ${className}`} {...rest} />;
 }
 

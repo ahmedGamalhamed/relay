@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from "react-router";
 import { workPath } from "../logic";
 import { passFocusTo } from "../parts";
 import { addressName, cardClick, hasRoom, isUnderneath, openedOn, withTicket } from "./open-ticket";
+import { whenNoDialog } from "./when-no-dialog";
 
 type Ticket = { id: string; number?: string | null };
 
@@ -49,24 +50,19 @@ export function useOpenTicket() {
       if (isUnderneath(state, search)) void navigate(-1);
       else void navigate({ pathname, search: withTicket(search, null), hash }, { replace: true });
     },
+    toPage() {
+      const { search } = window.location;
+      const isBelow = isUnderneath(state, search);
+      if (!isBelow) void navigate({ pathname, search: withTicket(search, null), hash }, { replace: true });
+      void navigate(workPath({ id: encodeURIComponent(ticket!) }), { replace: isBelow });
+    },
   };
   const now = useRef(actions);
   now.current = actions;
 
   // Without room the ticket has its page, with the board one step back.
   useLayoutEffect(() => {
-    if (!ticket || roomy) return;
-    const watch = new MutationObserver(leave);
-    function leave() {
-      if (document.querySelector("[data-panel] dialog[open]")) return; // What is typed in it would be lost.
-      watch.disconnect();
-      if (!isUnderneath(state, search)) void navigate({ pathname, search: withTicket(search, null), hash }, { replace: true });
-      void navigate(workPath({ id: encodeURIComponent(ticket!) }), { replace: isUnderneath(state, search) });
-    }
-    const panel = document.querySelector("[data-panel]");
-    if (panel) watch.observe(panel, { childList: true, subtree: true });
-    leave();
-    return () => watch.disconnect();
+    if (ticket && !roomy) return whenNoDialog(() => now.current.toPage());
   }, [ticket, roomy]);
 
   /** Whether it was opened since the page came up, and not by its address. */

@@ -31,3 +31,6 @@ export function withTicket(search: string, name: string | null): string {
 export const openedOn = (search: string) => ({ board: withTicket(search, null) });
 /** Whether one step back is this board as it is now, without the ticket. */
 export const isUnderneath = (state: unknown, search: string) => (state as { board?: string } | null | undefined)?.board === withTicket(search, null);
+
+/** The hidden column that was shown just now. The ones that a board comes back with were there before. */
+export const newlyOpened = (before: string[], now: string[]) => now.find((id) => !before.includes(id)) ?? null;

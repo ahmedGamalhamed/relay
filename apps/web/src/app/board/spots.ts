@@ -2,6 +2,7 @@
 
 const KEY = "board-spots";
 const MOST = 10;
+let isOver = false;
 
 export type Spot = {
   /** Sideways, which on a phone is the column. */
@@ -27,10 +28,21 @@ function read(): [address: string, spot: Spot][] {
 export const spotAt = (address: string): Spot | null => read().find(([one]) => one === address)?.[1] ?? null;
 
 export function keepSpot(address: string, spot: Spot) {
+  if (isOver) return;
   const others = read().filter(([one]) => one !== address);
   try {
     sessionStorage.setItem(KEY, JSON.stringify([[address, spot], ...others].slice(0, MOST)));
   } catch {
     // Full, or refused. The board then starts at its beginning.
+  }
+}
+
+/** The addresses can have what was typed in Find. Nothing is kept any more after this, as the page is on its way out. */
+export function forgetSpots() {
+  isOver = true;
+  try {
+    sessionStorage.removeItem(KEY);
+  } catch {
+    // Refused, so there is nothing in it.
   }
 }

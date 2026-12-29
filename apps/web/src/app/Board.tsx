@@ -13,6 +13,7 @@ import { KeyList } from "./board/KeyList";
 import { whereWords } from "./board/moves";
 import { neighbours, sortCards, staysPut } from "./board/order";
 import { withPending } from "./board/pending";
+import { newlyOpened } from "./board/open-ticket";
 import { TicketPanel } from "./board/TicketPanel";
 import type { useBoard } from "./board/useBoard";
 import { useCardActions } from "./board/useCardActions";
@@ -154,10 +155,12 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
     else if (!lifted) setHeard("");
   }, [run]);
 
-  const last = opened.at(-1);
+  const openedBefore = useRef(opened);
   useEffect(() => {
-    if (last) root.current?.querySelector(`section[data-column="${CSS.escape(last)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [last]);
+    const id = newlyOpened(openedBefore.current, opened);
+    openedBefore.current = opened;
+    if (id) root.current?.querySelector(`section[data-column="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [opened]);
 
   /** How many tickets a column has, in words, and with a filter how many of them it leaves. */
   const manyIn = (id: string, here: number) => {

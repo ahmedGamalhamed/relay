@@ -13,6 +13,18 @@ export function signInPath({ pathname, search }: { pathname: string; search: str
   return `/login?next=${encodeURIComponent(pathname + search)}`;
 }
 
+/** The sign-in page's address for another service, without what was typed in Find on the way back. */
+export function withoutFind(href: string) {
+  const url = new URL(href);
+  const next = url.searchParams.get("next");
+  if (!next?.includes("?")) return href;
+  const [path, query] = next.split(/\?(.*)/s);
+  const params = new URLSearchParams(query);
+  params.delete("find");
+  url.search = signInPath({ pathname: path, search: params.size ? `?${params}` : "" }).slice("/login".length);
+  return url.href;
+}
+
 /** Where to go after signing in. Only this site's own paths: anything else opens the workspace. */
 export function afterSignIn(search: string) {
   const next = new URLSearchParams(search).get("next") || "";

@@ -76,7 +76,7 @@ export function MessagePlace({ children }: { children: ReactNode }) {
             <div className="mr-auto grid min-w-0 gap-1 py-2.5 text-sm wrap-anywhere">
               {message.text && <p>{message.text}</p>}
               {message.note && <p>{message.note}</p>}
-              {message.problem && <p className="text-bad">{message.problem}</p>}
+              {message.problem && <p className="whitespace-pre-line text-bad">{message.problem}</p>}
             </div>
             {message.undo && <Button kind="quiet" aria-keyshortcuts="Control+Z Meta+Z" className="ml-3 max-md:min-h-11" onClick={() => close(message.undo)}>Undo</Button>}
             <button type="button" aria-label="Dismiss" onClick={() => close(message.onDismiss)} className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:text-fg"><X aria-hidden className="size-4" /></button>

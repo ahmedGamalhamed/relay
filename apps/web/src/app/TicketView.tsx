@@ -12,11 +12,12 @@ import { siteName } from "../lib/site";
 import { claudeLink, startPrompt } from "../lib/start-link";
 import { api, useAction, useApi, useWorkspace } from "./api";
 import { onTicketClick, type OpenTicket } from "./board/useOpenTicket";
-import { draftOf, onDraft } from "./drafts";
+import { draftOf, onDraft, withProblem } from "./drafts";
+import { editOf, onEdit, showsSaved } from "./edits";
 import FormDialog from "./FormDialog";
 import { ago, asksAboutReleases, boardColumns, capitalize, columnChange, columnOn, mergeLabel, openTicketMerge, readTicket, releaseNote, repoWarning, tooSoonAfterChange, workPath } from "./logic";
 import { useMessage } from "./Message";
-import { HandoffCard, headingOf, Missing, Named, PageHead, Panel, passFocusTo, SavedText, Status, useFocusLeaves, useKnownColumns } from "./parts";
+import { HandoffCard, headingOf, Missing, Named, PageHead, Panel, passFocusTo, Status, useFocusLeaves, useKnownColumns } from "./parts";
 import type { Repo, Session, WorkData, WorkItem } from "./types";
 import { ProofPanel } from "./screens/ProofPanel";
 
@@ -53,10 +54,10 @@ export function TicketView({ id: name, inPanel, isChanging = false, onItem, onOp
     changedAt.current = performance.now();
     if (data) onItem?.(data.item);
   }, [data]);
-  const wasChanging = useRef(isChanging);
+  const [isBehind, setIsBehind] = useState(false); // From the start of the board's change until it is shown here.
   useEffect(() => {
-    if (wasChanging.current && !isChanging) void reload();
-    wasChanging.current = isChanging;
+    if (isChanging) setIsBehind(true);
+    else if (isBehind) void reload().finally(() => setIsBehind(false));
   }, [isChanging]);
   if (!data) {
     if (error?.status === 404) return <Missing title="This work item doesn't exist" inPanel={inPanel}><p>It may be in another workspace.</p></Missing>;
@@ -85,6 +86,7 @@ export function TicketView({ id: name, inPanel, isChanging = false, onItem, onOp
       await api(`work/${id}/claim`, { method: "POST", body: { machine: "web app", takeover: agreed !== undefined && agreed.id === lastSession?.id } });
       await refresh();
     });
+  const isBusy = change.busy || isChanging || isBehind;
   const columns = boardColumns(me.teams.filter(({ id }) => id === item.teamId), me.columns);
   const column = columnOn(item, columns);
   const chooseRepo = (repoId: string) => {
@@ -101,10 +103,10 @@ export function TicketView({ id: name, inPanel, isChanging = false, onItem, onOp
       action: "Move ticket",
       body: { team },
     });
-  const saveBody = async (body: Record<string, string>) => {
+  const saveBody = async (body: string) => {
     setSavingBody((n) => n + 1);
     try {
-      await api(`work/${id}`, { method: "PATCH", body });
+      await api(`work/${id}`, { method: "PATCH", body: { body } });
     } finally {
       setSavingBody((n) => n - 1);
     }
@@ -139,25 +141,25 @@ export function TicketView({ id: name, inPanel, isChanging = false, onItem, onOp
               <Button size="large" kind={canStart ? "quiet" : "main"} className="col-span-full" disabled={change.busy} onClick={(event) => { if (!tooSoonAfterChange(event, changedAt.current)) held ? setTakingOver(held) : void claim(); }}>{held ? "Take over" : latestHandoff ? "Resume" : "Claim"}</Button>
               {!held && holder}
               <Field label="Column">
-                <Select disabled={change.busy} value={column?.id} onChange={(event) => void patch(columnChange(item, columns.find(({ id }) => id === event.target.value)!))}>
+                <Select disabled={isBusy} value={column?.id} onChange={(event) => void patch(columnChange(item, columns.find(({ id }) => id === event.target.value)!))}>
                   {columns.filter((one) => !one.off || one === column).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
                 </Select>
               </Field>
               <Field label="Priority">
-                <Select disabled={change.busy} value={item.priority || "medium"} onChange={(event) => void patch({ priority: event.target.value })}>
+                <Select disabled={isBusy} value={item.priority || "medium"} onChange={(event) => void patch({ priority: event.target.value })}>
                   {PRIORITIES.map((priority) => <option key={priority} value={priority}>{capitalize(priority)}</option>)}
                 </Select>
               </Field>
               {me.teams.length > 1 && item.teamId && (
                 <Field label="Team">
-                  <Select disabled={change.busy} value={item.teamId} onChange={(event) => chooseTeam(event.target.value)}>
+                  <Select disabled={isBusy} value={item.teamId} onChange={(event) => chooseTeam(event.target.value)}>
                     {me.teams.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
                   </Select>
                 </Field>
               )}
               {(me.repos.length > 0 || repo) && (
                 <Field label="Repo">
-                  <Select disabled={change.busy} value={item.repoId || ""} onChange={(event) => chooseRepo(event.target.value)}>
+                  <Select disabled={isBusy} value={item.repoId || ""} onChange={(event) => chooseRepo(event.target.value)}>
                     <option value="">No repo</option>
                     {repo && !me.repos.some(({ id }) => id === repo.id) && <option value={repo.id}>{repo.name}</option>}
                     {me.repos.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
@@ -166,7 +168,7 @@ export function TicketView({ id: name, inPanel, isChanging = false, onItem, onOp
               )}
               <div className="col-span-full">
                 <Field label="Assignee">
-                  <Select disabled={change.busy} value={item.assigneeId || ""} onChange={(event) => void patch({ assigneeId: event.target.value || null })}>
+                  <Select disabled={isBusy} value={item.assigneeId || ""} onChange={(event) => void patch({ assigneeId: event.target.value || null })}>
                     <option value="">Unassigned</option>
                     {me.members.map((member) => member.user && <option key={member.id} value={member.user.id}>{member.user.name}</option>)}
                   </Select>
@@ -181,7 +183,7 @@ export function TicketView({ id: name, inPanel, isChanging = false, onItem, onOp
           <ReleaseQuestion item={item} repo={repo} />
           <ProofPanel item={item} checks={data.checks} handoff={latestHandoff} />
           {latestHandoff && <HandoffCard handoff={latestHandoff} latest />}
-          <Details item={item} save={saveBody} />
+          <Details key={item.id} item={item} save={saveBody} />
           {!!followUps.length && (
             <Panel title="Follow-ups">
               <ul className="grid grid-cols-[minmax(0,1fr)] gap-1 text-sm">
@@ -331,33 +333,65 @@ function useAfterLeaving() {
   const hasLeft = useRef(false);
   useEffect(() => () => void (hasLeft.current = true), []);
   return {
+    hasLeft,
     /** What shows the ticket by now can have loaded it before this was saved. */
-    saved: async () => {
-      if (hasLeft.current) await refresh();
+    onSaved: () => {
+      if (hasLeft.current) void refresh();
     },
-    /** `what` failed. The ticket isn't there any more to say so. */
-    failed: (what: string, cause: unknown) => {
-      if (hasLeft.current) say({ problem: `${what} The text is still in its box there. ${cause instanceof Error ? cause.message : ""}` });
-    },
+    /** `what` didn't work, and its box isn't there any more to say so. */
+    say: (what: string, why: string) => say(withProblem(`${what} The text is still in its box there. ${why}`)),
   };
 }
 
-function Details({ item, save }: { item: WorkItem; save: (change: Record<string, string>) => Promise<unknown> }) {
-  const draft = draftOf(item.id, "details");
-  const [unsaved] = useState(draft.get);
-  const afterLeaving = useAfterLeaving();
-  const saveOrKeep = async (change: Record<string, string>) => {
-    try {
-      await save(change);
-    } catch (cause) {
-      draft.set(change.body);
-      afterLeaving.failed(`The details of ${item.number ?? item.title} weren't saved.`, cause);
-      throw cause;
-    }
-    draft.set("");
-    await afterLeaving.saved();
+/** Saves when the person leaves it, or the ticket. */
+function Details({ item, save }: { item: WorkItem; save: (text: string) => Promise<unknown> }) {
+  const edit = useMemo(() => editOf(item.id), [item.id]);
+  const now = useSyncExternalStore(onEdit, edit.get);
+  const { onSaved, say } = useAfterLeaving();
+  const field = useRef<HTMLTextAreaElement>(null);
+  const page = { save, onSaved, onFailed: (why: string) => say(`The details of ${item.number ?? item.title} aren't saved.`, why) };
+  const latest = useRef(page);
+  latest.current = page;
+  useLayoutEffect(() => {
+    edit.open(item.body);
+    return () => edit.close(latest.current);
+  }, []);
+  useLayoutEffect(() => edit.arrived(item.body), [item.body]);
+  /** The buttons go once one is pressed. */
+  const choose = (what: () => void) => {
+    field.current?.focus();
+    what();
   };
-  return <SavedText name="body" label="Details" value={item.body} unsaved={unsaved} multiline placeholder="What needs to happen, and how you'll know it's done" save={saveOrKeep} />;
+  return (
+    <div className="grid gap-1.5">
+      <label className="grid gap-1.5 text-sm text-muted">
+        <span className="flex justify-between gap-3">Details<span role="status" className="text-faint">{now?.isSending ? "Saving…" : now?.isSaved ? "Saved" : ""}</span></span>
+        <Textarea
+          ref={field}
+          value={now?.text ?? item.body}
+          placeholder="What needs to happen, and how you'll know it's done"
+          onFocus={() => edit.focus(item.body)}
+          onChange={(event) => edit.type(event.target.value, item.body)}
+          onBlur={() => edit.leave(page)}
+        />
+      </label>
+      {now?.problem && (
+        <div role="alert" className="grid grid-cols-[minmax(0,1fr)] gap-3 rounded-lg border border-bad/40 px-3.5 py-2.5 text-sm">
+          <p className="break-words text-bad">This text isn't saved. {now.problem}</p>
+          {showsSaved(now) && (
+            <div>
+              <p className="text-faint">Saved now:</p>
+              <p tabIndex={0} className="mt-1 max-h-40 overflow-y-auto break-words whitespace-pre-wrap text-muted">{now.server || "Nothing"}</p>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button kind="quiet" className="max-md:min-h-11" onClick={() => choose(() => edit.tryAgain(page))}>{showsSaved(now) ? "Save mine" : "Try again"}</Button>
+            <Button kind="quiet" className="max-md:min-h-11" onClick={() => choose(edit.useSaved)}>Use the saved text</Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function Comments({ data }: { data: WorkData }) {
@@ -365,16 +399,17 @@ function Comments({ data }: { data: WorkData }) {
   const { refresh } = useWorkspace();
   const draft = draftOf(item.id);
   const comment = useSyncExternalStore(onDraft, draft.get);
-  const { run, busy, error } = useAction();
-  const afterLeaving = useAfterLeaving();
+  const isSending = useSyncExternalStore(onDraft, draft.isSending);
+  const { run, error } = useAction();
+  const { hasLeft, say } = useAfterLeaving();
   const send = async () => {
     try {
-      await api(`work/${item.id}/comments`, { method: "POST", body: { body: comment } });
+      const isSent = await draft.send((body) => api(`work/${item.id}/comments`, { method: "POST", body: { body } }));
+      if (isSent) await refresh();
     } catch (cause) {
-      afterLeaving.failed(`Your comment on ${item.number ?? item.title} wasn't sent.`, cause);
+      if (hasLeft.current) say(`Your comment on ${item.number ?? item.title} wasn't sent.`, cause instanceof Error ? cause.message : "");
       throw cause;
     }
-    if (draft.get() === comment) draft.set(""); // Not what was typed since.
   };
   return (
     <Panel title="Comments">
@@ -390,13 +425,13 @@ function Comments({ data }: { data: WorkData }) {
       )}
       <form
         className="flex gap-2"
-        onSubmit={async (event) => {
+        onSubmit={(event) => {
           event.preventDefault();
-          if (comment.trim() && !busy && (await run(send))) await refresh();
+          void run(send);
         }}
       >
         <Input aria-label="Comment" value={comment} onChange={(event) => draft.set(event.target.value)} placeholder="Add a comment" className="min-w-0" />
-        <Button type="submit" kind="quiet" disabled={busy} className="min-h-10">Send</Button>
+        <Button type="submit" kind="quiet" disabled={isSending} className="min-h-10">Send</Button>
       </form>
       <ErrorNote message={error} className="mt-3" />
     </Panel>

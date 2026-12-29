@@ -8,7 +8,7 @@ import { LogoMark } from "../components/ui/Logo";
 import { trackScreen, trackSignIn } from "../lib/analytics";
 import { siteName } from "../lib/site";
 import { api, useAction, WorkspaceContext, type ApiError } from "./api";
-import { forgetDrafts } from "./drafts";
+import { forgetAll } from "./forget";
 import { boardPath, onScreen, opensCapture, readMe, teamGroups, yourTeams } from "./logic";
 import { filterAt, fromFilter } from "./board/filters";
 import { isLetter, keysAreTaken } from "./board/keys";
@@ -66,7 +66,7 @@ function Sidebar({ me, onSearch, onCapture }: { me: Me; onSearch: () => void; on
   const switchTo = (workspaceId: string) =>
     run(async () => {
       await api("workspaces/switch", { method: "POST", body: { workspaceId } });
-      forgetDrafts();
+      forgetAll();
       location.assign("/app"); // A full load, so nothing from the old workspace stays on screen.
     });
   return (
