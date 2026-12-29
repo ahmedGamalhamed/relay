@@ -3,9 +3,11 @@ import { test } from "node:test";
 import { newlyOpened } from "../apps/web/src/app/board/open-ticket.ts";
 import { forgetSpots, keepSpot, spotAt } from "../apps/web/src/app/board/spots.ts";
 import { whenNoDialog } from "../apps/web/src/app/board/when-no-dialog.ts";
-import { draftOf, forgetDrafts, withProblem } from "../apps/web/src/app/drafts.ts";
-import { CHANGED, editOf, forgetEdits, REACHED, showsSaved } from "../apps/web/src/app/edits.ts";
+import { draftOf, forgetDrafts } from "../apps/web/src/app/drafts.ts";
+import { CHANGED, editOf, forgetEdits, REACHED, showsSaved, whyNot } from "../apps/web/src/app/edits.ts";
 import { dropFind, withoutFind } from "../apps/web/src/app/logic.ts";
+import { beside, inPlace, isSavedNow, notSaved } from "../apps/web/src/app/messages.ts";
+import { watchPresses } from "../apps/web/src/app/presses.ts";
 
 const OFFLINE = "Couldn't reach the server.";
 const soon = () => new Promise((done) => setTimeout(done));
@@ -34,7 +36,9 @@ function details(saved: string, id = `wrk_${++made}`) {
     edit, sent, told,
     loads: () => loads,
     shows: () => edit.get()?.text ?? saved,
-    problem: () => edit.get()?.problem ?? null,
+    problem: () => whyNot(edit.get()),
+    /** Whether the box shows what is saved now beside the text. */
+    isCompared: () => edit.get() !== null && showsSaved(edit.get()!),
     open: () => edit.open(saved),
     /** The page got this from the server. */
     arrive(text: string) {
@@ -247,7 +251,7 @@ test("a teammate's edit under a text from before isn't overwritten without a wor
   box.open();
   box.arrive("theirs");
   assert.equal(box.shows(), "mine");
-  assert.equal(box.problem(), CHANGED);
+  assert.equal(box.problem(), `${OFFLINE} ${CHANGED}`);
   assert.equal(showsSaved(box.edit.get()!), true);
   assert.equal(box.edit.get()!.server, "theirs", "to show beside it");
   box.type("mine, longer");
@@ -260,6 +264,45 @@ test("a teammate's edit under a text from before isn't overwritten without a wor
   assert.equal(box.shows(), "theirs");
   box.close();
   assert.deepEqual(box.sent, ["mine"]);
+});
+
+test("a teammate's edit that came during a save which failed is shown before trying again", async () => {
+  const box = details("old");
+  box.open();
+  box.type("mine");
+  box.close();
+  box.open();
+  box.arrive("theirs");
+  assert.equal(box.problem(), null, "it can still be saved");
+  await box.fails();
+  assert.equal(box.problem(), `${OFFLINE} ${CHANGED}`);
+  assert.equal(box.isCompared(), true);
+  assert.equal(box.edit.get()!.server, "theirs");
+  box.tryAgain(); // Save mine.
+  await box.fails();
+  assert.equal(box.problem(), `${OFFLINE} ${CHANGED}`);
+  assert.equal(box.isCompared(), true, "also after that failed");
+  assert.deepEqual(box.sent, ["mine", "mine"]);
+});
+
+test("a saved text that goes back to what it was hasn't changed any more", async () => {
+  const box = details("old");
+  box.open();
+  box.type("mine");
+  box.blur();
+  await box.fails();
+  box.arrive("theirs");
+  assert.equal(box.isCompared(), true);
+  box.arrive("old");
+  assert.equal(box.problem(), OFFLINE);
+  assert.equal(box.isCompared(), false);
+  box.arrive("theirs");
+  box.type("mine, longer");
+  box.blur();
+  assert.equal(box.problem(), CHANGED);
+  box.arrive("old");
+  assert.equal(box.isCompared(), false);
+  assert.equal(box.problem(), "", "still not saved, and nothing is in the way");
 });
 
 test("the person can still choose their own over a teammate's", async () => {
@@ -352,12 +395,65 @@ test("a comment is sent once, also when its ticket was left and opened again", a
   forgetDrafts();
 });
 
-test("a problem goes beside an Undo and a problem from before", () => {
+test("what isn't saved is said beside the rest, once for each ticket, until it is saved", () => {
   const undo = () => undefined;
-  assert.deepEqual(withProblem("Not sent.")(null), { problem: "Not sent." });
-  assert.deepEqual(withProblem("Not sent.")({ text: "Copied." }), { problem: "Not sent." });
-  assert.deepEqual(withProblem("Not sent.")({ text: "Moved.", undo }), { text: "Moved.", undo, problem: "Not sent." });
-  assert.deepEqual(withProblem("Not sent.")({ problem: "Not moved." }), { problem: "Not moved.\nNot sent." });
+  const one = [{ about: "wrk_1", text: "One isn't saved." }];
+  assert.deepEqual(notSaved("wrk_1", "One isn't saved.")(null), { unsaved: one });
+  assert.deepEqual(notSaved("wrk_1", "One isn't saved.")({ text: "Copied." }), { unsaved: one }, "a small thing that was done goes");
+  const both = notSaved("wrk_1", "One isn't saved.")({ text: "Moved.", undo, problem: "Not moved." });
+  assert.deepEqual(both, { text: "Moved.", undo, problem: "Not moved.", unsaved: one });
+  const again = notSaved("wrk_1", "One failed again.")(notSaved("wrk_2", "Two isn't saved.")(both));
+  assert.deepEqual(again.unsaved!.map(({ text }) => text), ["Two isn't saved.", "One failed again."]);
+  assert.deepEqual(isSavedNow("wrk_2")(again)!.unsaved!.map(({ about }) => about), ["wrk_1"]);
+  assert.deepEqual(isSavedNow("wrk_1")(both), { text: "Moved.", undo, problem: "Not moved." });
+  assert.equal(isSavedNow("wrk_1")({ unsaved: one }), null);
+  assert.equal(isSavedNow("wrk_3")(both), both);
+  assert.equal(isSavedNow("wrk_3")(null), null);
+});
+
+test("a move of a card, or an Undo, doesn't take away what isn't saved", () => {
+  const unsaved = [{ about: "wrk_1", text: "One isn't saved." }];
+  assert.deepEqual(inPlace({ text: "Moved." })({ text: "Before.", problem: "Not moved.", unsaved }), { text: "Moved.", unsaved });
+  assert.deepEqual(inPlace(null)({ text: "Before.", unsaved }), { unsaved });
+  assert.equal(inPlace(null)({ text: "Before." }), null);
+  assert.deepEqual(inPlace({ text: "Moved." })(null), { text: "Moved." });
+  assert.deepEqual(beside({ text: "Copied." })({ unsaved }), { unsaved, note: "Copied." });
+});
+
+test("nothing moves away from under a press: what leaving does waits until it has ended", async () => {
+  const page = new EventTarget();
+  const did: string[] = [];
+  const press = watchPresses(page);
+  const happens = (...names: string[]) => names.forEach((name) => page.dispatchEvent(new Event(name)));
+  press.after(() => did.push("by key"));
+  assert.deepEqual(did, ["by key"], "at once when nothing is pressed");
+  happens("pointerdown", "mousedown");
+  press.after(() => did.push("by mouse"));
+  happens("pointerup", "mouseup");
+  assert.equal(did.length, 1, "the click comes right after this");
+  await soon();
+  assert.deepEqual(did, ["by key", "by mouse"]);
+  // A finger: the mouse's events all come after it went up.
+  happens("pointerdown", "pointerup");
+  await soon();
+  happens("mousedown");
+  press.after(() => did.push("by touch"));
+  await soon();
+  assert.equal(did.length, 2);
+  happens("mouseup");
+  await soon();
+  assert.equal(did.at(-1), "by touch");
+  happens("pointerdown", "mousedown");
+  press.after(() => did.push("dragged"));
+  happens("pointercancel");
+  await soon();
+  assert.equal(did.at(-1), "dragged");
+  happens("pointerdown");
+  press.after(() => did.push("never"));
+  press.stop();
+  happens("pointerup");
+  await soon();
+  assert.equal(did.at(-1), "dragged", "the box is gone");
 });
 
 test("what is typed in any dialog is waited for", () => {

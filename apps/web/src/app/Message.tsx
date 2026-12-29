@@ -4,23 +4,9 @@ import { X } from "lucide-react";
 import { createContext, useContext, useEffect, useRef, useState, type Dispatch, type FocusEvent, type ReactNode, type SetStateAction } from "react";
 import { Button } from "../components/ui/Button";
 import { isUndo, keysAreTaken } from "./board/keys";
-
-export type Message = {
-  /** What was done. */
-  text?: string;
-  /** A smaller thing that was done since. */
-  note?: string;
-  /** What didn't work, and why. This stays until it is read. */
-  problem?: string;
-  undo?: () => void;
-  /** The person closed it, without Undo. */
-  onDismiss?: () => void;
-};
+import { inPlace, isUnread, type Message } from "./messages";
 
 const STAYS = 10_000;
-
-/** For something small, such as a copy: it doesn't take away an Undo, or a problem that nobody has read yet. */
-export const beside = (message: Message) => (old: Message | null): Message => (old?.undo || old?.problem ? { ...old, note: message.text ?? message.problem } : message);
 
 const Say = createContext<Dispatch<SetStateAction<Message | null>>>(() => undefined);
 /** Shows a message in place of the one before it. Always the same function. */
@@ -32,7 +18,7 @@ export function MessagePlace({ children }: { children: ReactNode }) {
   const cameFrom = useRef<Element | null>(null);
 
   useEffect(() => {
-    if (!message || message.problem) return;
+    if (!message || isUnread(message)) return;
     let timer = setTimeout(function end() {
       if (box.current?.matches(":hover, :focus-within")) timer = setTimeout(end, 1000);
       else say(null);
@@ -56,8 +42,8 @@ export function MessagePlace({ children }: { children: ReactNode }) {
     if (!currentTarget.contains(relatedTarget)) cameFrom.current = relatedTarget;
   }
   /** Focus goes back to where it was, unless what was pressed puts it somewhere. */
-  function close(then?: () => void) {
-    say(null);
+  function close(then?: () => void, isRead = false) {
+    say(isRead ? null : inPlace(null));
     then?.();
     setTimeout(() => {
       if (document.activeElement !== document.body) return;
@@ -72,14 +58,15 @@ export function MessagePlace({ children }: { children: ReactNode }) {
       {/* At the top on a phone, over the header, as a column of cards goes down to the bottom of the screen. */}
       <div role="status" className="pointer-events-none fixed inset-x-2 top-1 z-70 flex justify-center md:inset-x-5 md:top-auto md:bottom-5 lg:left-[252px]">
         {message && (
-          <div ref={box} onFocus={onFocus} className={`pointer-events-auto flex max-w-[560px] items-center gap-1 rounded-xl border bg-raised py-0.5 pl-4 shadow-lift max-md:w-full ${message.problem ? "border-bad/40" : "border-line"}`}>
+          <div ref={box} onFocus={onFocus} className={`pointer-events-auto flex max-w-[560px] items-center gap-1 rounded-xl border bg-raised py-0.5 pl-4 shadow-lift max-md:w-full ${isUnread(message) ? "border-bad/40" : "border-line"}`}>
             <div className="mr-auto grid min-w-0 gap-1 py-2.5 text-sm wrap-anywhere">
               {message.text && <p>{message.text}</p>}
               {message.note && <p>{message.note}</p>}
-              {message.problem && <p className="whitespace-pre-line text-bad">{message.problem}</p>}
+              {message.problem && <p className="text-bad">{message.problem}</p>}
+              {message.unsaved?.map(({ about, text }) => <p key={about} className="text-bad">{text}</p>)}
             </div>
             {message.undo && <Button kind="quiet" aria-keyshortcuts="Control+Z Meta+Z" className="ml-3 max-md:min-h-11" onClick={() => close(message.undo)}>Undo</Button>}
-            <button type="button" aria-label="Dismiss" onClick={() => close(message.onDismiss)} className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:text-fg"><X aria-hidden className="size-4" /></button>
+            <button type="button" aria-label="Dismiss" onClick={() => close(message.onDismiss, true)} className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:text-fg"><X aria-hidden className="size-4" /></button>
           </div>
         )}
       </div>

@@ -6,6 +6,7 @@ import type { Changed } from "../../lib/change-work";
 import { api, useApi, useWorkspace } from "../api";
 import { columnOn } from "../logic";
 import { useMessage } from "../Message";
+import { inPlace } from "../messages";
 import type { BoardData, Card } from "../types";
 import { keepChanges, NO_CHANGES } from "./changes";
 import { countLeft, foundTotal, leftBy, movedSince, totalOf, withClosed, type ClosedCount } from "./closed";
@@ -35,7 +36,7 @@ export function useBoard(page: Page, busy: boolean, filter: Filter) {
       statusOf: (id) => now.current.statusOf(id),
       post: (path, body) => api<Changed>(`work/${path}`, { method: "POST", body, signal: AbortSignal.timeout(SAVE_LIMIT) }),
       draw,
-      say,
+      say: (message) => say(inPlace(message)),
       answered: (change) => now.current.answered(change),
     }),
   );

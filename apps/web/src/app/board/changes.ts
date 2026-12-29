@@ -4,7 +4,7 @@ import { CLOSED_STATUSES, type WorkStatus } from "@relay/shared";
 import type { Asks, Change, Undo } from "../../lib/change-request.ts";
 import type { Changed } from "../../lib/change-work.ts";
 import { columnOn, count, type BoardColumn } from "../logic.ts";
-import type { Message } from "../Message.tsx";
+import type { Message } from "../messages.ts";
 import type { BoardData, Card } from "../types.ts";
 import { neighbours } from "./order.ts";
 import { notMoved, settled, withPending, type NotMoved, type Pending } from "./pending.ts";

@@ -19,6 +19,7 @@ export type Edit = {
   /** Typed since the last try to save. */
   isTyped: boolean;
   isSaved: boolean;
+  /** Why the last try didn't work. `whyNot` has it in full. */
   problem: string | null;
   /** The person heard of the problem after leaving. */
   isTold: boolean;
@@ -46,7 +47,13 @@ export function forgetEdits() {
 }
 
 /** Whether the person has to see what is saved now, to choose between that and their own. */
-export const showsSaved = ({ problem }: Edit) => problem === CHANGED || problem === REACHED;
+export const showsSaved = ({ problem, server, base }: Edit) => problem !== null && (server !== base || problem === REACHED);
+
+/** Why the text isn't saved, for the person. Null when nothing went wrong, and empty when nothing is in the way any more. */
+export function whyNot(edit: Edit | null): string | null {
+  if (!edit || edit.problem === null) return null;
+  return [edit.problem !== CHANGED && edit.problem, edit.server !== edit.base && CHANGED].filter(Boolean).join(" ");
+}
 
 const begin = (saved: string): Edit => ({ text: saved, base: saved, server: saved, sent: null, isSending: false, isFocused: false, isTyped: false, isSaved: false, problem: null, isTold: false });
 
@@ -66,7 +73,7 @@ export function editOf(ticketId: string) {
     if (!edit || isShown()) return;
     if (edit.problem && !edit.isTold) {
       change({ isTold: true });
-      page.onFailed(edit.problem);
+      page.onFailed(whyNot(edit)!);
     } else if (edit.text === edit.base && !edit.isSending && edit.sent === null) put(null);
   }
 
@@ -130,7 +137,7 @@ export function editOf(ticketId: string) {
       if (server === text) change({ base: server, server, problem: null, ...(!isSending && { sent: null, isTyped: false, isSaved: sent === text }) });
       else if (server === sent) change({ base: server, server, ...(!isSending && { sent: null, ...(!isTyped && { problem: REACHED, isTold: false }) }) });
       else if (text === base && !isSending && !isFocused) put(null);
-      else change({ server, ...(problem && { problem: CHANGED, isTold: false }) });
+      else change({ server, ...(problem !== null && server !== base && { isTold: false }) });
     },
     /** The person left the box. */
     leave,

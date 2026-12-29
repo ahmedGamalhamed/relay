@@ -1,6 +1,5 @@
 // Comments that were typed and aren't sent yet, for as long as the tab is open. Only in memory: nobody who uses this browser
 // later should find them.
-import type { Message } from "./Message";
 
 const texts = new Map<string, string>();
 const sending = new Set<string>();
@@ -36,10 +35,6 @@ export function draftOf(ticketId: string) {
     },
   };
 }
-
-/** Adds a problem to the message on screen, if that has an Undo or a problem which must not go. */
-export const withProblem = (problem: string) => (old: Message | null): Message =>
-  old?.undo || old?.problem ? { ...old, problem: old.problem ? `${old.problem}\n${problem}` : problem } : { problem };
 
 /** For a box that shows a draft. Gives what ends it. */
 export function onDraft(hear: () => void) {

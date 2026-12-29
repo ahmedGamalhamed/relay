@@ -1,5 +1,5 @@
 import { PRIORITIES } from "@relay/shared";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type MouseEvent, type RefObject } from "react";
 import { Link } from "react-router";
 import { Button, buttonClass, dimmed } from "../components/ui/Button";
 import { CopyButton } from "../components/ui/CodeBox";
@@ -12,12 +12,14 @@ import { siteName } from "../lib/site";
 import { claudeLink, startPrompt } from "../lib/start-link";
 import { api, useAction, useApi, useWorkspace } from "./api";
 import { onTicketClick, type OpenTicket } from "./board/useOpenTicket";
-import { draftOf, onDraft, withProblem } from "./drafts";
-import { editOf, onEdit, showsSaved } from "./edits";
+import { draftOf, onDraft } from "./drafts";
+import { editOf, onEdit, showsSaved, whyNot } from "./edits";
 import FormDialog from "./FormDialog";
 import { ago, asksAboutReleases, boardColumns, capitalize, columnChange, columnOn, mergeLabel, openTicketMerge, readTicket, releaseNote, repoWarning, tooSoonAfterChange, workPath } from "./logic";
 import { useMessage } from "./Message";
+import { isSavedNow, notSaved } from "./messages";
 import { HandoffCard, headingOf, Missing, Named, PageHead, Panel, passFocusTo, Status, useFocusLeaves, useKnownColumns } from "./parts";
+import { watchPresses } from "./presses";
 import type { Repo, Session, WorkData, WorkItem } from "./types";
 import { ProofPanel } from "./screens/ProofPanel";
 
@@ -55,9 +57,15 @@ export function TicketView({ id: name, inPanel, isChanging = false, onItem, onOp
     if (data) onItem?.(data.item);
   }, [data]);
   const [isBehind, setIsBehind] = useState(false); // From the start of the board's change until it is shown here.
+  const changes = useRef(0);
   useEffect(() => {
-    if (isChanging) setIsBehind(true);
-    else if (isBehind) void reload().finally(() => setIsBehind(false));
+    if (isChanging) {
+      changes.current++;
+      setIsBehind(true);
+    } else if (changes.current) {
+      const mine = changes.current; // The next one can start before this has loaded.
+      void reload().finally(() => mine === changes.current && setIsBehind(false));
+    }
   }, [isChanging]);
   if (!data) {
     if (error?.status === 404) return <Missing title="This work item doesn't exist" inPanel={inPanel}><p>It may be in another workspace.</p></Missing>;
@@ -326,8 +334,8 @@ function Rules({ data }: { data: WorkData }) {
   );
 }
 
-/** For text that is still being saved when the person goes on to something else. */
-function useAfterLeaving() {
+/** For text that is still being saved when the person goes on to something else. `about` is the text, for the message. */
+function useAfterLeaving(about: string) {
   const { refresh } = useWorkspace();
   const say = useMessage();
   const hasLeft = useRef(false);
@@ -336,10 +344,13 @@ function useAfterLeaving() {
     hasLeft,
     /** What shows the ticket by now can have loaded it before this was saved. */
     onSaved: () => {
+      say(isSavedNow(about));
       if (hasLeft.current) void refresh();
     },
     /** `what` didn't work, and its box isn't there any more to say so. */
-    say: (what: string, why: string) => say(withProblem(`${what} The text is still in its box there. ${why}`)),
+    onFailed: (what: string, why: string) => say(notSaved(about, `${what} The text is still in its box there. ${why}`.trim())),
+    /** The message isn't true any more. */
+    takeBack: () => say(isSavedNow(about)),
   };
 }
 
@@ -347,23 +358,44 @@ function useAfterLeaving() {
 function Details({ item, save }: { item: WorkItem; save: (text: string) => Promise<unknown> }) {
   const edit = useMemo(() => editOf(item.id), [item.id]);
   const now = useSyncExternalStore(onEdit, edit.get);
-  const { onSaved, say } = useAfterLeaving();
+  const { onSaved, onFailed, takeBack } = useAfterLeaving(`details ${item.id}`);
+  const box = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const page = { save, onSaved, onFailed: (why: string) => say(`The details of ${item.number ?? item.title} aren't saved.`, why) };
+  const presses = useRef<ReturnType<typeof watchPresses>>(undefined);
+  const page = { save, onSaved, onFailed: (why: string) => onFailed(`The details of ${item.number ?? item.title} aren't saved.`, why) };
   const latest = useRef(page);
   latest.current = page;
   useLayoutEffect(() => {
     edit.open(item.body);
-    return () => edit.close(latest.current);
+    presses.current = watchPresses(window);
+    return () => {
+      presses.current!.stop();
+      edit.close(latest.current);
+    };
   }, []);
   useLayoutEffect(() => edit.arrived(item.body), [item.body]);
+  const why = whyNot(now);
+  const isFine = why === null;
+  useEffect(() => {
+    if (isFine) takeBack();
+  }, [isFine]);
+  const isIn = (element: EventTarget | null) => element instanceof Node && box.current!.contains(element);
+  useLayoutEffect(() => {
+    if (isFine && now?.isFocused && document.activeElement === document.body) field.current!.focus({ preventScroll: true }); // It was in the note.
+  }, [isFine]);
+  /** Going to the note isn't leaving: there the person chooses what happens to the text. Nor is another window, while there is a note. */
+  const onBlur = ({ relatedTarget }: FocusEvent) => {
+    if (isIn(relatedTarget)) return;
+    if (document.hasFocus()) presses.current!.after(() => !isIn(document.activeElement) && edit.leave(latest.current));
+    else if (isFine) edit.leave(page);
+  };
   /** The buttons go once one is pressed. */
   const choose = (what: () => void) => {
     field.current?.focus();
     what();
   };
   return (
-    <div className="grid gap-1.5">
+    <div ref={box} onBlur={onBlur} className="grid gap-1.5">
       <label className="grid gap-1.5 text-sm text-muted">
         <span className="flex justify-between gap-3">Details<span role="status" className="text-faint">{now?.isSending ? "Saving…" : now?.isSaved ? "Saved" : ""}</span></span>
         <Textarea
@@ -372,20 +404,21 @@ function Details({ item, save }: { item: WorkItem; save: (text: string) => Promi
           placeholder="What needs to happen, and how you'll know it's done"
           onFocus={() => edit.focus(item.body)}
           onChange={(event) => edit.type(event.target.value, item.body)}
-          onBlur={() => edit.leave(page)}
         />
       </label>
-      {now?.problem && (
-        <div role="alert" className="grid grid-cols-[minmax(0,1fr)] gap-3 rounded-lg border border-bad/40 px-3.5 py-2.5 text-sm">
-          <p className="break-words text-bad">This text isn't saved. {now.problem}</p>
+      {now && !isFine && (
+        // A press anywhere in it keeps focus here. Safari doesn't give any to a button, so those leave it in the box.
+        <div role="alert" tabIndex={-1} className="grid grid-cols-[minmax(0,1fr)] gap-3 rounded-lg border border-bad/40 px-3.5 py-2.5 text-sm outline-none">
+          <p className="break-words text-bad">This text isn't saved. {why}</p>
           {showsSaved(now) && (
             <div>
               <p className="text-faint">Saved now:</p>
               <p tabIndex={0} className="mt-1 max-h-40 overflow-y-auto break-words whitespace-pre-wrap text-muted">{now.server || "Nothing"}</p>
             </div>
           )}
-          <div className="flex flex-wrap gap-2">
-            <Button kind="quiet" className="max-md:min-h-11" onClick={() => choose(() => edit.tryAgain(page))}>{showsSaved(now) ? "Save mine" : "Try again"}</Button>
+          <div className="flex flex-wrap gap-2" onMouseDown={(event) => event.preventDefault()}>
+            {/* By its key, so that a press on "Try again" doesn't end on "Save mine". */}
+            <Button key={String(showsSaved(now))} kind="quiet" className="max-md:min-h-11" onClick={() => choose(() => edit.tryAgain(page))}>{showsSaved(now) ? "Save mine" : "Try again"}</Button>
             <Button kind="quiet" className="max-md:min-h-11" onClick={() => choose(edit.useSaved)}>Use the saved text</Button>
           </div>
         </div>
@@ -401,13 +434,19 @@ function Comments({ data }: { data: WorkData }) {
   const comment = useSyncExternalStore(onDraft, draft.get);
   const isSending = useSyncExternalStore(onDraft, draft.isSending);
   const { run, error } = useAction();
-  const { hasLeft, say } = useAfterLeaving();
+  const { hasLeft, onFailed, takeBack } = useAfterLeaving(`comment ${item.id}`);
+  const isEmpty = !comment;
+  useEffect(() => {
+    if (isEmpty) takeBack();
+  }, [isEmpty]);
   const send = async () => {
     try {
       const isSent = await draft.send((body) => api(`work/${item.id}/comments`, { method: "POST", body: { body } }));
-      if (isSent) await refresh();
+      if (!isSent) return;
+      takeBack();
+      await refresh();
     } catch (cause) {
-      if (hasLeft.current) say(`Your comment on ${item.number ?? item.title} wasn't sent.`, cause instanceof Error ? cause.message : "");
+      if (hasLeft.current) onFailed(`Your comment on ${item.number ?? item.title} wasn't sent.`, cause instanceof Error ? cause.message : "");
       throw cause;
     }
   };

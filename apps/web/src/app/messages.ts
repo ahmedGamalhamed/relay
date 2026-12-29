@@ -1,0 +1,39 @@
+// What a small message has in it, and what a new one does to the one on screen. `Message.tsx` shows it.
+
+export type Message = {
+  /** What was done. */
+  text?: string;
+  /** A smaller thing that was done since. */
+  note?: string;
+  /** What didn't work, and why. This stays until it is read. */
+  problem?: string;
+  /** What was typed and isn't saved, by what it is about. This stays until it is read, or saved. */
+  unsaved?: { about: string; text: string }[];
+  undo?: () => void;
+  /** The person closed it, without Undo. */
+  onDismiss?: () => void;
+};
+type Next = (old: Message | null) => Message | null;
+
+export const isUnread = (message: Message | null) => Boolean(message?.problem || message?.unsaved);
+
+/** For something small, such as a copy: it doesn't take away an Undo, or a problem that nobody has read yet. */
+export const beside = (message: Message) => (old: Message | null): Message => (old?.undo || isUnread(old) ? { ...old, note: message.text ?? message.problem } : message);
+
+/** For the latest change: it goes in place of all that was said, but for what isn't saved. */
+export const inPlace = (message: Message | null): Next => (old) => (old?.unsaved ? { ...message, unsaved: old.unsaved } : message);
+
+/** Something that was typed wasn't saved, and its box isn't on screen to say so. */
+export const notSaved = (about: string, text: string) => (old: Message | null): Message => ({
+  ...(old?.undo || isUnread(old) ? old : null),
+  unsaved: [...(old?.unsaved ?? []).filter((one) => one.about !== about), { about, text }],
+});
+
+/** Takes that away again. */
+export const isSavedNow = (about: string): Next => (old) => {
+  if (!old?.unsaved?.some((one) => one.about === about)) return old;
+  const { unsaved, ...rest } = old;
+  const left = unsaved.filter((one) => one.about !== about);
+  if (left.length) return { ...rest, unsaved: left };
+  return Object.keys(rest).length ? rest : null;
+};

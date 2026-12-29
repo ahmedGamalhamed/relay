@@ -1,15 +1,14 @@
 // Pieces several screens share.
 import { COLUMN_NAMES, type WorkStatus } from "@relay/shared";
 import { Check, Minus, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router";
 import { Empty, ErrorNote } from "../components/ui/feedback";
-import { Input, Textarea } from "../components/ui/controls";
 import type { Facts } from "../lib/facts";
 import { checkWords, fewChecks, isClean, type Proof } from "../lib/proof";
 import { siteName } from "../lib/site";
-import { useAction, useWorkspace } from "./api";
-import { ago, capitalize, changedField, clock, count, mergeLabel, verdictWords, workPath } from "./logic";
+import { useWorkspace } from "./api";
+import { ago, capitalize, clock, count, mergeLabel, verdictWords, workPath } from "./logic";
 import type { Handoff, WorkItem } from "./types";
 
 /** Null leaves the page's title as it is. */
