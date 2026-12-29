@@ -29,6 +29,13 @@ export const notSaved = (about: string, text: string) => (old: Message | null): 
   unsaved: [...(old?.unsaved ?? []).filter((one) => one.about !== about), { about, text }],
 });
 
+/** Says it in other words, if it is still said. */
+export const stillNotSaved = (about: string, text: string): Next => (old) => {
+  const said = old?.unsaved?.find((one) => one.about === about);
+  if (!said || said.text === text) return old;
+  return { ...old, unsaved: old!.unsaved!.map((one) => (one === said ? { about, text } : one)) };
+};
+
 /** Takes that away again. */
 export const isSavedNow = (about: string): Next => (old) => {
   if (!old?.unsaved?.some((one) => one.about === about)) return old;

@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { keepLoaded, withData, type Loaded } from "./live";
+import { hasUnsaved } from "./edits";
 import { errorText, signInPath } from "./logic";
 import type { Me } from "./types";
 
@@ -31,7 +32,7 @@ export async function request<T>(path: string, { method = "GET", body, signal }:
 
 /**
  * The same, for signed-in screens. When the session has ended, loading a screen goes to sign-in and comes back.
- * Saving doesn't, because leaving the page would lose what was typed.
+ * Saving doesn't, and neither does loading while details aren't saved, because leaving the page would lose what was typed.
  */
 export async function api<T>(path: string, options: Options = {}): Promise<T> {
   try {
@@ -39,6 +40,7 @@ export async function api<T>(path: string, options: Options = {}): Promise<T> {
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 401) throw error;
     if (!options.method || options.method === "GET") {
+      if (hasUnsaved()) throw new ApiError("You've been signed out. Sign in again in another tab, then try again here.", 401);
       location.assign(signInPath(location));
       return new Promise<T>(() => undefined);
     }

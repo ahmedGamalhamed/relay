@@ -4,9 +4,9 @@ import { newlyOpened } from "../apps/web/src/app/board/open-ticket.ts";
 import { forgetSpots, keepSpot, spotAt } from "../apps/web/src/app/board/spots.ts";
 import { whenNoDialog } from "../apps/web/src/app/board/when-no-dialog.ts";
 import { draftOf, forgetDrafts } from "../apps/web/src/app/drafts.ts";
-import { CHANGED, editOf, forgetEdits, REACHED, showsSaved, whyNot } from "../apps/web/src/app/edits.ts";
+import { CHANGED, editOf, forgetEdits, hasUnsaved, REACHED, showsSaved, warnOfUnsaved, whyNot } from "../apps/web/src/app/edits.ts";
 import { dropFind, withoutFind } from "../apps/web/src/app/logic.ts";
-import { beside, inPlace, isSavedNow, notSaved } from "../apps/web/src/app/messages.ts";
+import { beside, inPlace, isSavedNow, notSaved, stillNotSaved } from "../apps/web/src/app/messages.ts";
 import { watchPresses } from "../apps/web/src/app/presses.ts";
 
 const OFFLINE = "Couldn't reach the server.";
@@ -20,13 +20,18 @@ function details(saved: string, id = `wrk_${++made}`) {
   const told: string[] = [];
   const answers: { ok: () => void; no: () => void }[] = [];
   let loads = 0;
+  let isSaid = false; // The message that it isn't saved is on screen.
   const page = {
     save: (text: string) => {
       sent.push(text);
       return new Promise<void>((ok, no) => answers.push({ ok, no: () => no(new Error(OFFLINE)) }));
     },
     onSaved: () => void loads++,
-    onFailed: (problem: string) => void told.push(problem),
+    onFailed: (problem: string) => {
+      told.push(problem);
+      isSaid = true;
+    },
+    onFine: () => void (isSaid = false),
   };
   const answer = async (how: "ok" | "no") => {
     answers.shift()![how]();
@@ -35,6 +40,7 @@ function details(saved: string, id = `wrk_${++made}`) {
   return {
     edit, sent, told,
     loads: () => loads,
+    isSaid: () => isSaid,
     shows: () => edit.get()?.text ?? saved,
     problem: () => whyNot(edit.get()),
     /** Whether the box shows what is saved now beside the text. */
@@ -454,6 +460,115 @@ test("nothing moves away from under a press: what leaving does waits until it ha
   happens("pointerup");
   await soon();
   assert.equal(did.at(-1), "dragged", "the box is gone");
+});
+
+test("a press whose end never arrives holds nothing back for long", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = new EventTarget();
+  const press = watchPresses(page);
+  const happens = (...names: string[]) => names.forEach((name) => page.dispatchEvent(new Event(name)));
+  let left = 0;
+  happens("pointerdown", "mousedown"); // On a Mac, nothing comes after this when it opens a menu.
+  press.after(() => left++);
+  t.mock.timers.tick(600);
+  happens("pointerdown", "mousedown");
+  press.after(() => left++);
+  t.mock.timers.tick(400);
+  assert.equal(left, 1, "another press doesn't make it wait longer");
+  press.after(() => left++);
+  assert.equal(left, 2, "that press isn't waited for again");
+  t.mock.timers.tick(5000);
+  assert.equal(left, 2);
+  happens("mousedown");
+  press.after(() => left++);
+  press.stop();
+  t.mock.timers.tick(5000);
+  assert.equal(left, 2, "the box is gone");
+});
+
+test("the message that a text isn't saved goes once it was taken back, also when the ticket closes with it", async () => {
+  const box = details("old");
+  box.open();
+  box.type("mine");
+  box.close();
+  await box.fails();
+  box.open();
+  box.edit.focus("old");
+  box.close();
+  assert.equal(box.isSaid(), true, "looking at it changes nothing");
+  box.open();
+  box.type("old");
+  box.close();
+  assert.equal(box.isSaid(), false);
+  const other = details("old");
+  other.open();
+  other.type("mine");
+  other.arrive("theirs");
+  other.close();
+  assert.deepEqual([other.told, other.isSaid()], [[CHANGED], true]);
+  other.open();
+  other.type("old");
+  other.close();
+  assert.deepEqual([other.edit.get(), other.isSaid()], [null, false], "also when nothing is kept");
+});
+
+test("the message gives the reason of now, and doesn't come back once it is closed", () => {
+  const undo = () => undefined;
+  const said = notSaved("wrk_1", `Not saved. ${CHANGED}`)(notSaved("wrk_2", "Two isn't saved.")({ text: "Moved.", undo }));
+  assert.deepEqual(stillNotSaved("wrk_1", "Not saved.")(said), { text: "Moved.", undo, unsaved: [{ about: "wrk_2", text: "Two isn't saved." }, { about: "wrk_1", text: "Not saved." }] });
+  assert.equal(stillNotSaved("wrk_2", "Two isn't saved.")(said), said, "nothing new to say");
+  assert.equal(stillNotSaved("wrk_3", "Not saved.")(said), said);
+  assert.equal(stillNotSaved("wrk_1", "Not saved.")(null), null);
+});
+
+test("closing the tab asks only while a text isn't saved, and never after signing out", async () => {
+  forgetEdits();
+  const heard = new Set<unknown>();
+  const tab = new (class extends EventTarget {
+    addEventListener(name: string, hear: EventListener) {
+      heard.add(hear);
+      super.addEventListener(name, hear);
+    }
+    removeEventListener(name: string, hear: EventListener) {
+      heard.delete(hear);
+      super.removeEventListener(name, hear);
+    }
+  })();
+  const asks = () => !tab.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  const stop = warnOfUnsaved(tab);
+  const box = details("old");
+  box.open();
+  box.edit.focus("old");
+  assert.deepEqual([asks(), heard.size], [false, 0], "only looked at");
+  box.type("mine");
+  assert.deepEqual([asks(), heard.size], [true, 1]);
+  box.close();
+  assert.equal(asks(), true, "on its way");
+  await box.fails();
+  assert.equal(asks(), true, "not saved");
+  box.open();
+  box.type("old");
+  assert.equal(asks(), false, "taken back");
+  box.type("mine");
+  box.blur();
+  await box.saves();
+  assert.deepEqual([asks(), heard.size, hasUnsaved()], [false, 0, false], "saved");
+  const [one, two] = [details("old"), details("old")];
+  for (const each of [one, two]) {
+    each.open();
+    each.type("mine");
+  }
+  assert.equal(heard.size, 1, "one for all of them");
+  one.type("old");
+  assert.equal(asks(), true, "the other one is left");
+  forgetEdits(); // Signing out leaves the page right after this.
+  assert.deepEqual([asks(), heard.size], [false, 0]);
+  two.type("mine");
+  stop();
+  assert.equal(heard.size, 0);
+  two.type("mine, longer");
+  assert.equal(heard.size, 0, "it has stopped");
+  forgetEdits();
 });
 
 test("what is typed in any dialog is waited for", () => {

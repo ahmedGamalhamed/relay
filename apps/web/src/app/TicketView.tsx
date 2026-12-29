@@ -17,7 +17,7 @@ import { editOf, onEdit, showsSaved, whyNot } from "./edits";
 import FormDialog from "./FormDialog";
 import { ago, asksAboutReleases, boardColumns, capitalize, columnChange, columnOn, mergeLabel, openTicketMerge, readTicket, releaseNote, repoWarning, tooSoonAfterChange, workPath } from "./logic";
 import { useMessage } from "./Message";
-import { isSavedNow, notSaved } from "./messages";
+import { isSavedNow, notSaved, stillNotSaved } from "./messages";
 import { HandoffCard, headingOf, Missing, Named, PageHead, Panel, passFocusTo, Status, useFocusLeaves, useKnownColumns } from "./parts";
 import { watchPresses } from "./presses";
 import type { Repo, Session, WorkData, WorkItem } from "./types";
@@ -340,6 +340,7 @@ function useAfterLeaving(about: string) {
   const say = useMessage();
   const hasLeft = useRef(false);
   useEffect(() => () => void (hasLeft.current = true), []);
+  const inFull = (what: string, why: string) => `${what} The text is still in its box there. ${why}`.trim();
   return {
     hasLeft,
     /** What shows the ticket by now can have loaded it before this was saved. */
@@ -348,7 +349,9 @@ function useAfterLeaving(about: string) {
       if (hasLeft.current) void refresh();
     },
     /** `what` didn't work, and its box isn't there any more to say so. */
-    onFailed: (what: string, why: string) => say(notSaved(about, `${what} The text is still in its box there. ${why}`.trim())),
+    onFailed: (what: string, why: string) => say(notSaved(about, inFull(what, why))),
+    /** The message can still be on screen, and the reason has changed. */
+    correct: (what: string, why: string) => say(stillNotSaved(about, inFull(what, why))),
     /** The message isn't true any more. */
     takeBack: () => say(isSavedNow(about)),
   };
@@ -358,11 +361,13 @@ function useAfterLeaving(about: string) {
 function Details({ item, save }: { item: WorkItem; save: (text: string) => Promise<unknown> }) {
   const edit = useMemo(() => editOf(item.id), [item.id]);
   const now = useSyncExternalStore(onEdit, edit.get);
-  const { onSaved, onFailed, takeBack } = useAfterLeaving(`details ${item.id}`);
+  const { onSaved, onFailed, correct, takeBack } = useAfterLeaving(`details ${item.id}`);
   const box = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  const note = useRef<HTMLDivElement>(null);
   const presses = useRef<ReturnType<typeof watchPresses>>(undefined);
-  const page = { save, onSaved, onFailed: (why: string) => onFailed(`The details of ${item.number ?? item.title} aren't saved.`, why) };
+  const what = `The details of ${item.number ?? item.title} aren't saved.`;
+  const page = { save, onSaved, onFailed: (why: string) => onFailed(what, why), onFine: takeBack };
   const latest = useRef(page);
   latest.current = page;
   useLayoutEffect(() => {
@@ -376,13 +381,13 @@ function Details({ item, save }: { item: WorkItem; save: (text: string) => Promi
   useLayoutEffect(() => edit.arrived(item.body), [item.body]);
   const why = whyNot(now);
   const isFine = why === null;
-  useEffect(() => {
-    if (isFine) takeBack();
-  }, [isFine]);
+  const isCompared = now !== null && showsSaved(now);
+  useEffect(() => (why === null ? takeBack() : correct(what, why)), [why]);
   const isIn = (element: EventTarget | null) => element instanceof Node && box.current!.contains(element);
+  // What had the focus in the note can be gone. The note itself takes it, as a next Enter shouldn't save over what is new in it.
   useLayoutEffect(() => {
-    if (isFine && now?.isFocused && document.activeElement === document.body) field.current!.focus({ preventScroll: true }); // It was in the note.
-  }, [isFine]);
+    if (now?.isFocused && document.activeElement === document.body) (isFine ? field : note).current!.focus({ preventScroll: true });
+  }, [isFine, isCompared]);
   /** Going to the note isn't leaving: there the person chooses what happens to the text. Nor is another window, while there is a note. */
   const onBlur = ({ relatedTarget }: FocusEvent) => {
     if (isIn(relatedTarget)) return;
@@ -395,22 +400,21 @@ function Details({ item, save }: { item: WorkItem; save: (text: string) => Promi
     what();
   };
   return (
-    <div ref={box} onBlur={onBlur} className="grid gap-1.5">
+    <div ref={box} onFocus={() => edit.focus(item.body)} onBlur={onBlur} className="grid gap-1.5">
       <label className="grid gap-1.5 text-sm text-muted">
         <span className="flex justify-between gap-3">Details<span role="status" className="text-faint">{now?.isSending ? "Saving…" : now?.isSaved ? "Saved" : ""}</span></span>
         <Textarea
           ref={field}
           value={now?.text ?? item.body}
           placeholder="What needs to happen, and how you'll know it's done"
-          onFocus={() => edit.focus(item.body)}
           onChange={(event) => edit.type(event.target.value, item.body)}
         />
       </label>
       {now && !isFine && (
         // A press anywhere in it keeps focus here. Safari doesn't give any to a button, so those leave it in the box.
-        <div role="alert" tabIndex={-1} className="grid grid-cols-[minmax(0,1fr)] gap-3 rounded-lg border border-bad/40 px-3.5 py-2.5 text-sm outline-none">
+        <div ref={note} role="alert" tabIndex={-1} className="grid grid-cols-[minmax(0,1fr)] gap-3 rounded-lg border border-bad/40 px-3.5 py-2.5 text-sm outline-none">
           <p className="break-words text-bad">This text isn't saved. {why}</p>
-          {showsSaved(now) && (
+          {isCompared && (
             <div>
               <p className="text-faint">Saved now:</p>
               <p tabIndex={0} className="mt-1 max-h-40 overflow-y-auto break-words whitespace-pre-wrap text-muted">{now.server || "Nothing"}</p>
@@ -418,7 +422,7 @@ function Details({ item, save }: { item: WorkItem; save: (text: string) => Promi
           )}
           <div className="flex flex-wrap gap-2" onMouseDown={(event) => event.preventDefault()}>
             {/* By its key, so that a press on "Try again" doesn't end on "Save mine". */}
-            <Button key={String(showsSaved(now))} kind="quiet" className="max-md:min-h-11" onClick={() => choose(() => edit.tryAgain(page))}>{showsSaved(now) ? "Save mine" : "Try again"}</Button>
+            <Button key={String(isCompared)} kind="quiet" className="max-md:min-h-11" onClick={() => choose(() => edit.tryAgain(page))}>{isCompared ? "Save mine" : "Try again"}</Button>
             <Button kind="quiet" className="max-md:min-h-11" onClick={() => choose(edit.useSaved)}>Use the saved text</Button>
           </div>
         </div>

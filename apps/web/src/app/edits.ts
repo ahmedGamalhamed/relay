@@ -30,6 +30,8 @@ type Page = {
   onSaved: () => void;
   /** The box is gone, so the problem has to be said somewhere else. */
   onFailed: (problem: string) => void;
+  /** The box is gone, and nothing in it is unsaved. */
+  onFine: () => void;
 };
 
 const edits = new Map<string, Edit>();
@@ -44,6 +46,22 @@ export function onEdit(hear: () => void) {
 export function forgetEdits() {
   edits.clear();
   listeners.forEach((hear) => hear());
+}
+
+/** Typed, or on its way. */
+const isUnsaved = ({ text, base, isSending }: Edit) => text !== base || isSending;
+export const hasUnsaved = () => [...edits.values()].some(isUnsaved);
+
+/** Has the browser ask before the tab goes, only while something would be lost with it. */
+export function warnOfUnsaved(tab: EventTarget) {
+  const stay = (event: Event) => event.preventDefault();
+  const look = () => (hasUnsaved() ? tab.addEventListener("beforeunload", stay) : tab.removeEventListener("beforeunload", stay));
+  look();
+  const stop = onEdit(look);
+  return () => {
+    stop();
+    tab.removeEventListener("beforeunload", stay);
+  };
 }
 
 /** Whether the person has to see what is saved now, to choose between that and their own. */
@@ -67,14 +85,17 @@ export function editOf(ticketId: string) {
   const change = (what: Partial<Edit>) => put({ ...get()!, ...what });
   const isShown = () => (boxes.get(ticketId) ?? 0) > 0;
 
-  /** Once nobody looks: says a problem that is new, and keeps only what isn't saved. */
+  /** Once nobody looks: says a problem that is new, or that there is none any more, and keeps only what isn't saved. */
   function settle(page: Page) {
+    if (isShown()) return;
     const edit = get();
-    if (!edit || isShown()) return;
-    if (edit.problem && !edit.isTold) {
+    if (edit?.problem && !edit.isTold) {
       change({ isTold: true });
       page.onFailed(whyNot(edit)!);
-    } else if (edit.text === edit.base && !edit.isSending && edit.sent === null) put(null);
+    } else if (!edit || !isUnsaved(edit)) {
+      if (edit?.sent === null) put(null);
+      page.onFine();
+    }
   }
 
   async function send(page: Page) {

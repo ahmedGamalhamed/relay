@@ -8,6 +8,7 @@ import { LogoMark } from "../components/ui/Logo";
 import { trackScreen, trackSignIn } from "../lib/analytics";
 import { siteName } from "../lib/site";
 import { api, useAction, WorkspaceContext, type ApiError } from "./api";
+import { warnOfUnsaved } from "./edits";
 import { forgetAll } from "./forget";
 import { boardPath, onScreen, opensCapture, readMe, teamGroups, yourTeams } from "./logic";
 import { filterAt, fromFilter } from "./board/filters";
@@ -140,6 +141,7 @@ export default function Shell() {
   }, [load]);
 
   useEffect(() => void load(), [load]);
+  useEffect(() => warnOfUnsaved(window), []); // Here, as a text can still be on its way when its ticket is closed.
   const signedIn = Boolean(me);
   useEffect(() => {
     if (signedIn) trackSignIn();
