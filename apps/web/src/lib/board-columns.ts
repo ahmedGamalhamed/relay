@@ -1,6 +1,9 @@
 // The columns that a board shows, and which one a ticket is in. The app uses these too, so nothing here needs the server.
 import { COLUMN_NAMES, WORK_STATUSES, type WorkStatus } from "@relay/shared";
 
+/** How many closed tickets come at a time. Their number only grows. */
+export const CLOSED_AT_ONCE = 50;
+
 /** A column on a board. For tickets of several teams it is a status, and then that is its id too. */
 export type BoardColumn = {
   id: string;

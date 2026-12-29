@@ -4,7 +4,7 @@ import { agentName, CLOSED_STATUSES, FILTER_CHOICES, FILTER_LIMITS, OPEN_STATUSE
 import type { BoardData, Card, CardState, ClosedData } from "../app/types";
 import type { Db } from "../db";
 import { repos, sessions, workItems } from "../db/schema";
-import { boardColumns, columnOn, type BoardColumn } from "./board-columns";
+import { boardColumns, CLOSED_AT_ONCE, columnOn, type BoardColumn } from "./board-columns";
 import { columnsOf } from "./columns";
 import { idList } from "./ids";
 import { byPlace } from "./place";
@@ -16,9 +16,6 @@ import { having, type Where } from "./work";
 export type Page = { team: string } | { repo: string };
 /** One list of closed tickets: a column on a board with a shared order, and a status on the others. */
 export type ClosedList = { column?: string | null; status?: string | null };
-
-/** How many closed tickets come at a time. Their number only grows. */
-export const CLOSED_AT_ONCE = 50;
 
 const { id, number, teamId, type, title, priority, status, columnId, place, assigneeId, repoId, createdAt, updatedAt, proof, mergedPr, blockedReason } = workItems;
 const cardFields = { id, number, teamId, type, title, priority, status, columnId, place, assigneeId, repoId, createdAt, updatedAt, proof, mergedPr, blockedReason };

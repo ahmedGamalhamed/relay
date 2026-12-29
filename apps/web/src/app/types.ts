@@ -81,7 +81,7 @@ export type WorkItem = {
   severity: string | null;
   assigneeId: string | null;
   updatedAt: number;
-  proof?: string | null; // JSON for readProof, only the verdict in lists. Left out while a move is being saved.
+  proof?: string | null; // JSON for readProof, only the verdict in lists.
   builtBy: string | null; // a person. Null when an agent marked it built.
   mergedAt: number | null;
   /** Null when the work reached main without a pull request. */

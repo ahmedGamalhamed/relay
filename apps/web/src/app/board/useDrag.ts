@@ -1,0 +1,293 @@
+// Dragging a card, with a mouse or by holding it on a touch screen. The card that follows the pointer is a copy that React
+// doesn't know, so moving it draws nothing else again.
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
+import { dropAt, scrollSpeed, type Box, type ColumnBox, type Target } from "./drop";
+
+/** How far a mouse goes before it is a drag, and how long a finger stays, within how much, before it lifts the card. */
+const START = 5;
+const HOLD = 300;
+const STILL = 8;
+const SETTLE = 160;
+
+type Options = {
+  /** Holds the columns ([data-drop], their lists [data-list]) and the cards ([data-card]). What scrolls sideways is [data-scroller]. */
+  root: RefObject<HTMLElement | null>;
+  /** Whether a card is dropped at a place in a column. */
+  ordered: boolean;
+  /** The target, or null when a drop there would change nothing. */
+  accepts: (id: string, target: Target) => Target | null;
+  onLift: () => void;
+  /** The drag is over. Without a target it was cancelled, or changes nothing. */
+  onEnd: (id: string, target: Target | null) => void;
+};
+
+/** A press on a card. Once the card is lifted it has a `copy`, and a `cover` over the page so that nothing under the pointer reacts. */
+type Press = { pointer: number; touch: boolean; card: HTMLElement; id: string; startX: number; startY: number; x: number; y: number; hold?: ReturnType<typeof setTimeout>; copy?: HTMLElement; cover?: HTMLElement; follow?: KeyframeEffect; at?: string };
+
+const boxOf = (element: Element, id: string, within?: DOMRect): Box => {
+  const { left, top, right, bottom } = element.getBoundingClientRect();
+  // What is scrolled out of view can be under something else, such as the sidebar.
+  return within ? { id, top, bottom, left: Math.max(left, within.left), right: Math.min(right, within.right) } : { id, left, top, right, bottom };
+};
+const isSame = (a: Target | null, b: Target | null) => a?.columnId === b?.columnId && a?.index === b?.index;
+const isCalm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+export function useDrag(options: Options) {
+  const [lifted, setLifted] = useState<string | null>(null);
+  const [over, setOver] = useState<Target | null>(null);
+  const now = useRef(options);
+  now.current = options;
+
+  useEffect(() => {
+    const root = now.current.root.current!;
+    let press: Press | null = null;
+    let wasDragged = false;
+    let frame = 0;
+    let drawnAt = 0;
+    let columns: { box: ColumnBox; element: HTMLElement }[] = [];
+    let cards = new Map<string, Box[]>(); // By column, for those that the pointer has been over.
+    let measured = false;
+    let target: Target | null = null;
+
+    const cardOf = (id: string) => root.querySelector<HTMLElement>(`[data-card="${CSS.escape(id)}"]`);
+
+    function measure() {
+      const scroller = root.querySelector("[data-scroller]");
+      const view = scroller?.getBoundingClientRect();
+      columns = Array.from(root.querySelectorAll<HTMLElement>("[data-drop]"), (element) => ({
+        element,
+        box: { ...boxOf(element, element.dataset.drop!, scroller?.contains(element) ? view : undefined), unordered: element.dataset.unordered !== undefined },
+      }));
+      cards = new Map();
+      measured = true;
+    }
+
+    function cardsIn(columnId: string) {
+      const known = cards.get(columnId);
+      if (known) return known;
+      const { element } = columns.find(({ box }) => box.id === columnId)!;
+      const boxes = Array.from(element.querySelectorAll<HTMLElement>("[data-card]"), (card) => boxOf(card, card.dataset.card!));
+      cards.set(columnId, boxes);
+      return boxes;
+    }
+
+    function aim({ id, x, y }: Press) {
+      if (!measured) measure();
+      const { ordered, accepts } = now.current;
+      const found = dropAt({ x, y }, columns.map(({ box }) => box), cardsIn, ordered);
+      return found && accepts(id, found);
+    }
+
+    const listAt = (x: number) => columns.find(({ box }) => x >= box.left && x < box.right)?.element.querySelector("[data-list]");
+
+    /** Scrolls what the pointer is near the edge of: the column, then the page, and the board sideways. */
+    function scroll({ x, y, startX, startY }: Press, seconds: number) {
+      if (Math.hypot(x - startX, y - startY) < STILL) return; // Lifted near an edge, and not on its way there.
+      const list = listAt(x);
+      const { top = 0, bottom = 0 } = list?.getBoundingClientRect() ?? {};
+      const down = list ? scrollSpeed(y, Math.max(top, 0), Math.min(bottom, innerHeight)) : 0;
+      const before = list?.scrollTop;
+      if (list && down) list.scrollTop += down * seconds;
+      const page = scrollSpeed(y, 0, innerHeight) * seconds;
+      if (page && list?.scrollTop === before) scrollBy({ top: page, behavior: "instant" });
+      const board = root.querySelector("[data-scroller]");
+      const box = board?.getBoundingClientRect();
+      if (board && box && y >= box.top && y < box.bottom) board.scrollLeft += scrollSpeed(x, Math.max(box.left, 0), Math.min(box.right, innerWidth)) * seconds;
+    }
+
+    const spot = ({ x, y, startX, startY }: Press) => `translate3d(${x - startX}px, ${y - startY}px, 0)`;
+
+    /** An animation that stands still. Setting the style would have the browser go through the whole page's layers each time. */
+    function follow(by: Press) {
+      const transform = `${spot(by)}${isCalm() ? "" : " rotate(1.5deg)"}`;
+      if (transform === by.at) return;
+      by.at = transform;
+      by.follow ??= by.copy!.animate([], { duration: 1e9, fill: "both" }).effect as KeyframeEffect;
+      by.follow.setKeyframes([{ transform }, { transform }]);
+    }
+
+    function draw() {
+      if (!press?.copy) return;
+      // By the time that has gone by, as screens differ in how many frames they draw. A long wait must not make it jump.
+      const at = performance.now();
+      scroll(press, Math.min(at - drawnAt, 50) / 1000);
+      drawnAt = at;
+      const next = aim(press);
+      if (!isSame(next, target)) {
+        target = next;
+        setOver(next);
+      }
+      follow(press); // After what is measured, which would have to wait for it.
+      frame = requestAnimationFrame(draw);
+    }
+
+    const moved = () => {
+      measured = false;
+    };
+
+    /** The cover is in the way of what the wheel would scroll. */
+    function onWheel({ clientX, deltaX, deltaY, deltaMode, shiftKey }: WheelEvent) {
+      const step = deltaMode ? 40 : 1; // Firefox counts in lines.
+      if (!shiftKey) listAt(clientX)?.scrollBy({ top: deltaY * step, behavior: "instant" });
+      root.querySelector("[data-scroller]")?.scrollBy({ left: (shiftKey ? deltaY || deltaX : deltaX) * step, behavior: "instant" });
+    }
+
+    function lift(by: Press) {
+      const { left, top, width, height } = by.card.getBoundingClientRect();
+      const copy = by.card.cloneNode(true) as HTMLElement;
+      copy.removeAttribute("data-card");
+      copy.removeAttribute("href");
+      copy.setAttribute("aria-hidden", "true");
+      copy.classList.add("pointer-events-none", "fixed", "z-50", "border-faint", "shadow-[0_12px_32px_rgb(0_0_0/0.55)]");
+      Object.assign(copy.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`, transition: "none", willChange: "transform" });
+      const cover = document.createElement("div");
+      cover.className = "fixed inset-0 z-40 cursor-grabbing";
+      cover.addEventListener("wheel", onWheel, { passive: true });
+      document.body.append(cover, copy);
+      Object.assign(by, { copy, cover });
+      wasDragged = true;
+      target = null;
+      measured = false;
+      window.addEventListener("scroll", moved, { capture: true, passive: true });
+      window.addEventListener("keydown", onKey, true);
+      setLifted(by.id);
+      now.current.onLift();
+      drawnAt = performance.now();
+      draw();
+    }
+
+    /** Lets the copy go to where the card is now, which only shows once it is there. */
+    function settle(copy: HTMLElement, id: string, from: string) {
+      const card = cardOf(id);
+      const to = card?.getBoundingClientRect();
+      const list = card?.closest("[data-list]")?.getBoundingClientRect();
+      if (isCalm() || !card || !to || !list || to.bottom < list.top || to.top > list.bottom) return copy.remove();
+      const [left, top] = [to.left - parseFloat(copy.style.left), to.top - parseFloat(copy.style.top)];
+      card.style.opacity = "0";
+      copy.animate([{ transform: from }, { transform: `translate3d(${left}px, ${top}px, 0)` }], { duration: SETTLE, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)", fill: "forwards" });
+      setTimeout(() => {
+        card.style.opacity = "";
+        copy.remove();
+      }, SETTLE);
+    }
+
+    /** Ends the press. A drag that is dropped goes to its target. */
+    function stop(drop: boolean) {
+      const by = press;
+      if (!by) return;
+      press = null;
+      clearTimeout(by.hold);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("pointerdown", onSecond, true);
+      if (!by.copy) return;
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", moved, true);
+      window.removeEventListener("keydown", onKey, true);
+      by.cover?.remove();
+      measured = false;
+      const to = drop ? aim(by) : null;
+      const from = spot(by);
+      flushSync(() => {
+        setLifted(null);
+        setOver(null);
+        now.current.onEnd(by.id, to);
+      });
+      settle(by.copy, by.id, from);
+      // In a hidden column the card isn't on the page any more.
+      const place = cardOf(by.id) ?? (to && root.querySelector<HTMLElement>(`button[data-drop="${CSS.escape(to.columnId)}"]`));
+      place?.focus({ preventScroll: true });
+    }
+
+    function onDown(event: PointerEvent) {
+      wasDragged = false;
+      const card = (event.target as Element).closest<HTMLElement>("[data-card]");
+      if (press || !card || !event.isPrimary || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const { clientX: x, clientY: y } = event;
+      const by: Press = { pointer: event.pointerId, touch: event.pointerType !== "mouse", card, id: card.dataset.card!, startX: x, startY: y, x, y };
+      press = by;
+      if (by.touch) by.hold = setTimeout(() => lift(by), HOLD);
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("pointerdown", onSecond, true);
+    }
+
+    function onMove(event: PointerEvent) {
+      if (!press || event.pointerId !== press.pointer) return;
+      press.x = event.clientX;
+      press.y = event.clientY;
+      // The button was let go where the page couldn't hear it.
+      if (!press.touch && !(event.buttons & 1)) return stop(false);
+      if (press.copy) return;
+      const far = Math.hypot(press.x - press.startX, press.y - press.startY);
+      if (press.touch) far > STILL && stop(false); // It is scrolling.
+      else if (far >= START) lift(press);
+    }
+
+    function onUp(event: PointerEvent) {
+      if (!press || event.pointerId !== press.pointer) return;
+      press.x = event.clientX;
+      press.y = event.clientY;
+      stop(true);
+    }
+
+    const onCancel = (event: PointerEvent) => {
+      if (event.pointerId === press?.pointer) stop(false);
+    };
+    const onSecond = (event: PointerEvent) => {
+      if (event.pointerId !== press?.pointer) stop(false);
+    };
+
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      stop(false);
+    }
+
+    // The click that ends a drag. A key press counts as a click too, and has no detail.
+    function onClick(event: MouseEvent) {
+      if (!wasDragged || !event.detail) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }
+
+    // Always there and never passive: Safari only asks those that were there when the finger came down.
+    const onTouchMove = (event: TouchEvent) => {
+      if (press?.copy && event.cancelable) event.preventDefault();
+    };
+    // Holding a link opens the browser's menu on Android.
+    const onMenu = (event: Event) => {
+      if (press?.touch) event.preventDefault();
+    };
+
+    root.addEventListener("pointerdown", onDown);
+    root.addEventListener("click", onClick, true);
+    root.addEventListener("touchmove", onTouchMove, { passive: false });
+    root.addEventListener("contextmenu", onMenu);
+    return () => {
+      root.removeEventListener("pointerdown", onDown);
+      root.removeEventListener("click", onClick, true);
+      root.removeEventListener("touchmove", onTouchMove);
+      root.removeEventListener("contextmenu", onMenu);
+      // The board left the page in the middle of a drag.
+      const by = press;
+      press = null;
+      clearTimeout(by?.hold);
+      cancelAnimationFrame(frame);
+      by?.copy?.remove();
+      by?.cover?.remove();
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("pointerdown", onSecond, true);
+      window.removeEventListener("scroll", moved, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, []);
+
+  return { lifted, over };
+}

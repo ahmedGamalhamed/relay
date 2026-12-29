@@ -43,7 +43,8 @@ import {
 import { isReadOnly, READ_ONLY_REFUSAL } from "./access";
 import { recordActivity } from "./activity";
 import { handleAdmin, isAdmin, ownerReadsContent } from "./admin";
-import { CLOSED_AT_ONCE, readBoard, readClosed, readFilter, readPage } from "./board";
+import { readBoard, readClosed, readFilter, readPage } from "./board";
+import { CLOSED_AT_ONCE } from "./board-columns";
 import { addColumn, columnsOf, deleteColumn, findColumn, updateColumn } from "./columns";
 import { notifyUser } from "./notify";
 import { getWorkspaceBrief } from "./brief";

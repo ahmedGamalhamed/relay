@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { backlogRows, boardColumns, closedOf, columnAfter, columnOn, droppedOn, howMany, inColumns, isMissing, newTicketColumn, latestOf, newTicketTeam, onScreen, readHome, readMe, readTicket, repoAddress, repoFields, repoQuery, repoWarning, teamGroups, triageState, verdictWords, whyEmpty } from "../apps/web/src/app/logic.ts";
+import { backlogRows, boardColumns, columnAfter, columnOn, inColumns, isMissing, newTicketColumn, newTicketTeam, onScreen, readHome, readMe, readTicket, repoAddress, repoFields, repoQuery, repoWarning, teamGroups, triageState } from "../apps/web/src/app/logic.ts";
 import { samsTeams, scans } from "./support/teams.mts";
 
 const team = (name: string, key: string, over = {}) => ({ id: `team_${key}`, name, key, triage: true, position: 0, mine: true, inTriage: 0, ...over });
@@ -66,20 +66,6 @@ test("a ticket is in the column it was put in, or in the first of its status whe
   assert.equal(id({ status: "built", columnId: "col_In review" }, boardColumns([eng, design], engColumns)), "built");
 });
 
-test("a card dropped on a column of its status changes only the column, and on another one its status too", () => {
-  const [built, review, released, next] = ["built", "In review", "released", "next"].map((name) => boardColumns([eng], engColumns).find((one) => one.name === name)!);
-  const card = { id: "wrk_1", status: "built", columnId: built.id, proof: '{"verdict":"verified"}' };
-  assert.deepEqual(droppedOn(card, review), { card: { ...card, columnId: review.id }, change: { columnId: review.id } });
-  assert.equal(verdictWords(droppedOn(card, review).card), "Verified");
-  const shipped = droppedOn(card, released);
-  assert.deepEqual(shipped.change, { status: "released", columnId: released.id });
-  assert.equal(verdictWords(shipped.card), "Verified");
-  // The server judges it anew when it comes back.
-  assert.equal(verdictWords(droppedOn(droppedOn(card, next).card, built).card), null);
-  // On a board for several teams there are only statuses.
-  assert.deepEqual(droppedOn(card, boardColumns([], [])[2]).change, { status: "next" });
-});
-
 test("a hidden column says at once how many tickets it has, and Triage that is off shows only with tickets", () => {
   const hidden = engColumns.map((one) => (one.name === "backlog" ? { ...one, hidden: true } : one));
   const columns = boardColumns([{ ...eng, triage: false }], hidden);
@@ -88,18 +74,6 @@ test("a hidden column says at once how many tickets it has, and Triage that is o
   assert.deepEqual(names([{ status: "backlog", columnId: null }, { status: "next" }]), [["backlog", 1]]);
   // A Worker from before teams can still put one there.
   assert.deepEqual(names([{ status: "inbox" }]), [["inbox", 1], ["backlog", 0]]);
-});
-
-test("a column with only the latest finished tickets says so, also when it is hidden or shares its status", () => {
-  const items = [...Array(50).fill({ status: "released" }), { status: "next" }];
-  const closed = closedOf({ items, closed: { released: 312, dropped: 0 } }, boardColumns([], []));
-  assert.deepEqual(closed, { released: { loaded: 50, all: 312 }, dropped: { loaded: 0, all: 0 } });
-  assert.equal(howMany(50, closed.released), 312);
-  assert.equal(howMany(20, closed.released), 20, "a filter hides some, and nobody knows how many older ones fit it");
-  assert.equal(howMany(4, undefined), 4);
-  // A card that was just moved here isn't counted yet.
-  assert.equal(howMany(1, { loaded: 1, all: 0 }), 1);
-  assert.deepEqual(closedOf({ items }, boardColumns([], [])), {}, "an old Worker sends them all");
 });
 
 test("Home's Backlog leads to the board of each repo with one team, and to each team's with several", () => {
@@ -273,14 +247,6 @@ test("a rule, a note or a page goes to its repo on an old Worker too, which woul
   assert.deepEqual(await done(`changes?repoId=${app}&projectId=${other.id}`), await done(`changes?repoId=${app}`));
 });
 
-test("a hidden column that is empty says why", () => {
-  assert.equal(whyEmpty(0, undefined), "No tickets in this column");
-  assert.equal(whyEmpty(3, undefined), "None of its tickets fit the filters");
-  assert.equal(whyEmpty(50, { loaded: 50, all: 312 }), "None of the latest tickets fit the filters");
-  assert.equal(whyEmpty(0, { loaded: 0, all: 4 }), "No recent tickets in this column");
-  assert.equal(whyEmpty(0, { loaded: 0, all: 0 }), "No tickets in this column");
-});
-
 test("the sidebar's Triage counts are compared with the tickets on screen", () => {
   const [one, two, ops] = [{ ...eng, inTriage: 1 }, design, team("Ops", "OPS", { mine: false })];
   const waits = (...ids: (string | null)[]) => ids.map((teamId) => ({ status: "inbox", teamId }));
@@ -305,7 +271,7 @@ test("the sidebar's Triage counts are compared with the tickets on screen", () =
   assert.equal(triageState(waits(eng.id), [{ ...one, inTriage: 7 }, two]).shown, triageState(waits(eng.id), [one, two]).shown);
 });
 
-test("finished tickets are counted by column, also the ones that the page doesn't have", async () => {
+test("a page from before the board's own route still gets its finished tickets counted by column", async () => {
   const { relay, done, ticket, all, first } = await samsTeams();
   const shipped = await done("teams/SAM/columns", "POST", { name: "Shipped", status: "released" });
   await done(`columns/${shipped.id}`, "PATCH", { hidden: true });
@@ -316,22 +282,14 @@ test("finished tickets are counted by column, also the ones that the page doesn'
   all("UPDATE work_items SET column_id = NULL WHERE id = ?", ids[5]);
   all("UPDATE work_items SET column_id = 'col_gone' WHERE id = ?", ids[6]);
   await ticket("Dropped", { status: "dropped" });
-  const me = readMe(await done("me"));
-  const released = me.columns.find((one) => one.teamId === first && one.name === "Released")!;
-  const columns = boardColumns(me.teams, me.columns);
   for (const path of ["teams/SAM", "repos/app"]) {
     const from = relay.sql().length;
-    const page = await done(path);
+    const { closed, closedByColumn } = await done(path);
     assert.equal(relay.sql().slice(from).filter((sql) => /count\(\*\).*from "work_items"/.test(sql)).length, 1, "no further read");
-    const closed = closedOf(page, columns);
-    assert.deepEqual([closed[released.id], closed[shipped.id]], [{ loaded: 50, all: 53 }, { loaded: 0, all: 5 }], path);
-    assert.equal(howMany(0, closed[shipped.id]), 5);
-    // On a board by status, both are one column.
-    assert.deepEqual(closedOf(page, boardColumns([], [])), { released: { loaded: 50, all: 58 }, dropped: { loaded: 1, all: 1 } });
+    assert.deepEqual(closed, { released: 58, dropped: 1 }, path);
+    const many = (columnId: string | null) => closedByColumn.find((one: any) => one.columnId === columnId && one.status === "released")?.many;
+    assert.deepEqual([many(`col_${first}_released`), many(shipped.id), many(null), many("col_gone")], [51, 5, 1, 1], path);
   }
-  assert.equal(latestOf({ shown: 0, loaded: 0, all: 5 }), "5 older tickets, not shown here");
-  assert.equal(latestOf({ shown: 0, loaded: 0, all: 1 }), "1 older ticket, not shown here");
-  assert.equal(latestOf({ shown: 0, loaded: 0, all: 0 }), null);
 });
 
 test("an old Worker's ticket page keeps its repo", () => {

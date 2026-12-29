@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { backlogOf, clock, closedIn, latestOf, moved, reasonWords, verdictWords, workPath } from "../apps/web/src/app/logic.ts";
+import { backlogOf, clock, latestOf, reasonWords, stateWords, verdictWords, workPath } from "../apps/web/src/app/logic.ts";
+import { withPending } from "../apps/web/src/app/board/pending.ts";
+import type { Card } from "../apps/web/src/app/types.ts";
 import { checkWords, readProof } from "../apps/web/src/lib/proof.ts";
 import { startRelay } from "./support/relay.mts";
 
@@ -411,11 +413,15 @@ test("a moved card keeps its verdict only where the server does", async () => {
   const work = await claim("Search");
   await send({ checks: [check()] });
   await build(work);
-  const card = async () => (await get("repos/app")).items.find((item: any) => item.id === work);
-  const move = async (status: string) => {
-    const shown = verdictWords(moved(await card(), status));
+  const board = async () => (await get("board?repo=app")).cards as Card[];
+  const said = (cards: Card[]) => {
+    const { state } = cards.find(({ id }) => id === work)!;
+    return state && stateWords(state);
+  };
+  const move = async (status: Card["status"]) => {
+    const shown = said(withPending(await board(), [{ key: 1, ids: [work], change: { status }, at: {} }]));
     await relay.api(`work/${work}`, { method: "PATCH", body: { status } });
-    return [shown, verdictWords(await card())];
+    return [shown, said(await board())];
   };
   assert.deepEqual(await move("released"), ["Verified", "Verified"]);
   // The code has changed since, and going back to built judges the task again.
@@ -878,17 +884,13 @@ test("a ticket without a number is linked by its id", () => {
   assert.equal(workPath({ id: "wrk_1", number: null }), "/app/work/wrk_1");
 });
 
-test("the screens can show a reply from before Backlog and the counts, which an old Worker sends during a deploy", async () => {
+test("Home can show a reply from before Backlog, which an old Worker sends during a deploy", async () => {
   const { add, get } = await workspace();
   for (const status of ["backlog", "backlog", "released"]) await add(status, status);
   const home = await get("home");
-  const page = await get("repos/app");
   assert.deepEqual(backlogOf(home)?.map(({ repo, many }) => [repo.name, many]), [["App", 2]]);
-  assert.deepEqual([closedIn(page, "released"), closedIn(page, "dropped"), closedIn(page, "next")], [1, 0, 0]);
   const { backlog, backlogByRepo, ...oldHome } = home;
-  const { closed, ...oldPage } = page;
   assert.equal(backlogOf(oldHome), null);
-  assert.equal(closedIn(oldPage, "released"), 0);
   assert.equal(workPath({ id: "wrk_1" }), "/app/work/wrk_1");
 });
 
@@ -897,6 +899,4 @@ test("a list says when it has only the latest finished tickets", () => {
   // With a filter on, older ones can match too.
   assert.equal(latestOf({ shown: 3, loaded: 50, all: 60 }), "from the latest 50 of 60");
   assert.equal(latestOf({ shown: 50, loaded: 50, all: 50 }), null);
-  // A card that was just moved here isn't counted yet.
-  assert.equal(latestOf({ shown: 8, loaded: 8, all: 7 }), null);
 });

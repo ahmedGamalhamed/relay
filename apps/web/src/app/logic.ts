@@ -1,8 +1,8 @@
 // The app's rules that need no browser, so the tests can run them.
-import { CLOSED_STATUSES, COLUMN_NAMES, parseNumber, type WorkStatus } from "@relay/shared";
+import { COLUMN_NAMES, parseNumber, type WorkStatus } from "@relay/shared";
 import { columnOn, type BoardColumn, type Placed } from "../lib/board-columns.ts";
 import { PASSED, readProof, type Proof } from "../lib/proof.ts";
-import type { Column, HomeData, Me, Team, WorkData } from "./types.ts";
+import type { Card, CardState, Column, HomeData, Me, Team, WorkData } from "./types.ts";
 
 export { agentName } from "@relay/shared";
 export { boardColumns, columnOn, type BoardColumn } from "../lib/board-columns.ts";
@@ -78,6 +78,10 @@ export const SAME_PAGE = { samePage: true };
 /** Whether what was asked for isn't there. An old Worker answers "Not found" for an address it doesn't know. */
 export const isMissing = (error: { status: number; message: string } | null) => error?.status === 404 && error.message !== "Not found";
 
+/** What to say when a board didn't load. An old Worker, which a new page can get during a deploy, only says "Not found". */
+export const boardError = (error: { status: number; message: string }) =>
+  error.status === 404 && !isMissing(error) ? "The board couldn't be loaded. Try again in a moment." : error.message;
+
 type OldReply = Record<string, unknown>;
 /** The reply of `me`. An old Worker, which a new page can get during a deploy, calls repos projects and has no teams. */
 export function readMe({ projects, ...me }: OldReply): Me {
@@ -107,15 +111,10 @@ export const workPath = ({ id, number }: { id: string; number?: string | null })
 
 /**
  * What a list says when it was sent only the latest tickets of a finished status. `shown` are those that the filters
- * leave, and older ones could match them too. A column can have only older ones.
+ * leave, and older ones could match them too.
  */
-export function latestOf({ shown, loaded, all }: { shown: number; loaded: number; all: number }) {
-  if (all && !loaded) return `${count(all, "older ticket")}, not shown here`;
-  return all > loaded ? `${shown < loaded ? "from the" : "the"} latest ${loaded} of ${all}` : null;
-}
-
-/** How many tickets a repo has in a finished status. An old Worker doesn't say, but it sends them all. */
-export const closedIn = ({ closed }: { closed?: Record<string, number> }, status: string) => closed?.[status] ?? 0;
+export const latestOf = ({ shown, loaded, all }: { shown: number; loaded: number; all: number }) =>
+  all > loaded ? `${shown < loaded ? "from the" : "the"} latest ${loaded} of ${all}` : null;
 
 /** The repos with tickets in Backlog, and how many. Null from an old Worker, which doesn't say. */
 export const backlogOf = <T extends { id: string }>({ repos, backlogByRepo: counts }: { repos: T[]; backlogByRepo?: Record<string, number> }) =>
@@ -174,12 +173,6 @@ export const columnChange = (item: { status: string }, { id, status }: BoardColu
   ...(id !== status && { columnId: id }),
 });
 
-/** A card dropped on a column: how it looks while that is saved, and what to send. */
-export const droppedOn = <T extends Placed & { proof?: string | null }>(item: T, column: BoardColumn) => ({
-  card: { ...(item.status === column.status ? item : moved(item, column.status)), ...(column.id !== column.status && { columnId: column.id }) },
-  change: columnChange(item, column),
-});
-
 /** The repo or the team that an address in the app shows. A ticket's number tells its team. */
 export function onScreen(pathname: string, { repos, teams }: Pick<Me, "repos" | "teams">) {
   const [, page, name = ""] = pathname.match(/^\/app\/(repos|team|settings\/teams|work)\/([^/]+)/) ?? [];
@@ -225,44 +218,12 @@ export function triageState(waiting: { teamId?: string | null }[], teams: Team[]
   };
 }
 
-type Counted = { loaded: number; all: number };
-type Finished = { items: Placed[]; closed?: Record<string, number>; closedByColumn?: (Placed & { many: number })[] };
-/**
- * For each column with finished tickets, by its id: how many of them the page has and how many there are. Nothing from an
- * old Worker, which sends them all.
- */
-export function closedOf({ items, closed, closedByColumn }: Finished, columns: BoardColumn[]): Record<string, Counted> {
-  if (!closed) return {};
-  const counts = closedByColumn ?? CLOSED_STATUSES.map((status) => ({ status, many: closedIn({ closed }, status) }));
-  return Object.fromEntries(
-    columns
-      .filter(({ status }) => CLOSED_STATUSES.includes(status))
-      .map((column) => {
-        const here = (item: Placed) => columnOn(item, columns) === column;
-        return [column.id, { loaded: items.filter(here).length, all: counts.filter(here).reduce((sum, { many }) => sum + many, 0) }];
-      }),
-  );
-}
-
-/** How many tickets a list stands for: with all of its column that the page has, the older ones count too. */
-export const howMany = (shown: number, closed: Counted | undefined) => (closed && shown === closed.loaded ? Math.max(shown, closed.all) : shown);
-
-/** What a column says when the filters leave none of its tickets. `loaded` is how many the page has without them. */
-export function whyEmpty(loaded: number, closed: Counted | undefined): string {
-  if (closed?.all) return closed.loaded ? "None of the latest tickets fit the filters" : "No recent tickets in this column";
-  return loaded ? "None of its tickets fit the filters" : "No tickets in this column";
-}
-
 export const isDone = (status: string) => status === "built" || status === "released";
 
 const VERDICTS = { verified: "Verified", unverified: "Unverified", none: "No proof recorded" };
-/** A built task's verdict. Null while it isn't built, or while a move is being saved and the verdict isn't known yet. */
+/** A built task's verdict. Null while it isn't built, or when its proof wasn't sent. */
 export const verdictWords = ({ status, proof }: { status: string; proof?: string | null }) =>
   isDone(status) && proof !== undefined ? VERDICTS[readProof(proof)?.verdict ?? "none"] : null;
-
-/** A card while its move is being saved. Only a built task keeps its verdict, when it is released: the server judges any other move. */
-export const moved = <T extends { status: string; proof?: string | null }>(item: T, status: string): T =>
-  ({ ...item, status, proof: item.status === "built" && status === "released" ? item.proof : undefined });
 
 /** What to ask before a ticket goes to another repo, or to none. Null when it loses nothing. */
 export function repoWarning(item: { repoId: string | null; proof?: string | null; mergedAt?: unknown }, to: { requiredChecks: string[] } | null): string | null {
@@ -304,6 +265,39 @@ export function ago(time: number, now = Date.now()) {
   if (minutes < 60) return `${minutes}m ago`;
   if (minutes < 60 * 24) return `${Math.round(minutes / 60)}h ago`;
   return `${Math.round(minutes / 60 / 24)}d ago`;
+}
+
+/** The same with whole words, for a card. */
+export function agoInWords(time: number, now = Date.now()) {
+  const minutes = Math.floor((now - time) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${count(hours, "hour")} ago` : `${count(Math.floor(hours / 24), "day")} ago`;
+}
+
+const ON_CARD = { verified: "Verified", unverified: "Unverified", none: "No proof" };
+/** The line on a card about its state. An agent's claim says when it began, as nothing says that the agent is still at work. */
+export function stateWords(state: CardState, now?: number): string {
+  if (state.kind === "blocked") return state.reason || "Blocked";
+  if (state.kind === "agent") return `Claimed by ${state.agent}, ${agoInWords(state.since, now)}`;
+  return [ON_CARD[state.verdict], state.pr !== null && `PR ${state.pr}`].filter(Boolean).join(" · ");
+}
+
+/** A card's name for a screen reader: its number and title, and then what its marks say. */
+export function cardName(card: Pick<Card, "number" | "title" | "type" | "priority" | "state">, { person, repo }: { person?: string; repo?: string }, now?: number): string {
+  const { number, title, type, priority, state } = card;
+  const blocked = state?.kind === "blocked" && state.reason ? "Blocked: " : "";
+  const marks = [capitalize(type), priority && `${priority} priority`, person && `assigned to ${person}`, repo && `repo ${repo}`, state && blocked + stateWords(state, now)];
+  return [[number, title].filter(Boolean).join(" "), ...marks].filter(Boolean).join(", ");
+}
+
+/** The first letters of a name's first and last word. A letter can be several characters long. */
+export function initials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const ends = words.length > 1 ? [words[0], words.at(-1)!] : words;
+  const letters = ends.map((word) => new Intl.Segmenter().segment(word)[Symbol.iterator]().next().value!.segment);
+  return letters.join("").toUpperCase() || "?";
 }
 
 /** Who wrote a note or a topic, and who has changed it since when that is someone else. */

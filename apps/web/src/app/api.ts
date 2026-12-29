@@ -57,23 +57,26 @@ export function useWorkspace() {
 
 /**
  * Loads a screen's data, and loads it again after `refresh()`. The old data stays up meanwhile. With `live` it also
- * asks for changes by itself. `paused` holds new data back while the person is in the middle of something.
+ * asks for changes by itself. `paused` holds new data back while the person is in the middle of something. `onShown`, always
+ * the same function, hears when an answer is shown, and when (by `performance.now`) it was asked for.
  */
-export function useApi<T>(path: string, { live = false, paused = false }: { live?: boolean; paused?: boolean } = {}) {
+export function useApi<T>(path: string, { live = false, paused = false, onShown }: { live?: boolean; paused?: boolean; onShown?: (askedAt: number) => void } = {}) {
   const version = useContext(WorkspaceContext)?.version ?? 0;
   const [state, setState] = useState<Loaded<T, ApiError>>({ path, data: null, error: null });
-  const screen = useMemo(
-    () =>
-      keepLoaded<T>({
-        load: () => api<T>(path),
-        // Not `api`, which leaves the page when the session has ended.
-        refresh: live ? (signal) => request<T>(path, { signal }) : undefined,
-        show: (data) => setState((old) => withData(old, path, data)),
-        fail: (error) => setState((old) => ({ path, data: old.path === path ? old.data : null, error: error as ApiError })),
-        visible: () => !document.hidden,
-      }),
-    [path, live],
-  );
+  const screen = useMemo(() => {
+    const timed = async (answer: Promise<T>) => ({ askedAt: performance.now(), data: await answer });
+    return keepLoaded<{ askedAt: number; data: T }>({
+      load: () => timed(api<T>(path)),
+      // Not `api`, which leaves the page when the session has ended.
+      refresh: live ? (signal) => timed(request<T>(path, { signal })) : undefined,
+      show: ({ askedAt, data }) => {
+        setState((old) => withData(old, path, data));
+        onShown?.(askedAt);
+      },
+      fail: (error) => setState((old) => ({ path, data: old.path === path ? old.data : null, error: error as ApiError })),
+      visible: () => !document.hidden,
+    });
+  }, [path, live, onShown]);
   // Before the load below: a save ends its pause and calls `refresh()` together, and that should load once.
   useEffect(() => screen.pause(paused), [screen, paused]);
   useEffect(() => void screen.load(), [screen, version]);

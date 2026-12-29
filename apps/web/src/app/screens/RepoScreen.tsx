@@ -1,18 +1,20 @@
-import { CLOSED_STATUSES, COLUMN_NAMES, type WorkStatus } from "@relay/shared";
 import { ExternalLink } from "lucide-react";
 import { useId, useState } from "react";
 import { useLocation, useParams, useSearchParams } from "react-router";
-import { Button, LinkButton } from "../../components/ui/Button";
+import { Button, LinkButton, touch } from "../../components/ui/Button";
 import { Field, Input, Select, Textarea } from "../../components/ui/controls";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { siteName } from "../../lib/site";
 import { api, useApi, useWorkspace } from "../api";
-import { Board, Filters, NO_FILTER, passes, useBoard } from "../Board";
+import { Board, Filters, fullScreen, NO_FILTER, passes, ShowMore, usePerson } from "../Board";
+import { CardList } from "../board/CardList";
+import { sortCards } from "../board/order";
+import { useBoard } from "../board/useBoard";
 import FormDialog from "../FormDialog";
-import { agentName, ago, boardColumns, changedFields, closedOf, count, isMissing, latestOf, type BoardColumn } from "../logic";
+import { agentName, ago, boardError, changedFields, columnOn, count, isMissing, latestOf, type BoardColumn } from "../logic";
 import { CaptureDialog } from "../Overlays";
-import { Checks, Missing, PageHead, Panel, useKeptFocus, useKnownColumns, WorkList } from "../parts";
-import type { GithubData, Repo, RepoData, Untracked } from "../types";
+import { Checks, Missing, PageHead, Panel, useKeptFocus, useKnownColumns } from "../parts";
+import type { GithubData, Repo, RepoAround, Untracked } from "../types";
 import { ContextAndRules } from "./ContextScreen";
 import { NotesPanel } from "./NotesPanel";
 import { RecentChanges } from "./RecentChanges";
@@ -26,30 +28,19 @@ export default function RepoScreen() {
 }
 
 function RepoView({ slug }: { slug: string }) {
-  const { me } = useWorkspace();
-  const { data, error, reload, moveError, ...board } = useBoard<RepoData>(`repos/${slug}`);
-  useKnownColumns(data?.items);
-  useKeptFocus();
+  const { data, error, reload } = useApi<RepoAround>(`repos/${slug}?items=0`, { live: true });
   const [params, setParams] = useSearchParams();
   const tab = tabs.find((name) => name === params.get("tab")) || "board";
   const [editing, setEditing] = useState(false);
-  const [adding, setAdding] = useState<BoardColumn | null>(null); // The column it goes to.
-  const [filter, setFilter] = useState(NO_FILTER);
   const [tick, setTick] = useState(0);
   const changed = () => setTick((n) => n + 1);
   if (isMissing(error)) return <Missing title="This repo doesn't exist"><p>It may be in another workspace.</p></Missing>;
   if (!data) return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="repo" />;
 
   const { repo } = data;
-  const issuesOnly = tab === "issues";
-  const items = data.items.filter((item) => passes(item, issuesOnly ? { ...filter, type: "issue" } : filter));
-  // Tickets of every team, so only with one team are its own columns the right ones.
-  const columns = boardColumns(me.teams, me.columns);
-  const closed = closedOf(data, boardColumns([], [])); // By status, for the list.
-  const latest = (status: WorkStatus) => closed[status] && latestOf({ shown: items.filter((item) => item.status === status).length, ...closed[status] });
-
+  const isBoard = tab === "board";
   return (
-    <>
+    <div className={isBoard ? fullScreen : ""}>
       <PageHead title={repo.name} note={repo.description}>
         {repo.repoUrl && <a href={repo.repoUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center gap-1.5 px-2 text-sm text-muted hover:text-fg">Open repo<ExternalLink aria-hidden className="size-3.5" /></a>}
         <Button kind="quiet" onClick={() => setEditing(true)}>Edit</Button>
@@ -67,21 +58,8 @@ function RepoView({ slug }: { slug: string }) {
             className={`min-h-11 shrink-0 cursor-pointer border-b px-3 text-sm transition-colors focus-visible:-outline-offset-2 ${tab === name ? "border-fg text-fg" : "border-transparent text-muted hover:text-fg"}`}>{tabNames[name]}</button>
         ))}
       </nav>
-      {(tab === "board" || tab === "list" || issuesOnly) && (
-        <>
-          <Filters filter={filter} onChange={setFilter} issuesOnly={issuesOnly}>
-            <Button className="ml-auto" onClick={() => setAdding(columns.find(({ status }) => status === "backlog")!)}>{issuesOnly ? "Add issue" : "Add work"}</Button>
-          </Filters>
-          <ErrorNote message={moveError} className="mb-5" />
-          {tab === "board" ? <Board {...board} columns={columns} items={items} all={data.items} closed={closedOf(data, columns)} onAdd={setAdding} /> : (
-            <>
-              <WorkList items={items} empty={data.items.length ? "Nothing matches" : "Nothing here yet"} />
-              {CLOSED_STATUSES.map((status) => latest(status) && <p key={status} className="mt-3 text-[13px] text-muted">{COLUMN_NAMES[status]}: {latest(status)}</p>)}
-            </>
-          )}
-          {tab === "board" && !!data.untracked.length && <UntrackedSessions sessions={data.untracked} />}
-        </>
-      )}
+      {(isBoard || tab === "list" || tab === "issues") && <Tickets repo={repo} tab={tab} />}
+      {isBoard && !!data.untracked.length && <UntrackedSessions sessions={data.untracked} />}
       {tab === "github" && (repo.repoUrl ? <Github slug={slug} /> : (
         <Empty title="Connect a GitHub repo">
           <p>Add the repo's address to see its branches, pull requests and issues here.</p>
@@ -90,8 +68,43 @@ function RepoView({ slug }: { slug: string }) {
       ))}
       {tab === "context" && <><ContextAndRules repoId={repo.id} refresh={tick} onChanged={changed} /><RecentChanges repoId={repo.id} refresh={tick} onChanged={changed} /></>}
       {tab === "notes" && <><NotesPanel repoId={repo.id} refresh={tick} onChanged={changed} /><RecentChanges repoId={repo.id} refresh={tick} onChanged={changed} /></>}
-      {adding && <CaptureDialog adding={issuesOnly ? "issue" : "work"} repoId={repo.id} column={adding} onClose={() => setAdding(null)} />}
       {editing && <EditRepo repo={repo} onClose={() => setEditing(false)} />}
+    </div>
+  );
+}
+
+/** The repo's tickets, on the board or as a list. Only these tabs ask for them. */
+function Tickets({ repo, tab }: { repo: Repo; tab: "board" | "list" | "issues" }) {
+  const [busy, setBusy] = useState(false);
+  const { board, error, reload, ahead: _, ...rest } = useBoard({ repo: repo.slug }, busy);
+  // The columns of a board for several teams are statuses.
+  useKnownColumns(board?.shared ? board.columns.map(({ id }) => ({ columnId: id })) : undefined);
+  useKeptFocus();
+  const personOf = usePerson();
+  const [adding, setAdding] = useState<BoardColumn | null>(null); // The column it goes to.
+  const [filter, setFilter] = useState(NO_FILTER);
+  if (!board) return error ? <ErrorNote message={boardError(error)} retry={reload} /> : <Loading what="tickets" />;
+  const { closed, showMore } = rest;
+  const issuesOnly = tab === "issues";
+  const cards = sortCards(board.cards.filter((card) => passes(card, issuesOnly ? { ...filter, type: "issue" } : filter)), "updated");
+  return (
+    <>
+      <ErrorNote message={error && boardError(error)} retry={reload} className="mb-6" />
+      <Filters filter={filter} onChange={setFilter} issuesOnly={issuesOnly}>
+        <Button className={`ml-auto ${touch}`} onClick={() => setAdding(board.columns.find(({ status }) => status === "backlog")!)}>{issuesOnly ? "Add issue" : "Add work"}</Button>
+      </Filters>
+      {tab === "board" ? <Board {...rest} board={board} filter={filter} onBusy={setBusy} onAdd={setAdding} /> : (
+        <>
+          <CardList cards={cards} personOf={personOf} empty={board.cards.length ? "Nothing matches" : "Nothing here yet"} />
+          {board.columns.map((column) => {
+            const { loaded, all } = closed[column.id] ?? { loaded: 0, all: 0 };
+            const shown = cards.filter((card) => columnOn(card, board.columns) === column).length;
+            const words = all !== null && latestOf({ shown, loaded, all });
+            return words && <div key={column.id} className="mt-3 flex flex-wrap items-center justify-between gap-3 text-[13px] text-muted">{column.name}: {words}<div><ShowMore onMore={() => showMore(column.id)} /></div></div>;
+          })}
+        </>
+      )}
+      {adding && <CaptureDialog adding={issuesOnly ? "issue" : "work"} repoId={repo.id} column={adding} onClose={() => setAdding(null)} />}
     </>
   );
 }
