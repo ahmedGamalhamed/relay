@@ -191,19 +191,19 @@ test("the always-allow rules cover the plugin and the server the connect command
 
 test("the ticket page's setup link points at a section the docs have", () => {
   const read = (path: string) => readFileSync(join(web, path), "utf8");
-  const section = read("src/app/screens/WorkScreen.tsx").match(/href="\/docs#([\w-]+)"/)?.[1];
+  const section = read("src/app/TicketView.tsx").match(/href="\/docs#([\w-]+)"/)?.[1];
   assert.equal(section, "start-from-phone");
   assert.ok(read("src/components/site/DocsPage.tsx").includes(`id: "${section}"`));
 });
 
 test("Google's outside-link tracking never sees the Start link, which holds the ticket's title", () => {
-  const link = readFileSync(join(web, "src/app/screens/WorkScreen.tsx"), "utf8").match(/<a href=\{claudeLink\(prompt\)\}[^\n]*/)?.[0] || "";
+  const link = readFileSync(join(web, "src/app/TicketView.tsx"), "utf8").match(/<a href=\{claudeLink\(prompt\)\}[^\n]*/)?.[0] || "";
   assert.match(link, /onClick=\{\(event\) => \{ event\.stopPropagation\(\);/);
   assert.match(link, /onAuxClick=\{\(event\) => event\.stopPropagation\(\)\}/);
 });
 
 test("Start and Claim ignore a click that comes right after a refresh moved them", () => {
-  const page = readFileSync(join(web, "src/app/screens/WorkScreen.tsx"), "utf8");
+  const page = readFileSync(join(web, "src/app/TicketView.tsx"), "utf8");
   assert.match(page.match(/<a href=\{claudeLink\(prompt\)\}[^\n]*/)?.[0] || "", /if \(tooSoonAfterChange\(event, changedAt\.current\)\) event\.preventDefault\(\); else track\(/);
   assert.match(page.match(/<Button[^\n]*"Take over"[^\n]*/)?.[0] || "", /if \(!tooSoonAfterChange\(event, changedAt\.current\)\) held \? setTakingOver\(held\) : void claim\(\)/);
 });
