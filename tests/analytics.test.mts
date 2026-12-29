@@ -134,6 +134,21 @@ test("an open ticket's number never reaches analytics", () => {
   assert.doesNotMatch(signIn.sent(), /ENG|42/);
 });
 
+test("what a board is filtered by never reaches analytics", () => {
+  const filtered = "/app/team/ENG?find=secret+launch&type=issue&person=usr_secret&repo=prj_secret&agent=true";
+  const page = open(filtered, { referrer: `${site}${filtered}` });
+  assert.deepEqual(page.commands()[0], ["set", { page_location: `${site}/app/team/_`, page_title: "Board", page_referrer: `${site}/app/team/_` }]);
+  for (const to of ["/app/repos/secret-plan?type=issue&find=secret", filtered]) {
+    page.go(to);
+    trackScreen();
+  }
+  page.automatic({ event: "gtm.historyChange-v2", "gtm.newUrl": `${site}${filtered}` });
+  assert.doesNotMatch(page.sent(), /secret|find|issue|person/);
+  const signIn = open(signInPath(new URL(filtered, site)), { referrer: `${site}${filtered}` });
+  signIn.automatic({ event: "gtm.formSubmit", "gtm.elementUrl": `${site}${filtered}` });
+  assert.doesNotMatch(signIn.sent(), /secret|find|issue|person/);
+});
+
 test("moving between screens sends a page view for each, with the last screen as its referrer", () => {
   const page = open("/app/work/wrk_1");
   page.go("/app/repos/secret-plan?tab=issues");

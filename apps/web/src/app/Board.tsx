@@ -1,20 +1,20 @@
 // The board of a team or a repo: its columns and cards, moving them, and what is said about that.
-import { PRIORITIES, WORK_TYPES } from "@relay/shared";
-import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button, dimmed } from "../components/ui/Button";
-import { Select } from "../components/ui/controls";
 import { ErrorNote } from "../components/ui/feedback";
 import type { Change } from "../lib/change-request";
 import { useAction, useWorkspace } from "./api";
 import { Card } from "./board/Card";
 import { CardMenu } from "./board/CardMenu";
+import { atLeast, type ClosedCount } from "./board/closed";
 import { ColumnHead } from "./board/ColumnHead";
+import { NothingMatches } from "./board/FilterBar";
 import { KeyList } from "./board/KeyList";
 import { whereWords } from "./board/moves";
 import { neighbours, sortCards, staysPut } from "./board/order";
 import { withPending } from "./board/pending";
 import { TicketPanel } from "./board/TicketPanel";
-import type { ClosedCount, useBoard } from "./board/useBoard";
+import type { useBoard } from "./board/useBoard";
 import { useCardActions } from "./board/useCardActions";
 import { useCardFocus } from "./board/useCardFocus";
 import { useDrag } from "./board/useDrag";
@@ -22,42 +22,9 @@ import { useKeyRun } from "./board/useKeyRun";
 import { useOpenCard } from "./board/useOpenCard";
 import type { OpenTicket } from "./board/useOpenTicket";
 import { useKeptSpot, useSpot } from "./board/useSpot";
-import { capitalize, columnOn, inColumns, latestOf, type BoardColumn } from "./logic";
+import { columnOn, inColumns, type BoardColumn } from "./logic";
 import { Status } from "./parts";
 import type { Card as Ticket } from "./types";
-
-export type Filter = { type: string; priority: string; assignee: string };
-export const NO_FILTER: Filter = { type: "", priority: "", assignee: "" };
-
-export const passes = (card: Ticket, { type, priority, assignee }: Filter) =>
-  (!type || card.type === type) &&
-  (!priority || card.priority === priority) &&
-  (!assignee || (assignee === "none" ? !card.assigneeId : card.assigneeId === assignee));
-
-export function Filters({ filter, onChange, issuesOnly, children }: { filter: Filter; onChange: (filter: Filter) => void; issuesOnly?: boolean; children: ReactNode }) {
-  const { me } = useWorkspace();
-  const size = "w-auto! max-md:min-h-11";
-  return (
-    <div className="mb-5 flex flex-wrap gap-2">
-      {!issuesOnly && (
-        <Select aria-label="Type" className={size} value={filter.type} onChange={(event) => onChange({ ...filter, type: event.target.value })}>
-          <option value="">All types</option>
-          {WORK_TYPES.map((type) => <option key={type} value={type}>{capitalize(type)}</option>)}
-        </Select>
-      )}
-      <Select aria-label="Priority" className={size} value={filter.priority} onChange={(event) => onChange({ ...filter, priority: event.target.value })}>
-        <option value="">Any priority</option>
-        {PRIORITIES.map((priority) => <option key={priority} value={priority}>{capitalize(priority)}</option>)}
-      </Select>
-      <Select aria-label="Assignee" className={`${size} max-w-[200px]`} value={filter.assignee} onChange={(event) => onChange({ ...filter, assignee: event.target.value })}>
-        <option value="">Anyone</option>
-        <option value="none">Unassigned</option>
-        {me.members.map((member) => member.user && <option key={member.id} value={member.user.id}>{member.user.name}</option>)}
-      </Select>
-      {children}
-    </div>
-  );
-}
 
 /** Who a ticket is assigned to. Someone who left has no name here any more. */
 export function usePerson() {
@@ -88,9 +55,10 @@ function useMinute() {
   return now;
 }
 
-type BoardProps = Pick<ReturnType<typeof useBoard>, "closed" | "change" | "showMore" | "isChanging"> & {
+type BoardProps = Pick<ReturnType<typeof useBoard>, "closed" | "passes" | "left" | "change" | "showMore" | "isChanging"> & {
   board: NonNullable<ReturnType<typeof useBoard>["board"]>;
-  filter: Filter;
+  /** Takes all filters off. */
+  onClear: () => void;
   /** Cards name their repo. */
   repos?: boolean;
   /** While a card is dragged or moved by key, or its menu is open. */
@@ -103,7 +71,7 @@ type BoardProps = Pick<ReturnType<typeof useBoard>, "closed" | "change" | "showM
 const nameOf = ({ number, title }: Ticket) => number ?? title;
 
 /** Fills what is left of the screen, with the open ticket beside the columns. Each column scrolls by itself, and so does the ticket. */
-export function Board({ board, closed, filter, repos, change, showMore, isChanging, onBusy, onAdd, beside }: BoardProps) {
+export const Board = memo(function Board({ board, closed, passes, left, onClear, repos, change, showMore, isChanging, onBusy, onAdd, beside }: BoardProps) {
   const { me } = useWorkspace();
   const root = useRef<HTMLDivElement>(null);
   const isWide = useWide();
@@ -113,7 +81,7 @@ export function Board({ board, closed, filter, repos, change, showMore, isChangi
   const spot = useSpot();
   const [opened, setOpened] = useState<string[]>(spot.start?.opened ?? []); // Hidden columns that are shown for now, the last one opened last.
   const { columns, shared } = board;
-  const isFiltered = Object.values(filter).some(Boolean);
+  const isNone = left !== null && left.isAll && !left.many;
   const hasOrder = (columnId: string) => shared && !closed[columnId];
 
   const { run, go, endNow } = useKeyRun(({ id, columnId, at }) => {
@@ -127,8 +95,8 @@ export function Board({ board, closed, filter, repos, change, showMore, isChangi
     return column ? withPending(board.cards, [{ key: 0, ids: [run.id], at: run.at, change: { columnId: column.id, status: column.status, updatedAt: Date.now() } }]) : board.cards;
   }, [board, run]);
   const lists = useMemo(
-    () => inColumns(columns, cards.filter((card) => passes(card, filter))).map(({ column, items }) => ({ column, cards: sortCards(items, hasOrder(column.id) ? "shared" : "updated") })),
-    [cards, filter],
+    () => inColumns(columns, cards.filter((card) => card.id === run?.id || passes(card))).map(({ column, items }) => ({ column, cards: sortCards(items, hasOrder(column.id) ? "shared" : "updated") })),
+    [cards, passes],
   );
   const all = useMemo(() => new Map(inColumns(columns, cards).map(({ column, items }) => [column.id, items.map(({ id }) => id)])), [cards]);
 
@@ -191,12 +159,12 @@ export function Board({ board, closed, filter, repos, change, showMore, isChangi
     if (last) root.current?.querySelector(`section[data-column="${CSS.escape(last)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [last]);
 
-  /** How many tickets a column has, in words. */
+  /** How many tickets a column has, in words, and with a filter how many of them it leaves. */
   const manyIn = (id: string, here: number) => {
     const count = closed[id];
-    const whole = all.get(id)?.length;
-    if (isFiltered) return count || here === whole ? String(here) : `${here} of ${whole}`;
-    return count && count.all === null ? `${here}+` : String(count?.all ?? here);
+    const many = atLeast(count?.all ?? here, count?.all !== null);
+    const whole = atLeast(count?.whole ?? all.get(id)?.length ?? here, count?.whole !== null);
+    return many === whole ? many : `${many} of ${whole}`;
   };
   const strip = !!hidden.length && (
     <section aria-label="Hidden columns" className="shrink-0 md:w-44">
@@ -225,7 +193,7 @@ export function Board({ board, closed, filter, repos, change, showMore, isChangi
 
   return (
     <div className="flex min-h-[75dvh] flex-[1_1_0] gap-4 md:min-h-[26rem]">
-      <div ref={root} onContextMenu={onContextMenu} onFocus={onFocus} className="flex min-w-0 flex-1 flex-col gap-3">
+      <div ref={root} onContextMenu={onContextMenu} onFocus={onFocus} className="relative flex min-w-0 flex-1 flex-col gap-3">
         <p role="status" className="sr-only">{heard}</p>
         <div data-scroller="" role="region" aria-label="Board" tabIndex={stop ? -1 : 0} className={`-ml-5 flex min-h-0 flex-[1_1_0] gap-3 overflow-x-auto overscroll-x-contain pb-2 pl-5 ${quietBar} focus-visible:-outline-offset-2 lg:-ml-9 lg:pl-9 ${ticket === null ? "-mr-5 pr-5 lg:-mr-9 lg:pr-9" : ""}`}>
           {!shown.length && <p className="flex-1 self-start rounded-xl border border-dashed border-line px-4 py-5 text-sm text-faint">Every column is hidden</p>}
@@ -235,7 +203,7 @@ export function Board({ board, closed, filter, repos, change, showMore, isChangi
               column={column}
               cards={list}
               many={manyIn(column.id, list.length)}
-              isFiltered={isFiltered}
+              saysNone={left !== null && !isNone}
               isEmpty={!all.get(column.id)?.length}
               count={closed[column.id]}
               isOrdered={hasOrder(column.id)}
@@ -257,6 +225,7 @@ export function Board({ board, closed, filter, repos, change, showMore, isChangi
           ))}
           {isWide && strip}
         </div>
+        {isNone && <div className="pointer-events-none absolute inset-x-0 top-24 flex justify-center px-4 *:pointer-events-auto"><NothingMatches onClear={onClear} /></div>}
         {!isWide && strip}
         {menu && (
           <CardMenu
@@ -280,7 +249,7 @@ export function Board({ board, closed, filter, repos, change, showMore, isChangi
       {ticket !== null && <TicketPanel key={ticket} ticket={ticket} isNew={isNew} number={openCard.number} isChanging={openCard.id !== null && isChanging(openCard.id)} onItem={openCard.onItem} open={open} close={close} />}
     </div>
   );
-}
+});
 
 /** How many cards a column draws to begin with, and how many it adds at a time when its end is near. */
 const AT_ONCE = 15;
@@ -290,7 +259,8 @@ type ColumnProps = {
   column: BoardColumn;
   cards: Ticket[];
   many: string;
-  isFiltered: boolean;
+  /** Says so when a filter leaves none of its cards. The board does that when it leaves none at all. */
+  saysNone: boolean;
   /** Without the filters, too. */
   isEmpty: boolean;
   count?: ClosedCount;
@@ -314,7 +284,7 @@ type ColumnProps = {
   showMore: (columnId: string) => Promise<unknown>;
 };
 
-const Column = memo(function Column({ column, cards, many, isFiltered, isEmpty, count, isOrdered, over, lifted, stop, menu, onMenu, openId, onOpen, drawn: atFirst = AT_ONCE, now, personOf, repoNames, onAdd, showMore }: ColumnProps) {
+const Column = memo(function Column({ column, cards, many, saysNone, isEmpty, count, isOrdered, over, lifted, stop, menu, onMenu, openId, onOpen, drawn: atFirst = AT_ONCE, now, personOf, repoNames, onAdd, showMore }: ColumnProps) {
   const [limit, setLimit] = useState(Math.max(atFirst, AT_ONCE));
   // Focus can only go to a card that is drawn.
   const stopAt = stop ? cards.findIndex(({ id }) => id === stop) : -1;
@@ -342,7 +312,6 @@ const Column = memo(function Column({ column, cards, many, isFiltered, isEmpty, 
     const active = document.activeElement;
     if (active === document.body || active?.closest("[data-more]")) list.current?.querySelectorAll<HTMLElement>("[data-card]")[added]?.focus({ preventScroll: true });
   }, [added]);
-  const latest = isFiltered && count && count.all !== null && latestOf({ shown: cards.length, loaded: count.loaded, all: count.all });
   return (
     <section
       aria-label={`${column.name}, ${many} ${many === "1" ? "ticket" : "tickets"}`}
@@ -352,12 +321,11 @@ const Column = memo(function Column({ column, cards, many, isFiltered, isEmpty, 
       className={`flex w-[82vw] max-w-[300px] min-w-0 shrink-0 flex-col rounded-xl border bg-surface md:w-[272px] md:max-w-[380px] md:grow ${over === "all" ? "border-handoff" : "border-line"}`}
     >
       <ColumnHead column={column} many={many} onAdd={onAdd} />
-      {latest && <p className="px-3.5 pb-1.5 text-xs text-faint">{capitalize(latest)}</p>}
       <ul ref={list} data-list="" tabIndex={-1} className={`flex min-h-0 flex-[1_1_0] flex-col gap-2 overflow-x-hidden overflow-y-auto px-2 pt-1.5 pb-3 ${quietBar}`}>
-        {!cards.length && (
+        {!cards.length && !count?.isLooking && (
           <li className="relative px-1.5 text-[13px] text-faint">
             {over === 0 && <DropLine className="inset-x-0 top-0" />}
-            {isFiltered && !isEmpty && "Nothing matches the filters"}
+            {saysNone && !isEmpty && count?.all !== null && "Nothing matches"}
           </li>
         )}
         {drawn.map((card, index) => (
@@ -368,7 +336,8 @@ const Column = memo(function Column({ column, cards, many, isFiltered, isEmpty, 
           </li>
         ))}
         {isCut && <li ref={end} aria-hidden className="h-px shrink-0" />}
-        {!isCut && count && (count.all === null || count.all > count.loaded) && <li data-more=""><ShowMore onMore={loadMore} /></li>}
+        {!isCut && count?.isLooking && <li className="px-1.5 py-1 text-[13px] text-faint">Looking in all of them…</li>}
+        {!isCut && count && !count.isLooking && (count.all === null || count.all > count.loaded) && <li data-more=""><ShowMore onMore={loadMore} isSearch={count.all === null && saysNone} /></li>}
       </ul>
     </section>
   );
@@ -377,12 +346,12 @@ const Column = memo(function Column({ column, cards, many, isFiltered, isEmpty, 
 /** Over the card that is dragged, which would hide it. */
 const DropLine = ({ className }: { className: string }) => <span aria-hidden className={`pointer-events-none absolute z-60 h-[3px] rounded-full bg-handoff ${className}`} />;
 
-/** Gets the next closed tickets. */
-export function ShowMore({ onMore }: { onMore: () => Promise<unknown> }) {
+/** Gets the next closed tickets. `isSearch`: what a filter finds among them, after that didn't load by itself. */
+export function ShowMore({ onMore, isSearch }: { onMore: () => Promise<unknown>; isSearch?: boolean }) {
   const { run, busy, error } = useAction();
   return (
     <>
-      <Button kind="quiet" aria-disabled={busy} className={`w-full max-md:min-h-11 ${dimmed}`} onClick={() => !busy && void run(onMore)}>{busy ? "Loading…" : "Show 50 more"}</Button>
+      <Button kind="quiet" aria-disabled={busy} className={`w-full max-md:min-h-11 ${dimmed}`} onClick={() => !busy && void run(onMore)}>{busy ? "Loading…" : isSearch ? "Look in all of them" : "Show 50 more"}</Button>
       <ErrorNote message={error} className="mt-2" />
     </>
   );

@@ -1,31 +1,27 @@
 // The board's data: what the server last sent, with the changes that are on their way laid over it.
-import { CLOSED_STATUSES } from "@relay/shared";
+import type { Filter } from "@relay/shared";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Page } from "../../lib/board";
 import type { Changed } from "../../lib/change-work";
 import { api, useApi, useWorkspace } from "../api";
 import { columnOn } from "../logic";
 import { useMessage } from "../Message";
-import type { BoardData, Card, ClosedData } from "../types";
+import type { BoardData, Card } from "../types";
 import { keepChanges, NO_CHANGES } from "./changes";
-import { isFull, totalOf, withClosed, withList, type ClosedList } from "./closed";
+import { countLeft, foundTotal, leftBy, movedSince, totalOf, withClosed, type ClosedCount } from "./closed";
+import { queryOf } from "./filters";
 import { withPending } from "./pending";
-
-/** How many tickets of a closed column were sent, and how many there are. Null while nobody has counted them. */
-export type ClosedCount = { loaded: number; all: number | null };
+import { isClosed, useClosed } from "./useClosed";
 
 /** Changes wait for each other, so one that never gets an answer can't be waited for. */
 const SAVE_LIMIT = 60_000;
 
-const isClosed = ({ status }: { status: Card["status"] }) => CLOSED_STATUSES.includes(status);
-
 /** While `busy`, in the middle of a drag or with a menu open, nothing on the board changes by itself. */
-export function useBoard(page: Page, busy: boolean) {
+export function useBoard(page: Page, busy: boolean, filter: Filter) {
   const { me, version, refresh } = useWorkspace();
   const say = useMessage();
   const address = new URLSearchParams(page).toString();
   const [{ pending, crossings, question }, draw] = useState(NO_CHANGES);
-  const [lists, setLists] = useState<Record<string, ClosedList>>({});
   const [answered, setAnswered] = useState(0); // Changes that the server has answered.
   const reloaded = useRef(0); // How many of those the board was asked for again.
   const sorted = useRef(false); // One of them took a ticket into or out of Triage, which the sidebar counts.
@@ -69,25 +65,11 @@ export function useBoard(page: Page, busy: boolean) {
     sorted.current = false;
   }, [paused, answered]);
 
-  const loadClosed = useCallback(
-    async (columnId: string, shared: boolean, skip = 0) => {
-      const askedAt = performance.now();
-      const which = new URLSearchParams({ [shared ? "column" : "status"]: columnId, skip: String(skip) });
-      const answer = await api<ClosedData>(`board/closed?${address}&${which}`);
-      setLists((old) => ({ ...old, [columnId]: withList(old[columnId], answer, askedAt) }));
-      changes.counted(columnId, askedAt);
-    },
-    [address],
-  );
-  // Without a total, the column says "50+".
-  const count = (columnId: string) => void loadClosed(columnId, data!.shared).catch(() => undefined);
-  // The board has all tickets of the other closed columns.
-  const full = useMemo(() => (data ? data.columns.filter((column) => isClosed(column) && isFull(data.cards, column.status)).map(({ id }) => id) : []), [data]);
-  useEffect(() => full.forEach(count), [full.join(), version]);
+  const query = useMemo(() => queryOf(filter, "repo" in page), [filter]);
+  const { lists, found, failed, full, load, search, recount } = useClosed({ data, address, query, version, onCounted: changes.counted });
 
   const drawn = useRef(new Map<string, { card: Card; text: string }>());
-  const sent = useMemo(() => {
-    if (!data) return null;
+  const cards = useMemo(() => {
     // A card that says the same as before stays the same object, so that it isn't drawn again.
     const same = (card: Card) => {
       const [text, old] = [JSON.stringify(card), drawn.current.get(card.id)];
@@ -95,30 +77,45 @@ export function useBoard(page: Page, busy: boolean) {
       drawn.current.set(card.id, { card, text });
       return card;
     };
-    return { ...data, cards: withClosed(data.cards.map(same), Object.values(lists)) };
-  }, [data, lists]);
+    return data?.cards.map(same);
+  }, [data]);
+  const isFiltered = query !== "";
+  const sent = useMemo(
+    () => data && { ...data, cards: withClosed(cards!, [...Object.values(lists), ...(isFiltered ? Object.values(found) : [])]) },
+    [data, lists, found, isFiltered],
+  );
   const view = useMemo(() => {
     if (!sent) return null;
     const { columns } = sent;
     const board: BoardData = { ...sent, cards: withPending(sent.cards, pending) };
-    const many = (cards: Card[], columnId: string) => cards.filter((card) => columnOn(card, columns)?.id === columnId).length;
+    const answers = Object.fromEntries(Object.entries(found).filter(([, list]) => list.query === query));
+    const passes = leftBy(filter, columns, answers, crossings);
+    const cardsIn = (cards: Card[], columnId: string) => cards.filter((card) => columnOn(card, columns)?.id === columnId);
     const counts = columns.filter(isClosed).map(({ id }): [string, ClosedCount] => {
-      const change = crossings.reduce((sum, one) => (one.columnId === id ? sum + one.by : sum), 0);
-      return [id, { loaded: many(sent.cards, id), all: totalOf({ full: full.includes(id), shown: many(board.cards, id), total: lists[id]?.total, change }) }];
+      const here = cardsIn(board.cards, id);
+      const change = movedSince(crossings, id, lists[id]?.askedAt).reduce((sum, { by }) => sum + by, 0);
+      const whole = totalOf({ full: full.includes(id), shown: here.length, total: lists[id]?.total, change });
+      if (!isFiltered) return [id, { loaded: cardsIn(sent.cards, id).length, all: whole, whole, isLooking: false }];
+      const [list, shown] = [answers[id], here.filter(passes).length];
+      return [id, { loaded: shown, all: list ? foundTotal(list, shown) : null, whole, isLooking: !list && failed[id] !== query }];
     });
-    return { board, closed: Object.fromEntries(counts) };
-  }, [sent, pending, crossings, full, lists]);
+    const closed = Object.fromEntries(counts);
+    return { board, closed, passes, left: isFiltered ? countLeft(board, passes, closed) : null };
+  }, [sent, pending, crossings, full, lists, found, failed, filter]);
   const held = useRef(view);
   if (!busy) held.current = view;
-  const { board = null, closed = {} } = held.current ?? {};
+  const { board = null, closed = {}, passes = () => true, left = null } = held.current ?? {};
 
   /** Gets the next 50 tickets of a closed column. Always the same function, so a column isn't drawn again for it. */
   const showMore = useCallback(
     (columnId: string) => {
-      const { board, closed } = held.current!;
-      return loadClosed(columnId, board.shared, closed[columnId].loaded);
+      const { closed, left } = held.current!;
+      if (!left) return load(columnId, closed[columnId].loaded);
+      if (closed[columnId].all !== null) return search(columnId, closed[columnId].loaded);
+      // The filter got no answer, so it asks again, also for columns that are hidden and have no button of their own.
+      return Promise.all(Object.keys(closed).filter((id) => closed[id].all === null).map((id) => search(id)));
     },
-    [loadClosed],
+    [load, search],
   );
 
   now.current = {
@@ -129,7 +126,7 @@ export function useBoard(page: Page, busy: boolean) {
       if (hasLeft.current) return void refresh(); // The page that is open now can show the ticket too.
       if (triage) sorted.current = true;
       setAnswered((n) => n + 1);
-      closed.forEach((id) => full.includes(id) && count(id));
+      recount(closed);
     },
   };
 
@@ -138,6 +135,10 @@ export function useBoard(page: Page, busy: boolean) {
     board,
     /** By the ids of the closed columns. */
     closed,
+    /** Whether the filter leaves a card. */
+    passes,
+    /** How many tickets it leaves, of how many. Null without a filter. */
+    left,
     /** Saves a change and says what came of it, with Undo. Always the same function. */
     change: changes.change,
     showMore,
@@ -150,6 +151,6 @@ export function useBoard(page: Page, busy: boolean) {
     /** Whether a change still waits for the server, or for the person's answer. */
     isSaving,
     /** The same for a change to this ticket. */
-    isChanging: (id: string) => pending.some(({ ids, savedAt }) => savedAt === undefined && ids.includes(id)),
+    isChanging: useCallback((id: string) => pending.some(({ ids, savedAt }) => savedAt === undefined && ids.includes(id)), [pending]),
   };
 }

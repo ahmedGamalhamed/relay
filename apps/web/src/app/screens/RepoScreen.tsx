@@ -1,16 +1,19 @@
 import { ExternalLink } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import { useLocation, useParams, useSearchParams } from "react-router";
+import { Navigate, useLocation, useParams, useSearchParams } from "react-router";
 import { Button, LinkButton, touch } from "../../components/ui/Button";
 import { Field, Input, Select, Textarea } from "../../components/ui/controls";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { siteName } from "../../lib/site";
 import { api, useApi, useWorkspace } from "../api";
-import { Board, Filters, fullScreen, NO_FILTER, passes, ShowMore, usePerson } from "../Board";
+import { Board, fullScreen, ShowMore, usePerson } from "../Board";
 import { AskFirst } from "../board/AskFirst";
 import { CardList } from "../board/CardList";
+import { FilterBar, NothingMatches } from "../board/FilterBar";
+import { fromFilter, fromIssuesTab } from "../board/filters";
 import { sortCards } from "../board/order";
 import { useBoard } from "../board/useBoard";
+import { useFilter } from "../board/useFilter";
 import { useOpenTicket, type OpenTicket } from "../board/useOpenTicket";
 import FormDialog from "../FormDialog";
 import { agentName, ago, boardError, changedFields, columnOn, count, isMissing, latestOf, type BoardColumn } from "../logic";
@@ -21,11 +24,14 @@ import { ContextAndRules } from "./ContextScreen";
 import { NotesPanel } from "./NotesPanel";
 import { RecentChanges } from "./RecentChanges";
 
-const tabs = ["board", "list", "issues", "github", "context", "notes"] as const;
-const tabNames = { board: "Board", list: "List", issues: "Issues", github: "GitHub", context: "Context", notes: "Notes" };
+const tabs = ["board", "list", "github", "context", "notes"] as const;
+const tabNames = { board: "Board", list: "List", github: "GitHub", context: "Context", notes: "Notes" };
 
 export default function RepoScreen() {
   const { slug = "" } = useParams();
+  const { pathname, search, hash, state } = useLocation();
+  const issues = fromIssuesTab(search);
+  if (issues) return <Navigate replace state={state} to={pathname + issues + hash} />;
   return <RepoView key={slug} slug={slug} />;
 }
 
@@ -45,8 +51,8 @@ function RepoView({ slug }: { slug: string }) {
   const { repo } = data;
   // The ticket is only beside the board.
   const goTo = (name: (typeof tabs)[number]) =>
-    setParams((now) => {
-      const next = new URLSearchParams(now);
+    setParams(() => {
+      const next = new URLSearchParams(location.search); // The router can be a moment behind it, when a filter has just changed.
       next.delete("ticket");
       if (name === "board") next.delete("tab");
       else next.set("tab", name);
@@ -72,7 +78,7 @@ function RepoView({ slug }: { slug: string }) {
             className={`min-h-11 shrink-0 cursor-pointer border-b px-3 text-sm transition-colors focus-visible:-outline-offset-2 ${tab === name ? "border-fg text-fg" : "border-transparent text-muted hover:text-fg"}`}>{tabNames[name]}</button>
         ))}
       </nav>
-      {(isBoard || tab === "list" || tab === "issues" || isSaving) && <Tickets repo={repo} tab={tab} busy={busy} onBusy={setBusy} onSaving={setIsSaving} beside={beside} />}
+      {(isBoard || tab === "list" || isSaving) && <Tickets repo={repo} tab={tab} busy={busy} onBusy={setBusy} onSaving={setIsSaving} beside={beside} />}
       {isBoard && !!data.untracked.length && <UntrackedSessions sessions={data.untracked} />}
       {tab === "github" && (repo.repoUrl ? <Github slug={slug} /> : (
         <Empty title="Connect a GitHub repo">
@@ -91,38 +97,39 @@ type TicketsProps = { repo: Repo; tab: (typeof tabs)[number]; busy: boolean; onB
 
 /** The repo's tickets, on the board or as a list. The other tabs don't ask for them, and only have this until every change is saved: it can have a question. */
 function Tickets({ repo, tab, busy, onBusy, onSaving, beside }: TicketsProps) {
-  const { board, error, reload, ahead: _, isSaving, question, ...rest } = useBoard({ repo: repo.slug }, busy);
+  const filter = useFilter(true);
+  const { board, error, reload, ahead: _, isSaving, question, ...rest } = useBoard({ repo: repo.slug }, busy, filter.shown);
   useEffect(() => onSaving(isSaving), [isSaving]);
   // The columns of a board for several teams are statuses.
   useKnownColumns(board?.shared ? board.columns.map(({ id }) => ({ columnId: id })) : undefined);
   useKeptFocus();
   const personOf = usePerson();
   const [adding, setAdding] = useState<BoardColumn | null>(null); // The column it goes to.
-  const [filter, setFilter] = useState(NO_FILTER);
   if (!board) return error ? <ErrorNote message={boardError(error)} retry={reload} /> : <Loading what="tickets" />;
-  if (tab !== "board" && tab !== "list" && tab !== "issues") return <AskFirst question={question} />;
-  const { closed, showMore } = rest;
-  const issuesOnly = tab === "issues";
-  const cards = sortCards(board.cards.filter((card) => passes(card, issuesOnly ? { ...filter, type: "issue" } : filter)), "updated");
+  if (tab !== "board" && tab !== "list") return <AskFirst question={question} />;
+  const { closed, passes, left, showMore } = rest;
+  const cards = sortCards(board.cards.filter(passes), "updated");
+  const unanswered = Object.keys(closed).find((id) => closed[id].all === null && !closed[id].isLooking);
   return (
     <>
       <ErrorNote message={error && boardError(error)} retry={reload} className="mb-6" />
-      <Filters filter={filter} onChange={setFilter} issuesOnly={issuesOnly}>
-        <Button className={`ml-auto ${touch}`} onClick={() => setAdding(board.columns.find(({ status }) => status === "backlog")!)}>{issuesOnly ? "Add issue" : "Add work"}</Button>
-      </Filters>
-      {tab === "board" ? <Board {...rest} board={board} filter={filter} onBusy={onBusy} onAdd={setAdding} beside={beside} /> : (
+      <FilterBar filter={filter} left={left} onRepo>
+        <Button className={`ml-auto ${touch}`} onClick={() => setAdding(board.columns.find(({ status }) => status === "backlog")!)}>Add work</Button>
+      </FilterBar>
+      {tab === "board" ? <Board {...rest} board={board} onClear={filter.clear} onBusy={onBusy} onAdd={setAdding} beside={beside} /> : (
         <>
-          <CardList cards={cards} personOf={personOf} empty={board.cards.length ? "Nothing matches" : "Nothing here yet"} />
+          {left && !cards.length ? left.isAll && <NothingMatches onClear={filter.clear} /> : <CardList cards={cards} personOf={personOf} empty="Nothing here yet" />}
           {board.columns.map((column) => {
             const { loaded, all } = closed[column.id] ?? { loaded: 0, all: 0 };
             const shown = cards.filter((card) => columnOn(card, board.columns) === column).length;
             const words = all !== null && latestOf({ shown, loaded, all });
             return words && <div key={column.id} className="mt-3 flex flex-wrap items-center justify-between gap-3 text-[13px] text-muted">{column.name}: {words}<div><ShowMore onMore={() => showMore(column.id)} /></div></div>;
           })}
+          {left && !left.isAll && <div className="mt-3 text-[13px] text-muted">{unanswered ? <ShowMore isSearch onMore={() => showMore(unanswered)} /> : "Looking in all of them…"}</div>}
         </>
       )}
       <AskFirst question={question} />
-      {adding && <CaptureDialog adding={issuesOnly ? "issue" : "work"} repoId={repo.id} column={adding} onClose={() => setAdding(null)} />}
+      {adding && <CaptureDialog adding repoId={repo.id} column={adding} given={fromFilter(filter.filter)} onClose={() => setAdding(null)} />}
     </>
   );
 }

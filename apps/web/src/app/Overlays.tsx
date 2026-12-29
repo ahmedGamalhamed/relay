@@ -1,4 +1,4 @@
-import { WORK_TYPES } from "@relay/shared";
+import { PRIORITIES, WORK_TYPES } from "@relay/shared";
 import { useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { Button } from "../components/ui/Button";
@@ -6,6 +6,7 @@ import Dialog from "../components/ui/Dialog";
 import { Field, Input, Select } from "../components/ui/controls";
 import { ErrorNote } from "../components/ui/feedback";
 import { api, useApi, useWorkspace } from "./api";
+import type { Given } from "./board/filters";
 import FormDialog from "./FormDialog";
 import { boardColumns, capitalize, columnChange, newTicketColumn, newTicketTeam, workPath, type BoardColumn } from "./logic";
 import { WorkList } from "./parts";
@@ -29,29 +30,38 @@ type CaptureProps = {
   /** What is on screen, to start with. */
   repoId?: string;
   teamId?: string;
-  /** Opened from a page with tickets. A repo's page settles the repo, and the type too for an issue. */
-  adding?: "work" | "issue";
+  /** Opened from a page with tickets. A repo's page settles the repo. */
+  adding?: boolean;
   /** The column it was opened from. */
   column?: Pick<BoardColumn, "id" | "status">;
+  /** What the filters of that page say of a new ticket. */
+  given?: Given;
   onClose: () => void;
 };
-const captureTitles = { work: "Add work", issue: "Add issue" };
 const BACKLOG = { id: "backlog", status: "backlog" } as const;
 
-export function CaptureDialog({ repoId: onPage, teamId, adding, column: from = BACKLOG, onClose }: CaptureProps) {
+export function CaptureDialog({ repoId: onPage, teamId, adding, column: from = BACKLOG, given = {}, onClose }: CaptureProps) {
   const { me, refresh } = useWorkspace();
   // With several repos nobody can tell which one is meant, and an agent can't correct a wrong one.
-  const [repoId, setRepoId] = useState(onPage ?? (me.repos.length === 1 ? me.repos[0].id : ""));
+  const [repoId, setRepoId] = useState(() => {
+    if (onPage) return onPage;
+    if (given.repoId === null || me.repos.some(({ id }) => id === given.repoId)) return given.repoId ?? "";
+    return me.repos.length === 1 ? me.repos[0].id : "";
+  });
   const [chosenTeam, setChosenTeam] = useState(() => newTicketTeam(me, { repoId: onPage, teamId })?.id);
   const team = newTicketTeam(me, { teamId: chosenTeam }); // It can be deleted while this is open.
-  const [type, setType] = useState(adding === "issue" ? "issue" : adding === "work" ? "task" : "idea");
+  const [type, setType] = useState(given.type ?? (adding ? "task" : "idea"));
+  // Only asked where the page's filters give one: a new ticket has nobody, and medium priority, to begin with. Someone who left can't get one.
+  const people = me.members.flatMap(({ user }) => user ?? []);
+  const [assigneeId, setAssigneeId] = useState(given.assigneeId === null || people.some(({ id }) => id === given.assigneeId) ? (given.assigneeId ?? "") : undefined);
+  const [priority, setPriority] = useState(given.priority);
   const [wanted, setWanted] = useState(from);
   const columns = boardColumns(team ? [team] : [], me.columns);
   const column = newTicketColumn(columns, wanted);
   const [title, setTitle] = useState("");
   const [saved, setSaved] = useState<WorkItem | null>(null);
   const savedId = useId();
-  const heading = adding ? captureTitles[adding] : "Capture work";
+  const heading = adding ? "Add work" : "Capture work";
   if (saved) {
     return (
       <Dialog title={heading} onClose={onClose}>
@@ -67,7 +77,7 @@ export function CaptureDialog({ repoId: onPage, teamId, adding, column: from = B
       action={column.name.length > 30 ? "Save" : `Save to ${column.name}`}
       onClose={onClose}
       save={async () => {
-        const body = { repoId: repoId || null, team: team?.id, type, title, status: column.status, ...columnChange(column, column) };
+        const body = { repoId: repoId || null, team: team?.id, type, title, priority, assigneeId: assigneeId || undefined, status: column.status, ...columnChange(column, column) };
         setSaved(await api<WorkItem>("work", { method: "POST", body }));
         await refresh();
       }}
@@ -89,10 +99,23 @@ export function CaptureDialog({ repoId: onPage, teamId, adding, column: from = B
             </Select>
           </Field>
         )}
-        {adding !== "issue" && (
-          <Field label="Type">
-            <Select value={type} onChange={(event) => setType(event.target.value)}>
-              {WORK_TYPES.map((item) => <option key={item} value={item}>{capitalize(item)}</option>)}
+        <Field label="Type">
+          <Select value={type} onChange={(event) => setType(event.target.value)}>
+            {WORK_TYPES.map((item) => <option key={item} value={item}>{capitalize(item)}</option>)}
+          </Select>
+        </Field>
+        {priority !== undefined && (
+          <Field label="Priority">
+            <Select value={priority} onChange={(event) => setPriority(event.target.value)}>
+              {PRIORITIES.map((item) => <option key={item} value={item}>{capitalize(item)}</option>)}
+            </Select>
+          </Field>
+        )}
+        {assigneeId !== undefined && (
+          <Field label="Assignee">
+            <Select value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)}>
+              <option value="">Unassigned</option>
+              {people.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
             </Select>
           </Field>
         )}

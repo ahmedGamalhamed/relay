@@ -4,9 +4,12 @@ import { Link, Navigate, useLocation, useParams } from "react-router";
 import { Button, buttonClass, touch } from "../../components/ui/Button";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { useApi, useWorkspace } from "../api";
-import { Board, Filters, fullScreen, NO_FILTER } from "../Board";
+import { Board, fullScreen } from "../Board";
 import { AskFirst } from "../board/AskFirst";
+import { FilterBar } from "../board/FilterBar";
+import { fromFilter } from "../board/filters";
 import { useBoard } from "../board/useBoard";
+import { useFilter } from "../board/useFilter";
 import { useOpenTicket } from "../board/useOpenTicket";
 import { boardColumns, boardError, boardPath, isMissing, SAME_PAGE, teamState, yourTeams, type BoardColumn } from "../logic";
 import { CaptureDialog } from "../Overlays";
@@ -41,9 +44,10 @@ export default function TeamScreen() {
 function TeamBoard({ teamKey }: { teamKey: string }) {
   const { me } = useWorkspace();
   const beside = useOpenTicket();
+  const filter = useFilter();
   const [busy, setBusy] = useState(false);
   const around = useApi<TeamAround>(`teams/${encodeURIComponent(teamKey)}?items=0`, { paused: busy });
-  const { board, error: boardFailed, reload, ahead, isSaving: _, question, ...rest } = useBoard({ team: teamKey }, busy);
+  const { board, error: boardFailed, reload, ahead, isSaving: _, question, ...rest } = useBoard({ team: teamKey }, busy, filter.shown);
   // Not while a move is being saved: the sidebar would be asked before the server knows of it.
   useKnownTeam(around.data && board && !ahead ? { ...around.data, items: board.cards } : null);
   useKeptFocus();
@@ -53,7 +57,6 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
     if (shown && around.data && shown !== JSON.stringify(boardColumns([around.data.team], around.data.columns))) void around.reload();
   }, [shown]);
   const [adding, setAdding] = useState<BoardColumn | null>(null); // The column it goes to.
-  const [filter, setFilter] = useState(NO_FILTER);
   const error = around.error ?? boardFailed;
   const retry = () => void Promise.all([around.reload(), reload()]);
   if (isMissing(around.error) || isMissing(boardFailed)) return <Missing title="There's no board at this address"><p>It may be in another workspace.</p></Missing>;
@@ -67,12 +70,12 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
         <Link to={`/app/settings/teams/${team.key}`} className={`${buttonClass("quiet", "small")} ${touch}`}>Edit columns</Link>
       </PageHead>
       <ErrorNote message={error && boardError(error)} retry={retry} className="mb-6" />
-      <Filters filter={filter} onChange={setFilter}>
+      <FilterBar filter={filter} left={rest.left}>
         <Button className={`ml-auto ${touch}`} onClick={() => setAdding(board.columns.find(({ status }) => status === "backlog")!)}>Add work</Button>
-      </Filters>
-      <Board {...rest} board={board} filter={filter} repos={me.repos.length > 1} onBusy={setBusy} onAdd={setAdding} beside={beside} />
+      </FilterBar>
+      <Board {...rest} board={board} onClear={filter.clear} repos={me.repos.length > 1} onBusy={setBusy} onAdd={setAdding} beside={beside} />
       <AskFirst question={question} />
-      {adding && <CaptureDialog adding="work" teamId={team.id} column={adding} onClose={() => setAdding(null)} />}
+      {adding && <CaptureDialog adding teamId={team.id} column={adding} given={fromFilter(filter.filter)} onClose={() => setAdding(null)} />}
     </div>
   );
 }

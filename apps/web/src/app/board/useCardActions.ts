@@ -2,8 +2,9 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type RefObject } from "react";
 import { columnOn, type BoardColumn } from "../logic";
 import type { Card } from "../types";
-import type { Anchor, MenuPage } from "./CardMenu";
+import type { MenuPage } from "./CardMenu";
 import { boardAction, closesTicket, keysAreTaken, nextFocus } from "./keys";
+import type { Anchor } from "./Menu";
 import { keyMove, type List } from "./moves";
 import { cardAt, type useCardFocus } from "./useCardFocus";
 import type { useKeyRun } from "./useKeyRun";

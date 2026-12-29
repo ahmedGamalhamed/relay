@@ -1,8 +1,9 @@
 // The board's rules that need no screen: the order of cards, where a drop lands, and changes that are on their way.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { totalOf, withClosed, withList } from "../apps/web/src/app/board/closed.ts";
+import { atLeast, countLeft, foundTotal, leftBy, movedSince, totalOf, withClosed, withList, withMore } from "../apps/web/src/app/board/closed.ts";
 import { dropAt, scrollSpeed } from "../apps/web/src/app/board/drop.ts";
+import { chips, filterAt, followAddress, fromFilter, fromIssuesTab, matches, queryOf, readFilter, toggled, writeFilter } from "../apps/web/src/app/board/filters.ts";
 import { boardAction, findTyped, isUndo, nextFocus, stillThere, type Action } from "../apps/web/src/app/board/keys.ts";
 import { askWords, keyMove, whereWords } from "../apps/web/src/app/board/moves.ts";
 import { cardClick, hasRoom, isCalled, isUnderneath, openedOn, withTicket } from "../apps/web/src/app/board/open-ticket.ts";
@@ -415,6 +416,225 @@ test("the question before something is lost", () => {
   assert.deepEqual(ask([], ["ENG-36"], 1, "Built"), { title: "Change the repo of ENG-36?", text: "Its proof and merge are from the old repo and won't count here.", yes: "Change repo" });
   assert.deepEqual(ask([], ["A-1", "A-2"], 3), { title: "Change the repo of 3 tickets?", text: "2 of these have proof or a merge that won't count in the new repo.", yes: "Change repo" });
   assert.deepEqual(ask(["A-1"], ["A-1", "A-2"], 3), { title: "Move 3 tickets?", text: "1 of these has proof that will be cleared. 2 of these have proof or a merge that won't count in the new repo.", yes: "Move them" });
+});
+
+// Filters and Find
+
+const NONE = { find: "", type: [], priority: [], person: [], repo: [], agent: false };
+const params = (query: string) => new URLSearchParams(query);
+/** The address after a filter was put into it. */
+const written = (query: string, filter: Record<string, unknown>, onRepo?: boolean) => writeFilter(params(query), filter, onRepo).toString();
+
+test("a filter goes into the address and comes back the same", () => {
+  const filter = { find: "100% a&b", type: ["issue", "task"], priority: ["high"], person: ["none", "usr_1"], repo: ["prj_1"], agent: true };
+  const query = written("", filter);
+  assert.equal(query, "find=100%25+a%26b&type=issue&type=task&priority=high&person=none&person=usr_1&repo=prj_1&agent=true");
+  assert.deepEqual(readFilter(params(query)), filter);
+  assert.equal(queryOf(filter), query, "the server is asked in the same words");
+  assert.equal(queryOf(NONE), "");
+  assert.equal(queryOf({ find: "  " }), "", "spaces find nothing");
+  // The rest of the address stays, and the filter that was there goes.
+  assert.equal(written("tab=list&type=idea&ticket=ENG-1&find=old&agent=true", { type: ["issue"] }), "tab=list&ticket=ENG-1&type=issue");
+  assert.equal(written("ticket=ENG-1&person=u1", NONE), "ticket=ENG-1");
+});
+
+test("what an address can't mean is left out, and what isn't known is kept", () => {
+  assert.deepEqual(readFilter(params("")), NONE);
+  assert.deepEqual(readFilter(params("type=&agent=yes&find=+")), NONE);
+  assert.deepEqual(readFilter(params("type=epic&type=epic&type=task&person=usr_left")), { ...NONE, type: ["epic", "task"], person: ["usr_left"] });
+});
+
+test("a repo's page leaves the repo in its address alone", () => {
+  const onRepo = readFilter(params("repo=prj_1&type=issue"), true);
+  assert.equal(onRepo.repo, undefined);
+  assert.equal(matches(card("a", { type: "issue", repoId: "prj_2" }), onRepo), true);
+  assert.equal(written("repo=prj_1&type=issue", { ...onRepo, type: ["task"] }, true), "repo=prj_1&type=task");
+  assert.equal(queryOf({ type: ["task"], repo: ["prj_1"] }, true), "type=task", "or it would ask for another page");
+});
+
+test("an address with more than the server takes is cut to what it takes", async () => {
+  const { done, refused } = await samsTeams();
+  const many = (name: string, count: number) => Array.from({ length: count }, (_, n) => `${name}=x${n}`).join("&");
+  const [board, words, long] = [await done("board?team=SAM"), Array.from({ length: 30 }, (_, n) => `w${n}`).join("+"), `${"é".repeat(150)}+${"b".repeat(150)}`];
+  const { id } = board.columns.find((one: any) => one.status === "released");
+  for (const query of [`${many("type", 150)}&${many("person", 101)}&${many("repo", 400)}`, `find=${words}`, `find=${long}`]) {
+    assert.equal((await refused(`board/closed?team=SAM&column=${id}&${query}`, "GET"))[0], 400);
+    const cut = queryOf(readFilter(params(query)));
+    assert.equal((await refused(`board/closed?team=SAM&column=${id}&${cut}`, "GET"))[0], 200, cut.slice(0, 40));
+    assert.equal(queryOf(readFilter(params(cut))), cut, "reading it again changes nothing");
+  }
+  assert.equal(matches(card("a", { title: Array.from({ length: 20 }, (_, n) => `w${n}`).join(" ") }), readFilter(params(`find=${words}`))), true, "the page looks for the same words");
+});
+
+test("several choices in one filter mean any, different filters mean all", () => {
+  const cards = [card("a", { type: "issue", priority: "high" }), card("b", { type: "idea", priority: "low" }), card("c", { priority: "high" })];
+  const left = (filter: object) => ids(cards.filter((one) => matches(one, filter)));
+  assert.equal(left({}), "a b c");
+  assert.equal(left({ type: ["issue", "idea"] }), "a b");
+  assert.equal(left({ type: ["issue", "idea"], priority: ["low"] }), "b");
+  assert.equal(left({ priority: ["high"], find: "C" }), "c");
+  assert.equal(left({ type: ["epic"] }), "");
+});
+
+test("nobody, and no repo", () => {
+  const cards = [card("a", { assigneeId: "sam" }), card("b", { repoId: "app" }), card("c", { assigneeId: "" })];
+  const left = (filter: object) => ids(cards.filter((one) => matches(one, filter)));
+  assert.equal(left({ person: ["none"] }), "b c");
+  assert.equal(left({ person: ["none", "sam"] }), "a b c");
+  assert.equal(left({ repo: ["none"] }), "a c");
+  assert.equal(left({ repo: ["none"], person: ["none"] }), "c");
+});
+
+test("an agent is on it: also when it is blocked, and never once it is closed", () => {
+  const agent = { kind: "agent", agent: "Codex", since: 1 };
+  const cards = [
+    card("a", { state: agent }), card("b", { status: "blocked", state: { kind: "blocked", reason: null, claimed: true } }), card("c", { status: "blocked", state: { kind: "blocked", reason: "Why?" } }),
+    card("d"), card("e", { status: "built", state: { kind: "proof", verdict: "none", pr: null } }), card("f", { status: "released", state: agent }),
+  ];
+  assert.equal(ids(cards.filter((one) => matches(one, { agent: true }))), "a b");
+  assert.equal(ids(cards.filter((one) => matches(one, { agent: false }))), "a b c d e f");
+});
+
+test("matches and readClosed agree on the same tickets", async () => {
+  const { done, app, all, workspace } = await samsTeams();
+  const [{ user_id: sam }] = all("SELECT user_id FROM members WHERE workspace_id = ?", workspace);
+  const site = await done("repos", "POST", { name: "Site" });
+  await done("teams/SAM", "PATCH", { key: "ENG" });
+  const made: [title: string, over: Record<string, unknown>][] = [
+    ["Export 100% of tickets", { type: "issue", priority: "high", assigneeId: sam, repoId: app }],
+    ["snake_case in ENG-1", { type: "idea", priority: "low", repoId: site.id }],
+    ["Sam's page, 2 of 3", { assigneeId: sam }],
+    ["Événement MANQUÉ", { priority: "urgent", repoId: app }],
+    ["ÉVÉNEMENT prévu 5", { type: "feature" }],
+    ["Не работает вход", { type: "issue" }],
+    ["C:\\temp \"quoted\"", { priority: "low", assigneeId: sam, repoId: site.id }],
+  ];
+  for (const [title, over] of made) await done("work", "POST", { type: "task", title, status: "released", ...over });
+  const { cards, columns } = await done("board?team=ENG");
+  const { id: released } = columns.find((one: any) => one.status === "released");
+  assert.equal(cards.length, made.length);
+  const cases: [query: string, many: number][] = [
+    ["", 7], ["type=issue", 2], ["type=issue&type=idea", 3], ["type=issue&priority=high", 1], ["type=issue&priority=low", 0], ["priority=medium", 3],
+    [`person=${sam}`, 3], ["person=none", 4], [`person=none&person=${sam}`, 7], [`person=${sam}&repo=none`, 1], ["repo=none", 3], [`repo=${site.id}`, 2], [`repo=${app}&repo=none&type=issue`, 2],
+    ["type=epic", 0], ["priority=none", 0], ["person=usr_left", 0], ["person=usr_left&person=none", 4], ["repo=prj_gone", 0], ["agent=true", 0], ["agent=false", 7],
+    ["find=100%25", 1], ["find=e_c", 1], ["find=sam%27s", 1], ["find=%22quoted%22", 1], ["find=c:%5Ct", 1], ["find=EXPORT+tickets", 1], ["find=tickets+export", 1], ["find=export+page", 0],
+    ["find=1", 2], ["find=2", 2], ["find=5", 1], ["find=+3+", 1], ["find=99", 0], ["find=0", 1], ["find=eng-1", 2], ["find=ENG-2", 1], ["find=ENG-99", 0], ["find=ENG-02", 0], ["find=des-1", 0], ["find=2+page", 1],
+    ["find=%C3%A9v%C3%A9nement", 2], ["find=%C3%89V%C3%89NEMENT+manqu%C3%A9", 1], ["find=%D0%BD%D0%B5+%D0%92%D0%A5%D0%9E%D0%94", 1], ["find=page&type=issue", 0], [`find=page&person=${sam}&priority=medium&repo=none`, 1],
+  ];
+  for (const [query, many] of cases) {
+    const found = await done(`board/closed?team=ENG&column=${released}&${query}`);
+    const left = cards.filter((one: any) => matches(one, readFilter(params(query))));
+    assert.deepEqual(left.map((one: any) => one.title).sort(), found.cards.map((one: any) => one.title).sort(), query);
+    assert.equal(found.total, many, query);
+  }
+});
+
+const names = { people: new Map([["usr_1", "Sam"]]), repos: new Map([["prj_1", "app"]]) };
+
+test("a chip says what each choice is", () => {
+  const filter = { find: "reset", type: ["issue"], priority: ["high"], person: ["usr_1", "none"], repo: ["none", "prj_1"], agent: true };
+  assert.deepEqual(chips(filter, names).map(({ label }) => label), ["Type: Issue", "Priority: High", "Person: Sam", "Person: Nobody", "Repo: No repo", "Repo: app", "An agent is on it"]);
+  assert.deepEqual(chips(NONE, names), []);
+});
+
+test("a person who left shows as Unknown and can be removed", () => {
+  const filter = readFilter(params("person=usr_left&person=usr_1&repo=prj_gone&type=epic&priority=none"));
+  const all = chips(filter, names);
+  assert.deepEqual(all.map(({ label }) => label), ["Type: Unknown", "Priority: Unknown", "Person: Unknown", "Person: Sam", "Repo: Unknown"]);
+  const left = all.find(({ value }) => value === "usr_left")!;
+  assert.deepEqual(toggled(filter, left.key, left.value).person, ["usr_1"]);
+  assert.equal(queryOf(all.reduce((rest, { key, value }) => toggled(rest, key, value), filter)), "", "all of them can");
+  assert.equal(queryOf(toggled(toggled(NONE, "agent", "true"), "type", "task")), "type=task&agent=true");
+});
+
+test("a new ticket takes a filter's only value, and nothing from two", () => {
+  assert.deepEqual(fromFilter({ find: "reset", type: ["issue"], priority: ["high"], person: ["usr_1"], repo: ["prj_1"], agent: true }), { type: "issue", priority: "high", assigneeId: "usr_1", repoId: "prj_1" });
+  assert.deepEqual(fromFilter({ type: ["issue", "task"], priority: ["high", "low"], person: ["usr_1", "none"], repo: ["prj_1", "none"] }), {});
+  assert.deepEqual(fromFilter({ person: ["none"], repo: ["none"] }), { assigneeId: null, repoId: null });
+  assert.deepEqual(fromFilter({ type: ["epic"], priority: ["none"] }), {}, "no ticket can have these");
+  assert.deepEqual(fromFilter(NONE), {});
+});
+
+test("Capture takes a filter only from the board that it is opened over", () => {
+  const given = (address: string) => fromFilter(filterAt(...(address.split("?") as [string, string])));
+  assert.deepEqual(given("/app/team/ENG?type=issue&repo=prj_1"), { type: "issue", repoId: "prj_1" });
+  assert.deepEqual(given("/app/repos/app?type=issue&repo=prj_1"), { type: "issue" });
+  assert.deepEqual(given("/app/repos/app?tab=list&type=issue"), { type: "issue" });
+  for (const other of ["/app/repos/app?tab=notes&type=issue", "/app/team/ENG/triage?type=issue", "/app/work/ENG-1?type=issue", "/app?type=issue"]) assert.deepEqual(given(other), {}, other);
+});
+
+test("a repo's old Issues tab is the board with only issues", () => {
+  assert.equal(fromIssuesTab("?tab=issues"), "?type=issue");
+  assert.equal(fromIssuesTab("?ticket=ENG-1&tab=issues&type=task&person=none"), "?ticket=ENG-1&type=issue&person=none");
+  for (const other of ["", "?tab=list", "?tab=issue"]) assert.equal(fromIssuesTab(other), null);
+});
+
+test("the address follows the filter, also when it lags behind", () => {
+  const typing = { filter: { ...NONE, find: "abcd" }, seen: "", sent: ["find=a", "find=abc"] };
+  const later = followAddress(typing, "find=a", { ...NONE, find: "a" });
+  assert.equal(later.filter, typing.filter, "what was typed since stays");
+  assert.deepEqual([later.seen, later.sent], ["find=a", ["find=abc"]]);
+  assert.deepEqual(followAddress(typing, "find=abc", { ...NONE, find: "abc" }).sent, [], "one that was passed over isn't waited for");
+  assert.equal(followAddress(typing, "", NONE), typing);
+  // Back, or a link.
+  const back = { ...NONE, type: ["issue"] };
+  assert.deepEqual(followAddress(typing, "type=issue", back), { filter: back, seen: "type=issue", sent: [] });
+});
+
+// Closed columns while a filter is on
+
+const closedColumns: any[] = [{ id: "next", name: "Next", status: "next", hidden: false }, { id: "live", name: "Live", status: "released", hidden: false }];
+const live = (id: string, over: Record<string, unknown> = {}) => card(id, { status: "released", columnId: "live", ...over });
+const foundIn = (cards: any[], total = cards.length) => ({ live: { cards, total, askedAt: 100, query: "q" } });
+
+test("a searched column has what the server found, and the others what matches here", () => {
+  const filter = { find: "x-1", priority: ["high"] };
+  const high = { priority: "high" };
+  const former = live("former", high); // The server knows a number that it had before.
+  const left = leftBy(filter, closedColumns, foundIn([former]), []);
+  assert.equal(left(former), true);
+  assert.equal(left({ ...former, priority: "low" }), false, "it was changed since, and falls out");
+  assert.equal(left(live("x-1", high)), false, "it came after the search, so it isn't in its total either");
+  assert.equal(left(card("x-1", high)), true);
+  assert.equal(left(card("x-2", high)), false);
+  assert.equal(leftBy(filter, closedColumns, {}, [])(live("x-1", high)), true, "until the answer is there, what the page has");
+});
+
+test("a card that this person moves to a searched column shows there, if it matches", () => {
+  const moved = (over: object) => [{ id: "x-1", columnId: "live", by: 1 as const, ...over }];
+  const shows = (over: object, one = live("x-1")) => leftBy({ find: "x" }, closedColumns, foundIn([]), moved(over))(one);
+  assert.equal(shows({}), true);
+  assert.equal(shows({ savedAt: 150 }), true);
+  assert.equal(shows({ savedAt: 50 }), false, "the server knew of it when it was asked");
+  assert.equal(shows({ by: -1 }), false);
+  assert.equal(shows({}, live("other", { id: "x-1" })), false);
+});
+
+test("a searched column's number goes with what came and went since", () => {
+  const { live: list } = foundIn([live("a"), live("b")], 60);
+  assert.deepEqual([2, 3, 1].map((shown) => foundTotal(list, shown)), [60, 61, 59]);
+  assert.equal(foundTotal(foundIn([live("a")]).live, 0), 0);
+  const more = withMore(list, { cards: [live("b"), live("c")], total: 61 });
+  assert.equal(ids(more.cards), "a b c", "one that moved down a place comes once");
+  assert.deepEqual([more.total, more.askedAt, more.query], [61, 100, "q"]);
+});
+
+test("a number that isn't known yet says so", () => {
+  assert.deepEqual([atLeast(3, true), atLeast(0, true), atLeast(3, false), atLeast(0, false)], ["3", "0", "3+", "…"]);
+});
+
+test("what a filter leaves is counted over all tickets, and says when a column hasn't been counted", () => {
+  const cards = [card("a"), card("b"), live("c")];
+  const left = (count: object) => countLeft({ shared: true, columns: closedColumns, cards }, (one) => one.id !== "b", { live: { loaded: 1, all: 14, whole: 60, isLooking: false, ...count } });
+  assert.deepEqual(left({}), { many: 15, isAll: true, of: 62, isWhole: true }, "with the closed tickets that aren't on the page");
+  assert.deepEqual(left({ all: null }), { many: 2, isAll: false, of: 62, isWhole: true });
+  assert.deepEqual(left({ whole: null }), { many: 15, isAll: true, of: 3, isWhole: false });
+});
+
+test("only moves that an answer doesn't know of change its number", () => {
+  const moves = [{ id: "a", columnId: "live" }, { id: "b", columnId: "live", savedAt: 50 }, { id: "c", columnId: "live", savedAt: 150 }, { id: "d", columnId: "next" }].map((one) => ({ ...one, by: 1 as const }));
+  assert.equal(ids(movedSince(moves, "live", 100)), "a c");
+  assert.equal(ids(movedSince(moves, "live")), "a b c", "nobody has asked yet");
 });
 
 // The ticket beside the board

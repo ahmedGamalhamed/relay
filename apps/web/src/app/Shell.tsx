@@ -10,6 +10,7 @@ import { siteName } from "../lib/site";
 import { api, useAction, WorkspaceContext, type ApiError } from "./api";
 import { forgetDrafts } from "./drafts";
 import { boardPath, onScreen, opensCapture, readMe, teamGroups, yourTeams } from "./logic";
+import { filterAt, fromFilter } from "./board/filters";
 import { isLetter, keysAreTaken } from "./board/keys";
 import { MergeNotice } from "./MergeNotice";
 import { MessagePlace } from "./Message";
@@ -118,7 +119,7 @@ export default function Shell() {
   const [failed, setFailed] = useState<ApiError | null>(null);
   const [version, setVersion] = useState(0);
   const [open, setOpen] = useState<"search" | "capture" | "menu" | null>(null);
-  const { pathname, state } = useLocation();
+  const { pathname, search, state } = useLocation();
   // Its state stays with the address, so coming back to it later doesn't count.
   const samePage = useNavigationType() === "REPLACE" && state?.samePage === true;
   const main = useRef<HTMLElement>(null);
@@ -205,7 +206,7 @@ export default function Shell() {
         </div>
         {open === "menu" && <Dialog side title={siteName} onClose={close("menu")}>{sidebar}</Dialog>}
         {open === "search" && <SearchDialog onClose={close("search")} />}
-        {open === "capture" && <CaptureDialog {...onScreen(pathname, me)} onClose={close("capture")} />}
+        {open === "capture" && <CaptureDialog {...onScreen(pathname, me)} given={fromFilter(filterAt(pathname, search))} onClose={close("capture")} />}
       </MessagePlace>
     </WorkspaceContext.Provider>
   );

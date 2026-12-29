@@ -15,6 +15,7 @@ const rows: [keys: string[][], what: string][] = [
   [[["Ctrl", "Z"]], "Undo, while the message offers it"],
   [[["Escape"]], "Close what is open"],
   [[["C"]], "Capture work"],
+  [[["/"]], "Find tickets"],
   [[["?"]], "List these keys"],
 ];
 const names: Record<string, string> = { "↑": "Up", "↓": "Down", "←": "Left", "→": "Right" };

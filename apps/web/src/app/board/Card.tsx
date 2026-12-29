@@ -8,7 +8,7 @@ import { onTicketClick, type OpenTicket } from "./useOpenTicket";
 
 const types = { task: SquareCheck, issue: CircleDot, idea: Lightbulb, feature: Sparkles };
 
-function TypeIcon({ type }: { type: string }) {
+export function TypeIcon({ type }: { type: string }) {
   const Icon = types[type as keyof typeof types] ?? SquareCheck;
   return <span title={capitalize(type)}><Icon className="size-3.5" /></span>;
 }
