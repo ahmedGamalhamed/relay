@@ -54,17 +54,18 @@ export function matches(card: Card, { find = "", agent, ...choices }: Filter): b
   return wordsOf(find).every((word) => title.includes(word.toLowerCase())) || isNumbered(card, find);
 }
 
-/** The filter with this choice, or without it when it was there. */
+/** The filter with this choice, or without it when it was there. A full one takes no more: the address and the server would leave it out. */
 export function toggled(filter: Filter, key: Choice | "agent", value: string): Filter {
   if (key === "agent") return { ...filter, agent: !filter.agent };
   const chosen = filter[key] ?? [];
-  return { ...filter, [key]: chosen.includes(value) ? chosen.filter((one) => one !== value) : [...chosen, value] };
+  if (chosen.includes(value)) return { ...filter, [key]: chosen.filter((one) => one !== value) };
+  return chosen.length < FILTER_LIMITS.choices ? { ...filter, [key]: [...chosen, value] } : filter;
 }
 
 /** By id. */
 export type Names = { people: Map<string, string>; repos: Map<string, string> };
 
-const titles: Record<Choice, string> = { type: "Type", priority: "Priority", person: "Person", repo: "Repo" };
+export const choiceTitles: Record<Choice, string> = { type: "Type", priority: "Priority", person: "Person", repo: "Repo" };
 
 /** What a choice is called. Someone who left, or a repo that was removed, has no name any more. */
 export function choiceName(key: Choice, value: string, { people, repos }: Names): string {
@@ -78,7 +79,7 @@ export type Chip = { key: Choice | "agent"; value: string; label: string };
 
 /** Each choice, to show and to remove. What is typed in Find has its own field. */
 export function chips(filter: Filter, names: Names): Chip[] {
-  const chosen = FILTER_CHOICES.flatMap((key) => (filter[key] ?? []).map((value) => ({ key, value, label: `${titles[key]}: ${choiceName(key, value, names)}` })));
+  const chosen = FILTER_CHOICES.flatMap((key) => (filter[key] ?? []).map((value) => ({ key, value, label: `${choiceTitles[key]}: ${choiceName(key, value, names)}` })));
   return [...chosen, ...(filter.agent ? [{ key: "agent" as const, value: "true", label: "An agent is on it" }] : [])];
 }
 
@@ -112,14 +113,4 @@ export function fromIssuesTab(search: string): string | null {
   if (params.get("tab") !== "issues") return null;
   params.delete("tab");
   return `?${writeFilter(params, { ...readFilter(params, true), type: ["issue"] }, true)}`;
-}
-
-/** The filter as the person has it. Its address follows a moment later, so `sent` are the queries that are on their way there. */
-export type Own = { filter: Filter; seen: string; sent: string[] };
-
-/** After the address changed. One that the page didn't send, as with Back, takes the place of what the person has. */
-export function followAddress(own: Own, query: string, inAddress: Filter): Own {
-  if (query === own.seen) return own;
-  const at = own.sent.indexOf(query);
-  return at < 0 ? { filter: inAddress, seen: query, sent: [] } : { ...own, seen: query, sent: own.sent.slice(at + 1) };
 }

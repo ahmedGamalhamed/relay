@@ -90,6 +90,8 @@ export type ClosedCount = {
   whole: number | null;
   /** The filter's answer is on its way. */
   isLooking: boolean;
+  /** The filter got no answer, as when the network was gone. */
+  isUnanswered: boolean;
 };
 
 /** How many of a board's tickets a filter leaves, and whether that and the number of all of them are known. */
@@ -102,6 +104,7 @@ export function countLeft({ columns, cards }: BoardData, passes: (card: Card) =>
     isAll: counts.every(({ all }) => all !== null),
     of: sum([open.length, ...counts.map(({ whole, loaded }) => whole ?? loaded)]),
     isWhole: counts.every(({ whole }) => whole !== null),
+    isUnanswered: counts.some((count) => count.isUnanswered),
   };
 }
 

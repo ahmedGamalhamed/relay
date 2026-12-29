@@ -27,7 +27,7 @@ type AuthConfig = { github: boolean; firebase: FirebaseSettings | null; devLogin
 export function SignInScreen() {
   usePageTitle("Sign in");
   const { data: config, error, reload } = useApi<AuthConfig>("auth/config");
-  const next = afterSignIn(location.search);
+  const [next] = useState(() => afterSignIn(location.search)); // The address loses what was typed in Find once Firebase is used.
   const local = useAction();
   const google = useAction();
   const firebase = config?.firebase ?? null;

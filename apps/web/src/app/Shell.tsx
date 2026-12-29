@@ -183,7 +183,7 @@ export default function Shell() {
   const sidebar = <Sidebar me={me} onSearch={() => setOpen("search")} onCapture={() => setOpen("capture")} />;
   const iconButton = "flex size-11 cursor-pointer items-center justify-center rounded-lg hover:bg-raised";
   return (
-    <WorkspaceContext.Provider value={{ me, version, refresh }}>
+    <WorkspaceContext.Provider value={{ me, version, refresh, refreshMe: load }}>
       <MessagePlace>
         <div className="lg:grid lg:min-h-dvh lg:grid-cols-[232px_minmax(0,1fr)]">
           <aside className="sticky top-0 hidden h-dvh flex-col gap-3 overflow-y-auto border-r border-line bg-surface px-3 pt-3 pb-4 lg:flex">

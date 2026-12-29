@@ -2,7 +2,7 @@
 // checks Firebase's token and starts its own session. Firebase keeps nothing in the browser afterwards.
 import type { Auth, User } from "firebase/auth";
 import { ApiError, request } from "./api";
-import { withoutFind } from "./logic";
+import { dropFind } from "./logic";
 
 export type FirebaseSettings = { apiKey: string; authDomain: string; projectId: string; appId: string };
 
@@ -10,6 +10,7 @@ let started: Promise<{ auth: Auth; sdk: typeof import("firebase/auth") }> | null
 
 /** Loads Firebase only when someone signs in this way, so other pages don't download it. */
 function firebase(settings: FirebaseSettings) {
+  dropFind(window);
   started ??= (async () => {
     const [{ initializeApp }, sdk] = await Promise.all([import("firebase/app"), import("firebase/auth")]);
     const auth = sdk.getAuth(initializeApp(settings));
@@ -102,7 +103,7 @@ export async function createAccount(settings: FirebaseSettings, name: string, em
   try {
     const { user } = await sdk.createUserWithEmailAndPassword(auth, email, password);
     if (name.trim()) await sdk.updateProfile(user, { displayName: name.trim() });
-    await sdk.sendEmailVerification(user, { url: withoutFind(location.href) });
+    await sdk.sendEmailVerification(user, { url: location.href });
     await auth.signOut();
   } catch (error) {
     throw plain(error);
@@ -114,7 +115,7 @@ export async function resendVerification(settings: FirebaseSettings, email: stri
   const { auth, sdk } = await firebase(settings);
   try {
     const { user } = await sdk.signInWithEmailAndPassword(auth, email, password);
-    await sdk.sendEmailVerification(user, { url: withoutFind(location.href) });
+    await sdk.sendEmailVerification(user, { url: location.href });
     await auth.signOut();
   } catch (error) {
     throw plain(error);
@@ -124,7 +125,7 @@ export async function resendVerification(settings: FirebaseSettings, email: stri
 export async function resetPassword(settings: FirebaseSettings, email: string) {
   const { auth, sdk } = await firebase(settings);
   try {
-    await sdk.sendPasswordResetEmail(auth, email, { url: withoutFind(location.href) });
+    await sdk.sendPasswordResetEmail(auth, email, { url: location.href });
   } catch (error) {
     throw plain(error);
   }

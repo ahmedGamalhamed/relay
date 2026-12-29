@@ -46,7 +46,15 @@ export async function api<T>(path: string, options: Options = {}): Promise<T> {
   }
 }
 
-export type Workspace = { me: Me; version: number; refresh: () => Promise<void> };
+export type Workspace = {
+  me: Me;
+  /** Goes up with every `refresh`, and the screens load again. */
+  version: number;
+  /** After this person saved something. */
+  refresh: () => Promise<void>;
+  /** Only `me`, when a screen shows something new that the sidebar doesn't have. The screen has it already. */
+  refreshMe: () => Promise<void>;
+};
 export const WorkspaceContext = createContext<Workspace | null>(null);
 
 export function useWorkspace() {

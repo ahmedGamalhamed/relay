@@ -104,7 +104,7 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
   /** Saves a change of one ticket. Focus goes with it, also back when it can't stay where it went. */
   const act = (card: Ticket, what: Omit<Change, "ids">, says: string) => void change({ ids: [card.id], ...what }, { says, back: () => follow(card.id) });
   const to = (columnId: string, at?: Change["at"]) => (shared ? { columnId, ...(at && { at }) } : { status: columns.find(({ id }) => id === columnId)!.status });
-  const moved = (card: Ticket, list: (typeof lists)[number], index: number | null) => `Moved ${nameOf(card)} to ${whereWords(list, index, new Set([card.id]))}.`;
+  const moved = (card: Ticket, list: (typeof lists)[number], index: number | null) => `Moved ${nameOf(card)} to ${whereWords(list, index, new Set([card.id]), left !== null)}.`;
 
   // A board that goes in the middle of something never hears that it ended.
   useEffect(() => () => onBusy(false), [onBusy]);
@@ -134,7 +134,7 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
   });
   useEffect(() => {
     const list = over && lists.find(({ column }) => column.id === over.columnId);
-    if (lifted && list) setHeard(`${whereWords(list, over.index, new Set([lifted]))}.`);
+    if (lifted && list) setHeard(`${whereWords(list, over.index, new Set([lifted]), left !== null)}.`);
   }, [over]);
 
   const hidden = lists.filter(({ column }) => column.hidden);
@@ -151,7 +151,7 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
   // Each step of a card that is moved by key.
   useEffect(() => {
     const list = run && lists.find(({ column }) => column.id === run.columnId);
-    if (list) setHeard(`${whereWords(list, hasOrder(run.columnId) ? list.cards.findIndex(({ id }) => id === run.id) : null, new Set([run.id]))}.`);
+    if (list) setHeard(`${whereWords(list, hasOrder(run.columnId) ? list.cards.findIndex(({ id }) => id === run.id) : null, new Set([run.id]), left !== null)}.`);
     else if (!lifted) setHeard("");
   }, [run]);
 
@@ -340,7 +340,7 @@ const Column = memo(function Column({ column, cards, many, saysNone, isEmpty, co
         ))}
         {isCut && <li ref={end} aria-hidden className="h-px shrink-0" />}
         {!isCut && count?.isLooking && <li className="px-1.5 py-1 text-[13px] text-faint">Looking in all of them…</li>}
-        {!isCut && count && !count.isLooking && (count.all === null || count.all > count.loaded) && <li data-more=""><ShowMore onMore={loadMore} isSearch={count.all === null && saysNone} /></li>}
+        {!isCut && count && !count.isLooking && !count.isUnanswered && (count.all === null || count.all > count.loaded) && <li data-more=""><ShowMore onMore={loadMore} /></li>}
       </ul>
     </section>
   );
@@ -349,12 +349,12 @@ const Column = memo(function Column({ column, cards, many, saysNone, isEmpty, co
 /** Over the card that is dragged, which would hide it. */
 const DropLine = ({ className }: { className: string }) => <span aria-hidden className={`pointer-events-none absolute z-60 h-[3px] rounded-full bg-handoff ${className}`} />;
 
-/** Gets the next closed tickets. `isSearch`: what a filter finds among them, after that didn't load by itself. */
-export function ShowMore({ onMore, isSearch }: { onMore: () => Promise<unknown>; isSearch?: boolean }) {
+/** Gets the next closed tickets. */
+export function ShowMore({ onMore }: { onMore: () => Promise<unknown> }) {
   const { run, busy, error } = useAction();
   return (
     <>
-      <Button kind="quiet" aria-disabled={busy} className={`w-full max-md:min-h-11 ${dimmed}`} onClick={() => !busy && void run(onMore)}>{busy ? "Loading…" : isSearch ? "Look in all of them" : "Show 50 more"}</Button>
+      <Button kind="quiet" aria-disabled={busy} className={`w-full max-md:min-h-11 ${dimmed}`} onClick={() => !busy && void run(onMore)}>{busy ? "Loading…" : "Show 50 more"}</Button>
       <ErrorNote message={error} className="mt-2" />
     </>
   );

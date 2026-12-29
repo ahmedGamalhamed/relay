@@ -5,7 +5,7 @@ import { forgetSpots, keepSpot, spotAt } from "../apps/web/src/app/board/spots.t
 import { whenNoDialog } from "../apps/web/src/app/board/when-no-dialog.ts";
 import { draftOf, forgetDrafts, withProblem } from "../apps/web/src/app/drafts.ts";
 import { CHANGED, editOf, forgetEdits, REACHED, showsSaved } from "../apps/web/src/app/edits.ts";
-import { withoutFind } from "../apps/web/src/app/logic.ts";
+import { dropFind, withoutFind } from "../apps/web/src/app/logic.ts";
 
 const OFFLINE = "Couldn't reach the server.";
 const soon = () => new Promise((done) => setTimeout(done));
@@ -404,6 +404,17 @@ test("the address for a sign-in email leaves out what was typed in Find", () => 
   assert.equal(withoutFind(login("/app/team/ENG?find=secret")), login("/app/team/ENG"));
   assert.equal(withoutFind(login("/app/connect")), login("/app/connect"));
   assert.equal(withoutFind("https://versolle.com/login"), "https://versolle.com/login");
+});
+
+test("the sign-in page's own address loses what was typed in Find, and keeps the rest of its step", () => {
+  const at = (search: string) => {
+    const calls: unknown[][] = [];
+    dropFind({ location: { href: `https://versolle.com/login${search}` }, history: { state: { idx: 3 }, replaceState: (...call: unknown[]) => void calls.push(call) } });
+    return calls;
+  };
+  const next = (path: string) => `?next=${encodeURIComponent(path)}`;
+  assert.deepEqual(at(next("/app/team/ENG?find=secret&type=issue")), [[{ idx: 3 }, "", `https://versolle.com/login${next("/app/team/ENG?type=issue")}`]]);
+  assert.deepEqual([at(next("/app/team/ENG?type=issue")), at("")], [[], []]);
 });
 
 // Last: the page is over after this.

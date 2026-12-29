@@ -1,34 +1,36 @@
 // Above a board or a list: Find, the menu with the filters, and what is on now, with how many tickets that leaves.
 import { FILTER_LIMITS, PRIORITIES, WORK_TYPES } from "@relay/shared";
 import { Bot, ListFilter, Search, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { Button, buttonClass, touch } from "../../components/ui/Button";
+import { Button, buttonClass, dimmed, touch } from "../../components/ui/Button";
 import { Input } from "../../components/ui/controls";
-import { useWorkspace } from "../api";
+import { useAction, useWorkspace } from "../api";
 import { PriorityMark, TypeIcon } from "./Card";
 import { atLeast, type countLeft } from "./closed";
-import { chips, choiceName, queryOf, toggled, type Choice, type Names } from "./filters";
+import { chips, choiceName, choiceTitles, queryOf, toggled, type Choice, type Names } from "./filters";
 import { boardAction, keysAreTaken } from "./keys";
 import { Menu, type Anchor, type Item } from "./Menu";
 import type { BoardFilter } from "./useFilter";
-
-const titles = { type: "Type", priority: "Priority", person: "Person", repo: "Repo" };
 
 /** The card that Tab goes to, or the board itself when it has none. */
 const focusBoard = () => (document.querySelector<HTMLElement>('[data-card][tabindex="0"]') ?? document.querySelector<HTMLElement>("[data-scroller]"))?.focus();
 const focusFilter = () => document.querySelector<HTMLElement>("[data-filter]")?.focus();
 
+const UNANSWERED = "Some closed tickets weren't searched";
+
 type Props = {
   filter: BoardFilter;
   /** Null until the board shows the filter. */
   left: ReturnType<typeof countLeft> | null;
+  /** Looks once more in the closed columns where the filter got no answer. */
+  again: () => Promise<unknown>;
   /** The page is one repo already. */
   onRepo?: boolean;
   children: ReactNode;
 };
 
-export function FilterBar({ filter: { filter, change, find, keep, clear }, left, onRepo = false, children }: Props) {
+export function FilterBar({ filter: { filter, change, find, keep, clear }, left, again, onRepo = false, children }: Props) {
   const { me } = useWorkspace();
   const field = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
@@ -81,7 +83,7 @@ export function FilterBar({ filter: { filter, change, find, keep, clear }, left,
     return chosen.length > 1 ? String(chosen.length) : chosen.length ? choiceName(key, chosen[0], names) : "";
   };
   const all: Item<Choice>[] = [
-    ...offered.map((key) => ({ key, label: titles[key], value: chosenOf(key), opens: key })),
+    ...offered.map((key) => ({ key, label: choiceTitles[key], value: chosenOf(key), opens: key })),
     { key: "agent", label: "An agent is on it", icon: <Bot className="size-4" />, startsGroup: true, isChosen: filter.agent, isOneOfMany: true, run: () => change(toggled(filter, "agent", "true")) },
   ];
 
@@ -121,7 +123,7 @@ export function FilterBar({ filter: { filter, change, find, keep, clear }, left,
         </Button>
         {children}
       </div>
-      <p role="status" className="sr-only">{left?.isAll && left.isWhole ? `${words} tickets match` : ""}</p>
+      <p role="status" className="sr-only">{left?.isAll && left.isWhole ? `${words} tickets match` : left?.isUnanswered ? UNANSWERED : ""}</p>
       {queryOf(filter, onRepo) !== "" && (
         <ul ref={list} aria-label="Filters" className={`mt-2 flex flex-wrap items-center gap-x-1.5 max-md:mt-1 md:gap-y-1.5 ${on.length > 20 ? "max-h-36 overflow-y-auto p-1" : ""}`}>
           {on.map(({ key, value, label }, index) => (
@@ -146,14 +148,17 @@ export function FilterBar({ filter: { filter, change, find, keep, clear }, left,
               Clear
             </button>
           </li>
-          <li aria-hidden data-left="" className="ml-auto pl-2 text-[13px] text-faint tabular-nums">{words}</li>
+          <li className="ml-auto flex flex-wrap items-center justify-end gap-x-3 pl-2 text-[13px] text-faint">
+            {left?.isUnanswered && <TryAgain again={again} />}
+            <span aria-hidden data-left="" className="tabular-nums">{words}</span>
+          </li>
         </ul>
       )}
       {menu && (
         <Menu
           label={(title) => (title ? `Filter by ${title.toLowerCase()}` : "Filter")}
           lists={{ all, ...lists }}
-          titles={titles}
+          titles={choiceTitles}
           start="all"
           at={menu}
           onClose={() => {
@@ -163,6 +168,27 @@ export function FilterBar({ filter: { filter, change, find, keep, clear }, left,
         />
       )}
     </div>
+  );
+}
+
+/** For when a search got no answer. The column can be hidden, so this is said here. */
+function TryAgain({ again }: { again: Props["again"] }) {
+  const { run, busy } = useAction();
+  const button = useRef<HTMLButtonElement>(null);
+  // It leaves the page once there is an answer.
+  useLayoutEffect(() => {
+    const element = button.current;
+    return () => {
+      if (element === document.activeElement) queueMicrotask(focusFilter);
+    };
+  }, []);
+  return (
+    <span className="flex flex-wrap items-center gap-x-2">
+      <span aria-hidden>{UNANSWERED}</span>
+      <button ref={button} type="button" aria-disabled={busy} onClick={() => !busy && void run(again)} className={`flex min-h-7 cursor-pointer items-center text-fg underline underline-offset-4 max-md:min-h-11 any-pointer-coarse:min-h-11 ${dimmed}`}>
+        {busy ? "Looking…" : "Try again"}
+      </button>
+    </span>
   );
 }
 

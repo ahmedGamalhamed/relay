@@ -64,11 +64,11 @@ export function useKeptFocus() {
 
 /** The app has the columns from `me`, which doesn't refresh by itself. Loads it again when a ticket is in one it doesn't know. */
 export function useKnownColumns(items: { columnId?: string | null }[] | undefined) {
-  const { me, refresh } = useWorkspace();
+  const { me, refreshMe } = useWorkspace();
   const unknown = items?.find(({ columnId }) => columnId && !me.columns.some((column) => column.id === columnId))?.columnId;
   // Once for each column, so it asks no more when `me` still doesn't have it.
   useEffect(() => {
-    if (unknown) void refresh();
+    if (unknown) void refreshMe();
   }, [unknown]);
 }
 

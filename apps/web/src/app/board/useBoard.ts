@@ -66,7 +66,7 @@ export function useBoard(page: Page, busy: boolean, filter: Filter) {
   }, [paused, answered]);
 
   const query = useMemo(() => queryOf(filter, "repo" in page), [filter]);
-  const { lists, found, failed, full, load, search, recount } = useClosed({ data, address, query, version, onCounted: changes.counted });
+  const { lists, found, failed, full, load, search, again, recount } = useClosed({ data, address, query, version, onCounted: changes.counted });
 
   const drawn = useRef(new Map<string, { card: Card; text: string }>());
   const cards = useMemo(() => {
@@ -95,9 +95,10 @@ export function useBoard(page: Page, busy: boolean, filter: Filter) {
       const here = cardsIn(board.cards, id);
       const change = movedSince(crossings, id, lists[id]?.askedAt).reduce((sum, { by }) => sum + by, 0);
       const whole = totalOf({ full: full.includes(id), shown: here.length, total: lists[id]?.total, change });
-      if (!isFiltered) return [id, { loaded: cardsIn(sent.cards, id).length, all: whole, whole, isLooking: false }];
+      if (!isFiltered) return [id, { loaded: cardsIn(sent.cards, id).length, all: whole, whole, isLooking: false, isUnanswered: false }];
       const [list, shown] = [answers[id], here.filter(passes).length];
-      return [id, { loaded: shown, all: list ? foundTotal(list, shown) : null, whole, isLooking: !list && failed[id] !== query }];
+      const isUnanswered = !list && failed[id] === query;
+      return [id, { loaded: shown, all: list ? foundTotal(list, shown) : null, whole, isLooking: !list && !isUnanswered, isUnanswered }];
     });
     const closed = Object.fromEntries(counts);
     return { board, closed, passes, left: isFiltered ? countLeft(board, passes, closed) : null };
@@ -110,10 +111,7 @@ export function useBoard(page: Page, busy: boolean, filter: Filter) {
   const showMore = useCallback(
     (columnId: string) => {
       const { closed, left } = held.current!;
-      if (!left) return load(columnId, closed[columnId].loaded);
-      if (closed[columnId].all !== null) return search(columnId, closed[columnId].loaded);
-      // The filter got no answer, so it asks again, also for columns that are hidden and have no button of their own.
-      return Promise.all(Object.keys(closed).filter((id) => closed[id].all === null).map((id) => search(id)));
+      return (left ? search : load)(columnId, closed[columnId].loaded);
     },
     [load, search],
   );
@@ -142,6 +140,8 @@ export function useBoard(page: Page, busy: boolean, filter: Filter) {
     /** Saves a change and says what came of it, with Undo. Always the same function. */
     change: changes.change,
     showMore,
+    /** Looks once more in the closed columns where the filter got no answer. */
+    again,
     reload,
     error,
     /** What to ask the person before a change goes on. Not in the middle of something else. */

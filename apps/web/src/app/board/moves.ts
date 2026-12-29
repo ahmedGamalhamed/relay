@@ -35,8 +35,8 @@ export function keyMove(action: Action, id: string, { shown, whole, ordered }: {
 }
 
 /** "Active, 2 of 5". `index` is a place in the list as it is shown, with the moving cards still in it. Null: it has no order. */
-export function whereWords({ column, cards }: List, index: number | null, moving: Set<string>): string {
-  if (index === null) return column.name;
+export function whereWords({ column, cards }: List, index: number | null, moving: Set<string>, isFiltered = false): string {
+  if (index === null || isFiltered) return column.name; // Among only some of the cards, a place says little.
   const stay = (some: Card[]) => some.filter(({ id }) => !moving.has(id)).length;
   return `${column.name}, ${stay(cards.slice(0, index)) + 1} of ${stay(cards) + 1}`;
 }

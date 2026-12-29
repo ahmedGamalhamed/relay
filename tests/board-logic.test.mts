@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { atLeast, countLeft, foundTotal, leftBy, movedSince, totalOf, withClosed, withList, withMore } from "../apps/web/src/app/board/closed.ts";
 import { dropAt, scrollSpeed } from "../apps/web/src/app/board/drop.ts";
-import { chips, filterAt, followAddress, fromFilter, fromIssuesTab, matches, queryOf, readFilter, toggled, writeFilter } from "../apps/web/src/app/board/filters.ts";
+import { chips, filterAt, fromFilter, fromIssuesTab, matches, queryOf, readFilter, toggled, writeFilter } from "../apps/web/src/app/board/filters.ts";
 import { boardAction, findTyped, isUndo, nextFocus, stillThere, type Action } from "../apps/web/src/app/board/keys.ts";
 import { askWords, keyMove, whereWords } from "../apps/web/src/app/board/moves.ts";
-import { cardClick, hasRoom, isCalled, isUnderneath, openedOn, withTicket } from "../apps/web/src/app/board/open-ticket.ts";
+import { cardClick, hasRoom, isCalled, isUnderneath, isUnderneathAsIs, openedOn, withTicket } from "../apps/web/src/app/board/open-ticket.ts";
 import { neighbours, sortCards, staysPut } from "../apps/web/src/app/board/order.ts";
 import { notMoved, settled, withPending, type Pending } from "../apps/web/src/app/board/pending.ts";
 import { keepSpot, spotAt } from "../apps/web/src/app/board/spots.ts";
@@ -406,6 +406,7 @@ test("where a card is, in words", () => {
   assert.equal(whereWords(next, 3, new Set(["a"])), "NEXT, 3 of 3", "it is in the list itself");
   assert.equal(whereWords(next, null, new Set(["a"])), "NEXT", "no order there");
   assert.equal(whereWords(on("next", []), 0, new Set(["a"])), "NEXT, 1 of 1");
+  assert.equal(whereWords(next, 1, new Set(["x"]), true), "NEXT", "with a filter on, that would be the place among only some of its cards");
 });
 
 test("the question before something is lost", () => {
@@ -569,16 +570,11 @@ test("a repo's old Issues tab is the board with only issues", () => {
   for (const other of ["", "?tab=list", "?tab=issue"]) assert.equal(fromIssuesTab(other), null);
 });
 
-test("the address follows the filter, also when it lags behind", () => {
-  const typing = { filter: { ...NONE, find: "abcd" }, seen: "", sent: ["find=a", "find=abc"] };
-  const later = followAddress(typing, "find=a", { ...NONE, find: "a" });
-  assert.equal(later.filter, typing.filter, "what was typed since stays");
-  assert.deepEqual([later.seen, later.sent], ["find=a", ["find=abc"]]);
-  assert.deepEqual(followAddress(typing, "find=abc", { ...NONE, find: "abc" }).sent, [], "one that was passed over isn't waited for");
-  assert.equal(followAddress(typing, "", NONE), typing);
-  // Back, or a link.
-  const back = { ...NONE, type: ["issue"] };
-  assert.deepEqual(followAddress(typing, "type=issue", back), { filter: back, seen: "type=issue", sent: [] });
+test("a filter takes as many choices as its address can have", () => {
+  const full = { ...NONE, person: Array.from({ length: 100 }, (_, i) => `u${i}`) };
+  assert.equal(toggled(full, "person", "u100"), full);
+  assert.equal(toggled(full, "person", "u5").person?.length, 99);
+  assert.deepEqual(toggled(full, "type", "issue").type, ["issue"]);
 });
 
 // Closed columns while a filter is on
@@ -625,10 +621,11 @@ test("a number that isn't known yet says so", () => {
 
 test("what a filter leaves is counted over all tickets, and says when a column hasn't been counted", () => {
   const cards = [card("a"), card("b"), live("c")];
-  const left = (count: object) => countLeft({ shared: true, columns: closedColumns, cards }, (one) => one.id !== "b", { live: { loaded: 1, all: 14, whole: 60, isLooking: false, ...count } });
-  assert.deepEqual(left({}), { many: 15, isAll: true, of: 62, isWhole: true }, "with the closed tickets that aren't on the page");
-  assert.deepEqual(left({ all: null }), { many: 2, isAll: false, of: 62, isWhole: true });
-  assert.deepEqual(left({ whole: null }), { many: 15, isAll: true, of: 3, isWhole: false });
+  const left = (count: object) => countLeft({ shared: true, columns: closedColumns, cards }, (one) => one.id !== "b", { live: { loaded: 1, all: 14, whole: 60, isLooking: false, isUnanswered: false, ...count } });
+  assert.deepEqual(left({}), { many: 15, isAll: true, of: 62, isWhole: true, isUnanswered: false }, "with the closed tickets that aren't on the page");
+  assert.deepEqual(left({ all: null }), { many: 2, isAll: false, of: 62, isWhole: true, isUnanswered: false });
+  assert.equal(left({ all: null, isUnanswered: true }).isUnanswered, true, "it isn't on its way any more");
+  assert.deepEqual(left({ whole: null }), { many: 15, isAll: true, of: 3, isWhole: false, isUnanswered: false });
 });
 
 test("only moves that an answer doesn't know of change its number", () => {
@@ -665,7 +662,9 @@ test("a ticket is called by its number in the address, in any case, or by its id
 test("closing goes back only to the board that the ticket was opened on", () => {
   const state = openedOn("?person=u1");
   assert.equal(isUnderneath(state, "?person=u1&ticket=ENG-42"), true);
-  assert.equal(isUnderneath(state, "?ticket=ENG-42"), false, "the filters are others by now, and going back would bring the old ones");
+  assert.equal(isUnderneath(state, "?ticket=ENG-42&find=a&type=issue&agent=true&repo=r1&priority=high"), true, "whatever is filtered by now");
+  assert.equal(isUnderneath(openedOn("?tab=list"), "?ticket=ENG-42"), false);
+  assert.deepEqual(["?person=u1&ticket=ENG-42", "?ticket=ENG-42"].map((search) => isUnderneathAsIs(state, search)), [true, false]);
   for (const other of [null, undefined, { samePage: true }]) assert.equal(isUnderneath(other, "?ticket=ENG-42"), false, "a shared address has nothing under it");
 });
 

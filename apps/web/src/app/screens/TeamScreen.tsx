@@ -19,14 +19,14 @@ import { followUpActions, TriageOff } from "./lists";
 
 /** The sidebar and the forms take teams from `me`, which doesn't refresh by itself. Asks once for each change that this page shows. */
 function useKnownTeam(page: { team: TriageData["team"]; items: { status: string }[]; columns?: Column[] } | null) {
-  const { me, refresh } = useWorkspace();
+  const { me, refreshMe } = useWorkspace();
   const known = me.teams.find(({ id }) => id === page?.team.id);
   const columns = page?.columns;
   const inSidebar = yourTeams(me.teams).some(({ id }) => id === page?.team.id);
   const waiting = inSidebar ? page!.items.filter(({ status }) => status === "inbox").length : 0;
   const shown = page && teamState(page.team, page.team.triage ? waiting : 0, columns);
   useEffect(() => {
-    if (shown && shown !== (known && teamState(known, known.inTriage, columns && me.columns))) void refresh();
+    if (shown && shown !== (known && teamState(known, known.inTriage, columns && me.columns))) void refreshMe();
   }, [shown]);
 }
 
@@ -47,7 +47,7 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
   const filter = useFilter();
   const [busy, setBusy] = useState(false);
   const around = useApi<TeamAround>(`teams/${encodeURIComponent(teamKey)}?items=0`, { paused: busy });
-  const { board, error: boardFailed, reload, ahead, isSaving: _, question, ...rest } = useBoard({ team: teamKey }, busy, filter.shown);
+  const { board, error: boardFailed, reload, ahead, isSaving: _, question, again, ...rest } = useBoard({ team: teamKey }, busy, filter.shown);
   // Not while a move is being saved: the sidebar would be asked before the server knows of it.
   useKnownTeam(around.data && board && !ahead ? { ...around.data, items: board.cards } : null);
   useKeptFocus();
@@ -70,7 +70,7 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
         <Link to={`/app/settings/teams/${team.key}`} className={`${buttonClass("quiet", "small")} ${touch}`}>Edit columns</Link>
       </PageHead>
       <ErrorNote message={error && boardError(error)} retry={retry} className="mb-6" />
-      <FilterBar filter={filter} left={rest.left}>
+      <FilterBar filter={filter} left={rest.left} again={again}>
         <Button className={`ml-auto ${touch}`} onClick={() => setAdding(board.columns.find(({ status }) => status === "backlog")!)}>Add work</Button>
       </FilterBar>
       <Board {...rest} board={board} onClear={filter.clear} repos={me.repos.length > 1} onBusy={setBusy} onAdd={setAdding} beside={beside} />

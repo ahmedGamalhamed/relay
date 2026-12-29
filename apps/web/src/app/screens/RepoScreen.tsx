@@ -98,7 +98,7 @@ type TicketsProps = { repo: Repo; tab: (typeof tabs)[number]; busy: boolean; onB
 /** The repo's tickets, on the board or as a list. The other tabs don't ask for them, and only have this until every change is saved: it can have a question. */
 function Tickets({ repo, tab, busy, onBusy, onSaving, beside }: TicketsProps) {
   const filter = useFilter(true);
-  const { board, error, reload, ahead: _, isSaving, question, ...rest } = useBoard({ repo: repo.slug }, busy, filter.shown);
+  const { board, error, reload, ahead: _, isSaving, question, again, ...rest } = useBoard({ repo: repo.slug }, busy, filter.shown);
   useEffect(() => onSaving(isSaving), [isSaving]);
   // The columns of a board for several teams are statuses.
   useKnownColumns(board?.shared ? board.columns.map(({ id }) => ({ columnId: id })) : undefined);
@@ -109,11 +109,10 @@ function Tickets({ repo, tab, busy, onBusy, onSaving, beside }: TicketsProps) {
   if (tab !== "board" && tab !== "list") return <AskFirst question={question} />;
   const { closed, passes, left, showMore } = rest;
   const cards = sortCards(board.cards.filter(passes), "updated");
-  const unanswered = Object.keys(closed).find((id) => closed[id].all === null && !closed[id].isLooking);
   return (
     <>
       <ErrorNote message={error && boardError(error)} retry={reload} className="mb-6" />
-      <FilterBar filter={filter} left={left} onRepo>
+      <FilterBar filter={filter} left={left} again={again} onRepo>
         <Button className={`ml-auto ${touch}`} onClick={() => setAdding(board.columns.find(({ status }) => status === "backlog")!)}>Add work</Button>
       </FilterBar>
       {tab === "board" ? <Board {...rest} board={board} onClear={filter.clear} onBusy={onBusy} onAdd={setAdding} beside={beside} /> : (
@@ -125,7 +124,7 @@ function Tickets({ repo, tab, busy, onBusy, onSaving, beside }: TicketsProps) {
             const words = all !== null && latestOf({ shown, loaded, all });
             return words && <div key={column.id} className="mt-3 flex flex-wrap items-center justify-between gap-3 text-[13px] text-muted">{column.name}: {words}<div><ShowMore onMore={() => showMore(column.id)} /></div></div>;
           })}
-          {left && !left.isAll && <div className="mt-3 text-[13px] text-muted">{unanswered ? <ShowMore isSearch onMore={() => showMore(unanswered)} /> : "Looking in all of them…"}</div>}
+          {left && !left.isAll && !left.isUnanswered && <p className="mt-3 text-[13px] text-muted">Looking in all of them…</p>}
         </>
       )}
       <AskFirst question={question} />

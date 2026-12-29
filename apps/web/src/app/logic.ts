@@ -25,6 +25,12 @@ export function withoutFind(href: string) {
   return url.href;
 }
 
+/** Takes that out of the sign-in page's own address, as the service's window and its emails get the address too. */
+export function dropFind({ location, history }: { location: { href: string }; history: Pick<History, "state" | "replaceState"> }) {
+  const href = withoutFind(location.href);
+  if (href !== location.href) history.replaceState(history.state, "", href);
+}
+
 /** Where to go after signing in. Only this site's own paths: anything else opens the workspace. */
 export function afterSignIn(search: string) {
   const next = new URLSearchParams(search).get("next") || "";

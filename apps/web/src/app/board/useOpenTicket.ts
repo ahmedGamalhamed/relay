@@ -3,7 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { useLocation, useNavigate } from "react-router";
 import { workPath } from "../logic";
 import { passFocusTo } from "../parts";
-import { addressName, cardClick, hasRoom, isUnderneath, openedOn, withTicket } from "./open-ticket";
+import { addressName, cardClick, closeTicket, hasRoom, isUnderneathAsIs, openedOn, withTicket } from "./open-ticket";
+import { useBrowser } from "./useBrowser";
 import { whenNoDialog } from "./when-no-dialog";
 
 type Ticket = { id: string; number?: string | null };
@@ -26,6 +27,7 @@ export type OpenTicket = ReturnType<typeof useOpenTicket>;
 export function useOpenTicket() {
   const { pathname, search, hash, key, state } = useLocation();
   const navigate = useNavigate();
+  const browser = useBrowser();
   const ticket = new URLSearchParams(search).get("ticket") || null;
   const roomy = useSyncExternalStore(onResize, isRoomy);
   const [firstKey] = useState(key);
@@ -46,13 +48,11 @@ export function useOpenTicket() {
     close() {
       if (isClosing.current) return;
       isClosing.current = true;
-      const { search } = window.location;
-      if (isUnderneath(state, search)) void navigate(-1);
-      else void navigate({ pathname, search: withTicket(search, null), hash }, { replace: true });
+      closeTicket(browser);
     },
     toPage() {
       const { search } = window.location;
-      const isBelow = isUnderneath(state, search);
+      const isBelow = isUnderneathAsIs(state, search);
       if (!isBelow) void navigate({ pathname, search: withTicket(search, null), hash }, { replace: true });
       void navigate(workPath({ id: encodeURIComponent(ticket!) }), { replace: isBelow });
     },
