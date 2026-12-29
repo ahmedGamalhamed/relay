@@ -7,7 +7,7 @@ import { track } from "../../lib/analytics";
 import { startPrompt } from "../../lib/start-link";
 import { api, useWorkspace } from "../api";
 import { capitalize, readTicket, workPath, type BoardColumn } from "../logic";
-import { useMessage } from "../Message";
+import { beside, useMessage } from "../Message";
 import { Status } from "../parts";
 import type { Card as Ticket } from "../types";
 import { PriorityMark } from "./Card";
@@ -40,7 +40,7 @@ type Props = {
 };
 
 /** `isChosen` is only there in a list to pick one from. */
-type Item = { key: string; label: string; icon?: ReactNode; value?: string; opens?: MenuPage; isChosen?: boolean; run?: () => void };
+type Item = { key: string; label: string; icon?: ReactNode; value?: string; opens?: MenuPage; isChosen?: boolean; run?: () => void; isBack?: boolean };
 
 /** Safari only lets a page copy during the press, so text that is still loading is handed over as a promise. */
 async function copy(text: Promise<string>) {
@@ -64,10 +64,10 @@ export function CardMenu({ card, name, person, columns, column, start, at, onCol
   function copied(text: Promise<string>, what: string, then?: () => void) {
     void copy(text).then(
       () => {
-        say({ text: `Copied the ${what} of ${name}.` });
+        say(beside({ text: `Copied the ${what} of ${name}.` }));
         then?.();
       },
-      (cause) => say({ problem: `The ${what} of ${name} wasn't copied. ${cause?.name === "Error" ? cause.message : "Your browser didn't allow it."}` }),
+      (cause) => say(beside({ problem: `The ${what} of ${name} wasn't copied. ${cause?.name === "Error" ? cause.message : "Your browser didn't allow it."}` })),
     );
   }
   const promptOf = async () => {
@@ -92,9 +92,12 @@ export function CardMenu({ card, name, person, columns, column, start, at, onCol
     ],
     priority: PRIORITIES.map((one) => ({ key: one, label: capitalize(one), icon: <PriorityMark priority={one} />, isChosen: one === card.priority, run: () => onPriority(one) })),
   };
-  const items = lists[page];
+  // The keys go to it like to the others, and its row shows the list's name.
+  const back: Item = { key: "back", label: "Back", isBack: true };
+  const items = page !== "all" && start === "all" ? [back, ...lists[page]] : lists[page];
 
   function choose(item: Item) {
+    if (item.isBack) return goBack();
     if (item.opens) return setPage(item.opens);
     onClose();
     if (!item.isChosen) item.run!();
@@ -117,7 +120,7 @@ export function CardMenu({ card, name, person, columns, column, start, at, onCol
     };
     place();
     const first = page === "all" ? items.findIndex(({ key }) => key === from.current) : items.findIndex(({ isChosen }) => isChosen);
-    const row = rows()[Math.max(first, 0)];
+    const row = rows()[first < 0 ? items.findIndex(({ isBack }) => !isBack) : first];
     row?.focus({ preventScroll: true });
     row?.scrollIntoView({ block: "nearest" });
     window.addEventListener("resize", place);
@@ -136,7 +139,7 @@ export function CardMenu({ card, name, person, columns, column, start, at, onCol
       all.at(index % all.length)?.focus();
     };
     if (key === "ArrowDown") return go(now + 1);
-    if (key === "ArrowUp") return go(now - 1);
+    if (key === "ArrowUp") return go(Math.max(now, 0) - 1);
     if (key === "Home") return go(0);
     if (key === "End") return go(-1);
     if (key === "ArrowRight" && items[now]?.opens) return choose(items[now]);
@@ -151,7 +154,7 @@ export function CardMenu({ card, name, person, columns, column, start, at, onCol
     if (key.length !== 1 || key === " " || altKey) return;
     const last = typed.current;
     const isNew = event.timeStamp - last.at > 700;
-    const find = (letter: string) => findTyped(items.map(({ label }) => label), now, (isNew ? "" : last.text) + letter);
+    const find = (letter: string) => findTyped(items.map(({ label, isBack }) => (isBack ? "" : label)), now, (isNew ? "" : last.text) + letter);
     const place = nativeEvent.code.match(/^Key([A-Z])$/)?.[1].toLowerCase();
     // On a keyboard without Latin letters the English words are found by the key's place.
     const letter = find(key) < 0 && place && isLetter(nativeEvent, place) ? place : key;
@@ -170,15 +173,17 @@ export function CardMenu({ card, name, person, columns, column, start, at, onCol
       <div
         ref={box}
         role="menu"
+        // A press between the items leaves the keys working.
+        tabIndex={-1}
         aria-label={title ? `${title} of ${name}` : name}
         onKeyDown={onKeyDown}
         onContextMenu={(event) => event.preventDefault()}
-        className="fixed z-50 max-h-[min(26rem,calc(100dvh-1rem))] w-60 overflow-y-auto overscroll-contain rounded-xl border border-line bg-surface p-1 shadow-lift [scrollbar-color:rgb(255_255_255/0.18)_transparent] [scrollbar-width:thin]"
+        className="fixed z-50 outline-none max-h-[min(26rem,calc(100dvh-1rem))] w-60 overflow-y-auto overscroll-contain rounded-xl border border-line bg-surface p-1 shadow-lift [scrollbar-color:rgb(255_255_255/0.18)_transparent] [scrollbar-width:thin]"
       >
-        {title && (start === "all" ? (
-          <button type="button" role="menuitem" tabIndex={-1} aria-label="Back" onClick={goBack} className={`${row} mb-1 text-muted`}><ChevronLeft aria-hidden className="size-4 shrink-0" />{title}</button>
-        ) : <p aria-hidden className="px-2.5 pt-1.5 pb-1 text-[13px] text-faint">{title}</p>)}
-        {items.map((item, index) => (
+        {title && start !== "all" && <p aria-hidden className="px-2.5 pt-1.5 pb-1 text-[13px] text-faint">{title}</p>}
+        {items.map((item, index) => item.isBack ? (
+          <button key={item.key} type="button" data-item="" role="menuitem" tabIndex={-1} aria-label={item.label} onClick={goBack} className={`${row} mb-1 text-muted`}><ChevronLeft aria-hidden className="size-4 shrink-0" />{title}</button>
+        ) : (
           <button
             key={item.key}
             type="button"

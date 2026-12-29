@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { totalOf, withClosed, withList } from "../apps/web/src/app/board/closed.ts";
 import { dropAt, scrollSpeed } from "../apps/web/src/app/board/drop.ts";
-import { boardAction, findTyped, nextFocus, stillThere, type Action } from "../apps/web/src/app/board/keys.ts";
+import { boardAction, findTyped, isUndo, nextFocus, stillThere, type Action } from "../apps/web/src/app/board/keys.ts";
 import { askWords, keyMove, whereWords } from "../apps/web/src/app/board/moves.ts";
 import { neighbours, sortCards, staysPut } from "../apps/web/src/app/board/order.ts";
 import { notMoved, settled, withPending, type Pending } from "../apps/web/src/app/board/pending.ts";
@@ -117,6 +117,8 @@ test("what is said when changes aren't saved names each ticket once per reason",
   assert.equal(notMoved([{ number: "ENG-4", why: "Try again." }]), "ENG-4 wasn't moved. Try again.");
   assert.equal(notMoved([{ number: "ENG-4", why: "Try again." }, { number: "ENG-9", why: "Try again." }]), "ENG-4 and ENG-9 weren't moved. Try again.");
   assert.equal(notMoved([{ number: "ENG-4", why: "Try again." }, { number: "ENG-9", why: "Column not found" }]), "ENG-4 wasn't moved. Try again. ENG-9 wasn't moved. Column not found");
+  assert.equal(notMoved([{ number: "ENG-4", why: "Try again.", isUnsure: true }]), "ENG-4 may not have been moved. Try again.");
+  assert.equal(notMoved([{ number: "ENG-4", why: "Try again.", isUnsure: true }, { number: "ENG-9", why: "Try again.", isUnsure: true }]), "ENG-4 and ENG-9 may not have been moved. Try again.");
   assert.equal(notMoved([{ number: "ENG-4", why: "Try again.", not: "changed" }, { number: "ENG-4", why: "Try again." }]), "ENG-4 wasn't changed. Try again. ENG-4 wasn't moved. Try again.");
 });
 
@@ -303,6 +305,15 @@ test("every key in the spec's table", () => {
     ["?", { key: "?", code: "Slash", shiftKey: true }, "help"],
   ];
   for (const [name, keys, action] of table) assert.equal(boardAction(press(keys)), action, name);
+});
+
+test("Ctrl or Cmd with Z is Undo, by the letter that the keyboard types", () => {
+  assert.equal(isUndo(press({ key: "z", code: "KeyZ", ctrlKey: true })), true);
+  assert.equal(isUndo(press({ key: "Z", code: "KeyZ", metaKey: true })), true, "with Caps Lock");
+  assert.equal(isUndo(press({ key: "ئ", code: "KeyZ", ctrlKey: true })), true, "Arabic");
+  assert.equal(isUndo(press({ key: "z", code: "KeyW", ctrlKey: true })), true, "French");
+  assert.equal(isUndo(press({ key: "w", code: "KeyZ", ctrlKey: true })), false, "French");
+  for (const other of [{}, { ctrlKey: true, shiftKey: true }, { ctrlKey: true, altKey: true }]) assert.equal(isUndo(press({ key: "z", code: "KeyZ", ...other })), false);
 });
 
 test("Ctrl, Alt or Cmd with a letter is left to the browser", () => {

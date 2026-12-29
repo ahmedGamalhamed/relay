@@ -6,7 +6,8 @@ import type { Changed } from "../../lib/change-work.ts";
 import { columnOn, count, type BoardColumn } from "../logic.ts";
 import type { Message } from "../Message.tsx";
 import type { BoardData, Card } from "../types.ts";
-import { notMoved, settled, type NotMoved, type Pending } from "./pending.ts";
+import { neighbours } from "./order.ts";
+import { notMoved, settled, withPending, type NotMoved, type Pending } from "./pending.ts";
 
 /** What the server asks before a change of `many` tickets loses something. `from` is the column that the first one was in. */
 export type Question = { key: number; asks: Asks; many: number; from?: string; answer: (yes: boolean) => void };
@@ -28,6 +29,8 @@ type Step = Omit<Pending, "key" | "savedAt">;
 type Page = {
   /** The board as it is shown. */
   board: () => BoardData | null;
+  /** The board as the server last sent it, without the changes that are on their way. */
+  sent: () => BoardData | null;
   /** The status of any team's column. A board of statuses doesn't have those. */
   statusOf: (columnId: string) => WorkStatus | undefined;
   post: (path: "change" | "undo", body: unknown) => Promise<Changed>;
@@ -42,7 +45,36 @@ const STILL_NEWS = 10_000;
 const LEFT = "That would clear proof, and you left the board before saying yes to it.";
 const NONE: Changed = { done: [], failed: [] };
 
+/** A change that ended without an answer from the server. The next board shows whether it was saved. */
+type Lost = { key: number; steps: Step[]; before: BoardData; says: (done: string[]) => string; triage: boolean; closed: string[] };
+type Failure = NotMoved & { id: string; at: number; lost: Lost; again?: () => void };
+
 const isClosed = (column: BoardColumn | undefined) => column !== undefined && CLOSED_STATUSES.includes(column.status);
+
+/** Without a status there was no answer, and with these the server broke off, maybe after saving. */
+const isLost = (cause: unknown) => {
+  const { status } = cause as { status?: number };
+  return !status || status >= 500;
+};
+
+/** Whether a ticket is as this change wanted it. */
+function isSaved(id: string, { steps, before }: Lost, { columns, cards }: BoardData): boolean {
+  const { ids, at, change } = steps.find((step) => step.ids.includes(id))!;
+  const card = cards.find((one) => one.id === id);
+  // In another repo it can be on another board. Else a board leaves out only finished tickets that weren't changed lately.
+  if (!card) return change.repoId !== undefined;
+  const { columnId, status: _, updatedAt: __, ...fields } = change;
+  const column = columnOn(card, columns)?.id;
+  if (columnId && column !== columnId) return false;
+  if (Object.entries(fields).some(([name, value]) => name in card && card[name as keyof Card] !== value)) return false;
+  const old = before.cards.find((one) => one.id === id);
+  if (!at || (old && columnOn(old, before.columns)?.id !== column)) return true;
+  // Within its column only the place has changed. Others can have put a ticket on one side of it since.
+  const list = cards.filter((one) => columnOn(one, columns)?.id === column);
+  const now = neighbours(list, list.indexOf(card), new Set(ids));
+  if (!at.after && !at.before) return !now.after;
+  return Boolean((at.after && now.after === at.after) || (at.before && now.before === at.before));
+}
 
 /** What a wanted change does to the cards. */
 export function stepFor({ ids, at, columnId, status, agreed: _, ...fields }: Change, { columns, cards }: BoardData): Step {
@@ -53,12 +85,24 @@ export function stepFor({ ids, at, columnId, status, agreed: _, ...fields }: Cha
   return { ids, at, change: { ...fields, ...(to && { columnId: to.id, status: to.status }), ...(isEdited && { updatedAt: Date.now() }) } };
 }
 
+/** What to say and do once a change has ended. */
+type Ending = {
+  says: (done: string[]) => string;
+  not?: string;
+  back?: () => void;
+  /** For an Undo: what it sends, and whether that was sent before without an answer. */
+  undo?: Undo[];
+  isAgain?: boolean;
+};
+
 export function keepChanges(page: Page) {
   let state = NO_CHANGES;
   let last: Promise<unknown> = Promise.resolve();
   let lastKey = 0;
   let asked = 0;
-  let failures: (NotMoved & { id: string; at: number })[] = [];
+  let lastEnded = 0;
+  let failures: Failure[] = [];
+  let saved: { key: number; text: string; undo?: () => void; isSaid?: boolean } | null = null; // The newest one.
   let hasLeft = false;
 
   function draw(next: Partial<State>) {
@@ -95,44 +139,55 @@ export function keepChanges(page: Page) {
     };
   }
 
-  /** Says what was done, with the failures that are still news. */
-  function say(text?: string, undo?: () => void) {
+  /** Says what failed, and once nothing is on its way also what was saved last. Undo is only about the latest change. */
+  function say() {
+    const isLast = lastEnded === lastKey;
+    const done = isLast ? saved : null;
+    if (done) done.isSaid = true;
     const problem = notMoved(failures);
-    page.say(text || problem ? { ...(text && { text }), ...(problem && { problem, onDismiss: () => (failures = []) }), ...(undo && { undo }) } : null);
+    const undo = done ? done.undo : isLast ? failures.at(-1)?.again : undefined;
+    page.say(done || problem ? { ...(done && { text: done.text }), ...(problem && { problem, onDismiss: () => (failures = []) }), ...(undo && { undo }) } : null);
   }
 
   /** Shows the change, waits for the ones before it, saves it and says what came of it. */
-  function carryOut(steps: Step[], save: () => Promise<Changed | null>, { says, not, back }: { says: (done: string[]) => string; not?: string; back?: () => void }): Promise<Changed> {
+  function carryOut(steps: Step[], save: (key: number) => Promise<Changed | null>, { says, not, back, undo: undone, isAgain }: Ending): Promise<Changed> {
     const key = ++lastKey;
     const ids = steps.flatMap((step) => step.ids);
-    const cards = page.board()!.cards.filter(({ id }) => ids.includes(id));
+    const before = page.board()!;
+    const cards = before.cards.filter(({ id }) => ids.includes(id));
     const shown = show(key, steps);
+    if (saved?.isSaid) saved = null;
     // One that came in the middle of this person's drag has hardly been read.
     failures = failures.filter(({ id, at }) => !ids.includes(id) && performance.now() - at < STILL_NEWS);
     say();
 
     const mine = last.then(async () => {
       let result: Changed | null;
-      let isAnswered = true;
+      let hasNoAnswer = false;
       try {
-        result = await save();
+        result = await save(key);
       } catch (cause) {
         const why = cause instanceof Error ? cause.message : "Something went wrong. Try again.";
         result = { done: [], failed: cards.map(({ id, number, title }) => ({ id, number: number ?? title, why })) };
-        // Without a connection there is nothing to ask. The next refresh shows what became of it.
-        isAnswered = Boolean((cause as { status?: number }).status);
+        hasNoAnswer = isLost(cause);
       }
       const { done, failed, undo } = result ?? NONE;
+      lastEnded = key;
       shown.end(done);
       if (!done.length) back?.();
-      failures.push(...failed.map((one) => ({ ...one, not, at: performance.now() })));
-      // Undo and what was done are only about the latest change.
-      if (key === lastKey && done.length) say(says(done), undo && (() => takeBack(undo, back)));
-      else if (failed.length) say();
-      if (result && isAnswered) page.answered({ triage: shown.triage, closed: shown.closed });
+      if (done.length) saved = { key, text: says(done), undo: undo && (() => takeBack(undo, back)) };
+      const { triage, closed } = shown;
+      const lost: Lost = { key, steps, before, says, triage, closed };
+      // The first try of an Undo can have been saved after all, and then the server says that the ticket has changed since.
+      const isUnsure = hasNoAnswer || isAgain;
+      // Only those that weren't saved after all are sent again.
+      const again = undone && hasNoAnswer ? () => takeBack(undone.filter(({ id }) => failures.some((one) => one.id === id)), back, true) : undefined;
+      failures.push(...failed.map((one) => ({ ...one, not, isUnsure, at: performance.now(), lost, again })));
+      if (failed.length || (key === lastKey && saved && !saved.isSaid)) say();
+      if (result) page.answered({ triage, closed });
       return result ?? NONE;
     });
-    last = mine;
+    last = mine.catch(() => undefined); // The ones behind it are still sent.
     return mine;
   }
 
@@ -152,14 +207,18 @@ export function keepChanges(page: Page) {
    */
   function change(wanted: Change, { says, back }: Words): Promise<Changed> {
     const board = page.board()!;
-    const first = board.cards.find(({ id }) => wanted.ids.includes(id));
-    const from = first && columnOn(first, board.columns)?.name;
+    /** The column that the first ticket is in now. The changes ahead of this one have ended, and those behind it are still to come. */
+    const findFrom = (key: number) => {
+      const { cards, columns } = page.sent()!;
+      const first = withPending(cards, state.pending.filter((one) => one.key < key)).find(({ id }) => wanted.ids.includes(id));
+      return first && columnOn(first, columns)?.name;
+    };
     const moves = [wanted.columnId, wanted.status, wanted.at].some((value) => value !== undefined);
-    const save = async () => {
+    const save = async (key: number) => {
       let result = await page.post("change", { ...wanted, agreed: undefined });
       while (result.asks) {
         const { asks } = result;
-        const yes = await ask({ key: ++asked, asks, many: wanted.ids.length, from });
+        const yes = await ask({ key: ++asked, asks, many: wanted.ids.length, from: findFrom(key) });
         if (yes === null) return { done: [], failed: board.cards.filter(({ id }) => wanted.ids.includes(id)).map(({ id, number, title }) => ({ id, number: number ?? title, why: LEFT })) };
         if (!yes) return null;
         result = await page.post("change", { ...wanted, agreed: asks });
@@ -170,7 +229,7 @@ export function keepChanges(page: Page) {
   }
 
   /** Puts tickets back as they were before a change, each on its own, as they can come from different columns. */
-  function takeBack(undo: Undo[], back?: () => void) {
+  function takeBack(undo: Undo[], back?: () => void, isAgain = false) {
     const { columns, cards } = page.board()!;
     const steps = undo.map(({ id, before: { columnId, at, assigneeId, priority } }): Step => {
       const column = columns.find((one) => one.id === columnId) ?? columns.find((one) => one.id === page.statusOf(columnId ?? ""));
@@ -178,14 +237,25 @@ export function keepChanges(page: Page) {
     });
     const nameOf = (id: string) => cards.find((card) => card.id === id)?.number ?? "the ticket";
     const says = (done: string[]) => `Undid the change to ${done.length === 1 ? nameOf(done[0]) : count(done.length, "ticket")}.`;
-    void carryOut(steps, () => page.post("undo", { undo }), { says, not: "changed back" });
+    void carryOut(steps, () => page.post("undo", { undo }), { says, not: "changed back", undo, isAgain });
     back?.();
   }
 
   return {
     change,
-    /** The board shows an answer that was asked for at `askedAt`, by performance.now. */
-    shown(askedAt: number) {
+    /** The page shows this board, that was asked for at `askedAt`, by performance.now. */
+    shown(askedAt: number, board: BoardData) {
+      const known = failures.filter(({ isUnsure, at }) => isUnsure && at < askedAt);
+      const arrived = known.filter(({ id, lost }) => isSaved(id, lost, board));
+      for (const lost of new Set(arrived.map((one) => one.lost))) {
+        const { key, says, triage, closed } = lost;
+        if (!saved || saved.key < key) saved = { key, text: says(arrived.filter((one) => one.lost === lost).map(({ id }) => id)) };
+        page.answered({ triage, closed });
+      }
+      if (known.length) {
+        failures = failures.filter((one) => !arrived.includes(one)).map((one) => (known.includes(one) ? { ...one, isUnsure: false } : one));
+        say();
+      }
       const pending = settled(state.pending, askedAt);
       if (pending !== state.pending) draw({ pending });
     },

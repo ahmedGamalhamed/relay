@@ -22,6 +22,7 @@ function board(cards = ["a", "b", "c"].map((id) => card(id)), shared = true) {
   let dismiss: (() => void) | undefined;
   const changes = keepChanges({
     board: () => ({ columns, shared, cards: withPending(cards, state?.pending ?? []) }),
+    sent: () => ({ columns, shared, cards }),
     statusOf: (id) => ({ col_next: "next", col_active: "active" })[id] as any,
     post: (path, body) => new Promise((resolve, reject) => sent.push({ path, body, answer: (reply) => (resolve(reply as any), moment()), fail: (error) => (reject(error), moment()) })),
     draw: (next) => (state = next),
@@ -34,11 +35,15 @@ function board(cards = ["a", "b", "c"].map((id) => card(id)), shared = true) {
   });
   const shows = (columnId: string) => withPending(cards, state.pending).filter((one) => one.columnId === columnId).map(({ id }) => id).join(" ");
   const move = (id: string, columnId: string, words: any = {}) => changes.change({ ids: [id], columnId }, { says: `Moved ${id} to ${columnId}.`, ...words });
-  return { changes, sent, said, answered, shows, move, state: () => state, dismiss: () => dismiss?.() };
+  return { changes, sent, said, answered, shows, move, state: () => state, dismiss: () => dismiss?.(),
+    /** The board from the server, asked for after everything that happened so far. */
+    load: (cards: any[]) => changes.shown(performance.now() + 1, { columns, shared, cards }) };
 }
 const done = (...ids: string[]) => ({ done: ids, failed: [], undo: ids.map((id) => ({ id, updatedAt: 2, place: 1, before: { columnId: "next", at: {}, assigneeId: null, priority: null } })) });
 const refused = (id: string, why = "Column not found") => ({ done: [], failed: [{ id, number: id.toUpperCase(), why }] });
 const NOTHING = { verified: [], repo: [] };
+const failed = (message: string, status: number) => Object.assign(new Error(message), { status });
+const LOST = failed("Couldn't reach the server.", 0);
 
 test("changes show at once and are sent one after the other, however slow the first answer is", async () => {
   const { sent, shows, move } = board();
@@ -61,14 +66,14 @@ test("a first change that fails takes only its own card back, and the second is 
   const first = move("a", "active");
   const second = move("b", "active");
   await moment();
-  await sent[0].fail(new Error("Couldn't reach the server."));
+  await sent[0].fail(failed("You've been signed out.", 401));
   assert.deepEqual((await first).done, []);
   assert.deepEqual([shows("active"), shows("next"), sent.length], ["b", "a c", 2]);
-  assert.deepEqual(said.at(-1), { problem: "A wasn't moved. Couldn't reach the server." });
+  assert.deepEqual(said.at(-1), { problem: "A wasn't moved. You've been signed out." });
   await sent[1].answer(done("b"));
   assert.deepEqual((await second).done, ["b"]);
   const { undo, ...last } = said.at(-1);
-  assert.deepEqual(last, { text: "Moved b to active.", problem: "A wasn't moved. Couldn't reach the server." }, "what failed is still said");
+  assert.deepEqual(last, { text: "Moved b to active.", problem: "A wasn't moved. You've been signed out." }, "what failed is still said");
   assert.equal(typeof undo, "function");
 });
 
@@ -223,7 +228,156 @@ test("leaving the page: what waits is still sent, and an open question counts as
   await sent[1].answer(done("b"));
   await sent[2].answer(asks("C"));
   assert.deepEqual([state().question, sent.length], [null, 3], "nobody is there to ask");
-  assert.deepEqual(said.at(-1), { problem: "A and C weren't moved. That would clear proof, and you left the board before saying yes to it." });
+  const { undo: _, ...last } = said.at(-1);
+  assert.deepEqual(last, { text: "Moved b to active.", problem: "A and C weren't moved. That would clear proof, and you left the board before saying yes to it." });
+});
+
+test("a move whose answer was lost: first it may not have been saved, and then the board says whether it was", async () => {
+  const { sent, said, shows, move, load, answered } = board();
+  const back: string[] = [];
+  const saved = move("a", "active", { back: () => back.push("a") });
+  await moment();
+  await sent[0].fail(LOST);
+  assert.deepEqual((await saved).done, []);
+  assert.deepEqual([shows("active"), back], ["", ["a"]]);
+  assert.deepEqual(said.at(-1), { problem: "A may not have been moved. Couldn't reach the server." });
+  assert.equal(answered.length, 1, "the board is asked for again at once");
+  load([card("a", { status: "active", columnId: "active" }), card("b"), card("c")]);
+  assert.deepEqual(said.at(-1), { text: "Moved a to active." }, "the server gave nothing to undo it with");
+
+  void move("b", "active");
+  await moment();
+  await sent[1].fail(LOST);
+  load([card("a"), card("b"), card("c")]);
+  assert.deepEqual(said.at(-1), { problem: "B wasn't moved. Couldn't reach the server." });
+});
+
+test("a board that was asked for before the answer was lost proves nothing", async () => {
+  const { changes, sent, said, move, state } = board();
+  const before = performance.now();
+  void move("a", "active");
+  await moment();
+  await sent[0].fail(LOST);
+  changes.shown(before, { columns: [column("next"), column("active")] as any[], shared: true, cards: [card("a")] });
+  assert.match(said.at(-1).problem, /^A may not have been moved/);
+  assert.equal(state().pending.length, 0);
+});
+
+test("a lost move into a closed column has it counted again once it turns out to be saved", async () => {
+  const { sent, move, load, answered } = board();
+  void move("a", "released");
+  await moment();
+  await sent[0].fail(LOST);
+  load([card("a", { status: "released", columnId: "released" })]);
+  assert.deepEqual(answered.at(-1), { triage: false, closed: ["released"] });
+});
+
+test("a lost change of repo is known to be saved when it took the ticket off the board", async () => {
+  const { changes, sent, said, load } = board();
+  void changes.change({ ids: ["a"], repoId: "other" }, { says: "Changed the repo." });
+  await moment();
+  await sent[0].fail(LOST);
+  load([card("b"), card("c")]);
+  assert.deepEqual(said.at(-1), { text: "Changed the repo." });
+});
+
+test("a lost move to another place in a column is known by what is next to it, and a lost edit by its value", async () => {
+  const { changes, sent, said, load } = board();
+  void changes.change({ ids: ["a"], columnId: "next", at: { after: "b", before: "c" } }, { says: "Moved." });
+  await moment();
+  await sent[0].fail(LOST);
+  load(["a", "b", "c"].map((id) => card(id)));
+  assert.match(said.at(-1).problem, /^A wasn't moved/);
+  void changes.change({ ids: ["a"], columnId: "next", at: { after: "b", before: "c" } }, { says: "Moved." });
+  await moment();
+  await sent[1].fail(LOST);
+  load(["b", "a", "c"].map((id) => card(id)));
+  assert.deepEqual(said.at(-1), { text: "Moved." });
+  void changes.change({ ids: ["c"], columnId: "next", at: {} }, { says: "To the top." });
+  await moment();
+  await sent[2].fail(LOST);
+  load(["c", "a", "b"].map((id) => card(id)));
+  assert.deepEqual(said.at(-1), { text: "To the top." });
+  void changes.change({ ids: ["b"], assigneeId: "sam" }, { says: "Assigned." });
+  await moment();
+  await sent[3].fail(LOST);
+  load([card("b", { assigneeId: "sam" })]);
+  assert.deepEqual(said.at(-1), { text: "Assigned." });
+});
+
+test("an Undo whose answer was lost can be pressed again, for as long as it isn't known to be saved", async () => {
+  const { sent, said, move, load } = board([card("a", { status: "active", columnId: "active" })]);
+  void move("a", "blocked");
+  await moment();
+  await sent[0].answer(done("a"));
+  said.at(-1).undo();
+  await moment();
+  await sent[1].fail(LOST);
+  assert.equal(said.at(-1).problem, "A may not have been changed back. Couldn't reach the server.");
+  said.at(-1).undo();
+  await moment();
+  assert.deepEqual([sent[2].path, sent[2].body], ["undo", sent[1].body]);
+  // The first one had arrived, so to the server the ticket was changed since.
+  await sent[2].answer(refused("a", "Someone changed it since."));
+  load([card("a")]);
+  assert.deepEqual(said.at(-1), { text: "Undid the change to A." });
+});
+
+test("an Undo that the server refuses isn't offered again", async () => {
+  const { sent, said, move } = board();
+  void move("a", "active");
+  await moment();
+  await sent[0].answer(done("a"));
+  said.at(-1).undo();
+  await moment();
+  await sent[1].answer(refused("a", "Someone changed it since."));
+  assert.deepEqual(said.at(-1), { problem: "A wasn't changed back. Someone changed it since." });
+});
+
+test("a question names the column that the ticket is in, not one that it hasn't come to yet", async () => {
+  const { sent, move, state } = board([card("a", { status: "built", columnId: "built" })]);
+  void move("a", "blocked");
+  void move("a", "active");
+  await moment();
+  const asks = { ...NOTHING, verified: ["A"] };
+  await sent[0].answer({ done: [], failed: [], asks });
+  assert.equal(state().question!.from, "Built");
+  state().question!.answer(false);
+  await moment();
+  await sent[1].answer({ done: [], failed: [], asks });
+  assert.equal(state().question!.from, "Built", "the first move was cancelled");
+});
+
+test("a saved change is said, with its Undo, when the newer one comes to nothing", async () => {
+  const { sent, said, move, state } = board([card("a", { status: "built", columnId: "built" }), card("b")]);
+  void move("b", "active");
+  void move("a", "next");
+  await moment();
+  await sent[0].answer(done("b"));
+  assert.equal(said.at(-1), null);
+  await sent[1].answer({ done: [], failed: [], asks: { ...NOTHING, verified: ["A"] } });
+  state().question!.answer(false);
+  await moment();
+  const { undo, ...words } = said.at(-1);
+  assert.deepEqual([words, typeof undo], [{ text: "Moved b to active." }, "function"]);
+  // It was said, so it isn't said again when the next one is cancelled.
+  void move("a", "next");
+  await moment();
+  await sent[2].answer({ done: [], failed: [], asks: { ...NOTHING, verified: ["A"] } });
+  state().question!.answer(false);
+  await moment();
+  assert.equal(said.at(-1), null);
+});
+
+test("a fault on the page doesn't stop the changes behind it", async () => {
+  const { sent, move } = board();
+  const first = move("a", "active", { back: () => { throw new Error("No such card"); } });
+  void move("b", "active");
+  void first.catch(() => undefined);
+  await moment();
+  await sent[0].answer(refused("a"));
+  await assert.rejects(first, /No such card/);
+  assert.equal(sent.length, 2);
 });
 
 test("what goes into and out of a closed column counts until it is counted again", async () => {
@@ -249,13 +403,15 @@ test("against the real server, quick corrections all arrive in the order they we
   const { id } = await ticket("One");
   const said: any[] = [];
   let state: State | undefined;
+  let posted = 0;
   const base = (await send("board?team=SAM")).data;
   const changes = keepChanges({
     board: () => ({ ...base, cards: withPending(base.cards, state?.pending ?? []) }),
+    sent: () => base,
     statusOf: () => undefined,
-    // The first answers come last.
+    // The first request takes the longest.
     post: async (path, body) => {
-      await new Promise((done) => setTimeout(done, said.length ? 0 : 40));
+      await new Promise((done) => setTimeout(done, posted++ ? 0 : 40));
       return (await send(`work/${path}`, "POST", body)).data;
     },
     draw: (next) => (state = next),

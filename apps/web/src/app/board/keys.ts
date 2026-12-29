@@ -14,6 +14,9 @@ const isLatin = (key: string) => /^[a-z]$/i.test(key);
 /** Whether a key is this letter, on any keyboard. Another Latin layout keeps its own letters. */
 export const isLetter = ({ key, code }: Typed, letter: string) => (isLatin(key) ? key.toLowerCase() === letter : code === `Key${letter.toUpperCase()}`);
 
+/** Ctrl or Cmd with Z. */
+export const isUndo = (event: Press) => (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && isLetter(event, "z");
+
 const named: Record<string, Action> = {
   ArrowUp: "up",
   ArrowDown: "down",

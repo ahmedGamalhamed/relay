@@ -58,9 +58,9 @@ export function useWorkspace() {
 /**
  * Loads a screen's data, and loads it again after `refresh()`. The old data stays up meanwhile. With `live` it also
  * asks for changes by itself. `paused` holds new data back while the person is in the middle of something. `onShown`, always
- * the same function, hears when an answer is shown, and when (by `performance.now`) it was asked for.
+ * the same function, hears when (by `performance.now`) an answer that is shown was asked for, and what it is.
  */
-export function useApi<T>(path: string, { live = false, paused = false, onShown }: { live?: boolean; paused?: boolean; onShown?: (askedAt: number) => void } = {}) {
+export function useApi<T>(path: string, { live = false, paused = false, onShown }: { live?: boolean; paused?: boolean; onShown?: (askedAt: number, data: T) => void } = {}) {
   const version = useContext(WorkspaceContext)?.version ?? 0;
   const [state, setState] = useState<Loaded<T, ApiError>>({ path, data: null, error: null });
   const screen = useMemo(() => {
@@ -71,7 +71,7 @@ export function useApi<T>(path: string, { live = false, paused = false, onShown 
       refresh: live ? (signal) => timed(request<T>(path, { signal })) : undefined,
       show: ({ askedAt, data }) => {
         setState((old) => withData(old, path, data));
-        onShown?.(askedAt);
+        onShown?.(askedAt, data);
       },
       fail: (error) => setState((old) => ({ path, data: old.path === path ? old.data : null, error: error as ApiError })),
       visible: () => !document.hidden,

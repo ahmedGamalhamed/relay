@@ -12,6 +12,7 @@ const rows: [keys: string[][], what: string][] = [
   [[["Alt", "↑"], ["Alt", "↓"]], "Move the card one place"],
   [[["Alt", "Shift", "↑"], ["Alt", "Shift", "↓"]], "Move the card to the top or bottom"],
   [[["Shift", "←"], ["Shift", "→"]], "Move the card to the next column"],
+  [[["Ctrl", "Z"]], "Undo, while the message offers it"],
   [[["Escape"]], "Close what is open"],
   [[["C"]], "Capture work"],
   [[["?"]], "List these keys"],

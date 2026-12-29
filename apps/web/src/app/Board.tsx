@@ -109,7 +109,7 @@ export function Board({ board, closed, filter, repos, change, showMore, onBusy, 
   const isFiltered = Object.values(filter).some(Boolean);
   const hasOrder = (columnId: string) => shared && !closed[columnId];
 
-  const { run, go, end: endRun } = useKeyRun(({ id, columnId, at }) => {
+  const { run, go, endNow } = useKeyRun(({ id, columnId, at }) => {
     onBusy(false);
     const card = cards.find((one) => one.id === id);
     const list = lists.find(({ column }) => column.id === columnId);
@@ -137,7 +137,7 @@ export function Board({ board, closed, filter, repos, change, showMore, onBusy, 
     root,
     ordered: shared,
     onLift: (id) => {
-      endRun();
+      endNow();
       onBusy(true);
       setHeard(`Picked up ${nameOf(cards.find((card) => card.id === id)!)}.`);
     },
@@ -167,7 +167,7 @@ export function Board({ board, closed, filter, repos, change, showMore, onBusy, 
   const rows = shown.map((list) => list.cards.map(({ id }) => id));
   const { stop, follow, goTo, onFocus } = useCardFocus({ root, rows, columnOf: (id) => cards.find((card) => card.id === id)?.columnId, isMoving: run !== null });
 
-  const { menu, onMenu, closeMenu, onContextMenu, listsKeys, closeKeys } = useCardActions({ root, columns, cards, shown, rows, whole: all, hasOrder, isDragging: lifted !== null, onBusy, go, end: endRun, follow, goTo });
+  const { menu, onMenu, closeMenu, onContextMenu, listsKeys, closeKeys } = useCardActions({ root, columns, cards, shown, rows, whole: all, hasOrder, isDragging: lifted !== null, onBusy, go, endNow, follow, goTo });
   // Each step of a card that is moved by key.
   useEffect(() => {
     const list = run && lists.find(({ column }) => column.id === run.columnId);

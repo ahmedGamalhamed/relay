@@ -31,10 +31,11 @@ export function useBoard(page: Page, busy: boolean) {
   const sorted = useRef(false); // One of them took a ticket into or out of Triage, which the sidebar counts.
 
   // Changes go on after the board has left the page, so what they need is looked up when they need it.
-  const now = useRef<{ board: BoardData | null; statusOf: (id: string) => Card["status"] | undefined; answered: (change: { triage: boolean; closed: string[] }) => void }>(null!);
+  const now = useRef<{ board: BoardData | null; sent: BoardData | null; statusOf: (id: string) => Card["status"] | undefined; answered: (change: { triage: boolean; closed: string[] }) => void }>(null!);
   const [changes] = useState(() =>
     keepChanges({
       board: () => now.current.board,
+      sent: () => now.current.sent,
       statusOf: (id) => now.current.statusOf(id),
       post: (path, body) => api<Changed>(`work/${path}`, { method: "POST", body, signal: AbortSignal.timeout(SAVE_LIMIT) }),
       draw,
@@ -122,6 +123,7 @@ export function useBoard(page: Page, busy: boolean) {
 
   now.current = {
     board,
+    sent,
     statusOf: (id) => me.columns.find((column) => column.id === id)?.status,
     answered: ({ triage, closed }) => {
       if (hasLeft.current) return void refresh(); // The page that is open now can show the ticket too.

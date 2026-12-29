@@ -1,5 +1,6 @@
 // A move by keyboard. The card goes on moving while its key is held down, and is saved once, when the key comes up.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { Spot } from "./moves";
 
 export type Run = Spot & { id: string };
@@ -21,6 +22,10 @@ export function useKeyRun(onEnd: (run: Run) => void) {
     setRun(null);
     now.current.onEnd(run);
   }, []);
+  /** For what begins now and holds the board as it is: the card has to be where it was moved to by then. */
+  const endNow = useCallback(() => {
+    if (now.current.run) flushSync(end);
+  }, []);
   const go = useCallback((next: Run) => {
     clearTimeout(now.current.timer);
     now.current.run = next;
@@ -41,5 +46,5 @@ export function useKeyRun(onEnd: (run: Run) => void) {
     };
   }, []);
 
-  return { run, go, end };
+  return { run, go, endNow };
 }

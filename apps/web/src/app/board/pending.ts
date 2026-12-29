@@ -47,15 +47,15 @@ export function settled<T extends { savedAt?: number }>(list: T[], askedAt: numb
   return left.length === list.length ? list : left;
 }
 
-/** `not` is what it wasn't, when that isn't "moved". */
-export type NotMoved = { number: string; why: string; not?: string };
+/** `not` is what it wasn't, when that isn't "moved". `isUnsure`: the answer was lost, so it can have been saved. */
+export type NotMoved = { number: string; why: string; not?: string; isUnsure?: boolean };
 /** What to say of tickets that weren't moved. */
 export function notMoved(failed: NotMoved[]): string | null {
-  const reasonOf = ({ why, not = "moved" }: NotMoved) => `${not}. ${why}`;
+  const reasonOf = ({ why, not = "moved", isUnsure }: NotMoved) => `${isUnsure ? "may not have been " : ""}${not}. ${why}`;
   const words = [...new Set(failed.map(reasonOf))].map((reason) => {
     const numbers = [...new Set(failed.filter((one) => reasonOf(one) === reason).map(({ number }) => number))];
-    const names = numbers.length > 1 ? `${numbers.slice(0, -1).join(", ")} and ${numbers.at(-1)} weren't` : `${numbers[0]} wasn't`;
-    return `${names} ${reason}`;
+    const names = numbers.length > 1 ? `${numbers.slice(0, -1).join(", ")} and ${numbers.at(-1)}` : numbers[0];
+    return `${names} ${reason.startsWith("may ") ? "" : numbers.length > 1 ? "weren't " : "wasn't "}${reason}`;
   });
   return words.join(" ") || null;
 }

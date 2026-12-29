@@ -49,6 +49,8 @@ export function useCardFocus({ root, rows, columnOf, isMoving }: Options) {
     stop,
     /** Puts focus on a card once the page shows where it is now. */
     follow(id: string) {
+      const on = cardAt(document.activeElement);
+      if (on && on !== id) return; // The person has gone on to another card.
       setCurrent(id);
       setFollowing(id);
     },

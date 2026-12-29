@@ -8,7 +8,7 @@ import { keyMove, type List } from "./moves";
 import { cardAt, type useCardFocus } from "./useCardFocus";
 import type { useKeyRun } from "./useKeyRun";
 
-type Options = Pick<ReturnType<typeof useKeyRun>, "go" | "end"> & Pick<ReturnType<typeof useCardFocus>, "follow" | "goTo"> & {
+type Options = Pick<ReturnType<typeof useKeyRun>, "go" | "endNow"> & Pick<ReturnType<typeof useCardFocus>, "follow" | "goTo"> & {
   root: RefObject<HTMLElement | null>;
   columns: BoardColumn[];
   cards: Card[];
@@ -22,10 +22,10 @@ type Options = Pick<ReturnType<typeof useKeyRun>, "go" | "end"> & Pick<ReturnTyp
   onBusy: (busy: boolean) => void;
 };
 
-export function useCardActions({ root, columns, cards, shown, rows, whole, hasOrder, isDragging, onBusy, go, end, follow, goTo }: Options) {
+export function useCardActions({ root, columns, cards, shown, rows, whole, hasOrder, isDragging, onBusy, go, endNow, follow, goTo }: Options) {
   const [menu, setMenu] = useState<{ id: string; start: MenuPage; at: Anchor } | null>(null);
   const openMenu = useCallback((id: string, start: MenuPage, at: Anchor) => {
-    end();
+    endNow();
     onBusy(true);
     setMenu({ id, start, at });
   }, [onBusy]);
