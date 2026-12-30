@@ -21,6 +21,7 @@ import { boardColumns, boardError, boardPath, isMissing, SAME_PAGE, teamState, y
 import { CaptureDialog } from "../Overlays";
 import { Missing, PageHead, useGone, useKeptFocus, useMoved, WorkList } from "../parts";
 import type { Column, TeamAround, TriageData } from "../types";
+import { hasUnsaved } from "../unsaved";
 import { followUpActions, TriageOff } from "./lists";
 
 /** The sidebar and the forms take teams from `me`, which doesn't refresh by itself. Asks once for each change that this page shows. */
@@ -69,11 +70,11 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
   const isGone = isMissing(around.error) || isMissing(boardFailed);
   const goes = useGone(isGone, board !== null);
   const isElsewhere = useMoved() && isGone;
-  if (goes) return <Missing title="There's no board at this address"><p>It may be in another workspace.</p></Missing>;
+  if (goes && !adding) return <Missing title="There's no board at this address"><p>It may be in another workspace.</p></Missing>;
   if (!around.data || !board) return error ? <ErrorNote message={boardError(error)} retry={retry} /> : <Loading what="board" />;
   const { team } = around.data;
-  // Not while something is being typed: the new address opens the page anew.
-  if (team.key !== teamKey && !adding) return <ToKey path={boardPath(team)} />;
+  // Not while something is being typed: the new address opens the page anew. The old one still works.
+  if (team.key !== teamKey && !adding && !hasUnsaved()) return <ToKey path={boardPath(team)} />;
   return (
     <div className={fullScreen}>
       <PageHead title={me.teams.length > 1 ? team.name : "Board"}>
