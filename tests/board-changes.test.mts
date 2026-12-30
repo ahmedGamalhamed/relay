@@ -104,7 +104,7 @@ test("a question holds up what is behind it, and the shown answer is what was ag
   const asks = { ...NOTHING, verified: ["A"] };
   await sent[0].answer({ done: [], failed: [], asks });
   const { answer: _, key: __, ...question } = state().question!;
-  assert.deepEqual(question, { asks, many: 1, from: "Built" });
+  assert.deepEqual(question, { asks, many: 1, from: "Built", hadRepo: false });
   assert.deepEqual([shows("next"), sent.length], ["a", 1], "it stays at its new place meanwhile");
   state().question!.answer(true);
   await moment();
@@ -346,6 +346,22 @@ test("a question names the column that the ticket is in, not one that it hasn't 
   await moment();
   await sent[1].answer({ done: [], failed: [], asks });
   assert.equal(state().question!.from, "Built", "the first move was cancelled");
+});
+
+test("a question knows whether the ticket had a repo before this change", async () => {
+  const { changes, sent, state } = board([card("a", { status: "built", columnId: "built", repoId: null }), card("b", { status: "built", columnId: "built", repoId: "r1" })]);
+  const asks = { ...NOTHING, repo: ["A"] };
+  void changes.change({ ids: ["a"], repoId: "r1" }, { says: "" });
+  void changes.change({ ids: ["a"], repoId: "r2" }, { says: "" });
+  await moment();
+  await sent[0].answer({ done: [], failed: [], asks });
+  assert.equal(state().question!.hadRepo, false, "not the one that it shows already");
+  state().question!.answer(true);
+  await moment();
+  await sent[1].answer(done("a"));
+  await sent[2].answer({ done: [], failed: [], asks });
+  assert.equal(state().question!.hadRepo, true, "the first change gave it one");
+  state().question!.answer(false);
 });
 
 test("a saved change is said, with its Undo, when the newer one comes to nothing", async () => {

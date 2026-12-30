@@ -8,7 +8,6 @@ import { LogoMark } from "../components/ui/Logo";
 import { trackScreen, trackSignIn } from "../lib/analytics";
 import { siteName } from "../lib/site";
 import { api, useAction, WorkspaceContext, type ApiError } from "./api";
-import { warnOfUnsaved } from "./edits";
 import { forgetAll } from "./forget";
 import { boardPath, onScreen, opensCapture, readMe, teamGroups, yourTeams } from "./logic";
 import { filterAt, fromFilter } from "./board/filters";
@@ -19,6 +18,7 @@ import { OwnerNotice } from "./OwnerNotice";
 import { CaptureDialog, SearchDialog } from "./Overlays";
 import { RequestsNotice } from "./RequestsNotice";
 import type { Me } from "./types";
+import { warnOfUnsaved } from "./unsaved";
 
 const screens = [
   { to: "/app", label: "Home", icon: House },

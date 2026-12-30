@@ -9,8 +9,8 @@ import type { BoardData, Card } from "../types.ts";
 import { neighbours } from "./order.ts";
 import { notMoved, settled, withPending, type NotMoved, type Pending } from "./pending.ts";
 
-/** What the server asks before a change of `many` tickets loses something. `from` is the column that the first one was in. */
-export type Question = { key: number; asks: Asks; many: number; from?: string; answer: (yes: boolean) => void };
+/** What the server asks before a change of `many` tickets loses something. `from` is the column that the first one was in, and `hadRepo` whether it had a repo. */
+export type Question = { key: number; asks: Asks; many: number; from?: string; hadRepo: boolean; answer: (yes: boolean) => void };
 /** A ticket that a change took into or out of a closed column, until that column is counted again. */
 export type Crossing = { key: number; id: string; columnId: string; by: 1 | -1; savedAt?: number };
 export type State = { pending: Pending[]; crossings: Crossing[]; question: Question | null };
@@ -207,18 +207,18 @@ export function keepChanges(page: Page) {
    */
   function change(wanted: Change, { says, back }: Words): Promise<Changed> {
     const board = page.board()!;
-    /** The column that the first ticket is in now. The changes ahead of this one have ended, and those behind it are still to come. */
+    /** Where the first ticket is now. The changes ahead of this one have ended, and those behind it are still to come. */
     const findFrom = (key: number) => {
       const { cards, columns } = page.sent()!;
       const first = withPending(cards, state.pending.filter((one) => one.key < key)).find(({ id }) => wanted.ids.includes(id));
-      return first && columnOn(first, columns)?.name;
+      return { from: first && columnOn(first, columns)?.name, hadRepo: first?.repoId !== null };
     };
     const moves = [wanted.columnId, wanted.status, wanted.at].some((value) => value !== undefined);
     const save = async (key: number) => {
       let result = await page.post("change", { ...wanted, agreed: undefined });
       while (result.asks) {
         const { asks } = result;
-        const yes = await ask({ key: ++asked, asks, many: wanted.ids.length, from: findFrom(key) });
+        const yes = await ask({ key: ++asked, asks, many: wanted.ids.length, ...findFrom(key) });
         if (yes === null) return { done: [], failed: board.cards.filter(({ id }) => wanted.ids.includes(id)).map(({ id, number, title }) => ({ id, number: number ?? title, why: LEFT })) };
         if (!yes) return null;
         result = await page.post("change", { ...wanted, agreed: asks });

@@ -237,11 +237,15 @@ const VERDICTS = { verified: "Verified", unverified: "Unverified", none: "No pro
 export const verdictWords = ({ status, proof }: { status: string; proof?: string | null }) =>
   isDone(status) && proof !== undefined ? VERDICTS[readProof(proof)?.verdict ?? "none"] : null;
 
+/** What a ticket loses in another repo. `hadRepo`: it comes from one. */
+export const lostInRepo = (hadRepo: boolean) =>
+  hadRepo ? "Its proof and merge are from the old repo and won't count here." : "Its proof was given without this repo's checks and won't count here.";
+
 /** What to ask before a ticket goes to another repo, or to none. Null when it loses nothing. */
 export function repoWarning(item: { repoId: string | null; proof?: string | null; mergedAt?: unknown }, to: { requiredChecks: string[] } | null): string | null {
   const judged = (readProof(item.proof)?.verdict ?? "none") !== "none";
-  if (item.repoId !== null) return judged || item.mergedAt ? "Its proof and merge are from the old repo and won't count here." : null;
-  return judged && to?.requiredChecks.length ? "Its proof was given without this repo's checks and won't count here." : null;
+  if (item.repoId !== null) return judged || item.mergedAt ? lostInRepo(true) : null;
+  return judged && to?.requiredChecks.length ? lostInRepo(false) : null;
 }
 
 /**

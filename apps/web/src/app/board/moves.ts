@@ -1,6 +1,6 @@
 // Where a key moves a card, and the words for where cards are, what they lose and what was done.
 import type { Neighbours } from "../../lib/place.ts";
-import type { BoardColumn } from "../logic.ts";
+import { lostInRepo, type BoardColumn } from "../logic.ts";
 import type { Card } from "../types.ts";
 import type { Question } from "./changes.ts";
 import type { Action } from "./keys.ts";
@@ -43,11 +43,10 @@ export function whereWords({ column, cards, row }: List, index: number | null, m
 }
 
 /** What to ask before proof or a merge is lost. */
-export function askWords({ asks: { verified, repo }, many, from }: Pick<Question, "asks" | "many" | "from">): { title: string; text: string; yes: string } {
+export function askWords({ asks: { verified, repo }, many, from, hadRepo }: Omit<Question, "key" | "answer">): { title: string; text: string; yes: string } {
   if (many === 1) {
-    const fromOldRepo = "Its proof and merge are from the old repo and won't count here.";
-    if (verified.length) return { title: `Move ${verified[0]}${from ? ` out of ${from}` : ""}?`, text: repo.length ? fromOldRepo : "Its proof will be cleared.", yes: "Move it" };
-    return { title: `Change the repo of ${repo[0]}?`, text: fromOldRepo, yes: "Change repo" };
+    if (verified.length) return { title: `Move ${verified[0]}${from ? ` out of ${from}` : ""}?`, text: repo.length && hadRepo ? lostInRepo(true) : "Its proof will be cleared.", yes: "Move it" };
+    return { title: `Change the repo of ${repo[0]}?`, text: lostInRepo(hadRepo), yes: "Change repo" };
   }
   const have = (numbers: string[]) => `${numbers.length} of these ${numbers.length === 1 ? "has" : "have"}`;
   const text = [

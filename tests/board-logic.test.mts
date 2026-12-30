@@ -13,7 +13,7 @@ import { firstPrefs, forgetPrefs, keepPrefs, orderNames, prefsPage, readPrefs, t
 import { dropChange, inRows, movedWords, rowChange, rowsOf } from "../apps/web/src/app/board/rows.ts";
 import { keepSpot, spotAt } from "../apps/web/src/app/board/spots.ts";
 import { draftOf, forgetDrafts, onDraft } from "../apps/web/src/app/drafts.ts";
-import { agoInWords, boardError, cardName, initials, opensCapture, stateWords } from "../apps/web/src/app/logic.ts";
+import { agoInWords, boardError, cardName, initials, opensCapture, repoWarning, stateWords } from "../apps/web/src/app/logic.ts";
 import { samsTeams } from "./support/teams.mts";
 
 const MINUTE = 60_000;
@@ -445,7 +445,7 @@ test("where a card is, in words", () => {
 });
 
 test("the question before something is lost", () => {
-  const ask = (verified: string[], repo: string[], many: number, from?: string) => askWords({ asks: { verified, repo }, many, from });
+  const ask = (verified: string[], repo: string[], many: number, from?: string) => askWords({ asks: { verified, repo }, many, from, hadRepo: true });
   assert.deepEqual(ask(["ENG-36"], [], 1, "Built"), { title: "Move ENG-36 out of Built?", text: "Its proof will be cleared.", yes: "Move it" });
   assert.deepEqual(ask(["A-1", "A-2", "A-3"], [], 12, "Built"), { title: "Move 12 tickets?", text: "3 of these have proof that will be cleared.", yes: "Move them" });
   assert.equal(ask(["A-1"], [], 12, "Built").text, "1 of these has proof that will be cleared.");
@@ -455,11 +455,20 @@ test("the question before something is lost", () => {
 });
 
 test("a ticket that loses its proof and its repo is asked about once, for both", () => {
-  assert.deepEqual(askWords({ asks: { verified: ["ENG-36"], repo: ["ENG-36"] }, many: 1, from: "Built" }), {
+  assert.deepEqual(askWords({ asks: { verified: ["ENG-36"], repo: ["ENG-36"] }, many: 1, from: "Built", hadRepo: true }), {
     title: "Move ENG-36 out of Built?",
     text: "Its proof and merge are from the old repo and won't count here.",
     yes: "Move it",
   });
+});
+
+test("a ticket that had no repo isn't said to lose what is from an old one", () => {
+  const ask = (verified: string[], repo: string[]) => askWords({ asks: { verified, repo }, many: 1, from: "Built", hadRepo: false });
+  const text = repoWarning({ repoId: null, proof: '{"verdict":"verified"}' }, { requiredChecks: ["test"] });
+  assert.equal(text, "Its proof was given without this repo's checks and won't count here.");
+  assert.deepEqual(ask([], ["ENG-36"]), { title: "Change the repo of ENG-36?", text, yes: "Change repo" }, "the same as on the ticket");
+  assert.deepEqual(ask(["ENG-36"], ["ENG-36"]), { title: "Move ENG-36 out of Built?", text: "Its proof will be cleared.", yes: "Move it" });
+  assert.equal(ask(["ENG-36"], []).text, "Its proof will be cleared.");
 });
 
 // Rows
@@ -599,7 +608,21 @@ test("prefs for one page don't change another's, and a broken one falls back", (
   assert.deepEqual(readPrefs(mine, START).show, ["repo"]);
 });
 
-test("the prefs of the last pages are kept, and signing out leaves none", () => {
+test("a broken list of closed rows doesn't stop the next choice", () => {
+  const items = localItems();
+  const mine = prefsPage("usr_1", { team: "team_1" });
+  keepPrefs(mine, { layout: "list" });
+  const [key, text] = [...items][0];
+  for (const broken of [3, {}, true, "person:u2"]) {
+    items.set(key, text.replace(/\{.*\}/, JSON.stringify({ layout: "list", collapsed: broken })));
+    keepPrefs(mine, { rows: "person" });
+    assert.deepEqual(readPrefs(mine, START), { ...START, layout: "list", rows: "person" }, JSON.stringify(broken));
+    keepPrefs(mine, { collapsed: ["person:u2"] });
+    assert.deepEqual(readPrefs(mine, START).collapsed, ["person:u2"]);
+  }
+});
+
+test("the prefs of the last pages are kept", () => {
   const items = localItems();
   for (let i = 0; i < 80; i++) keepPrefs(prefsPage("usr_1", { repo: `r${i}` }), { layout: "list" });
   assert.equal(readPrefs(prefsPage("usr_1", { repo: "r79" }), START).layout, "list");
@@ -607,8 +630,20 @@ test("the prefs of the last pages are kept, and signing out leaves none", () => 
   assert.ok([...items.values()][0].length < 5000);
   keepPrefs(prefsPage("usr_1", { repo: "r79" }), { collapsed: Array.from({ length: 500 }, (_, i) => `person:u${i}`) });
   assert.equal(readPrefs(prefsPage("usr_1", { repo: "r79" }), START).collapsed.length, 100);
-  forgetPrefs();
-  assert.equal(items.size, 0);
+});
+
+test("signing out takes away the prefs of that account only", () => {
+  const items = localItems();
+  const pages = (user: string) => [prefsPage(user, { team: "team_1" }), prefsPage(user, { repo: "r1" })];
+  const layouts = (user: string) => pages(user).map((page) => readPrefs(page, START).layout);
+  const users = ["usr_1", "usr_2", "usr_10"];
+  for (const page of users.flatMap(pages)) keepPrefs(page, { layout: "list" });
+  forgetPrefs("usr_1");
+  assert.deepEqual(users.map(layouts), [["board", "board"], ["list", "list"], ["list", "list"]]);
+  assert.ok(![...items.values()].join().includes("usr_1/"));
+  forgetPrefs("usr_10");
+  forgetPrefs("usr_2");
+  assert.equal(items.size, 0, "nothing is left of nobody");
 });
 
 test("a browser that refuses storage has the first settings", () => {
@@ -618,7 +653,7 @@ test("a browser that refuses storage has the first settings", () => {
   const page = prefsPage("usr_1", { team: "team_1" });
   keepPrefs(page, { layout: "list" });
   assert.deepEqual(readPrefs(page, START), START);
-  forgetPrefs();
+  forgetPrefs("usr_1");
   for (const value of ["{", "null", "{}", '["x"]', '[["usr_1/team/team_1",null]]']) {
     withLocal(() => ({ getItem: () => value, setItem: () => assert.fail("full") }));
     assert.deepEqual(readPrefs(page, START), START, value);

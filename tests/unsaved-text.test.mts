@@ -4,10 +4,11 @@ import { newlyOpened } from "../apps/web/src/app/board/open-ticket.ts";
 import { forgetSpots, keepSpot, spotAt } from "../apps/web/src/app/board/spots.ts";
 import { whenNoDialog } from "../apps/web/src/app/board/when-no-dialog.ts";
 import { draftOf, forgetDrafts } from "../apps/web/src/app/drafts.ts";
-import { CHANGED, editOf, forgetEdits, hasUnsaved, REACHED, showsSaved, warnOfUnsaved, whyNot } from "../apps/web/src/app/edits.ts";
+import { CHANGED, editOf, forgetEdits, REACHED, showsSaved, whyNot } from "../apps/web/src/app/edits.ts";
 import { dropFind, withoutFind } from "../apps/web/src/app/logic.ts";
 import { beside, inPlace, isSavedNow, notSaved, stillNotSaved } from "../apps/web/src/app/messages.ts";
 import { watchPresses } from "../apps/web/src/app/presses.ts";
+import { hasUnsaved, warnOfUnsaved } from "../apps/web/src/app/unsaved.ts";
 
 const OFFLINE = "Couldn't reach the server.";
 const soon = () => new Promise((done) => setTimeout(done));

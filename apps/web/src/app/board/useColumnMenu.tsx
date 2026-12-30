@@ -2,17 +2,17 @@
 // that, a Triage that is off can't be shown, and no status loses its last column here, as nothing is deleted.
 import { COLUMN_NAMES } from "@relay/shared";
 import { Eye, EyeOff, Pencil, Plus } from "lucide-react";
-import { useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
-import { flushSync } from "react-dom";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { Field, Input } from "../../components/ui/controls";
 import { api, useWorkspace } from "../api";
 import FormDialog from "../FormDialog";
 import type { BoardColumn } from "../logic";
 import { useMessage } from "../Message";
-import { beside } from "../messages";
+import { beside, isSavedNow, notSaved } from "../messages";
 import type { Column } from "../types";
 import type { Heads, HeadState } from "./ColumnHead";
 import { Menu, type Anchor, type Item } from "./Menu";
+import { onRename, openNames, renameOf, type RenamePage } from "./renames";
 
 type Options = {
   root: RefObject<HTMLElement | null>;
@@ -31,7 +31,7 @@ export function useColumnMenu({ root, columns, teamId, onAdd, onBusy, setOpened 
   const { refresh } = useWorkspace();
   const say = useMessage();
   const [menu, setMenu] = useState<{ id: string; at: Anchor } | null>(null);
-  const [renaming, setRenaming] = useState<string | null>(null);
+  const open = useSyncExternalStore(onRename, openNames);
   const [before, setBefore] = useState<BoardColumn | null>(null); // The one that a new column goes after.
   const [turned, setTurned] = useState<{ id: string; hidden: boolean } | null>(null); // Until the board shows it.
   const buttonOf = (id: string) => root.current?.querySelector<HTMLElement>(`[data-column-menu="${CSS.escape(id)}"]`);
@@ -43,15 +43,14 @@ export function useColumnMenu({ root, columns, teamId, onAdd, onBusy, setOpened 
       onBusy(true);
       setMenu({ id: column.id, at: { right, top, bottom } });
     },
-    async onRename({ id }: BoardColumn, name: string) {
-      await api(`columns/${id}`, { method: "PATCH", body: { name } });
-      await refresh();
-    },
-    onRenamed({ id }: BoardColumn) {
-      const isIn = document.activeElement?.matches("[data-renames]"); // Someone who went on to something else stays there.
-      flushSync(() => setRenaming(null));
-      if (isIn) buttonOf(id)?.focus();
-    },
+    pageOf: ({ id }: BoardColumn): RenamePage => ({
+      async save(name) {
+        await api(`columns/${id}`, { method: "PATCH", body: { name } });
+        await refresh();
+      },
+      onFailed: (text) => say(notSaved(`name ${id}`, text)),
+      onFine: () => say(isSavedNow(`name ${id}`)),
+    }),
   };
   const now = useRef(actions);
   now.current = actions;
@@ -59,12 +58,13 @@ export function useColumnMenu({ root, columns, teamId, onAdd, onBusy, setOpened 
   const heads = useMemo<Heads>(
     () => ({
       onAdd: (column) => now.current.onAdd(column),
-      onRename: (column, name) => now.current.onRename(column, name),
-      onRenamed: (column) => now.current.onRenamed(column),
+      pageOf: (column) => now.current.pageOf(column),
       ...(canChange && { onMenu: (column: BoardColumn, button: HTMLElement) => now.current.onMenu(column, button) }),
     }),
     [canChange],
   );
+
+  useEffect(() => columns.forEach((column) => renameOf(column.id).arrived(column.name, now.current.pageOf(column))), [columns]);
 
   async function turn({ id, name }: BoardColumn, hidden: boolean) {
     try {
@@ -75,6 +75,10 @@ export function useColumnMenu({ root, columns, teamId, onAdd, onBusy, setOpened 
     setTurned({ id, hidden });
     say(beside({ text: hidden ? `${name} is hidden for everyone.` : `${name} shows for everyone.` }));
     await refresh();
+  }
+  function rename(column: BoardColumn) {
+    renameOf(column.id).open(column.name);
+    actions.pageOf(column).onFine(); // The field says it now.
   }
   // Its button goes with a column that gets hidden, and then its name under "Hidden" has the focus.
   useLayoutEffect(() => {
@@ -94,13 +98,13 @@ export function useColumnMenu({ root, columns, teamId, onAdd, onBusy, setOpened 
   const items: Item<never>[] = column
     ? [
         ...(column.off ? [] : [{ key: "hide", label: column.hidden ? "Show for everyone" : "Hide for everyone", icon: column.hidden ? <Eye className="size-4" /> : <EyeOff className="size-4" />, run: () => void turn(column, !column.hidden) }]),
-        { key: "rename", label: "Rename", icon: <Pencil className="size-4" />, run: () => setRenaming(column.id) },
+        { key: "rename", label: "Rename", icon: <Pencil className="size-4" />, run: () => rename(column) },
         ...(column.off ? [] : [{ key: "add", label: "Add column after", icon: <Plus className="size-4" />, run: () => setBefore(column) }]),
       ]
     : [];
   return {
     heads,
-    stateOf: (id: string): HeadState => (renaming === id ? "renaming" : menu?.id === id ? "menu" : null),
+    stateOf: (id: string): HeadState => (open.split(" ").includes(id) ? "renaming" : menu?.id === id ? "menu" : null),
     /** The menu or the dialog, when one is open. */
     opened: (
       <>

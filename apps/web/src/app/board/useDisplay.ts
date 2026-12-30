@@ -1,5 +1,5 @@
 // How the person wants to see this board, on the page.
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { fittingPrefs, firstPrefs, keepPrefs, keptPrefs, type Prefs } from "./prefs";
 
 type Options = {
@@ -13,6 +13,7 @@ type Options = {
   onLayout?: () => void;
 };
 
+/** The same object until a setting changes, as a board is drawn again for a new one. */
 export type Display = ReturnType<typeof useDisplay>;
 
 export function useDisplay({ page, shared, manyRepos, asList = false, onLayout }: Options) {
@@ -24,12 +25,15 @@ export function useDisplay({ page, shared, manyRepos, asList = false, onLayout }
     const own = fittingPrefs(kept, firstPrefs({ shared, manyRepos }));
     return asList ? { ...own, layout: "list" as const } : own;
   }, [kept, shared, manyRepos, asList]);
-  return {
-    prefs,
-    change(change: Partial<Prefs>) {
+  const chosen = useRef(onLayout);
+  chosen.current = onLayout;
+  const change = useCallback(
+    (change: Partial<Prefs>) => {
       if (page !== null) keepPrefs(page, change);
       setKept((now) => ({ page, kept: { ...now.kept, ...change } }));
-      if (change.layout) onLayout?.();
+      if (change.layout) chosen.current?.();
     },
-  };
+    [page],
+  );
+  return useMemo(() => ({ prefs, change }), [prefs, change]);
 }

@@ -50,19 +50,7 @@ export function forgetEdits() {
 
 /** Typed, or on its way. */
 const isUnsaved = ({ text, base, isSending }: Edit) => text !== base || isSending;
-export const hasUnsaved = () => [...edits.values()].some(isUnsaved);
-
-/** Has the browser ask before the tab goes, only while something would be lost with it. */
-export function warnOfUnsaved(tab: EventTarget) {
-  const stay = (event: Event) => event.preventDefault();
-  const look = () => (hasUnsaved() ? tab.addEventListener("beforeunload", stay) : tab.removeEventListener("beforeunload", stay));
-  look();
-  const stop = onEdit(look);
-  return () => {
-    stop();
-    tab.removeEventListener("beforeunload", stay);
-  };
-}
+export const hasUnsavedEdits = () => [...edits.values()].some(isUnsaved);
 
 /** Whether the person has to see what is saved now, to choose between that and their own. */
 export const showsSaved = ({ problem, server, base }: Edit) => problem !== null && (server !== base || problem === REACHED);

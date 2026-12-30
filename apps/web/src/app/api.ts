@@ -1,8 +1,8 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { keepLoaded, withData, type Loaded } from "./live";
-import { hasUnsaved } from "./edits";
 import { errorText, signInPath } from "./logic";
 import type { Me } from "./types";
+import { hasUnsaved } from "./unsaved";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -32,7 +32,7 @@ export async function request<T>(path: string, { method = "GET", body, signal }:
 
 /**
  * The same, for signed-in screens. When the session has ended, loading a screen goes to sign-in and comes back.
- * Saving doesn't, and neither does loading while details aren't saved, because leaving the page would lose what was typed.
+ * Saving doesn't, and neither does loading while a text isn't saved, because leaving the page would lose what was typed.
  */
 export async function api<T>(path: string, options: Options = {}): Promise<T> {
   try {

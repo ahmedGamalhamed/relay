@@ -36,6 +36,7 @@ export default function RepoScreen() {
   if (issues) return <Navigate replace state={state} to={pathname + issues + hash} />;
   const list = fromListTab(search);
   if (list !== null && listOf !== slug) setListOf(slug);
+  if (list === null && listOf !== null && listOf !== slug) setListOf(null); // Coming back to that repo later doesn't ask for it again.
   if (list !== null) return <Navigate replace state={state} to={pathname + list + hash} />;
   return <RepoView key={slug} slug={slug} asList={listOf === slug} onLayout={() => setListOf(null)} />;
 }

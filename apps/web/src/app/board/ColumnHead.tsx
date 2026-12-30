@@ -1,18 +1,17 @@
 import { Ellipsis, Plus } from "lucide-react";
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
 import { Input } from "../../components/ui/controls";
 import type { BoardColumn } from "../logic";
 import { Status } from "../parts";
+import { onRename, renameOf, type RenamePage } from "./renames";
 
 /** What the heads of all columns need. The same object until something in it changes. */
 export type Heads = {
   onAdd: (column: BoardColumn) => void;
   /** Opens the column's own menu. Only where the columns are one team's. */
   onMenu?: (column: BoardColumn, button: HTMLElement) => void;
-  /** Saves a new name. Throws when that didn't work. */
-  onRename: (column: BoardColumn, name: string) => Promise<unknown>;
-  /** The person is done with the name, whether it changed or not. */
-  onRenamed: (column: BoardColumn) => void;
+  /** What a new name of a column needs from the page. */
+  pageOf: (column: BoardColumn) => RenamePage;
 };
 export type HeadState = "menu" | "renaming" | null;
 
@@ -27,13 +26,21 @@ type Props = {
 const tool = "flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-faint transition-colors hover:bg-raised hover:text-fg focus-visible:-outline-offset-2 md:size-8 any-pointer-coarse:size-11";
 
 /** A column's name, which stays while its cards scroll. */
-export function ColumnHead({ column, many, heads: { onAdd, onMenu, onRename, onRenamed }, state }: Props) {
-  if (state === "renaming") return <Rename column={column} onRename={onRename} onRenamed={onRenamed} />;
+export function ColumnHead({ column, many, heads: { onAdd, onMenu, pageOf }, state }: Props) {
+  const button = useRef<HTMLButtonElement>(null);
+  const hadFocus = useRef(false); // The field had it when it went. Someone who went on to something else stays there.
+  const isRenaming = state === "renaming";
+  useLayoutEffect(() => {
+    if (!isRenaming && hadFocus.current) button.current?.focus();
+    hadFocus.current = false;
+  }, [isRenaming]);
+  if (isRenaming) return <Rename column={column} pageOf={pageOf} hadFocus={hadFocus} />;
   return (
     <div className="flex items-center py-1 pr-1 pl-3.5">
       <h2 className="mr-auto flex min-w-0 items-baseline gap-2 font-medium"><Status status={column.status} label={column.name} /><span className="shrink-0 text-[13px] font-normal text-faint">{many}</span></h2>
       {onMenu && (
         <button
+          ref={button}
           type="button"
           data-column-menu={column.id}
           aria-label={`Actions for the column ${column.name}`}
@@ -55,36 +62,25 @@ export function ColumnHead({ column, many, heads: { onAdd, onMenu, onRename, onR
 }
 
 /** Enter, or leaving the field, saves the name. Escape keeps the old one, and so does an empty field. */
-function Rename({ column, onRename, onRenamed }: { column: BoardColumn } & Pick<Heads, "onRename" | "onRenamed">) {
-  const [name, setName] = useState(column.name);
-  const [error, setError] = useState<string | null>(null);
-  const [isSaving, setIsSaving] = useState(false);
-  const isOver = useRef(false); // The field also loses focus when it goes.
-  const tried = useRef(column.name);
-
-  function end() {
-    isOver.current = true;
-    onRenamed(column);
-  }
-  async function save() {
-    const wanted = name.trim();
-    if (isOver.current || isSaving) return;
-    if (!wanted || wanted === column.name) return end();
-    tried.current = name;
-    setIsSaving(true);
-    setError(null);
-    try {
-      await onRename(column, wanted);
-      end();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Something went wrong. Try again.");
-      setIsSaving(false);
-    }
-  }
+function Rename({ column, pageOf, hadFocus }: { column: BoardColumn; pageOf: Heads["pageOf"]; hadFocus: RefObject<boolean> }) {
+  const rename = renameOf(column.id);
+  const now = useSyncExternalStore(onRename, rename.get);
+  const field = useRef<HTMLInputElement>(null);
+  const page = pageOf(column);
+  const { name, why, isSaving } = now ?? { name: column.name, why: null, isSaving: false };
+  useLayoutEffect(() => {
+    const input = field.current!;
+    rename.shown();
+    if (rename.get()?.isFocused) input.focus();
+    return () => {
+      hadFocus.current = document.activeElement === input;
+      rename.gone(page);
+    };
+  }, []);
   function onKeyDown(event: KeyboardEvent) {
     if (event.nativeEvent.isComposing) return;
-    if (event.key === "Enter") void save();
-    else if (event.key === "Escape") isSaving || end();
+    if (event.key === "Enter") rename.enter(page);
+    else if (event.key === "Escape") rename.cancel(page);
     else return;
     event.preventDefault();
     event.stopPropagation(); // Or the ticket beside the board closes.
@@ -92,21 +88,23 @@ function Rename({ column, onRename, onRenamed }: { column: BoardColumn } & Pick<
   return (
     <div className="px-1.5 py-1">
       <Input
-        autoFocus
+        ref={field}
         data-renames=""
         aria-label={`Name of the column ${column.name}`}
-        aria-invalid={error !== null}
+        aria-invalid={why !== null}
         maxLength={100}
         value={name}
         readOnly={isSaving}
-        onFocus={(event) => event.target.select()}
-        onChange={(event) => setName(event.target.value)}
+        onFocus={(event) => {
+          rename.focus();
+          if (name === column.name) event.target.select(); // Or the next letter would take away what was typed.
+        }}
+        onChange={(event) => rename.type(event.target.value)}
         onKeyDown={onKeyDown}
-        // What was refused isn't sent again as it is.
-        onBlur={() => (error === null || name !== tried.current) && void save()}
+        onBlur={() => rename.leave(page)}
         className="px-2 max-md:min-h-11 md:min-h-8"
       />
-      {error && <p role="alert" className="px-1 pt-1.5 pb-1 text-[13px] text-bad">{error}</p>}
+      {why && <p role="alert" className="px-1 pt-1.5 pb-1 text-[13px] text-bad">{why}</p>}
     </div>
   );
 }

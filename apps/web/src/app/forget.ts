@@ -1,3 +1,4 @@
+import { forgetNames } from "./board/renames";
 import { forgetSpots } from "./board/spots";
 import { forgetDrafts } from "./drafts";
 import { forgetEdits } from "./edits";
@@ -6,5 +7,6 @@ import { forgetEdits } from "./edits";
 export function forgetAll() {
   forgetDrafts();
   forgetEdits();
+  forgetNames();
   forgetSpots();
 }

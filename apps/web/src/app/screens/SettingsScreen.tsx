@@ -23,7 +23,7 @@ export default function SettingsScreen() {
     run(async () => {
       await api("auth/logout", { method: "POST" });
       forgetAll();
-      forgetPrefs();
+      forgetPrefs(me.user.id);
       location.assign("/");
     });
   return (

@@ -22,8 +22,9 @@ const KEY = "board-display";
 const MOST_PAGES = 50;
 const MOST_ROWS = 100;
 
+const prefsOf = (userId: string) => `${userId}/`;
 /** Whose page this is, and which one, by their ids. So another account on this computer has its own. */
-export const prefsPage = (userId: string, page: { team: string } | { repo: string }) => ("team" in page ? `${userId}/team/${page.team}` : `${userId}/repo/${page.repo}`);
+export const prefsPage = (userId: string, page: { team: string } | { repo: string }) => prefsOf(userId) + ("team" in page ? `team/${page.team}` : `repo/${page.repo}`);
 
 /** `shared`: the board has its team's order. */
 export const firstPrefs = ({ shared, manyRepos }: { shared: boolean; manyRepos: boolean }): Prefs => ({
@@ -64,9 +65,9 @@ export const readPrefs = (page: string, defaults: Prefs): Prefs => fittingPrefs(
 /** Adds to what was chosen for a page. */
 export function keepPrefs(page: string, change: Partial<Prefs>) {
   const all = readAll();
-  const kept = { ...all.find(([one]) => one === page)?.[1], ...change };
+  const kept: Partial<Prefs> = { ...all.find(([one]) => one === page)?.[1], ...change };
   // The rows that were closed last. A person who left never comes back to be opened again.
-  if (kept.collapsed) kept.collapsed = kept.collapsed.slice(-MOST_ROWS);
+  if (Array.isArray(kept.collapsed)) kept.collapsed = kept.collapsed.slice(-MOST_ROWS);
   try {
     localStorage.setItem(KEY, JSON.stringify([[page, kept], ...all.filter(([one]) => one !== page)].slice(0, MOST_PAGES)));
   } catch {
@@ -74,10 +75,12 @@ export function keepPrefs(page: string, change: Partial<Prefs>) {
   }
 }
 
-/** For signing out. */
-export function forgetPrefs() {
+/** For signing out. Another account in this browser keeps its own. */
+export function forgetPrefs(userId: string) {
+  const others = readAll().filter(([page]) => typeof page === "string" && !page.startsWith(prefsOf(userId)));
   try {
-    localStorage.removeItem(KEY);
+    if (others.length) localStorage.setItem(KEY, JSON.stringify(others));
+    else localStorage.removeItem(KEY);
   } catch {
     // Refused, so there is nothing in it.
   }
