@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { newlyOpened } from "../apps/web/src/app/board/open-ticket.ts";
-import { forgetSpots, keepSpot, spotAt } from "../apps/web/src/app/board/spots.ts";
+import { keepSpot, spotAt } from "../apps/web/src/app/board/spots.ts";
 import { whenNoDialog } from "../apps/web/src/app/board/when-no-dialog.ts";
 import { boxOf } from "../apps/web/src/app/board/new-tickets.ts";
 import { renameOf } from "../apps/web/src/app/board/renames.ts";
-import { forgetWiped } from "../apps/web/src/app/forget.ts";
+import { forgetAll, forgetWiped } from "../apps/web/src/app/forget.ts";
 import { draftOf, forgetDrafts } from "../apps/web/src/app/drafts.ts";
 import { CHANGED, editOf, forgetEdits, REACHED, showsSaved, whyNot } from "../apps/web/src/app/edits.ts";
 import { dropFind, withoutFind } from "../apps/web/src/app/logic.ts";
@@ -662,11 +662,12 @@ test("wiping the workspace lets go of what was typed for it, and the page goes o
 });
 
 // Last: the page is over after this.
-test("signing out leaves no board's place, also when the page is left after it", () => {
+test("signing out, switching and joining leave no board's place and no typed text, also when the page is left after it", () => {
   useStorage();
   keepSpot("/app/team/ENG?find=secret", spot);
   assert.deepEqual(spotAt("/app/team/ENG?find=secret"), spot);
-  forgetSpots();
+  draftOf("wrk_left").set("A comment");
+  forgetAll();
   keepSpot("/app/team/ENG?find=secret", spot);
-  assert.equal(items.size, 0);
+  assert.deepEqual([items.size, draftOf("wrk_left").get()], [0, ""]);
 });

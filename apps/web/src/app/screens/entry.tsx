@@ -7,6 +7,7 @@ import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { Logo } from "../../components/ui/Logo";
 import { ApiError, request, useAction, useApi } from "../api";
 import { createAccount, NeedsVerification, resendVerification, resetPassword, signInWithGoogle, signInWithPassword, type FirebaseSettings } from "../firebase";
+import { forgetAll } from "../forget";
 import { afterSignIn } from "../logic";
 import { usePageTitle } from "../parts";
 
@@ -224,6 +225,7 @@ export function InviteScreen() {
   const join = () =>
     accept.run(async () => {
       await request(`invites/${token}/accept`, { method: "POST" });
+      forgetAll(); // The tab may have had another workspace open before.
       location.assign("/app");
     });
   return (

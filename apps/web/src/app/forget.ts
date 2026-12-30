@@ -11,7 +11,7 @@ function forgetTyped() {
   forgetTitles();
 }
 
-/** When someone signs out or changes the workspace: nothing that they typed or looked at stays in this tab. */
+/** When someone signs out, or changes the workspace or joins one: nothing that they typed or looked at stays in this tab. */
 export function forgetAll() {
   forgetTyped();
   forgetSpots();

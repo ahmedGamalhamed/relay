@@ -406,6 +406,26 @@ test("the privacy page says what the app keeps in the browser, and what takes it
   for (const file of using) assert.ok(told.includes(file.replaceAll("\\", "/")), `${file} keeps something in the browser that the policy may not name`);
 });
 
+test("everything that signs out or changes the workspace lets go of what the tab kept", () => {
+  // Every route that writes the session's cookie, so that a new one has to be added here.
+  const routes = repo("apps/web/src/lib/api.ts").split(/\n  if \((?=route)/).filter((route) => /(?:create|clear)SessionCookie\(/.test(route));
+  const names = routes.map((route) => [...route.split("\n")[0].matchAll(/"([a-z/-]+)"/g)].map(([, name]) => name).join(" "));
+  // Signing in keeps it: after a session that ended, the same person comes back to the same place.
+  assert.deepEqual(names, ["auth/dev", "auth/firebase", "auth/github/callback", "auth/logout", "invites/ /accept", "workspaces/switch"]);
+  const calls: [file: string, call: string, forget: string][] = [
+    ["screens/SettingsScreen.tsx", 'api("auth/logout"', "forgetAll();"],
+    ["Shell.tsx", 'api("workspaces/switch"', "forgetAll();"],
+    ["screens/entry.tsx", "request(`invites/${token}/accept`", "forgetAll();"],
+    // The page and the session stay after this one, but not what was typed for the old tickets.
+    ["screens/SettingsScreen.tsx", 'api("workspace/wipe"', "forgetWiped();"],
+  ];
+  for (const [file, call, forget] of calls) {
+    const after = repo(`apps/web/src/app/${file}`).split(call);
+    assert.equal(after.length, 2, `${call} is in ${file} once`);
+    assert.ok(after[1].split("\n")[1].trim().startsWith(forget), `${call} is followed by ${forget}`);
+  }
+});
+
 test("no text says that a verdict is about the code as it is now", () => {
   for (const file of ["README.md", ".claude-plugin/marketplace.json", "packages/agent-plugin/.claude-plugin/plugin.json", "apps/web/src/lib/commands.ts", "apps/web/src/app/screens/ConnectScreen.tsx", "apps/web/src/components/site/DocsPage.tsx"]) {
     assert.doesNotMatch(repo(file), /passed on the current code/, file);
