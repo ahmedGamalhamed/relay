@@ -73,23 +73,25 @@ export function useKnownColumns(items: { columnId?: string | null }[] | undefine
 }
 
 /**
- * Someone deleted what the page shows. The sidebar can still have it, as `me` doesn't refresh by itself. Gives whether the page
- * goes. When it `isShown` and something typed would go with it, it stays until that is saved or discarded.
+ * What the page shows isn't found any more: someone deleted it, or another tab changed the workspace. The sidebar can still have
+ * it, as `me` doesn't refresh by itself. Nor does it when the page is found again. Gives whether the page goes. When it `isShown`
+ * and something typed would go with it, it stays until that is saved or discarded.
  */
 export function useGone(isGone: boolean, isShown = false): boolean {
   const { refreshMe } = useWorkspace();
   const isUnsaved = useSyncExternalStore(onUnsaved, hasUnsaved);
+  const wasGone = useRef(false);
   useEffect(() => {
-    if (isGone) void refreshMe();
+    if (isGone || wasGone.current) void refreshMe();
+    wasGone.current = isGone;
   }, [isGone]);
   return goesAway({ isGone, isShown, isUnsaved });
 }
 
-/** Whether another workspace is open than when this came on screen. Another tab can change it, for the whole browser. */
-export function useMoved(): boolean {
+/** The workspace that was open when this came on screen, by id. Another tab can change it, for the whole browser. */
+export function useOpenedIn(): string {
   const { me } = useWorkspace();
-  const [openedIn] = useState(me.workspace.id);
-  return me.workspace.id !== openedIn;
+  return useState(me.workspace.id)[0];
 }
 
 /** A ticket's title after its number, if it has one. */

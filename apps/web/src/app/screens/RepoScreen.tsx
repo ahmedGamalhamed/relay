@@ -21,7 +21,7 @@ import FormDialog from "../FormDialog";
 import { GoneNote } from "../Leave";
 import { agentName, ago, boardError, changedFields, count, isMissing } from "../logic";
 import { CaptureDialog } from "../Overlays";
-import { Checks, Missing, PageHead, Panel, useGone, useKeptFocus, useKnownColumns, useMoved } from "../parts";
+import { Checks, Missing, PageHead, Panel, useGone, useKeptFocus, useKnownColumns, useOpenedIn } from "../parts";
 import type { GithubData, Repo, RepoAround, Untracked } from "../types";
 import { ContextAndRules } from "./ContextScreen";
 import { NotesPanel } from "./NotesPanel";
@@ -58,7 +58,7 @@ function RepoView({ slug, asList, onLayout }: RepoProps) {
   const changed = () => setTick((n) => n + 1);
   const isGone = isMissing(error);
   const goes = useGone(isGone, data !== null);
-  const isElsewhere = useMoved() && isGone;
+  const openedIn = useOpenedIn();
   if (goes) return <Missing title="This repo doesn't exist"><p>It may be in another workspace.</p></Missing>;
   if (!data) return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="repo" />;
 
@@ -79,7 +79,7 @@ function RepoView({ slug, asList, onLayout }: RepoProps) {
         {repo.repoUrl && <a href={repo.repoUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center gap-1.5 px-2 text-sm text-muted hover:text-fg">Open repo<ExternalLink aria-hidden className="size-3.5" /></a>}
         <Button kind="quiet" onClick={() => setEditing(true)}>Edit</Button>
       </PageHead>
-      {isGone ? <GoneNote what="repo" isElsewhere={isElsewhere} /> : <ErrorNote message={error?.message} retry={reload} className="mb-6" />}
+      {isGone ? <GoneNote what="repo" openedIn={openedIn} /> : <ErrorNote message={error?.message} retry={reload} className="mb-6" />}
       {repo.repoUrl && repo.mergesProblem === "no_access" && (
         <Panel className="mb-6">
           <p className="text-sm leading-relaxed text-muted"><span className="text-fg">{siteName} can't see this repo's merges.</span> Sign in with GitHub using an account that can open the repo, and it checks again within a few minutes.</p>
@@ -92,7 +92,7 @@ function RepoView({ slug, asList, onLayout }: RepoProps) {
             className={`min-h-11 shrink-0 cursor-pointer border-b px-3 text-sm transition-colors focus-visible:-outline-offset-2 ${tab === name ? "border-fg text-fg" : "border-transparent text-muted hover:text-fg"}`}>{tabNames[name]}</button>
         ))}
       </nav>
-      {(isBoard || isSaving) && <Tickets repo={repo} isBoard={isBoard} asList={asList} onLayout={onLayout} busy={busy} onBusy={setBusy} onSaving={setIsSaving} beside={beside} isElsewhere={isElsewhere} />}
+      {(isBoard || isSaving) && <Tickets repo={repo} isBoard={isBoard} asList={asList} onLayout={onLayout} busy={busy} onBusy={setBusy} onSaving={setIsSaving} beside={beside} workspaceId={isGone ? openedIn : undefined} />}
       {isBoard && !!data.untracked.length && <UntrackedSessions sessions={data.untracked} />}
       {tab === "github" && (repo.repoUrl ? <Github slug={slug} /> : (
         <Empty title="Connect a GitHub repo">
@@ -107,10 +107,10 @@ function RepoView({ slug, asList, onLayout }: RepoProps) {
   );
 }
 
-type TicketsProps = Pick<RepoProps, "asList" | "onLayout"> & { repo: Repo; isBoard: boolean; busy: boolean; onBusy: (busy: boolean) => void; onSaving: (isSaving: boolean) => void; beside: OpenTicket; isElsewhere: boolean };
+type TicketsProps = Pick<RepoProps, "asList" | "onLayout"> & { repo: Repo; isBoard: boolean; busy: boolean; onBusy: (busy: boolean) => void; onSaving: (isSaving: boolean) => void; beside: OpenTicket; workspaceId?: string };
 
 /** The repo's tickets. The other tabs don't ask for them, and only have this until every change is saved: it can have a question. */
-function Tickets({ repo, isBoard, asList, onLayout, busy, onBusy, onSaving, beside, isElsewhere }: TicketsProps) {
+function Tickets({ repo, isBoard, asList, onLayout, busy, onBusy, onSaving, beside, workspaceId }: TicketsProps) {
   const filter = useFilter(true);
   const { board, error, reload, ahead: _, isSaving, question, again, ...rest } = useBoard({ repo: repo.slug }, busy, filter.shown);
   useEffect(() => onSaving(isSaving), [isSaving]);
@@ -133,7 +133,7 @@ function Tickets({ repo, isBoard, asList, onLayout, busy, onBusy, onSaving, besi
       </FilterBar>
       <Board {...rest} board={board} reload={reload} filter={filter.shown} repoId={repo.id} onClear={filter.clear} display={display} teamId={shared ? me.teams[0]?.id : undefined} isBusy={busy} onBusy={onBusy} beside={beside} />
       <AskFirst question={question} />
-      {adding && <CaptureDialog adding repoId={repo.id} column={adding.column} given={fromFilter(filter.filter)} isElsewhere={isElsewhere} onClose={() => setAdding(null)} />}
+      {adding && <CaptureDialog adding repoId={repo.id} column={adding.column} given={fromFilter(filter.filter)} workspaceId={workspaceId} onClose={() => setAdding(null)} />}
     </>
   );
 }

@@ -10,7 +10,7 @@ import { idsForSame } from "./board/adding";
 import type { Given } from "./board/filters";
 import FormDialog from "./FormDialog";
 import { boardColumns, capitalize, columnChange, newTicketColumn, newTicketRepo, newTicketTeam, workPath, type BoardColumn } from "./logic";
-import { useMoved, WorkList } from "./parts";
+import { WorkList } from "./parts";
 import type { Repo, WorkItem } from "./types";
 
 export function SearchDialog({ onClose }: { onClose: () => void }) {
@@ -37,15 +37,15 @@ type CaptureProps = {
   column?: Pick<BoardColumn, "id" | "status">;
   /** What the filters of that page say of a new ticket. */
   given?: Given;
-  /** That page's workspace isn't the one that is open now. */
-  isElsewhere?: boolean;
+  /** Of a page that isn't found any more: another workspace can be open by now. */
+  workspaceId?: string;
   onClose: () => void;
 };
 const BACKLOG = { id: "backlog", status: "backlog" } as const;
 
-export function CaptureDialog({ repoId: onPage, teamId, adding, column: from = BACKLOG, given = {}, isElsewhere, onClose }: CaptureProps) {
-  const { me, refresh, refreshMe } = useWorkspace();
-  const hasMoved = useMoved();
+export function CaptureDialog({ repoId: onPage, teamId, adding, column: from = BACKLOG, given = {}, workspaceId: ofPage, onClose }: CaptureProps) {
+  const { me, refresh } = useWorkspace();
+  const [workspaceId] = useState(ofPage ?? me.workspace.id);
   const [repoId, setRepoId] = useState(() => newTicketRepo(me, { repoId: onPage, given: given.repoId }) ?? "");
   const [chosenTeam, setChosenTeam] = useState(() => newTicketTeam(me, { repoId: onPage, teamId })?.id);
   const team = newTicketTeam(me, { teamId: chosenTeam }); // It can be deleted while this is open.
@@ -77,11 +77,11 @@ export function CaptureDialog({ repoId: onPage, teamId, adding, column: from = B
       action={column.name.length > 30 ? "Save" : `Save to ${column.name}`}
       onClose={onClose}
       save={async () => {
-        if (isElsewhere || hasMoved) {
-          await refreshMe(); // The person can have changed back since, and then the next try works.
+        if (me.workspace.id !== workspaceId) {
+          await refresh(); // The person can have changed back since, and then the next try works.
           throw new Error(WORKSPACE_CHANGED);
         }
-        const body = { workspaceId: me.workspace.id, repoId: repoId || null, team: team?.id, type, title, priority, assigneeId: assigneeId || undefined, status: column.status, ...columnChange(column, column) };
+        const body = { workspaceId, repoId: repoId || null, team: team?.id, type, title, priority, assigneeId: assigneeId || undefined, status: column.status, ...columnChange(column, column) };
         setSaved(await api<WorkItem>("work", { method: "POST", body: { id: idFor(body), ...body } }));
         await refresh();
       }}

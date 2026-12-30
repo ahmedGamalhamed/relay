@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Button, touch } from "../components/ui/Button";
 import Dialog from "../components/ui/Dialog";
+import { useWorkspace } from "./api";
 import { forgetTyped } from "./forget";
 import { useMessage } from "./Message";
 import { withoutUnsaved } from "./messages";
@@ -50,11 +51,12 @@ export function LeavePlace({ children }: { children: ReactNode }) {
   );
 }
 
-/** Above a page that isn't found any more and stays for what was typed. */
-export function GoneNote({ what, isElsewhere }: { what: "board" | "repo"; isElsewhere: boolean }) {
+/** Above a page that isn't found any more and stays for what was typed. `openedIn` is its workspace. */
+export function GoneNote({ what, openedIn }: { what: "board" | "repo"; openedIn: string }) {
+  const { me } = useWorkspace();
   const words = useSyncExternalStore(onUnsaved, unsavedWords);
   const discard = useDiscard();
-  const [why, stays] = goneWords(what, isElsewhere);
+  const [why, stays] = goneWords(what, me.workspace.id !== openedIn);
   return (
     <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-bad/40 px-3.5 py-2.5 text-sm">
       <p className="min-w-0 break-words"><span className="text-bad">{why}</span> {stays} {words}</p>
