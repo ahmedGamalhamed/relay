@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { atLeast, countLeft, foundTotal, leftBy, movedSince, totalOf, withClosed, withList, withMore } from "../apps/web/src/app/board/closed.ts";
+import { AT_ONCE, mostAfter } from "../apps/web/src/app/board/drawn.ts";
 import { dropAt, heldStill, scrollSpeed } from "../apps/web/src/app/board/drop.ts";
 import { chips, filterAt, fromFilter, fromIssuesTab, fromListTab, matches, queryOf, readFilter, toggled, writeFilter } from "../apps/web/src/app/board/filters.ts";
 import { boardAction, findTyped, heldFocus, isUndo, nextFocus, stillThere, type Action } from "../apps/web/src/app/board/keys.ts";
@@ -1414,4 +1415,24 @@ test("the column of a phone is kept for each account and page, and goes when tha
   } finally {
     delete (globalThis as any).localStorage;
   }
+});
+
+test("when many cards leave a list at once, few others are drawn in their place", () => {
+  const list = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => ({ id: `t${from + i}` }));
+  const all = list(0, 200);
+  // The first hundred leave, of which a selection had 110 drawn: the ten that stay, and some after them.
+  const left = list(100, 200);
+  const most = mostAfter(all, left, 110, Infinity);
+  assert.equal(most, 10 + AT_ONCE);
+  // None of those that were drawn stays.
+  assert.equal(mostAfter(all, left, 60, Infinity), AT_ONCE);
+  // One that leaves takes nothing off what is drawn.
+  assert.ok(mostAfter(all, list(1, 200), 110, Infinity) >= 110);
+  // One that is drawn far down stays drawn.
+  assert.ok(mostAfter(all, [...list(100, 110), ...list(150, 200)], 160, Infinity) >= 20);
+  // The same number again, as after a refresh: as it was. With Undo they are back, and as many are drawn as before.
+  assert.equal(mostAfter(left, [...left], 110, most), most);
+  assert.equal(mostAfter(left, all, 110, most), Infinity);
+  // What was drawn is counted by what showed, and not by what may.
+  assert.equal(mostAfter(left, list(105, 200), 110, 25), 20 + AT_ONCE);
 });

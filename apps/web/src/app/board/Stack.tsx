@@ -8,10 +8,10 @@ import { useAction } from "../api";
 import type { Card as Ticket } from "../types";
 import type { CardProps } from "./Card";
 import type { ClosedCount } from "./closed";
+import { AT_ONCE, mostAfter } from "./drawn";
 import type { Shown } from "./prefs";
 
-/** How many cards are drawn to begin with, and how many are added at a time when the end is near. */
-export const AT_ONCE = 15;
+/** How many cards are added at a time when the end is near. */
 const MORE = 6;
 
 /**
@@ -67,13 +67,21 @@ type Props = Marks & {
 
 export function Stack({ id, label, cards, over, lifted, stop, menu, openId, selected, faces, Look, drawn: atFirst = AT_ONCE, scrolls, className = "", isDense, none, more }: Props) {
   const [limit, setLimit] = useState(Math.max(atFirst, AT_ONCE));
+  // When many leave at once, as many others would be drawn in their place. Those too are added as the end comes near.
+  const [was, setWas] = useState({ cards, most: Infinity });
+  if (was.cards !== cards) setWas({ cards, most: mostAfter(was.cards, cards, limit, was.most) });
+  const many = Math.min(limit, was.most);
+  const draw = (many: number) => {
+    setLimit((limit) => Math.max(limit, many));
+    setWas((was) => ({ ...was, most: Math.max(was.most, many) }));
+  };
   // Focus can only go to a card that is drawn.
   const stopAt = stop ? cards.findIndex((card) => card.id === stop) : -1;
-  if (stopAt >= limit) setLimit(stopAt + MORE);
+  if (stopAt >= many) draw(stopAt + MORE);
   const end = useRef<HTMLLIElement>(null);
-  const isCut = cards.length > limit;
-  useMoreAtEnd(end, isCut, limit, () => setLimit(limit + MORE));
-  const drawn = cards.slice(0, limit);
+  const isCut = cards.length > many;
+  useMoreAtEnd(end, isCut, many, () => draw(many + MORE));
+  const drawn = cards.slice(0, many);
   const { show, now, personOf, repoNames, onCard, onBox, onMenu } = faces;
   const [areLifted, areSelected] = [idsIn(lifted), idsIn(selected)];
   const [above, below] = isDense ? ["-top-[2px]", "-bottom-[2px]"] : ["-top-[5.5px]", "-bottom-[5.5px]"];

@@ -7,6 +7,7 @@ import { Card, PriorityMark } from "./Card";
 import { atLeast, type ClosedCount } from "./closed";
 import { columnWidth, withCount } from "./Column";
 import { ColumnHead, type Heads, type HeadState } from "./ColumnHead";
+import { AT_ONCE } from "./drawn";
 import type { Target } from "./drop";
 import type { Names } from "./filters";
 import type { List } from "./moves";
@@ -14,12 +15,11 @@ import { onNew, openBoxes } from "./new-tickets";
 import { QuickAdd } from "./QuickAdd";
 import { rowId, takesTickets, type By, type RowOfCells } from "./rows";
 import type { Spot } from "./spots";
-import { AT_ONCE, hasOthers, marksIn, moreOf, Stack, useMoreAtEnd, type Faces, type Marks } from "./Stack";
+import { hasOthers, marksIn, moreOf, Stack, useMoreAtEnd, type Faces, type Marks } from "./Stack";
 import type { Adds } from "./useAdding";
 
-/** How many cards the rows that are drawn first have together, at least, and how many rows are added when the end is near. */
+/** How many cards the rows that are drawn first have together, at least. */
 const CARDS_AT_ONCE = 40;
-const MORE_ROWS = 3;
 
 type Shared = {
   by: By;
@@ -65,7 +65,7 @@ export function BoardRows({ by, lists, rows, names, collapsed, onToggle, closed,
   if (stopRow >= limit) setLimit(stopRow + 1);
   const end = useRef<HTMLDivElement>(null);
   const isCut = rows.length > limit;
-  useMoreAtEnd(end, isCut, limit, () => setLimit(limit + MORE_ROWS));
+  useMoreAtEnd(end, isCut, limit, () => setLimit(limit + 1)); // One at a time, as one can have a hundred cards.
   const drawn = rows.slice(0, limit);
 
   // Tab goes to one row's name, as it goes to one card: the last that had focus, or else that of the card.

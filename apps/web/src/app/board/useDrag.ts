@@ -68,9 +68,11 @@ export function useDrag(options: Options) {
     let frame = 0;
     let drawnAt = 0;
     let columns: { box: ColumnBox; element: HTMLElement }[] = [];
-    let cards = new Map<Element, Box[]>(); // By column or cell, for those that the pointer has been over.
+    let cards = new Map<Element, { boxes: Box[]; list: Element; top: number; links: HTMLCollection }>(); // By column or cell, for those that the pointer has been over.
+    let parts: { whole: HTMLElement | null; board: HTMLElement | null; tabs: HTMLElement | null }; // Looked up once, as that takes long on a board with many cards.
     let measured = false;
     let target: Target | null = null;
+    const layers = new Set<HTMLElement>(); // The lists that scroll in this drag.
     let menuTimer: ReturnType<typeof setTimeout>;
 
     const cardOf = (id: string) => root.querySelector<HTMLElement>(`[data-card="${CSS.escape(id)}"]`);
@@ -97,12 +99,17 @@ export function useDrag(options: Options) {
     function cardsIn(columnId: string, row?: string | null) {
       const element = placeOf({ columnId, row });
       const known = cards.get(element);
-      if (known) return known;
+      // A column that scrolls only moves its cards. More of them are drawn as its end comes near.
+      if (known && known.links.length === known.boxes.length) {
+        const by = known.top - known.list.scrollTop;
+        return by ? known.boxes.map((box) => ({ ...box, top: box.top + by, bottom: box.bottom + by })) : known.boxes;
+      }
       const boxes = Array.from(element.querySelectorAll<HTMLElement>("[data-card]"), (card) => {
         const { left, top, right, bottom } = card.getBoundingClientRect();
         return { id: card.dataset.card!, left, top, right, bottom };
       });
-      cards.set(element, boxes);
+      const list = element.querySelector("[data-list]") ?? element;
+      cards.set(element, { boxes, list, top: list.scrollTop, links: list.getElementsByTagName("a") });
       return boxes;
     }
 
@@ -114,8 +121,19 @@ export function useDrag(options: Options) {
     }
 
     /** What scrolls up and down for this part of the board. */
-    const scrollsFor = (element: Element | null | undefined) => element?.closest("[data-scrolls]") ?? element?.querySelector("[data-scrolls]");
-    const listAt = (x: number) => root.querySelector("[data-scroller][data-scrolls]") ?? scrollsFor(columns.find(({ box }) => x >= box.left && x < box.right)?.element);
+    const scrollsFor = (element: Element | null | undefined) => element?.closest<HTMLElement>("[data-scrolls]") ?? element?.querySelector<HTMLElement>("[data-scrolls]");
+    const listAt = (x: number) => parts.whole ?? scrollsFor(columns.find(({ box }) => x >= box.left && x < box.right)?.element);
+
+    /** Else the browser goes through the whole page's layers each time that the list scrolls. */
+    function giveLayer(list: HTMLElement) {
+      if (layers.has(list)) return;
+      layers.add(list);
+      list.style.willChange = "scroll-position";
+    }
+    function dropLayers() {
+      for (const list of layers) list.style.willChange = "";
+      layers.clear();
+    }
 
     /** Scrolls what the pointer is near the edge of: the column, then the page, and the board sideways. */
     function scroll({ x, y, startX, startY }: Press, seconds: number) {
@@ -124,11 +142,14 @@ export function useDrag(options: Options) {
       const { top = 0, bottom = 0 } = list?.getBoundingClientRect() ?? {};
       const down = list ? scrollSpeed(y, Math.max(top, 0), Math.min(bottom, innerHeight)) : 0;
       const before = list?.scrollTop;
-      if (list && down) list.scrollTop += down * seconds;
-      const under = root.querySelector("[data-tabs]")?.getBoundingClientRect().bottom ?? 0; // The tabs stay on top of the page.
+      if (list && down) {
+        giveLayer(list);
+        list.scrollTop += down * seconds;
+      }
+      const under = parts.tabs?.getBoundingClientRect().bottom ?? 0; // The tabs stay on top of the page.
       const page = scrollSpeed(y, under, innerHeight) * seconds;
       if (page && list?.scrollTop === before) scrollBy({ top: page, behavior: "instant" });
-      const board = root.querySelector("[data-scroller]");
+      const { board } = parts;
       const box = board?.getBoundingClientRect();
       if (board && box && y >= box.top && y < box.bottom) board.scrollLeft += scrollSpeed(x, Math.max(box.left, 0), Math.min(box.right, innerWidth)) * seconds;
     }
@@ -159,15 +180,23 @@ export function useDrag(options: Options) {
       frame = requestAnimationFrame(draw);
     }
 
-    const moved = () => {
+    const lookUp = () => {
+      const board = root.querySelector<HTMLElement>("[data-scroller]");
+      parts = { board, whole: board?.matches("[data-scrolls]") ? board : null, tabs: root.querySelector<HTMLElement>("[data-tabs]") };
+    };
+    const onScroll = ({ target }: Event) => {
+      if (!(target instanceof Element && target.matches("[data-list]"))) measured = false;
+    };
+    const onResize = () => {
       measured = false;
+      lookUp();
     };
 
     /** The cover is in the way of what the wheel would scroll. */
     function onWheel({ clientX, deltaX, deltaY, deltaMode, shiftKey }: WheelEvent) {
       const step = deltaMode ? 40 : 1; // Firefox counts in lines.
       if (!shiftKey) listAt(clientX)?.scrollBy({ top: deltaY * step, behavior: "instant" });
-      root.querySelector("[data-scroller]")?.scrollBy({ left: (shiftKey ? deltaY || deltaX : deltaX) * step, behavior: "instant" });
+      parts.board?.scrollBy({ left: (shiftKey ? deltaY || deltaX : deltaX) * step, behavior: "instant" });
     }
 
     function lift(by: Press) {
@@ -198,8 +227,9 @@ export function useDrag(options: Options) {
       wasDragged = true;
       target = null;
       measured = false;
-      window.addEventListener("scroll", moved, { capture: true, passive: true });
-      window.addEventListener("resize", moved);
+      lookUp();
+      window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+      window.addEventListener("resize", onResize);
       clearTimeout(menuTimer);
       if (by.touch) window.addEventListener("contextmenu", noMenu, true);
       window.addEventListener("keydown", onKey, true);
@@ -238,17 +268,18 @@ export function useDrag(options: Options) {
       if (!by.copy) return;
       cancelAnimationFrame(frame);
       menuTimer = setTimeout(() => window.removeEventListener("contextmenu", noMenu, true), MENU);
-      window.removeEventListener("scroll", moved, true);
-      window.removeEventListener("resize", moved);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
       window.removeEventListener("keydown", onKey, true);
       by.cover?.remove();
+      dropLayers();
       measured = false;
       const to = drop ? aim(by) : null;
       const from = spot(by);
       // Else the browser can scroll the list to hold the next card where it was, and the dropped one goes out of view.
       const place = to && placeOf(to);
       const page = root.querySelector("[data-tabs]") && document.documentElement; // With tabs the page scrolls.
-      const list = heldStill(place, scrollsFor(place) as HTMLElement | undefined, page);
+      const list = heldStill(place, scrollsFor(place), page);
       if (list) list.style.overflowAnchor = "none";
       const top = place?.getBoundingClientRect().top;
       flushSync(() => {
@@ -340,12 +371,13 @@ export function useDrag(options: Options) {
       cancelAnimationFrame(frame);
       by?.copy?.remove();
       by?.cover?.remove();
+      dropLayers();
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("pointerdown", onSecond, true);
-      window.removeEventListener("scroll", moved, true);
-      window.removeEventListener("resize", moved);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
       clearTimeout(menuTimer);
       window.removeEventListener("contextmenu", noMenu, true);
       window.removeEventListener("keydown", onKey, true);
