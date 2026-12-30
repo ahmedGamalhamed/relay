@@ -3,6 +3,9 @@ import { test } from "node:test";
 import { newlyOpened } from "../apps/web/src/app/board/open-ticket.ts";
 import { forgetSpots, keepSpot, spotAt } from "../apps/web/src/app/board/spots.ts";
 import { whenNoDialog } from "../apps/web/src/app/board/when-no-dialog.ts";
+import { boxOf } from "../apps/web/src/app/board/new-tickets.ts";
+import { renameOf } from "../apps/web/src/app/board/renames.ts";
+import { forgetWiped } from "../apps/web/src/app/forget.ts";
 import { draftOf, forgetDrafts } from "../apps/web/src/app/drafts.ts";
 import { CHANGED, editOf, forgetEdits, REACHED, showsSaved, whyNot } from "../apps/web/src/app/edits.ts";
 import { dropFind, withoutFind } from "../apps/web/src/app/logic.ts";
@@ -629,14 +632,38 @@ test("the sign-in page's own address loses what was typed in Find, and keeps the
   assert.deepEqual([at(next("/app/team/ENG?type=issue")), at("")], [[], []]);
 });
 
-// Last: the page is over after this.
-test("signing out leaves no board's place, also when the page is left after it", () => {
-  const items = new Map<string, string>();
+const items = new Map<string, string>();
+const spot = { left: 1, top: 0, opened: [], columns: {} };
+function useStorage() {
+  items.clear();
   Object.defineProperty(globalThis, "sessionStorage", {
     configurable: true,
     value: { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => void items.set(key, value), removeItem: (key: string) => void items.delete(key) },
   });
-  const spot = { left: 1, top: 0, opened: [], columns: {} };
+}
+
+test("wiping the workspace lets go of what was typed for it, and the page goes on", async () => {
+  useStorage();
+  const box = details("old");
+  box.open();
+  box.type("mine");
+  box.close(); // Its save is on its way.
+  draftOf("wrk_wiped").set("A comment");
+  boxOf("team/t1 next").type("A title");
+  renameOf("col_1").open("Next");
+  renameOf("col_1").type("Soon");
+  keepSpot("/app/team/ENG?find=secret", spot);
+  assert.equal(hasUnsaved(), true);
+  forgetWiped();
+  await box.fails();
+  assert.deepEqual([hasUnsaved(), draftOf("wrk_wiped").get(), box.edit.get(), box.told, items.size], [false, "", null, [], 0]);
+  keepSpot("/app/team/ENG", spot);
+  assert.deepEqual(spotAt("/app/team/ENG"), spot, "places on the empty board are kept again");
+});
+
+// Last: the page is over after this.
+test("signing out leaves no board's place, also when the page is left after it", () => {
+  useStorage();
   keepSpot("/app/team/ENG?find=secret", spot);
   assert.deepEqual(spotAt("/app/team/ENG?find=secret"), spot);
   forgetSpots();

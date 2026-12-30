@@ -393,15 +393,16 @@ test("the privacy page says what the app keeps in the browser, and what takes it
   assert.deepEqual([...Object.keys(firstPrefs({ shared: true, manyRepos: false })), "column"].sort(), Object.keys(words).sort());
   for (const [name, said] of Object.entries(words)) assert.match(display, said, name);
   assert.match(display, /Signing out in Settings removes/);
-  assert.match(display, /Changing workspace or a session that expires doesn't/);
-  assert.match(saying(kept, /Where you were on a board/), /typed in Find.*until you close the tab/);
-  assert.match(saying(kept, /Text you haven't sent/), /only in the open page/);
+  assert.match(display, /Changing or wiping a workspace, or a session that expires, doesn't/);
+  assert.match(saying(kept, /Where you were on a board/), /typed in Find.*until you close the tab, sign out in Settings, or change or wipe your workspace/);
+  assert.match(saying(kept, /Text you haven't sent/), /only in the open page.*sign out in Settings, or change or wipe your workspace/);
   assert.match(saying(privacy, /^\*\*Your workspace\.\*\*/), /place in its column.*blocked/);
   // Anything else that starts to use the browser's storage has to be told here as well.
   const app = join(web, "src/app");
   const using = readdirSync(app, { recursive: true, encoding: "utf8" }).filter((file) => /\.tsx?$/.test(file) && /\b(local|session)Storage\./.test(readFileSync(join(app, file), "utf8")));
   // RequestReview is only for whoever runs Versolle. The notices are the ones that people close.
-  const told = ["board/prefs.ts", "board/spots.ts", "MergeNotice.tsx", "OwnerNotice.tsx", "screens/ConnectScreen.tsx", "screens/lists.tsx", "screens/RequestReview.tsx"];
+  const told = ["board/prefs.ts", "board/spots.ts", "MergeNotice.tsx", "screens/ConnectScreen.tsx", "screens/lists.tsx", "screens/RequestReview.tsx"];
+  for (const file of told) assert.ok(using.some((one) => one.replaceAll("\\", "/") === file), `${file} keeps nothing any more`);
   for (const file of using) assert.ok(told.includes(file.replaceAll("\\", "/")), `${file} keeps something in the browser that the policy may not name`);
 });
 

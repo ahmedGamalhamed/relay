@@ -98,6 +98,9 @@ export function keepClosed(page: Page) {
     shows(next: Shown) {
       const old = shown;
       shown = next;
+      // The board has all tickets of these now. What was loaded can be deleted, and would come back once the column is full again.
+      const emptied = old.full.filter((id) => !next.full.includes(id));
+      if (emptied.some((id) => state.lists[id])) draw({ lists: Object.fromEntries(Object.entries(state.lists).filter(([id]) => !emptied.includes(id))) });
       // A board that refreshed by itself asks for nothing again. A column that wasn't there before was never asked for.
       const missing = (now: string[], before: string[]) => (next.saves === old.saves ? now.filter((id) => !before.includes(id)) : now);
       missing(next.full, old.full).forEach((id) => quietly(load(id)));
@@ -105,7 +108,12 @@ export function keepClosed(page: Page) {
         turn += 1;
         clearTimeout(timer);
         timer = setTimeout(settle, WAIT);
-      } else if (next.query && !timer) searchAll(missing(next.closed, old.closed));
+      } else if (next.query && !timer) {
+        // What was found and never loaded can't be checked against the cards, so its number would stay.
+        const isShort = (id: string) => emptied.includes(id) && (state.found[id]?.total ?? 0) > state.found[id]?.cards.length;
+        const asks = missing(next.closed, old.closed);
+        searchAll(next.closed.filter((id) => asks.includes(id) || isShort(id)));
+      }
       isFirst = false;
     },
     load,

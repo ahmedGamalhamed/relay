@@ -611,3 +611,21 @@ test("against the real server, several from different columns keep their order, 
   await go({ after: id("a2") }, "a1 a2 b1 b3 n2 n4 a3");
   await go(undefined, "b1 b3 n2 n4 a1 a2 a3");
 });
+
+test("a ticket that is deleted is called by its number, also when Undo finds that out", async () => {
+  const { sent, said, move, load } = board();
+  const gone = (id: string) => ({ done: [], failed: [{ id, number: id, why: "Ticket not found" }] }); // The server doesn't know its number any more.
+  void move("a", "active");
+  await moment();
+  await sent[0].answer(gone("a"));
+  assert.deepEqual(said.at(-1), { problem: "A wasn't moved. Ticket not found" });
+  void move("b", "active");
+  await moment();
+  await sent[1].answer(done("b"));
+  load([]); // The workspace was wiped, and the board has nothing left.
+  said.at(-1).undo();
+  await moment();
+  assert.equal(sent[2].path, "undo");
+  await sent[2].answer(gone("b"));
+  assert.equal(said.at(-1).problem, "A wasn't moved. Ticket not found. B wasn't changed back. Ticket not found");
+});

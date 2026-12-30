@@ -49,12 +49,17 @@ export function keepSpot(address: string, spot: Spot) {
   }
 }
 
-/** The addresses can have what was typed in Find. Nothing is kept any more after this, as the page is on its way out. */
-export function forgetSpots() {
-  isOver = true;
+/** The addresses can have what was typed in Find. */
+export function clearSpots() {
   try {
     sessionStorage.removeItem(KEY);
   } catch {
     // Refused, so there is nothing in it.
   }
+}
+
+/** Nothing is kept any more after this, as the page is on its way out. */
+export function forgetSpots() {
+  isOver = true;
+  clearSpots();
 }

@@ -66,11 +66,11 @@ The site doesn't ask before setting these cookies. To keep Google Analytics from
 
 Besides cookies, the app uses your browser's own storage.
 
-- **How you like your boards.** When you change how a board looks, or choose a column on a phone, the app keeps what you chose for that board: its layout, order and rows, what cards show, the rows you closed and the column you last looked at. It keeps them under ids: your account's, the team's or repository's, the column's, and for a closed row the person's or repository's. They stay after you close the browser. Signing out in Settings removes your account's. Changing workspace or a session that expires doesn't.
-- **Where you were on a board.** So that Back returns you to the same spot, the app keeps how far you had scrolled, which hidden columns you had opened, the column you were on and the board's address, which can hold your filters and what you typed in Find. It keeps this until you close the tab, sign out in Settings or change workspace.
+- **How you like your boards.** When you change how a board looks, or choose a column on a phone, the app keeps what you chose for that board: its layout, order and rows, what cards show, the rows you closed and the column you last looked at. It keeps them under ids: your account's, the team's or repository's, the column's, and for a closed row the person's or repository's. They stay after you close the browser. Signing out in Settings removes your account's. Changing or wiping a workspace, or a session that expires, doesn't.
+- **Where you were on a board.** So that Back returns you to the same spot, the app keeps how far you had scrolled, which hidden columns you had opened, the column you were on and the board's address, which can hold your filters and what you typed in Find. It keeps this until you close the tab, sign out in Settings, or change or wipe your workspace.
 - **Small reminders.** The app keeps that you closed a notice or skipped connecting an agent, under your account's id. This stays after you sign out. While the tab is open, the Connect page can also keep the id of the token it made for you, but not the token, so that it can delete one you didn't use.
 
-**Text you haven't sent.** Comments you haven't sent are held only in the open page, not in your browser's storage. So are a ticket's details, a new ticket's title and a column's name until they are saved. They are gone when you close or reload the page, sign out in Settings or change workspace.
+**Text you haven't sent.** Comments you haven't sent are held only in the open page, not in your browser's storage. So are a ticket's details, a new ticket's title and a column's name until they are saved. They are gone when you close or reload the page, sign out in Settings, or change or wipe your workspace.
 
 ## How we use it
 

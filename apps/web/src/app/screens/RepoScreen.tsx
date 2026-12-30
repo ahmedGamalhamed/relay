@@ -20,8 +20,9 @@ import { useOpenTicket, type OpenTicket } from "../board/useOpenTicket";
 import FormDialog from "../FormDialog";
 import { agentName, ago, boardError, changedFields, count, isMissing } from "../logic";
 import { CaptureDialog } from "../Overlays";
-import { Checks, Missing, PageHead, Panel, useKeptFocus, useKnownColumns } from "../parts";
+import { Checks, Missing, PageHead, Panel, useGone, useKeptFocus, useKnownColumns } from "../parts";
 import type { GithubData, Repo, RepoAround, Untracked } from "../types";
+import { hasUnsaved } from "../unsaved";
 import { ContextAndRules } from "./ContextScreen";
 import { NotesPanel } from "./NotesPanel";
 import { RecentChanges } from "./RecentChanges";
@@ -55,7 +56,10 @@ function RepoView({ slug, asList, onLayout }: RepoProps) {
   const [editing, setEditing] = useState(false);
   const [tick, setTick] = useState(0);
   const changed = () => setTick((n) => n + 1);
-  if (isMissing(error)) return <Missing title="This repo doesn't exist"><p>It may be in another workspace.</p></Missing>;
+  const isGone = isMissing(error);
+  useGone(isGone);
+  // Text that isn't saved stays on screen, with the reason above the board, until the person has let go of it.
+  if (isGone && !(data && hasUnsaved())) return <Missing title="This repo doesn't exist"><p>It may be in another workspace.</p></Missing>;
   if (!data) return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="repo" />;
 
   const { repo } = data;

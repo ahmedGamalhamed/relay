@@ -9,9 +9,10 @@ import { track } from "../../lib/analytics";
 import { teamPrice } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
 import { forgetPrefs } from "../board/prefs";
-import { forgetAll } from "../forget";
+import { forgetAll, forgetWiped } from "../forget";
 import FormDialog from "../FormDialog";
 import { capitalize } from "../logic";
+import { useMessage } from "../Message";
 import { PageHead, Panel } from "../parts";
 import type { Invite, Me, Token } from "../types";
 import { Movers, NewTeamDialog } from "./TeamSettings";
@@ -397,6 +398,7 @@ function Wipe() {
 
 function WipeDialog({ onWiped, onClose }: { onWiped: () => void; onClose: () => void }) {
   const { me, refresh } = useWorkspace();
+  const say = useMessage();
   const [name, setName] = useState("");
   return (
     <FormDialog
@@ -405,6 +407,8 @@ function WipeDialog({ onWiped, onClose }: { onWiped: () => void; onClose: () => 
       onClose={onClose}
       save={async () => {
         await api("workspace/wipe", { method: "POST", body: { name } });
+        forgetWiped();
+        say(null); // It can offer to undo a change to a ticket that is gone.
         onWiped();
         await refresh();
       }}

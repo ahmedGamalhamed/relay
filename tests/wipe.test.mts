@@ -145,3 +145,61 @@ test("an agent that was working during the wipe can report and call tools withou
   for (const table of ["work_items", "projects", "sessions", "handoffs", "comments", "activity"]) assert.deepEqual(all(`SELECT * FROM ${table}`), [], table);
   assert.deepEqual(all("SELECT * FROM agent_runs WHERE work_item_id IS NOT NULL"), []);
 });
+
+/** Sam's board with three tickets in Next, and a move of the first one that can be undone. */
+async function movedOnBoard() {
+  const all = await samsTeams();
+  const { done, ticket } = all;
+  const tickets = [];
+  for (const title of ["One", "Two", "Three"]) tickets.push(await ticket(title));
+  const { columns } = await done("board?team=SAM");
+  const columnOf = (status: string) => columns.find((column: any) => column.status === status).id as string;
+  const moved = await done("work/change", "POST", { ids: [tickets[0].id], columnId: columnOf("blocked") });
+  assert.equal(moved.undo.length, 1);
+  return { ...all, tickets, columnOf, undo: moved.undo };
+}
+const EMPTIED = ["work_items", "activity", "notifications", "former_numbers"];
+
+test("a move, an undo and an edit from a board that is older than the wipe change nothing", async () => {
+  const { all, done, refused, tickets, columnOf, undo } = await movedOnBoard();
+  const ids = tickets.map(({ id }) => id);
+  await done(...wipe());
+  const gone = (some: string[]) => some.map((id) => ({ id, number: id, why: "Ticket not found" }));
+  const answers = [
+    await done("work/change", "POST", { ids, columnId: columnOf("active"), at: { after: ids[1] } }),
+    await done("work/change", "POST", { ids, priority: "high" }),
+    await done("work/undo", "POST", { undo }),
+  ];
+  assert.deepEqual(answers, [{ done: [], failed: gone(ids) }, { done: [], failed: gone(ids) }, { done: [], failed: gone([ids[0]]) }]);
+  assert.deepEqual(await refused(`work/${ids[0]}`, "PATCH", { body: "Typed before the wipe" }), [404, "Work item not found"]);
+  for (const table of EMPTIED) assert.deepEqual(all(`SELECT * FROM ${table}`), [], table);
+  assert.deepEqual((await done("board?team=SAM")).cards, []);
+});
+
+test("tickets that are wiped in the middle of a move aren't said to be moved, and leave nothing", async () => {
+  const { relay, all, done, tickets, columnOf, rightBefore } = await movedOnBoard();
+  const ids = tickets.map(({ id }) => id);
+  const came = rightBefore(/^update "work_items"/i, () => relay.sqlite.exec(EMPTIED.map((table) => `DELETE FROM ${table};`).join("")));
+  const answer = await done("work/change", "POST", { ids, columnId: columnOf("active") });
+  came();
+  assert.deepEqual([answer.done, answer.undo, answer.failed.map(({ why }: any) => why)], [[], undefined, ids.map(() => "Ticket not found")]);
+  for (const table of EMPTIED) assert.deepEqual(all(`SELECT * FROM ${table}`), [], table);
+});
+
+test("a new ticket that is sent again after a wipe is one new ticket, beside others that are new", async () => {
+  const { relay, all, done, tickets, columnOf, history } = await movedOnBoard();
+  const id = `wrk_${crypto.randomUUID()}`;
+  const send = () => done("work", "POST", { id, type: "task", title: "Typed before", status: "next", columnId: columnOf("next") });
+  const before = await send(); // The answer got lost.
+  await done(...wipe());
+  const [again, twice] = [await send(), await send()];
+  assert.deepEqual([before.number, again.number, twice.number, again.id], ["SAM-4", "SAM-5", "SAM-5", id]);
+  assert.deepEqual(history(id), ["Sam: Created task"]);
+  // A drop next to a ticket that is gone goes to the top.
+  const other = await done("work", "POST", { type: "task", title: "Fresh", status: "backlog" });
+  assert.deepEqual((await done("work/change", "POST", { ids: [other.id], columnId: columnOf("next"), at: { after: tickets[1].id } })).done, [other.id]);
+  const { cards } = await done("board?team=SAM");
+  assert.deepEqual(cards.map(({ number, columnId }: any) => [number, columnId]), [["SAM-6", columnOf("next")], ["SAM-5", columnOf("next")]]);
+  assert.equal(all("SELECT * FROM work_items WHERE place IS NULL").length, 0);
+  relay.sqlite.close();
+});

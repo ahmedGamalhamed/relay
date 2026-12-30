@@ -1,14 +1,24 @@
-import { forgetTitles } from "./board/new-tickets";
-import { forgetNames } from "./board/renames";
-import { forgetSpots } from "./board/spots";
-import { forgetDrafts } from "./drafts";
-import { forgetEdits } from "./edits";
+import { forgetTitles } from "./board/new-tickets.ts";
+import { forgetNames } from "./board/renames.ts";
+import { clearSpots, forgetSpots } from "./board/spots.ts";
+import { forgetDrafts } from "./drafts.ts";
+import { forgetEdits } from "./edits.ts";
 
-/** When someone signs out or changes the workspace: nothing that they typed or looked at stays in this tab. */
-export function forgetAll() {
+function forgetTyped() {
   forgetDrafts();
   forgetEdits();
   forgetNames();
   forgetTitles();
+}
+
+/** When someone signs out or changes the workspace: nothing that they typed or looked at stays in this tab. */
+export function forgetAll() {
+  forgetTyped();
   forgetSpots();
+}
+
+/** When someone wipes the workspace: what they typed for it has nowhere to go any more. The page stays, unlike above. */
+export function forgetWiped() {
+  forgetTyped();
+  clearSpots();
 }

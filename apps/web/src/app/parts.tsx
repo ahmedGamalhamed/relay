@@ -71,6 +71,14 @@ export function useKnownColumns(items: { columnId?: string | null }[] | undefine
   }, [unknown]);
 }
 
+/** Someone deleted what the page shows. The sidebar can still have it, as `me` doesn't refresh by itself. */
+export function useGone(isGone: boolean) {
+  const { refreshMe } = useWorkspace();
+  useEffect(() => {
+    if (isGone) void refreshMe();
+  }, [isGone]);
+}
+
 /** A ticket's title after its number, if it has one. */
 export function Named({ item: { number, title } }: { item: { number?: string | null; title: string } }) {
   return <>{number && <span className="font-normal whitespace-nowrap text-muted">{number}</span>} {title}</>;

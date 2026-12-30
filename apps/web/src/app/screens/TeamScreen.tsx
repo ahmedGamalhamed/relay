@@ -18,8 +18,9 @@ import { useFilter } from "../board/useFilter";
 import { useOpenTicket } from "../board/useOpenTicket";
 import { boardColumns, boardError, boardPath, isMissing, SAME_PAGE, teamState, yourTeams } from "../logic";
 import { CaptureDialog } from "../Overlays";
-import { Missing, PageHead, useKeptFocus, WorkList } from "../parts";
+import { Missing, PageHead, useGone, useKeptFocus, WorkList } from "../parts";
 import type { Column, TeamAround, TriageData } from "../types";
+import { hasUnsaved } from "../unsaved";
 import { followUpActions, TriageOff } from "./lists";
 
 /** The sidebar and the forms take teams from `me`, which doesn't refresh by itself. Asks once for each change that this page shows. */
@@ -65,7 +66,10 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
   const [adding, setAdding] = useState<Start | null>(null);
   const error = around.error ?? boardFailed;
   const retry = () => void Promise.all([around.reload(), reload()]);
-  if (isMissing(around.error) || isMissing(boardFailed)) return <Missing title="There's no board at this address"><p>It may be in another workspace.</p></Missing>;
+  const isGone = isMissing(around.error) || isMissing(boardFailed);
+  useGone(isGone);
+  // Text that isn't saved stays on screen, with the reason above the board, until the person has let go of it.
+  if (isGone && !(board && hasUnsaved())) return <Missing title="There's no board at this address"><p>It may be in another workspace.</p></Missing>;
   if (!around.data || !board) return error ? <ErrorNote message={boardError(error)} retry={retry} /> : <Loading what="board" />;
   const { team } = around.data;
   // Not while something is being typed: the new address opens the page anew.
@@ -97,7 +101,9 @@ function TeamTriage({ teamKey }: { teamKey: string }) {
   const { data, error, reload } = useApi<TriageData>(`teams/${encodeURIComponent(teamKey)}/triage`, { live: true });
   useKnownTeam(data);
   useKeptFocus();
-  if (isMissing(error)) return <Missing title="There's no Triage at this address"><p>It may be in another workspace.</p></Missing>;
+  const isGone = isMissing(error);
+  useGone(isGone);
+  if (isGone) return <Missing title="There's no Triage at this address"><p>It may be in another workspace.</p></Missing>;
   if (!data) return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="triage" />;
   const { team, items } = data;
   if (team.key !== teamKey) return <ToKey path={`${boardPath(team)}/triage`} />;

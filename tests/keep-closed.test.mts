@@ -168,3 +168,27 @@ test("the next tickets keep the filter, and a new answer has as many as are show
   await late.answer(119);
   assert.deepEqual(one.state().found, {});
 });
+
+test("a column that the board has all of again lets go of what was loaded, which can be deleted", async () => {
+  const one = board();
+  await one.asked()[0].answer(60);
+  assert.equal(one.state().lists.live.cards.length, 50);
+  one.show({ full: [] });
+  assert.deepEqual([one.state().lists, one.whats()], [{}, []]);
+  one.show({ full: ["live"] });
+  const [again] = one.asked();
+  await again.answer(1, [{ id: "new" }]);
+  assert.deepEqual(one.state().lists.live.cards, [{ id: "new" }], "none of the old ones come back");
+});
+
+test("with a filter, such a column is searched again", async () => {
+  const one = board({ query: "find=a", closed: ["live"] });
+  const [count, found] = one.asked();
+  await count.answer(120);
+  await found.answer(120);
+  one.show({ full: [] });
+  const [again, ...others] = one.asked();
+  assert.deepEqual([again.what, others], ["live find=a", []]);
+  await again.answer(0);
+  assert.deepEqual([one.state().found.live.cards, one.state().found.live.total], [[], 0]);
+});

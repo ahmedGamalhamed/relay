@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { keepLoaded, withData, type Loaded } from "./live";
-import { errorText, signInPath } from "./logic";
+import { errorText, isMissing, signInPath } from "./logic";
 import type { Me } from "./types";
 import { hasUnsaved } from "./unsaved";
 
@@ -84,6 +84,7 @@ export function useApi<T>(path: string, { live = false, paused = false, onShown 
         onShown?.(askedAt, data);
       },
       fail: (error) => setState((old) => ({ path, data: old.path === path ? old.data : null, error: error as ApiError })),
+      isGone: (error) => isMissing(error as ApiError),
       visible: () => !document.hidden,
     });
   }, [path, live, onShown]);

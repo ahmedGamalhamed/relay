@@ -6,7 +6,7 @@ import { keepLoaded, REFRESH_EVERY, REFRESH_LIMIT, withData } from "../apps/web/
 const settle = () => new Promise((done) => setImmediate(done));
 
 /** A screen whose answers the test gives by hand. */
-async function open(t: TestContext, { live = true, loaded = true } = {}) {
+async function open(t: TestContext, { live = true, loaded = true, isGone }: { live?: boolean; loaded?: boolean; isGone?: (error: unknown) => boolean } = {}) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const asked: Array<{ kind: string; answer: (data: string) => Promise<void>; fail: (message: string) => Promise<void> }> = [];
   const shown: string[] = [];
@@ -26,6 +26,7 @@ async function open(t: TestContext, { live = true, loaded = true } = {}) {
     show: (data) => void shown.push(data),
     fail: (error) => void shown.push(`error: ${(error as Error).message}`),
     visible: () => visible,
+    isGone,
   });
   const wait = async (ms: number) => {
     t.mock.timers.tick(ms);
@@ -220,6 +221,24 @@ test("a failed load is shown, and a failed refresh isn't", async (t) => {
   await asked[2].answer("first");
   assert.deepEqual(shown, ["error: No connection", "first"]);
   assert.equal(kinds(), "load refresh refresh");
+});
+
+test("a refresh that finds the thing gone is shown, and a pause holds that back too", async (t) => {
+  const { screen, asked, shown, wait } = await open(t, { isGone: (error) => (error as Error).message === "Team not found" });
+  await wait(15_000);
+  await asked[1].fail("No connection");
+  assert.deepEqual(shown, ["first"]);
+  await wait(15_000);
+  screen.pause(true);
+  await asked[2].fail("Team not found");
+  assert.deepEqual(shown, ["first"], "in the middle of a drag");
+  screen.pause(false);
+  await wait(15_000);
+  await asked[3].fail("Team not found");
+  assert.deepEqual(shown, ["first", "error: Team not found"]);
+  await wait(15_000);
+  await asked[4].answer("back");
+  assert.deepEqual(shown, ["first", "error: Team not found", "back"]);
 });
 
 test("leaving the screen ends the refreshing and drops what's on its way", async (t) => {

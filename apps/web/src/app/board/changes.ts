@@ -115,6 +115,7 @@ export function keepChanges(page: Page) {
   let saved: { key: number; text: string; undo?: () => void; isSaid?: boolean } | null = null; // The newest one.
   let hasLeft = false;
   let latest: Card[] | null = null; // The board that came last.
+  const names = new Map<string, string>(); // What the tickets that were changed here are called.
   const slow = new Map<number, { ids: string[]; isSaid: boolean; timer: ReturnType<typeof setTimeout> }>(); // Changes of several that are being saved.
 
   function draw(next: Partial<State>) {
@@ -193,6 +194,7 @@ export function keepChanges(page: Page) {
     const ids = steps.flatMap((step) => step.ids);
     const before = page.board()!;
     const cards = before.cards.filter(({ id }) => ids.includes(id));
+    for (const { id, number, title } of cards) names.set(id, number ?? title);
     const shown = show(key, steps);
     if (saved?.isSaid) saved = null;
     // One that came in the middle of this person's drag has hardly been read.
@@ -213,7 +215,9 @@ export function keepChanges(page: Page) {
       // The first try of an Undo can have been saved after all, and then the server says that the ticket has changed since.
       const isUnsure = hasNoAnswer || isAgain;
       const refused = result ? left : [];
-      if (result) result = { ...result, failed: [...result.failed, ...refused] };
+      // The server knows only the id of a ticket that was deleted, and by the time of an Undo the board has no card for it.
+      const named = result?.failed.map((one) => (one.number === one.id ? { ...one, number: names.get(one.id) ?? one.number } : one)) ?? [];
+      if (result) result = { ...result, failed: [...named, ...refused] };
       const { done, failed, undo } = result ?? NONE;
       lastEnded = key;
       const wasSaid = stopSaving(key);
