@@ -52,23 +52,21 @@ export const staysPut = (cards: Card[], index: number, moving: Set<string>): boo
 
 /**
  * Which of the cards that are dropped at a place have to go there, and between which. `cards` are those of the column, or of
- * its cell in one row, and `ids` all that are dropped, in the shared order. `coming` are those from another column. Those that
- * are there already stay when the others go above or below them. Without `at` there is no place to go to: those of the column
- * keep theirs, and those that come go to its top.
+ * its cell in one row, and `ids` all that are dropped, in the shared order. Those that are there already stay when the others go
+ * above or below them. Without `at` there is no other card to be next to: those of the column keep their place, as they would
+ * go past cards of other rows or hidden ones, and those from another column go to its top.
  */
-export function toPlace(cards: Card[], index: number, ids: string[], coming: Set<string>): { ids: string[]; at?: Neighbours } {
+export function toPlace(cards: Card[], index: number, ids: string[]): { ids: string[]; at?: Neighbours } {
   const moving = new Set(ids);
   const beside = neighbours(cards, index, moving);
   const there = thereAlready(cards, index, moving).map(({ id }) => id);
-  const at = beside.after || beside.before ? beside : undefined;
-  if (!there.length) return { ids, at };
+  if (!beside.after && !beside.before) return { ids };
+  if (!there.length) return { ids, at: beside };
   const [first, last] = [ids.indexOf(there[0]), ids.indexOf(there.at(-1)!)];
   const [above, below] = [ids.slice(0, first), ids.slice(last + 1)];
   // Cards of other rows can be between them in the column. They have their place already, unless the others move past them.
   const isMixed = last - first + 1 > there.length;
   const isAll = isMixed || (above.length > 0 && below.length > 0);
-  // With no other card to be next to, the column's own don't move, as that would take them past cards of other rows or hidden ones.
-  if (!at && (isAll ? ids : [...above, ...below]).some((id) => !coming.has(id))) return { ids };
   if (isAll) return above.length + below.length ? { ids, at: beside } : { ids };
   if (above.length) return { ids: above, at: { ...(beside.after && { after: beside.after }), before: there[0] } };
   return { ids: below, at: below.length ? { after: there.at(-1), ...(beside.before && { before: beside.before }) } : undefined };

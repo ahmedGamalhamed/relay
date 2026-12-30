@@ -10,7 +10,7 @@ import { cardClick, hasRoom, isCalled, isUnderneath, isUnderneathAsIs, openedOn,
 import { neighbours, sortCards, staysPut } from "../apps/web/src/app/board/order.ts";
 import { notMoved, settled, withPending, type Pending } from "../apps/web/src/app/board/pending.ts";
 import { firstPrefs, forgetPrefs, keepPrefs, orderNames, prefsPage, readPrefs, type Prefs } from "../apps/web/src/app/board/prefs.ts";
-import { dropChange, inRows, movedWords, rowChange, rowsOf, standIn } from "../apps/web/src/app/board/rows.ts";
+import { dropChange, inRows, landedWords, movedWords, rowChange, rowsOf, standIn } from "../apps/web/src/app/board/rows.ts";
 import { actsOn, clickSelects, keepShown, putBack, without, MOST, NO_SELECTION, selectTo, toggle, type Selection } from "../apps/web/src/app/board/selection.ts";
 import { keepSpot, spotAt, spotOf } from "../apps/web/src/app/board/spots.ts";
 import { draftOf, forgetDrafts, onDraft } from "../apps/web/src/app/drafts.ts";
@@ -1100,7 +1100,7 @@ test("several are dropped together, and what is there already isn't sent", () =>
   assert.deepEqual(plain([b, x], 2), { ids: ["x"], what: { columnId: "next", at: { after: "b", before: "c" } }, left: [] });
   assert.deepEqual(plain([a, b, d], 2), { ids: ["d"], what: { columnId: "next", at: { after: "b", before: "c" } }, left: [] });
   assert.deepEqual(plain([a, x], null, { shared: false }), { ids: ["x"], what: { status: "next" }, left: [] }, "without an order only those from elsewhere");
-  assert.deepEqual(dropAll([a, x], { columnId: "next", index: 1 }, [a], { by: "none" }), { ids: ["x"], what: { columnId: "next", at: { after: "a" } }, left: [] }, "below the one that is all there is");
+  assert.deepEqual(dropAll([a, x], { columnId: "next", index: 1 }, [a], { by: "none" }), { ids: ["x"], what: { columnId: "next" }, left: [] }, "with no other card there, the one that comes goes to the top");
   assert.equal(plain([a, b], null), null);
 });
 
@@ -1148,6 +1148,26 @@ test("what was done with several, in words", () => {
   assert.equal(said("Active", ["priority", "high"]), "Moved 12 tickets to Active and set their priority to high.");
   assert.equal(said("Active", ["repo", "r2"]), "Moved 12 tickets to Active and changed their repo to app.");
   assert.equal(said(null, ["repo", null]), "Took 12 tickets out of their repo.");
+});
+
+test("tickets that were in the column already are counted apart from those that came to it", () => {
+  const at = (id: string, over = {}) => card(id, { number: `ENG-${id}`, assigneeId: "u1", ...over });
+  const [one, two, three, sams] = [at("1"), at("2"), at("3"), at("4", { assigneeId: "u2" })];
+  const said = (done: any[], there: any[], row?: [any, string | null]) =>
+    landedWords(done, new Set(there.map(({ id }) => id)), { column: "Next", place: "Next, 2 of 5", row: row && { by: row[0], key: row[1], names: known } });
+  assert.equal(said([one], []), "Moved ENG-1 to Next, 2 of 5.");
+  assert.equal(said([one], [one]), "Moved ENG-1 to Next, 2 of 5.", "to another place in it");
+  assert.equal(said([one, two], [one, two]), "Moved 2 tickets within Next.");
+  assert.equal(said([one, two, three], [three]), "Moved 2 tickets to Next and 1 within it.");
+  assert.equal(said([one, two, three], [two, three]), "Moved ENG-1 to Next and 2 tickets within it.");
+  assert.equal(said([one, two], [two]), "Moved ENG-1 to Next and 1 ticket within it.");
+  const sam: [any, string] = ["person", "u2"];
+  assert.equal(said([one, two], [one, two], sam), "Assigned 2 tickets to Sam.");
+  assert.equal(said([one, two], [], sam), "Moved 2 tickets to Next, 2 of 5 and assigned them to Sam.");
+  assert.equal(said([one, two], [two], sam), "Assigned 2 tickets to Sam and moved 1 to Next.");
+  assert.equal(said([one, sams], [one], sam), "Assigned ENG-1 to Sam and moved ENG-4 to Next.", "it was in Sam's row already");
+  assert.equal(said([one, two], [two], ["person", null]), "Unassigned 2 tickets and moved 1 to Next.");
+  assert.equal(said([one, two], [two], ["priority", "high"]), "Set the priority of 2 tickets to high and moved 1 to Next.");
 });
 
 test("tickets that weren't changed are named with the reason, and none is left out without a word", () => {
@@ -1213,6 +1233,21 @@ test("rows or a sort of one's own don't change the order that several arrive in,
   assert.equal(runOf("moveRight", ["gone"], anas), null);
 });
 
+test("a place up or down among only selected cards sends none of the column's own past hidden ones", () => {
+  // Next is c0, s1, a1, s2, c1, a2, and a filter or a row leaves only s1 and s2 of it to see.
+  const board = [card("c0"), ...team];
+  const whole = ["c0", ...nextIds];
+  const go = (action: Action, screen: string[], cards = [team[0], team[2]]) => {
+    const run = runByKey(action, meantByKey(null, screen[0], screen)!, { board, columns: teamColumns, shown: [on("next", cards), on("active", [team[5]])], whole, ordered: true });
+    return run && { ids: movedByKey(run, board, teamColumns), columnId: run.columnId, ...(run.at && { at: run.at }) };
+  };
+  for (const action of ["moveUp", "moveDown"] as const) {
+    assert.deepEqual(go(action, ["s1", "s2", "x1"]), { ids: ["x1"], columnId: "next" }, "the one that comes goes to the top, as it does alone");
+    assert.equal(go(action, ["s1", "s2"]), null);
+  }
+  assert.deepEqual(go("moveUp", ["s2", "x1"]), { ids: ["s2", "x1"], columnId: "next", at: { before: "s1" } }, "s1 isn't selected and shows the place");
+});
+
 test("several that are at the top already in the shared order aren't moved by the key for that", () => {
   const top = (screen: string[], cards: any[], action: Action) => sentByKey(runOf(action, screen, [on("next", cards)]));
   assert.equal(top(["a1", "s1"], cell("u1"), "moveTop"), null);
@@ -1239,10 +1274,10 @@ test("in a cell with no other cards, the tickets of its column keep their place 
   for (const index of [0, 1, 2]) assert.deepEqual(on2(["a1", "a2", "s1", "s2"], "u2", sams, index), { ids: ["a1", "a2"], what: { assigneeId: "u2" }, left: [] }, `at ${index}`);
   assert.deepEqual(on2(["s1", "s2", "c1"], "u2", sams), { ids: ["c1"], what: { assigneeId: "u2" }, left: [] }, "also when all to change are below them");
   assert.deepEqual(on2(["a2", "s1", "a1"], null, []), { ids: ["s1", "a1", "a2"], what: { assigneeId: null }, left: [] }, "an empty cell");
-  // One from Active goes to the top, as it does alone, or next to those that are there when it is the only one to go.
+  // One from Active goes to the top, as it does alone.
   assert.deepEqual(on2(["a1", "x1", "s1", "s2"], "u2", sams), { ids: ["a1", "x1"], what: { columnId: "next", assigneeId: "u2" }, left: [] });
   assert.deepEqual(on2(["x1", "a1", "s1"], null, []), { ids: ["s1", "a1", "x1"], what: { columnId: "next", assigneeId: null }, left: [] });
-  assert.deepEqual(on2(["x1", "s1"], "u2", [sams[0]]), { ids: ["x1"], what: { columnId: "next", at: { after: "s1" }, assigneeId: "u2" }, left: [] });
+  assert.deepEqual(on2(["x1", "s1"], "u2", [sams[0]]), { ids: ["x1"], what: { columnId: "next", assigneeId: "u2" }, left: [] });
 });
 
 test("a filter that hides what is next to them doesn't send them to the top", () => {
@@ -1250,7 +1285,7 @@ test("a filter that hides what is next to them doesn't send them to the top", ()
   const shownCards = [team[0], team[2]]; // s1 and s2. The filter hides the others, c0 at the top among them.
   const at = (screen: string[], index: number, over = {}) => dropOf(screen, { columnId: "next", index }, shownCards, { by: "none", board, ...over });
   assert.deepEqual([0, 1, 2].map((index) => at(["s2", "s1"], index)), [null, null, null], "they are where they were");
-  assert.deepEqual(at(["x1", "s2", "s1"], 0), { ids: ["x1"], what: { columnId: "next", at: { after: "s2" } }, left: [] });
+  assert.deepEqual(at(["x1", "s2", "s1"], 0), { ids: ["x1"], what: { columnId: "next" }, left: [] }, "and one that comes goes there");
   const inRow = dropOf(["a1", "a2", "s1", "s2"], { columnId: "next", row: "u2", index: 0 }, shownCards, { board: [card("s0", { assigneeId: "u2" }), ...board] });
   assert.deepEqual(inRow, { ids: ["a1", "a2"], what: { assigneeId: "u2" }, left: [] }, "with rows on too, and one of the cell hidden");
   assert.deepEqual(at(["x1", "s1"], 0), { ids: ["x1"], what: { columnId: "next", at: { after: "s1", before: "s2" } }, left: [] }, "beside one that shows they go there");

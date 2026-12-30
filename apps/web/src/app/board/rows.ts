@@ -1,7 +1,7 @@
 // The rows of a board, and what a drop in one of them changes.
 import { PRIORITIES } from "@relay/shared";
 import type { Change } from "../../lib/change-request.ts";
-import { capitalize, columnOn, type BoardColumn } from "../logic.ts";
+import { capitalize, columnOn, count, type BoardColumn } from "../logic.ts";
 import type { Card } from "../types.ts";
 import type { Target } from "./drop.ts";
 import { choiceName, type Names } from "./filters.ts";
@@ -107,7 +107,7 @@ export function dropChange(ids: string[], { columnId, row, index }: Target, { bo
   const why = row === undefined ? null : refusal(by, row, names);
   const left = why === null ? [] : cards.filter(turns).map(({ id, number, title }) => ({ id, number: number ?? title, why }));
   const going = why === null ? cards : cards.filter((card) => !turns(card));
-  const place = index === null ? null : toPlace(cell, index, going.map(({ id }) => id), new Set(going.filter(moves).map(({ id }) => id)));
+  const place = index === null ? null : toPlace(cell, index, going.map(({ id }) => id));
   const at = place?.at;
   const sent = at ? going.filter(({ id }) => place!.ids.includes(id)) : going.filter((card) => moves(card) || turns(card));
   if (!sent.length) return null;
@@ -134,6 +134,22 @@ export function movedWords(name: string, to: string | null, row?: { by: By; key:
     repo: key === null ? [`Took ${name} out of ${its} repo`, `took ${it} out of ${its} repo`] : [`Changed the repo of ${name} to ${value}`, `changed ${its} repo to ${value}`],
   }[by];
   return to === null ? `${alone}.` : `Moved ${name} to ${to} and ${also}.`;
+}
+
+/** A ticket's number, or how many tickets it is. */
+export const nameOf = (cards: Card[]) => (cards.length === 1 ? (cards[0].number ?? cards[0].title) : count(cards.length, "ticket"));
+
+type Landing = { column: string; /** The column, with the place in it when that says something. */ place: string; row?: { by: By; key: string | null; names: Names } };
+/** What to say of tickets, as they were before, that landed in a column and perhaps a row. `there` are the ids of those that were in that column already. */
+export function landedWords(done: Card[], there: Set<string>, { column, place, row }: Landing): string {
+  const [many, came] = [done.length > 1, done.filter(({ id }) => !there.has(id))];
+  if (came.length === done.length) return movedWords(nameOf(done), place, row, many);
+  if (!came.length) return row || !many ? movedWords(nameOf(done), row ? null : place, row, many) : `Moved ${nameOf(done)} within ${column}.`;
+  const turned = row ? done.filter((card) => rowKey(card, row.by) !== row.key) : [];
+  const rest = done.length - came.length;
+  if (!turned.length) return `Moved ${nameOf(came)} to ${column} and ${came.length > 1 ? rest : count(rest, "ticket")} within it.`;
+  const those = turned.length > 1 && came.every((card) => turned.includes(card)) ? came.length : nameOf(came);
+  return `${movedWords(nameOf(turned), null, row, turned.length > 1).slice(0, -1)} and moved ${those} to ${column}.`;
 }
 
 /** What takes focus for a card that isn't drawn: the name of its collapsed row, by `rowId`, or of its hidden column. `shown` are ids of columns. */

@@ -54,7 +54,12 @@ export function keyMove(action: Action, id: string, { shown, whole, ordered, ids
   // With rows on, others of them can be in other cells of the column. This one shows whether there is anywhere to go.
   const here = new Set(cards.flatMap((card) => (moving.has(card.id) ? [card.id] : [])));
   const isAllHere = ids.every((one) => whole.includes(one));
-  const beside = (index: number) => (isAllHere && staysPut(cards, index, here) ? null : spot(neighbours(cards, index, moving)));
+  const beside = (index: number) => {
+    if (isAllHere && staysPut(cards, index, here)) return null;
+    const at = neighbours(cards, index, moving);
+    // With no other card to be next to, the column's own keep their place, and those that come go to its top.
+    return at.after || at.before ? spot(at) : { columnId: column.id };
+  };
   if (action === "moveUp") return beside(Math.max(cards.findIndex((card) => moving.has(card.id)) - 1, 0));
   if (action === "moveDown") return beside(Math.min(cards.findLastIndex((card) => moving.has(card.id)) + 2, cards.length));
   if (action === "moveTop") return spot({});

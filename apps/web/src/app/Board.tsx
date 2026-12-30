@@ -18,7 +18,7 @@ import { boxOf, dropShown, holdsTitles } from "./board/new-tickets";
 import { newlyOpened } from "./board/open-ticket";
 import { sortCards } from "./board/order";
 import { withPending, type Refused } from "./board/pending";
-import { dropChange, inRows, movedWords, rowChange, rowId, rowKey, standIn } from "./board/rows";
+import { dropChange, inRows, landedWords, movedWords, nameOf, rowChange, rowId, rowKey, standIn } from "./board/rows";
 import { SelectionBar } from "./board/SelectionBar";
 import { actsOn, MOST } from "./board/selection";
 import { idText, marksIn, type Faces } from "./board/Stack";
@@ -39,7 +39,7 @@ import { useOpenCard } from "./board/useOpenCard";
 import { useSelection } from "./board/useSelection";
 import type { OpenTicket } from "./board/useOpenTicket";
 import { useKeptSpot, useSpot } from "./board/useSpot";
-import { columnOn, count, inColumns } from "./logic";
+import { columnOn, inColumns } from "./logic";
 import { Status } from "./parts";
 import type { Card as Ticket } from "./types";
 
@@ -76,9 +76,6 @@ type BoardProps = Pick<ReturnType<typeof useBoard>, "closed" | "passes" | "left"
   /** The ticket beside it. */
   beside: OpenTicket;
 };
-
-/** A ticket's number, or how many tickets it is. */
-const nameOf = (cards: Ticket[]) => (cards.length === 1 ? (cards[0].number ?? cards[0].title) : count(cards.length, "ticket"));
 
 /**
  * Fills what is left of the screen, with the open ticket beside it. Each column scrolls by itself, or rows and a list as a
@@ -148,12 +145,8 @@ export const Board = memo(function Board({ board, closed, passes, left, filter, 
   const where = (moving: Ticket[], list: List, index: number | null) => whereWords(list, moving.length === 1 && hasOrder(list.column.id) && !hasRows ? index : null, idsOf(moving), left !== null);
   /** What to say of tickets that go to a column, once it is known which of them did, and to a row. */
   const moved = (moving: Ticket[], list: List, index: number | null, row?: Parameters<typeof movedWords>[2]) => {
-    const wereThere = wereIn(list.column.id, moving.map(({ id }) => id));
-    return (done: Ticket[]) => {
-      const stay = done.every(({ id }) => wereThere.has(id));
-      if (stay && !row && done.length > 1) return `Moved ${nameOf(done)} within ${list.column.name}.`;
-      return movedWords(nameOf(done), row && stay ? null : where(moving, list, index), row, done.length > 1);
-    };
+    const [there, place] = [wereIn(list.column.id, moving.map(({ id }) => id)), where(moving, list, index)];
+    return (done: Ticket[]) => landedWords(done, there, { column: list.column.name, place, row });
   };
 
   /** Gives tickets a person, a priority or a repo, or none. */
