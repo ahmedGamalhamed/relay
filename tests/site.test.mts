@@ -8,6 +8,7 @@ import { httpsRedirect } from "../apps/web/src/lib/https.ts";
 import { pricingOnSale, publicPages, shareImage, siteUrl, teamPrice } from "../apps/web/src/lib/site.ts";
 import { SERVER_INSTRUCTIONS, TOOL_DEFS } from "../apps/web/src/lib/mcp-tools.ts";
 import { boardAction } from "../apps/web/src/app/board/keys.ts";
+import { firstPrefs } from "../apps/web/src/app/board/prefs.ts";
 import { boardKeys } from "../apps/web/src/lib/board-keys.ts";
 import { SENT } from "./support/sent-fields.mts";
 import { useCaseImage, useCasePath, useCases, useCasesHub } from "../apps/web/src/lib/use-cases.ts";
@@ -381,6 +382,27 @@ test("the docs and the README say that agents get Next in the board's order, and
   assert.match(repo("README.md"), /versolle\.com\/docs#board/);
   // Both would be new promises.
   for (const text of [docs, repo("README.md")]) assert.doesNotMatch(text, /Linear|Jira/);
+});
+
+test("the privacy page says what the app keeps in the browser, and what takes it away", () => {
+  const privacy = repo("apps/web/src/legal/privacy.md");
+  const kept = section(privacy, "What the app keeps in your browser");
+  const display = saying(kept, /How you like your boards/);
+  // Every setting that is kept for a board, in the page's words.
+  const words: Record<string, RegExp> = { layout: /layout/, order: /order/, rows: /\brows\b/, show: /what cards show/, collapsed: /rows you closed/, column: /the column you last looked at/ };
+  assert.deepEqual([...Object.keys(firstPrefs({ shared: true, manyRepos: false })), "column"].sort(), Object.keys(words).sort());
+  for (const [name, said] of Object.entries(words)) assert.match(display, said, name);
+  assert.match(display, /Signing out in Settings removes/);
+  assert.match(display, /Changing workspace or a session that expires doesn't/);
+  assert.match(saying(kept, /Where you were on a board/), /typed in Find.*until you close the tab/);
+  assert.match(saying(kept, /Text you haven't sent/), /only in the open page/);
+  assert.match(saying(privacy, /^\*\*Your workspace\.\*\*/), /place in its column.*blocked/);
+  // Anything else that starts to use the browser's storage has to be told here as well.
+  const app = join(web, "src/app");
+  const using = readdirSync(app, { recursive: true, encoding: "utf8" }).filter((file) => /\.tsx?$/.test(file) && /\b(local|session)Storage\./.test(readFileSync(join(app, file), "utf8")));
+  // RequestReview is only for whoever runs Versolle. The notices are the ones that people close.
+  const told = ["board/prefs.ts", "board/spots.ts", "MergeNotice.tsx", "OwnerNotice.tsx", "screens/ConnectScreen.tsx", "screens/lists.tsx", "screens/RequestReview.tsx"];
+  for (const file of using) assert.ok(told.includes(file.replaceAll("\\", "/")), `${file} keeps something in the browser that the policy may not name`);
 });
 
 test("no text says that a verdict is about the code as it is now", () => {

@@ -6,7 +6,7 @@ This policy covers the hosted Versolle at versolle.com, run by Ahmed Gamal, an i
 
 **Your GitHub access.** Signing in with GitHub gives us an access token for your account, which we keep so the workspace can show a linked repository's details, branches, open pull requests and issues. We also use it to see whether pull requests were merged and whether commits are on the repository's default branch, so tasks can show what was merged and move on by themselves. This check runs while someone in a workspace you belong to is using it, for example with Home, a board or a repository open. When that's another member, Versolle tries their access first, and can use yours if they haven't signed in with GitHub or GitHub refuses their access. We store the result on the task: which pull request merged, when, and its link. For a commit made directly on the default branch, we store the commit's date and link. Everyone in the workspace can see this, including members who can't open the repository on GitHub. GitHub's `repo` permission also allows changes, but Versolle only reads. You can withdraw it at any time in GitHub under Settings, Applications.
 
-**Your workspace.** Everything you and your agents write: the repositories you add, by name, address, description and settings, and context pages, rules, notes, topics, tasks, comments, checkpoints and handoffs, with the name of the agent and the computer that made each change. We also store your teams, their columns and who is in each team. An invite stores the email address it was sent to.
+**Your workspace.** Everything you and your agents write: the repositories you add, by name, address, description and settings, and context pages, rules, notes, topics, tasks, comments, checkpoints and handoffs, with the name of the agent and the computer that made each change. We also store your teams, their columns, who is in each team, each task's place in its column and, while a task is blocked, the reason given for it. An invite stores the email address it was sent to.
 
 **Agent connections.** For each connected agent we keep its name, the computer name it reports, when it last connected and whether it may change your workspace or only read it. Its token is stored only as a hash, so we can check it but can't read it back. If you install the git hook, it sends each commit's id, message, branch and file names, the repository's address and the computer's name. To limit abuse, we count agent registrations from each network address for an hour.
 
@@ -61,6 +61,16 @@ Uninstalling the plugin removes its folder, unless it's still installed for anot
 - Paddle and Firebase may set their own cookies during checkout and sign-in.
 
 The site doesn't ask before setting these cookies. To keep Google Analytics from recording your visits, block it in your browser or install [Google's opt-out add-on](https://tools.google.com/dlpage/gaoptout).
+
+## What the app keeps in your browser
+
+Besides cookies, the app uses your browser's own storage.
+
+- **How you like your boards.** When you change how a board looks, or choose a column on a phone, the app keeps what you chose for that board: its layout, order and rows, what cards show, the rows you closed and the column you last looked at. It keeps them under ids: your account's, the team's or repository's, the column's, and for a closed row the person's or repository's. They stay after you close the browser. Signing out in Settings removes your account's. Changing workspace or a session that expires doesn't.
+- **Where you were on a board.** So that Back returns you to the same spot, the app keeps how far you had scrolled, which hidden columns you had opened, the column you were on and the board's address, which can hold your filters and what you typed in Find. It keeps this until you close the tab, sign out in Settings or change workspace.
+- **Small reminders.** The app keeps that you closed a notice or skipped connecting an agent, under your account's id. This stays after you sign out. While the tab is open, the Connect page can also keep the id of the token it made for you, but not the token, so that it can delete one you didn't use.
+
+**Text you haven't sent.** Comments you haven't sent are held only in the open page, not in your browser's storage. So are a ticket's details, a new ticket's title and a column's name until they are saved. They are gone when you close or reload the page, sign out in Settings or change workspace.
 
 ## How we use it
 
