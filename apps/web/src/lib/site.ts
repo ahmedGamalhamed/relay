@@ -57,7 +57,7 @@ export const publicPages = {
 } satisfies Record<string, PublicPage>;
 
 // When each legal page last changed. Shown on the page and given to the sitemap.
-export const legalUpdated = { privacy: "2026-12-28", terms: "2026-12-21" };
+export const legalUpdated = { privacy: "2026-12-30", terms: "2026-12-21" };
 
 // From this day the site's owner can read what workspaces hold (lib/admin.ts). The privacy policy and the notice in the
 // app name it, because people are told before data they already gave is used in a new way. Keep it at least two weeks
