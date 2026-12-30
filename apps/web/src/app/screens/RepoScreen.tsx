@@ -92,7 +92,7 @@ function RepoView({ slug, asList, onLayout }: RepoProps) {
             className={`min-h-11 shrink-0 cursor-pointer border-b px-3 text-sm transition-colors focus-visible:-outline-offset-2 ${tab === name ? "border-fg text-fg" : "border-transparent text-muted hover:text-fg"}`}>{tabNames[name]}</button>
         ))}
       </nav>
-      {(isBoard || isSaving) && <Tickets repo={repo} isBoard={isBoard} asList={asList} onLayout={onLayout} busy={busy} onBusy={setBusy} onSaving={setIsSaving} beside={beside} workspaceId={isGone ? openedIn : undefined} />}
+      {(isBoard || isSaving) && <Tickets repo={repo} isBoard={isBoard} asList={asList} onLayout={onLayout} busy={busy} onBusy={setBusy} onSaving={setIsSaving} beside={beside} />}
       {isBoard && !!data.untracked.length && <UntrackedSessions sessions={data.untracked} />}
       {tab === "github" && (repo.repoUrl ? <Github slug={slug} /> : (
         <Empty title="Connect a GitHub repo">
@@ -107,10 +107,10 @@ function RepoView({ slug, asList, onLayout }: RepoProps) {
   );
 }
 
-type TicketsProps = Pick<RepoProps, "asList" | "onLayout"> & { repo: Repo; isBoard: boolean; busy: boolean; onBusy: (busy: boolean) => void; onSaving: (isSaving: boolean) => void; beside: OpenTicket; workspaceId?: string };
+type TicketsProps = Pick<RepoProps, "asList" | "onLayout"> & { repo: Repo; isBoard: boolean; busy: boolean; onBusy: (busy: boolean) => void; onSaving: (isSaving: boolean) => void; beside: OpenTicket };
 
 /** The repo's tickets. The other tabs don't ask for them, and only have this until every change is saved: it can have a question. */
-function Tickets({ repo, isBoard, asList, onLayout, busy, onBusy, onSaving, beside, workspaceId }: TicketsProps) {
+function Tickets({ repo, isBoard, asList, onLayout, busy, onBusy, onSaving, beside }: TicketsProps) {
   const filter = useFilter(true);
   const { board, error, reload, ahead: _, isSaving, question, again, ...rest } = useBoard({ repo: repo.slug }, busy, filter.shown);
   useEffect(() => onSaving(isSaving), [isSaving]);
@@ -133,7 +133,7 @@ function Tickets({ repo, isBoard, asList, onLayout, busy, onBusy, onSaving, besi
       </FilterBar>
       <Board {...rest} board={board} reload={reload} filter={filter.shown} repoId={repo.id} onClear={filter.clear} display={display} teamId={shared ? me.teams[0]?.id : undefined} isBusy={busy} onBusy={onBusy} beside={beside} />
       <AskFirst question={question} />
-      {adding && <CaptureDialog adding repoId={repo.id} column={adding.column} given={fromFilter(filter.filter)} workspaceId={workspaceId} onClose={() => setAdding(null)} />}
+      {adding && <CaptureDialog adding repoId={repo.id} column={adding.column} given={fromFilter(filter.filter)} workspaceId={board.workspaceId} onClose={() => setAdding(null)} />}
     </>
   );
 }

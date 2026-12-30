@@ -473,6 +473,7 @@ test("a new ticket goes to the page's team and repo, and on a board of several t
   assert.deepEqual(newTicket("one", next, { workspaceId: "ws_a", me, repoId: "prj_app", given: {} }), { workspaceId: "ws_a", type: "task", title: "one", team: "team_b", repoId: "prj_app", status: "next", columnId: "col_next" });
   assert.deepEqual(newTicket("one", { ...next, id: "next" }, { workspaceId: "ws_a", me, repoId: "prj_app", given: { type: "issue" } }), { workspaceId: "ws_a", type: "issue", title: "one", team: "team_b", repoId: "prj_app", status: "next" }, "columns that are a status");
   assert.equal(newTicket("one", next, { workspaceId: "ws_a", me, repoId: "prj_app", given: { repoId: "prj_web" } }).repoId, "prj_app", "the page's repo");
+  assert.equal(newTicket("one", next, { workspaceId: "ws_a", me, teamId: "team_new", given: {} }).team, "team_new", "the board's own team, also while the sidebar doesn't have it yet");
   assert.deepEqual([newTicket("one", next, { workspaceId: "ws_a", me, teamId: "team_a", given: {} }).repoId, newTicket("one", next, { workspaceId: "ws_a", me, teamId: "team_a", given: { repoId: "prj_web" } }).repoId], [null, "prj_web"]);
 });
 

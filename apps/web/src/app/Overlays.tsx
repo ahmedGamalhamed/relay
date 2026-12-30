@@ -37,7 +37,7 @@ type CaptureProps = {
   column?: Pick<BoardColumn, "id" | "status">;
   /** What the filters of that page say of a new ticket. */
   given?: Given;
-  /** Of a page that isn't found any more: another workspace can be open by now. */
+  /** Of the board on screen: another workspace can be open by now. */
   workspaceId?: string;
   onClose: () => void;
 };

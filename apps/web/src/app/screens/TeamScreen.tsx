@@ -92,7 +92,7 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
       </FilterBar>
       <Board {...rest} board={board} reload={reload} filter={filter.shown} onClear={filter.clear} display={display} teamId={team.id} isBusy={busy} onBusy={setBusy} beside={beside} />
       <AskFirst question={question} />
-      {adding && <CaptureDialog adding teamId={team.id} column={adding.column} given={fromFilter(filter.filter)} workspaceId={isGone ? openedIn : undefined} onClose={() => setAdding(null)} />}
+      {adding && <CaptureDialog adding teamId={team.id} column={adding.column} given={fromFilter(filter.filter)} workspaceId={board.workspaceId} onClose={() => setAdding(null)} />}
     </div>
   );
 }

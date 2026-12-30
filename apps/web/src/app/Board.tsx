@@ -2,6 +2,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Filter } from "@relay/shared";
 import type { Change } from "../lib/change-request";
+import { useWorkspace } from "./api";
 import { columnFor } from "./board/adding";
 import { BoardRows } from "./board/BoardRows";
 import { CardMenu, type List as Choice } from "./board/CardMenu";
@@ -85,6 +86,7 @@ export const Board = memo(function Board({ board, closed, passes, left, filter, 
   const root = useRef<HTMLDivElement>(null);
   const isWide = useWide();
   const now = useMinute();
+  const { me } = useWorkspace();
   const names = useNames();
   const { prefs: { layout, order, rows, show, collapsed, column: remembered }, change: changeDisplay } = display;
   const by = layout === "board" && isWide ? rows : "none";
@@ -160,7 +162,7 @@ export const Board = memo(function Board({ board, closed, passes, left, filter, 
   );
 
   // An old Worker doesn't say whose board it is.
-  const adds = useAdding({ columns, workspaceId: board.workspaceId, teamId: board.teamId ?? teamId, repoId: board.repoId ?? repoId, filter, names, address, reload });
+  const adds = useAdding({ columns, workspaceId: board.workspaceId ?? me.workspace.id, teamId: board.teamId ?? teamId, repoId: board.repoId ?? repoId, filter, names, address, reload });
   // The column that a phone shows. Which one it starts on is settled once it has something to show: with a filter on, finished
   // tickets come later than the others.
   const tabs = useMemo(() => (isAlone ? [...lists.filter(({ column }) => !column.hidden), ...hidden] : []), [lists, isAlone]);
