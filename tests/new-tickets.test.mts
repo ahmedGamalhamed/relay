@@ -1,7 +1,7 @@
 // Titles typed at the top of a column: when they are sent, in which order the tickets land, and what happens to a title that isn't saved.
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { addedWords, givenIn, givenWords, inQuotes, newTicket, oneLine, startIn, takesNew } from "../apps/web/src/app/board/adding.ts";
+import { addedWords, givenIn, givenWords, idsForSame, inQuotes, newTicket, oneLine, startIn, takesNew } from "../apps/web/src/app/board/adding.ts";
 import { matches } from "../apps/web/src/app/board/filters.ts";
 import { boardCame, boxOf, dropShown, forgetTitles, hasUnsavedTitles, moveBoxes, onNew, openBoxes } from "../apps/web/src/app/board/new-tickets.ts";
 import { sortCards } from "../apps/web/src/app/board/order.ts";
@@ -23,28 +23,22 @@ beforeEach(() => forgetTitles());
 /** The box of one column, and a server that answers when the test says so. */
 function column(name = `team/t1 col_${++opened}`) {
   const box = boxOf(name);
-  const sent: { title: string; ok: (over?: object) => Promise<unknown>; no: (why: unknown) => Promise<unknown> }[] = [];
+  const sent: { title: string; id: string; ok: (over?: object) => Promise<unknown>; no: (why: unknown) => Promise<unknown> }[] = [];
   const said: string[] = [];
   const saved: string[] = [];
-  let looks = 0;
-  let there: any[] | Error = [];
   let made = 0;
   const page = {
     address: BOARD,
     column: "Next",
-    post: (title: string) =>
+    post: (title: string, id: string) =>
       new Promise<any>((yes, no) =>
         sent.push({
           title,
-          ok: (over = {}) => (yes({ id: `wrk_${++made}`, number: `SAM-${made}`, title, ...over }), moment()),
+          id,
+          ok: (over = {}) => (yes({ id, number: `SAM-${++made}`, title, ...over }), moment()),
           no: (why) => (no(why), moment()),
         }),
       ),
-    look: async () => {
-      looks++;
-      if (there instanceof Error) throw there;
-      return there;
-    },
     onSaved: ({ number }: any) => void saved.push(number),
     onFailed: (text: string) => void said.push(text),
     onFine: () => void said.push("fine"),
@@ -59,8 +53,6 @@ function column(name = `team/t1 col_${++opened}`) {
     titles: () => sent.map(({ title }) => title),
     /** The tickets below the box, from the top. */
     below: () => (box.get()?.tickets ?? []).map(({ title, state, why }: any) => [title, state, ...(why ? [why] : [])]),
-    looks: () => looks,
-    has: (cards: any[] | Error) => (there = cards),
   };
 }
 
@@ -77,7 +69,7 @@ test("Enter empties the box at once, and the titles are sent one after the other
   await sent[1].ok();
   await sent[2].ok();
   assert.deepEqual([titles(), saved], [["one", "two", "three"], ["SAM-1", "SAM-2", "SAM-3"]]);
-  dropShown(new Set(["wrk_1", "wrk_2"]));
+  dropShown(new Set([sent[0].id, sent[1].id]));
   assert.deepEqual(below(), [["three", "saved"]], "it stands for its card until the board has it");
 });
 
@@ -109,71 +101,61 @@ test("a title that isn't saved comes back with the reason, and what is typed mea
   assert.deepEqual([box.get().title, saved], ["thr", ["SAM-1", "SAM-2"]]);
 });
 
-test("a title that lost its answer is looked for before it is sent again", async () => {
-  const { box, sent, add, below, saved, looks, has, titles } = column();
-  boardCame(BOARD, performance.now(), [{ id: "wrk_old", title: "one" }]);
+test("a title keeps the id of its ticket through every try, so that a lost answer can't make two", async () => {
+  const { box, sent, add, below, saved } = column();
   box.open(null);
   await add("one");
+  await add("one");
   await sent[0].no(LOST);
-  assert.deepEqual(below(), [["one", "failed", "Couldn't reach the server."]]);
-  const { key } = box.get().tickets[0];
-  has(LOST);
-  box.again(key);
+  await sent[1].no(REFUSED);
+  assert.deepEqual(below(), [["one", "failed", "Assignee not found"], ["one", "failed", "Couldn't reach the server."]]);
+  for (const { key } of box.get().tickets.toReversed()) box.again(key);
   await moment();
-  assert.deepEqual([titles(), below()], [["one"], [["one", "failed", "Couldn't reach the server."]]], "nobody knows yet, so nothing is sent");
-  has([{ id: "wrk_old", title: "one", number: "SAM-1" }, { id: "wrk_new", title: "one", number: "SAM-2" }]);
-  box.again(key);
-  await moment();
-  assert.deepEqual([titles(), saved, looks()], [["one"], ["SAM-2"], 2], "it was saved after all, and isn't sent twice");
+  await sent[2].ok({ number: "SAM-1" });
+  await sent[3].ok({ number: "SAM-2" });
+  assert.deepEqual([sent[2].id, sent[3].id, saved], [sent[0].id, sent[1].id, ["SAM-1", "SAM-2"]]);
+  assert.match(sent[0].id, /^wrk_[0-9a-f-]{36}$/);
+  assert.notEqual(sent[0].id, sent[1].id, "two with the same title are two");
 });
 
-test("a title that wasn't saved after a lost answer is sent again", async () => {
-  const { box, sent, add, saved, has, titles } = column();
-  boardCame(BOARD, performance.now(), [{ id: "wrk_old", title: "one" }]);
+test("someone else's ticket with the same title is never taken for the person's own", async () => {
+  const { box, sent, add, saved, below } = column();
   box.open(null);
   await add("one");
   await sent[0].no(LOST);
-  has([{ id: "wrk_old", title: "one", number: "SAM-1" }]);
-  box.again(box.get().tickets[0].key);
-  await moment();
-  assert.deepEqual(titles(), ["one", "one"], "the older ticket with that title is another one");
-  await sent[1].ok({ number: "SAM-2" });
-  assert.deepEqual(saved, ["SAM-2"]);
+  boardCame(BOARD, performance.now() + 1, [{ id: "wrk_kims", title: "one", number: "SAM-50" }]);
+  assert.deepEqual([saved, below()], [[], [["one", "failed", "Couldn't reach the server."]]]);
+  boardCame(BOARD, performance.now() + 1, [{ id: sent[0].id, title: "one", number: "SAM-51" }]);
+  assert.deepEqual([saved, below()], [["SAM-51"], []], "it was saved after all");
 });
 
-test("the next board settles a lost answer by itself, and says so when the title was changed since", async () => {
-  const { box, sent, add, saved, below, titles } = column();
+test("a title that was changed after its first try was saved can be added as another ticket", async () => {
+  const { box, sent, add, saved, below } = column();
   box.open(null);
-  await add("one");
-  await sent[0].no(LOST);
-  boardCame("repo=other", performance.now() + 1, [{ id: "wrk_9", title: "one", number: "OPS-9" }]);
-  boardCame(BOARD, 0, [{ id: "wrk_1", title: "one", number: "SAM-1" }]);
-  assert.deepEqual(saved, [], "another board, and one that was asked for before");
-  boardCame(BOARD, performance.now() + 1, [{ id: "wrk_1", title: "one", number: "SAM-1" }]);
-  assert.deepEqual([saved, below()], [["SAM-1"], []]);
-
   await add("two");
-  await sent[1].no(LOST);
+  await sent[0].no(LOST);
   const { key } = box.get().tickets[0];
   box.edit(key, "two and a half");
-  boardCame(BOARD, performance.now() + 1, [{ id: "wrk_2", title: "two", number: "SAM-2" }]);
-  assert.deepEqual(below(), [["two and a half", "failed", "It was added as SAM-2 “two” after all. Try again to add this too."]]);
   box.again(key);
   await moment();
-  assert.deepEqual(titles(), ["one", "two", "two and a half"]);
+  await sent[1].ok({ title: "two", number: "SAM-2" });
+  assert.deepEqual([below(), saved], [[["two and a half", "failed", "It was added as SAM-2 “two” after all. Try again to add this too."]], []]);
+  boardCame(BOARD, performance.now() + 1, [{ id: sent[0].id, title: "two", number: "SAM-2" }]);
+  assert.equal(below().length, 1);
+  box.again(key);
+  await moment();
+  assert.notEqual(sent[2].id, sent[0].id);
+  await sent[2].ok({ number: "SAM-3" });
+  assert.deepEqual(saved, ["SAM-3"]);
 });
 
-test("two tickets with the same title are two, also when one answer got lost", async () => {
-  const { box, sent, add, saved, has, titles } = column();
-  box.open(null);
-  await add("same");
-  await add("same");
-  await sent[0].ok();
-  await sent[1].no(LOST);
-  has([{ id: "wrk_1", title: "same", number: "SAM-1" }]);
-  box.again(box.get().tickets.find(({ state }: any) => state === "failed").key);
-  await moment();
-  assert.deepEqual([titles(), saved], [["same", "same", "same"], ["SAM-1"]]);
+test("the form sends the same id only for the same ticket", () => {
+  const idFor = idsForSame();
+  const first = idFor({ title: "one", type: "idea" });
+  assert.equal(idFor({ title: "one", type: "idea" }), first);
+  assert.notEqual(idFor({ title: "one", type: "task" }), first, "it was changed since, and that has to be saved");
+  assert.equal(idFor({ title: "one", type: "idea" }), first);
+  assert.notEqual(idsForSame()({ title: "one", type: "idea" }), first, "another form is another ticket");
 });
 
 test("going elsewhere closes an empty box, and keeps one with a title", () => {
@@ -346,12 +328,11 @@ test("each new ticket is at the top of its column, so the last of three is first
   try {
     await ticket("Old", { status: "next" });
     const me = await done("me");
-    const { columns, cards } = await done("board?team=SAM");
+    const { columns } = await done("board?team=SAM");
     const next = columns.find(({ status }: any) => status === "next");
-    boardCame(BOARD, performance.now(), cards);
     const box = boxOf(`team/${first} ${next.id}`);
     const made: any[] = [];
-    const page = { address: BOARD, column: "Next", post: (title: string) => done("work", "POST", newTicket(title, next, { me, teamId: first, given: {} })), look: async () => [], onSaved: (one: any) => void made.push(one), onFailed: assert.fail, onFine: () => undefined };
+    const page = { address: BOARD, column: "Next", post: (title: string, id: string) => done("work", "POST", { ...newTicket(title, next, { me, teamId: first, given: {} }), id }), onSaved: (one: any) => void made.push(one), onFailed: assert.fail, onFine: () => undefined };
     for (const title of ["A", "B", "C"]) {
       box.type(title);
       box.add(page);

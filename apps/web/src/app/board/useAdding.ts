@@ -5,7 +5,6 @@ import { api, useWorkspace } from "../api";
 import type { BoardColumn } from "../logic";
 import { useMessage } from "../Message";
 import { beside, isSavedNow, notSaved } from "../messages";
-import type { BoardData } from "../types";
 import { addedWords, givenIn, givenWords, newTicket, type InRow, type Made } from "./adding";
 import type { Names } from "./filters";
 import { boxOf, moveBoxes, type AddPage } from "./new-tickets";
@@ -65,8 +64,7 @@ export function useAdding(options: Options) {
         return {
           address,
           column: column.name,
-          post: (title) => api<Made>("work", { method: "POST", body: newTicket(title, column, { me, repoId, teamId, given }), signal: AbortSignal.timeout(SAVE_LIMIT) }),
-          look: async () => (await api<BoardData>(`board?${now.current.address}`)).cards,
+          post: (title, id) => api<Made>("work", { method: "POST", body: { id, ...newTicket(title, column, { me, repoId, teamId, given }) }, signal: AbortSignal.timeout(SAVE_LIMIT) }),
           onSaved(ticket) {
             say(beside({ text: addedWords(ticket, now.current.columns, now.current.filter) }));
             // The sidebar counts what waits in Triage, and another page can show the ticket too.

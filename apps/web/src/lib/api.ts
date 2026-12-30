@@ -1094,9 +1094,9 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "work" && method === "POST") {
-    const body = await readJson<Parameters<typeof createWorkItem>[3]>(request);
+    const { id: givenId, ...body } = await readJson<Parameters<typeof createWorkItem>[3] & { id?: unknown }>(request);
     return writeAs(async () => {
-      const item = await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, { ...body, repoId: sentRepoId(body) });
+      const item = await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, { ...body, repoId: sentRepoId(body) }, null, givenId);
       return json(publicWork((await numbering(db, user.workspaceId))(item)), 201);
     });
   }

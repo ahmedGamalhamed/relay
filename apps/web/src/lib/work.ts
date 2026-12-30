@@ -8,6 +8,7 @@ import { activityRow } from "./handoff";
 import { id, now } from "./ids";
 import { insertIf } from "./insert-if";
 import { notifyUser } from "./notify";
+import { isConflict } from "./repo-conflict";
 import { placeTicket } from "./placement";
 import { findTeam, insertNumbered, ticketFrom, ticketId, type Team } from "./teams";
 import { changeTicket } from "./ticket-change";
@@ -147,6 +148,18 @@ export function assertStatusOf(column: Column, status: string) {
   if (column.status !== status) throw new Error(`Invalid column: ${column.name} isn't a column for ${status}`);
 }
 
+/**
+ * The ticket that this person already made with this id in this workspace, when a request comes again as its answer got
+ * lost. Null for an id that is new. A ticket that isn't theirs is refused in the same words as an id that is none.
+ */
+async function madeWith(db: Db, workspaceId: string, userId: Actor["userId"], given: unknown): Promise<WorkRow | null> {
+  const invalid = () => new Error("Invalid id: a new ticket needs a new one");
+  if (typeof given !== "string" || !/^wrk_[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(given)) throw invalid();
+  const there = await db.select().from(workItems).where(eq(workItems.id, given)).get();
+  if (there && (there.workspaceId !== workspaceId || !userId || there.createdBy !== userId)) throw invalid();
+  return there ?? null;
+}
+
 export async function createWorkItem(
   db: Db,
   workspaceId: string,
@@ -154,7 +167,11 @@ export async function createWorkItem(
   input: New,
   // The ticket it follows. Apart from input, which the app's request body fills: only fileFollowUp sets this.
   followsId: string | null = null,
+  // The id that the app made for it, also apart from input. Without one it gets one here.
+  givenId?: unknown,
 ): Promise<WorkRow> {
+  const before = givenId === undefined ? null : await madeWith(db, workspaceId, actor.userId, givenId);
+  if (before) return before;
   if (!input.type) throw new Error(`Invalid type: ${input.type || "(none)"}. Use one of ${WORK_TYPES.join(", ")}`);
   validate(input);
   const title = String(input.title || "").trim();
@@ -167,7 +184,7 @@ export async function createWorkItem(
   // Triage holds what no person has looked at.
   const status = input.status || column?.status || (actor.type === "human" ? "backlog" : "inbox");
   const item = {
-    id: id("wrk"),
+    id: givenId === undefined ? id("wrk") : (givenId as string),
     workspaceId,
     parentId: parentId || null,
     type: input.type,
@@ -201,7 +218,14 @@ export async function createWorkItem(
     const { team, repo } = await placeTicket(db, workspaceId, place);
     if (column) assertTeamOf(column, team.id);
     const verdict = await firstVerdict(db, workspaceId, repo, status, actor);
-    number = await insertNumbered(db, { ...item, ...verdict, repoId: repo?.id ?? null, status: landing(team, status), teamId: team.id });
+    try {
+      number = await insertNumbered(db, { ...item, ...verdict, repoId: repo?.id ?? null, status: landing(team, status), teamId: team.id });
+    } catch (error) {
+      // The same request was quicker the other time. This one saved nothing, and used no number.
+      const made = isConflict(error, "work_items.id") && (await madeWith(db, workspaceId, actor.userId, item.id));
+      if (made) return made;
+      throw error;
+    }
   }
   // Read again for the number, the status and the column it got.
   const [, [saved]] = await db.batch([

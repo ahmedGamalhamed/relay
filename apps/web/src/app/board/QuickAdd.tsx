@@ -25,7 +25,7 @@ export function QuickAdd(props: Props) {
   const name = props.adds.nameOf(props.columnId);
   const now = useSyncExternalStore(onNew, boxOf(name).get);
   if (!now) return null;
-  const tickets = now.tickets.filter(({ made }) => !made || !props.cards.some(({ id }) => id === made.id));
+  const tickets = now.tickets.filter(({ id, state }) => state === "failed" || !props.cards.some((card) => card.id === id));
   return now.isOpen || tickets.length ? <Adding key={name} {...props} name={name} now={now} tickets={tickets} /> : null;
 }
 

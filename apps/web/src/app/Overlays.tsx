@@ -6,6 +6,7 @@ import Dialog from "../components/ui/Dialog";
 import { Field, Input, Select } from "../components/ui/controls";
 import { ErrorNote } from "../components/ui/feedback";
 import { api, useApi, useWorkspace } from "./api";
+import { idsForSame } from "./board/adding";
 import type { Given } from "./board/filters";
 import FormDialog from "./FormDialog";
 import { boardColumns, capitalize, columnChange, newTicketColumn, newTicketRepo, newTicketTeam, workPath, type BoardColumn } from "./logic";
@@ -54,6 +55,7 @@ export function CaptureDialog({ repoId: onPage, teamId, adding, column: from = B
   const columns = boardColumns(team ? [team] : [], me.columns);
   const column = newTicketColumn(columns, wanted);
   const [title, setTitle] = useState("");
+  const [idFor] = useState(idsForSame);
   const [saved, setSaved] = useState<WorkItem | null>(null);
   const savedId = useId();
   const heading = adding ? "New ticket" : "Capture work";
@@ -73,7 +75,7 @@ export function CaptureDialog({ repoId: onPage, teamId, adding, column: from = B
       onClose={onClose}
       save={async () => {
         const body = { repoId: repoId || null, team: team?.id, type, title, priority, assigneeId: assigneeId || undefined, status: column.status, ...columnChange(column, column) };
-        setSaved(await api<WorkItem>("work", { method: "POST", body }));
+        setSaved(await api<WorkItem>("work", { method: "POST", body: { id: idFor(body), ...body } }));
         await refresh();
       }}
     >

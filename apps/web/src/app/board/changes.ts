@@ -61,7 +61,7 @@ type Failure = NotMoved & { id: string; at: number; lost: Lost; again?: () => vo
 const isClosed = (column: BoardColumn | undefined) => column !== undefined && CLOSED_STATUSES.includes(column.status);
 
 /** Without a status there was no answer, and with these the server broke off, maybe after saving. */
-export const isLost = (cause: unknown) => {
+const isLost = (cause: unknown) => {
   const { status } = cause as { status?: number };
   return !status || status >= 500;
 };

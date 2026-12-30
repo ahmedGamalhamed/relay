@@ -1,20 +1,16 @@
 // The titles that a person types at the top of a column, until the board has their tickets. They are kept outside their
 // fields, as in `renames.ts`, so another layout, another column on a phone or another page loses nothing. Only in memory.
-import { isLost } from "./changes.ts";
-import { inQuotes, type InRow, type Made } from "./adding.ts";
+import { inQuotes, newId, type InRow, type Made } from "./adding.ts";
 
 export type NewTicket = {
   key: number;
+  /** Of the ticket that it becomes. The same with every try, so that the server makes only one. */
+  id: string;
   title: string;
   /** `failed` ones wait for the person, who can change them. `saved` ones stand for their cards until the board has those. */
   state: "waiting" | "failed" | "saved";
   why: string | null;
-  /** Titles that were sent and got no answer. The ticket can be there all the same. */
-  unanswered: string[];
-  failedAt?: number;
   savedAt?: number;
-  /** The tickets that the board had before this one was sent. */
-  known?: Set<string>;
   made?: Made;
   /** From when it was added, as the row and the filters can be others by the time that it is sent. */
   page?: AddPage;
@@ -39,9 +35,8 @@ export type AddPage = {
   address: string;
   /** The column's name. */
   column: string;
-  post: (title: string) => Promise<Made>;
-  /** Gets the tickets that are on the board now. */
-  look: () => Promise<Made[]>;
+  /** Saves a ticket. When it has saved one with this id before, it gives that one. */
+  post: (title: string, id: string) => Promise<Made>;
   onSaved: (ticket: Made) => void;
   /** No box on screen says this. */
   onFailed: (text: string) => void;
@@ -52,8 +47,6 @@ export type AddPage = {
 const boxes = new Map<string, Box>();
 const fields = new Map<string, number>(); // How often a box is on screen. In another layout, the new one comes as the old one goes.
 const told = new Set<string>(); // The boxes whose failures were said somewhere else.
-const onBoards = new Map<string, Set<string>>(); // The tickets that each board had when it was loaded last.
-const claimed = new Set<string>(); // Tickets that a title is known to have become.
 const listeners = new Set<() => void>();
 const tell = () => listeners.forEach((hear) => hear());
 let lastKey = 0;
@@ -94,9 +87,6 @@ function take(keep: (ticket: NewTicket) => boolean) {
   }
 }
 
-/** The ticket that a title became although no answer came, among those of a board. */
-const arrived = ({ unanswered, known }: NewTicket, there: Made[]) => there.find(({ id, title }) => unanswered.includes(title) && !known?.has(id) && !claimed.has(id));
-
 /** Says what isn't saved where no box does. */
 function sayWhy(name: string) {
   const failed = boxes.get(name)?.tickets.filter(({ state, why }) => state === "failed" && why !== null) ?? [];
@@ -107,41 +97,30 @@ function sayWhy(name: string) {
 }
 
 function fail(key: number, what: Partial<NewTicket>) {
-  change(key, { state: "failed", failedAt: performance.now(), ...what });
+  change(key, { state: "failed", ...what });
   sayWhy(find(key)![0]);
 }
 
 /** Whether the title is this ticket. When it was changed since, the person has to say what they want. */
 function settle(ticket: NewTicket, made: Made): boolean {
-  claimed.add(made.id);
   if (made.title === ticket.title.trim()) {
-    change(ticket.key, { state: "saved", why: null, unanswered: [], savedAt: performance.now(), made });
+    change(ticket.key, { state: "saved", why: null, savedAt: performance.now(), made });
     ticket.page!.onSaved(made);
     return true;
   }
-  fail(ticket.key, { unanswered: [], why: `It was added as ${made.number ?? "a ticket"} ${inQuotes(made.title)} after all. Try again to add this too.` });
+  fail(ticket.key, { id: newId(), why: `It was added as ${made.number ?? "a ticket"} ${inQuotes(made.title)} after all. Try again to add this too.` });
   return false;
 }
 
 async function send(key: number) {
   const ticket = find(key)?.[1];
   if (!ticket) return; // The person signed out meanwhile.
-  const page = ticket.page!;
-  const title = ticket.title.trim();
-  let isSent = false;
   try {
-    if (ticket.unanswered.length) {
-      const there = arrived(ticket, await page.look());
-      if (!find(key)) return;
-      if (there) return void settle(ticket, there);
-    }
-    change(key, { known: ticket.known ?? new Set(onBoards.get(page.address)) });
-    isSent = true;
-    const made = await page.post(title);
-    if (find(key)) settle(find(key)![1], made);
+    const made = await ticket.page!.post(ticket.title.trim(), ticket.id);
+    const now = find(key)?.[1];
+    if (now) settle(now, made);
   } catch (cause) {
-    if (!find(key)) return;
-    fail(key, { why: cause instanceof Error ? cause.message : "Something went wrong. Try again.", ...(isSent && isLost(cause) && { unanswered: [...ticket.unanswered, title] }) });
+    if (find(key)) fail(key, { why: cause instanceof Error ? cause.message : "Something went wrong. Try again." });
   }
 }
 
@@ -154,7 +133,7 @@ export function boxOf(name: string) {
   const get = () => boxes.get(name) ?? null;
   const box = () => get() ?? EMPTY;
   const putTicket = (ticket: NewTicket) => put(name, { tickets: [ticket, ...box().tickets] });
-  const asTicket = (title: string, page?: AddPage): NewTicket => ({ key: ++lastKey, title, state: "failed", why: null, unanswered: [], page });
+  const asTicket = (title: string, page?: AddPage): NewTicket => ({ key: ++lastKey, id: newId(), title, state: "failed", why: null, page });
   return {
     get,
     /** What was typed before is still in it. */
@@ -218,18 +197,17 @@ export function boxOf(name: string) {
 
 /** A board came from the server, asked for at `askedAt`, by performance.now. */
 export function boardCame(address: string, askedAt: number, cards: Made[]) {
-  onBoards.set(address, new Set(cards.map(({ id }) => id)));
-  const here = [...boxes.values()].flatMap(({ tickets }) => tickets).filter(({ page }) => page?.address === address);
-  for (const ticket of here) {
-    if (ticket.state !== "failed" || !ticket.unanswered.length || ticket.failedAt! >= askedAt) continue;
-    const there = arrived(ticket, cards);
-    const name = find(ticket.key)![0];
-    if (!there || !settle(ticket, there)) continue;
-    take(({ key }) => key !== ticket.key);
-    if (!boxes.get(name)?.tickets.some(({ state }) => state === "failed") && told.delete(name)) ticket.page!.onFine();
+  const there = new Map(cards.map((card) => [card.id, card]));
+  for (const [name, { tickets }] of [...boxes]) {
+    for (const ticket of tickets) {
+      const made = ticket.state === "failed" && there.get(ticket.id); // It was saved, and only the answer got lost.
+      if (!made || !settle(ticket, made)) continue;
+      take(({ key }) => key !== ticket.key);
+      if (!boxes.get(name)?.tickets.some(({ state }) => state === "failed") && told.delete(name)) ticket.page!.onFine();
+    }
   }
   // Someone closed it or moved it to another team before this board was asked for.
-  take(({ savedAt, page, made }) => savedAt === undefined || page!.address !== address || savedAt >= askedAt || onBoards.get(address)!.has(made!.id));
+  take(({ savedAt, page, id }) => savedAt === undefined || page!.address !== address || savedAt >= askedAt || there.has(id));
 }
 
 /** The page shows these tickets now, so nothing has to stand for them. */
@@ -250,7 +228,7 @@ export function moveBoxes(page: string, columnIds: string[], fallback: string) {
     put(to, {
       isOpen: there.isOpen || title.trim() !== "",
       title: isTaken ? there.title : title || there.title,
-      tickets: [...(isTaken ? [{ key: ++lastKey, title, state: "failed" as const, why: null, unanswered: [] }] : []), ...tickets, ...there.tickets],
+      tickets: [...(isTaken ? [{ key: ++lastKey, id: newId(), title, state: "failed" as const, why: null }] : []), ...tickets, ...there.tickets],
     });
   }
 }
@@ -262,8 +240,6 @@ export const hasUnsavedTitles = () => [...boxes.values()].some((box) => !isBlank
 export function forgetTitles() {
   boxes.clear();
   told.clear();
-  onBoards.clear();
-  claimed.clear();
   last = Promise.resolve(); // Not behind an answer that is still to come.
   tell();
 }

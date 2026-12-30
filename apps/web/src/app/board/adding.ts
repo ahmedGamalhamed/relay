@@ -70,3 +70,16 @@ export function addedWords(ticket: Made, columns: BoardColumn[], filter: Filter)
   const isHidden = !matches({ ...ticket, state: null } as Card, filter);
   return `Added ${ticket.number ?? inQuotes(ticket.title)} to ${columnOn(ticket, columns)?.name ?? "the board"}.${isHidden ? " Your filters hide it." : ""}`;
 }
+
+/** The id of a ticket that isn't saved yet. The app makes it, so that sending it twice can't make two. */
+export const newId = () => `wrk_${crypto.randomUUID()}`;
+
+/** For a form: the same id for as long as the same ticket is sent. What was changed after a try is another one, or the change would be lost. */
+export function idsForSame() {
+  const ids = new Map<string, string>();
+  return (ticket: object) => {
+    const text = JSON.stringify(ticket);
+    if (!ids.has(text)) ids.set(text, newId());
+    return ids.get(text)!;
+  };
+}
