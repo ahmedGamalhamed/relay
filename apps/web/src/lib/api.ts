@@ -37,6 +37,7 @@ import {
   firebasePublicConfig,
   githubConfigured,
   readCookie,
+  readEncodedCookie,
   safeNextPath,
   type SessionUser,
 } from "./auth";
@@ -477,7 +478,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         .where(eq(users.id, user.id));
     }
     const workspaceId = await ensureWorkspaceForUser(db, user.id, user.name);
-    const next = safeNextPath(decodeURIComponent(readCookie(request, "relay_oauth_next") || "/app"));
+    const next = safeNextPath(readEncodedCookie(request, "relay_oauth_next"));
     const secure = cookieSecure(request);
     const headers = new Headers();
     headers.append("set-cookie", await createSessionCookie(user.id, workspaceId, request));
