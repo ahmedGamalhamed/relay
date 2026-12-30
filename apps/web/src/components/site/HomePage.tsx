@@ -32,12 +32,12 @@ const board: { status: string; dot: string; cards: { type: string; number: strin
     { type: "Feature", number: "ENG-45", title: "Export invoices as CSV", who: "Unassigned" },
     { type: "Task", number: "ENG-44", title: "Move image uploads to R2", who: "Unassigned" }] },
   { status: "Active", dot: "bg-handoff", cards: [
-    { type: "Issue", number: "ENG-42", title: "Retry failed webhooks", who: "Codex", note: "Next: add a Retries tab to the webhook page" }] },
+    { type: "Issue", number: "ENG-42", title: "Retry failed webhooks", who: "You", note: "Claimed by Codex, 12 min ago" }] },
   { status: "Blocked", dot: "bg-bad", cards: [
-    { type: "Task", number: "ENG-39", title: "Switch to the live payment keys", who: "Claude Code", note: "Needs you: add the keys in the dashboard" }] },
+    { type: "Task", number: "ENG-39", title: "Switch to the live payment keys", who: "You", note: "Add the live keys in the dashboard" }] },
   { status: "Built", dot: "bg-ok", cards: [
-    { type: "Feature", number: "ENG-37", title: "Invite teammates by link", who: "Claude Code", note: "Ready to release" },
-    { type: "Issue", number: "ENG-41", title: "Login loops on Safari", who: "You" }] },
+    { type: "Feature", number: "ENG-37", title: "Invite teammates by link", who: "You", note: "Verified · PR 34" },
+    { type: "Issue", number: "ENG-41", title: "Login loops on Safari", who: "You", note: "Unverified · PR 36" }] },
 ];
 
 function Board() {
@@ -45,7 +45,7 @@ function Board() {
     <section className={`${shell} pt-32 sm:pt-40`}>
       <div className="grid gap-5 lg:grid-cols-2 lg:items-end lg:gap-16">
         <h2 className="text-3xl leading-tight font-medium tracking-[-0.03em] text-balance sm:text-[42px]">See what you and your agents are working on</h2>
-        <p className="max-w-[520px] text-[17px] leading-relaxed text-muted">Issues, tasks, ideas and features share one board. Each card shows who has it and where it stands, so you can spot what needs you and what's ready to ship. Tell an agent to finish ENG-42, and it opens that ticket.</p>
+        <p className="max-w-[520px] text-[17px] leading-relaxed text-muted">Issues, tasks, ideas and features share one board. Each card shows who has it and where it stands, so you can spot what needs you and what's ready to ship. Put Next in order, and agents get it in that order. Tell an agent to finish ENG-42, and it opens that ticket.</p>
       </div>
       <div className="mt-12 overflow-x-auto rounded-xl border border-line bg-surface shadow-window" tabIndex={0} role="region" aria-label="Example board">
         <div className="grid min-w-[900px] grid-cols-4 divide-x divide-line">

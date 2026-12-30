@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { pluginNeeds, testCommands, testScripts } from "../../lib/commands";
 import { guidePath, guides } from "../../lib/guides";
 import { repoUrl } from "../../lib/site";
+import BoardKeys from "../ui/BoardKeys";
 import SiteFrame, { selfHostUrl, shell } from "./SiteFrame";
 
 const link = "text-fg underline decoration-faint underline-offset-4 transition-colors hover:decoration-fg";
@@ -14,7 +15,7 @@ const List = ({ children }: { children: ReactNode }) => <ul className="list-disc
 const verdicts: [string, string][] = [
   ["Verified", "A full test run, or every check your repo lists in Versolle, passed on the code as it was when the agent marked the task built. For a task that a person marked built, that is the code as the agent last reported it. For one that a merge moved, it is the code of that pull request. No check's latest result was a failure."],
   ["Unverified", "Something is missing: no check ran, or one failed, ran on older code, covered only a part or has no clear result. The task's page says which, and the agent is told what to do about it."],
-  ["No proof recorded", "No session with the plugin worked on the task. Work done in Codex says this, and so does every task from before you installed the plugin."],
+  ["No proof recorded", "On a card this is just No proof. No session with the plugin worked on the task. Work done in Codex says this, and so does every task from before you installed the plugin."],
 ];
 
 // Guides that pick up where these steps stop, in the order a new user meets the problem.
@@ -44,10 +45,23 @@ const upkeep: [string, ReactNode][] = [
   ["What merges need", <>Give the repo its GitHub address in its Edit dialog, if it doesn't have one yet. A task has to be in that repo, and needs its branch or commit in its handoff. The Claude Code plugin fills that in from commits made in the session's folder, never from ones it pulled or ones that belong to an earlier task. When two sessions work on different tasks in one folder, it can't tell whose a commit is, so their handoffs have to name the branch. For other agents, the <a className={link} href="#git-hook">git hook</a> can. For a private repo, someone in the workspace also has to sign in with GitHub with an account that can open it. When self-hosting, a <InlineCode>GITHUB_TOKEN</InlineCode> works too. Versolle looks for merges while someone has Home, the repo or its tasks' board open, at most every 2 minutes per repo.</>],
 ];
 
+// What people do on a board. Matches src/app/board and src/lib/change-work.ts.
+const boardWork: [string, ReactNode][] = [
+  ["Say what comes first", "Drag a card to its place in the column. The order is saved for everyone in the workspace, and agents get Next in that order: when a session opens the repo, and when an agent asks what's next. If several of your columns count as Next, agents get the first column's tickets first. A ticket that arrives any other way, such as from a card's menu, an agent or a merge, goes to the top of its new column. Released and Dropped have no order to set, and show the last updated first."],
+  ["See what needs you at a glance", <>A blocked card shows the reason, if one was given. A card that an agent has claimed says which agent and how long ago. A built card says whether <a className={link} href="#proof">your checks passed</a>, and which pull request was merged.</>],
+  ["Read and edit a ticket without losing your place", "Click a card and the ticket opens beside the board, if the window is at least 1,024 pixels wide. In a narrower one it opens on its own page, and Back returns you to the same spot. Its details save when you leave the box. A comment you haven't sent waits for you while you look at other tickets, until you reload or close the page."],
+  ["Find the few tickets you mean", "Type words or a number in Find. Under Filter, pick types, priorities, people or repos, or only tickets an agent is on. The page's address keeps your filters, so you can bookmark that view or send it to a teammate."],
+  ["Show the board your way", "Under Display, switch to a list, sort by priority, newest or last updated, choose what cards show, or split the board into rows by person, priority or repo. Drag a card into another person's row and the ticket is theirs. These settings are yours alone, one set for each board, and stay in this browser."],
+  ["Change up to 100 tickets at once", "Tick the box on each card, or click with Shift to take everything between two cards. Then drag them together, or set their column, assignee, priority or repo in the bar below. Someone who is given 40 tickets in one go gets one email, not 40."],
+  ["Add a list of tickets in one go", "Press + on a column, type a title and press Enter. The ticket is saved and the box is ready for the next one. Every column has a + except Released and Dropped."],
+  ["Recover from a slip", "After most changes you can press Undo for 10 seconds. That isn't offered after a move out of Built or Released, a move of a merged ticket into either, or a change of repo. Before a change clears a Verified result, or a new repo clears proof or a merge, the board asks you first."],
+  ["Order the work when you have several teams", "Each team's board has its own order. A repo's page then lists the tickets of every team by status, so it starts with the last updated first and has no order to set. With one team, the repo's page has the same columns and order as your board."],
+];
+
 // What a person sets up in Settings and on the board. Matches src/lib/teams.ts and src/lib/columns.ts.
 const teamwork: [string, ReactNode][] = [
   ["Point an agent at a ticket", <>Every ticket has a number, such as ENG-42. Type it to your agent, search for it in the app, or open <InlineCode>/app/work/ENG-42</InlineCode>. A ticket that moves to another team gets a new number, and the old one still opens it.</>],
-  ["Name columns the way you work", "On a board, press Edit columns to rename, hide or add them. You choose what a new column counts as, so In review can count as Active. Agents, merges and proof go by that, so a new name changes nothing for them. What a column counts as can't be changed later. A hidden column keeps its tickets, and the board says how many."],
+  ["Name columns the way you work", "Open the … menu of a column to rename it, hide it for everyone or add one after it that counts as the same. To choose what a new column counts as, press Edit columns on the team's board: In review can count as Active. Agents, merges and proof go by that, so a new name changes nothing for them. What a column counts as can't be changed later. A hidden column keeps its tickets. The board still shows its name and how many it has, and opens it when you press the name."],
   ["Give design or support its own board", "In Settings, press New team and choose its name and its key, the letters its ticket numbers start with. A team that doesn't ship code starts with Blocked and Built hidden, and its Released column is called Done. Agents can move tickets between teams, but only people can add or change a team or its columns."],
   ["Send a repo's tickets to the right team", <>Once you have a second team, set <span className="text-fg">Team for new tickets</span> in the repo's Edit dialog. New tickets for that repo go there, also the ones agents file, unless another team is chosen. A follow-up goes to the team of the ticket it came from.</>],
   ["Keep everything visible", "Everyone in the workspace can open every team. Joining one puts it in your sidebar and doesn't limit who sees its work, so don't use a team to hide anything."],
@@ -212,6 +226,37 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
       ),
     },
     {
+      id: "board",
+      title: "Put the work in order, for your team and its agents",
+      text: "Drag the most important ticket to the top of Next. Your teammates see the same order and so do your agents, so a new session knows what matters most without being told. The board is on every plan, free included.",
+      box: (
+        <div className="space-y-5 leading-relaxed text-muted">
+          <dl className="divide-y divide-line border-y border-line">
+            {boardWork.map(([what, how]) => (
+              <div key={what} className="py-4">
+                <dt className="font-medium text-fg">{what}</dt>
+                <dd className="mt-1">{how}</dd>
+              </div>
+            ))}
+          </dl>
+          <Part title="Sort out the board from your phone">
+            <p>One column fills the screen, and the names and counts of all columns are tabs above it. The board remembers the column you were on.</p>
+            <List>
+              <li><span className="text-fg">Reorder:</span> hold a card for a moment, then drag it up or down. A swipe scrolls as usual.</li>
+              <li><span className="text-fg">Move or assign:</span> press <InlineCode>…</InlineCode> on the card and choose a column, an assignee or a priority.</li>
+              <li><span className="text-fg">Change several:</span> press <InlineCode>…</InlineCode> on a card, then Select, and tap the others.</li>
+              <li><span className="text-fg">Read:</span> tap a card to open the ticket. Back returns you to the same column and spot.</li>
+            </List>
+            <p>Find, Filter and Display work there too. Only rows need a wider screen.</p>
+          </Part>
+          <Part title="Move, assign and find tickets without the mouse">
+            <p>Press Tab to get to a card, then use these keys. <InlineCode>C</InlineCode>, <InlineCode>/</InlineCode> and <InlineCode>?</InlineCode> work anywhere on the page, but not while you type in a field. With cards selected, S, A, P and the keys that move a card act on all of them. On a Mac, Alt is Option, and Cmd works for Ctrl.</p>
+            <div className="border-y border-line"><BoardKeys /></div>
+          </Part>
+        </div>
+      ),
+    },
+    {
       id: "teams",
       title: "Find any ticket by number, and give each team its own board",
       text: "Tell an agent to finish ENG-42 and it opens the right ticket. Your workspace starts with one team and one board, so there's nothing to set up. Add a team when some of your work needs its own columns and numbers.",
@@ -268,6 +313,7 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
           <h1 className="text-[36px] leading-[1.08] font-medium tracking-[-0.035em] text-balance sm:text-[48px]">Connect Claude Code, Codex or another agent</h1>
           <p className="mt-6 text-lg leading-relaxed text-muted">Every session starts with what the last one learned: your repo's rules, notes, context, open work and latest handoff.</p>
           <p className="mt-4 text-lg leading-relaxed text-muted">Connect once on each computer, and it covers every repo there. Either create a token in <a className={link} href="/app/settings">Settings</a> and run the commands for your agent, or <a className={link} href="#sign-in">sign in from your agent</a> with no token at all.</p>
+          <p className="mt-4 text-lg leading-relaxed text-muted">Already connected? <a className={link} href="#board">Put the work in order on the board</a>, so agents see what comes first.</p>
           {sections.map(({ id, title, text, box }) => (
             <section key={id} id={id} className="scroll-mt-24 pt-16">
               <h2 className="text-2xl font-medium tracking-[-0.025em]">{title}</h2>

@@ -7,6 +7,8 @@ import { guideImage, guidePath, guides, guidesHub, relatedGuides } from "../apps
 import { httpsRedirect } from "../apps/web/src/lib/https.ts";
 import { pricingOnSale, publicPages, shareImage, siteUrl, teamPrice } from "../apps/web/src/lib/site.ts";
 import { SERVER_INSTRUCTIONS, TOOL_DEFS } from "../apps/web/src/lib/mcp-tools.ts";
+import { boardAction } from "../apps/web/src/app/board/keys.ts";
+import { boardKeys } from "../apps/web/src/lib/board-keys.ts";
 import { SENT } from "./support/sent-fields.mts";
 import { useCaseImage, useCasePath, useCases, useCasesHub } from "../apps/web/src/lib/use-cases.ts";
 
@@ -347,6 +349,38 @@ test("every tool that the docs, the README and the skill name exists, and every 
   for (const name of named) assert.ok(known.has(name), name);
   const app = ["SettingsScreen", "TeamSettings", "TeamScreen", "RepoScreen"].map((file) => repo(`apps/web/src/app/screens/${file}.tsx`)).join("");
   for (const label of ["Edit columns", "New team", "Team for new tickets"]) assert.ok(docs.includes(label) && app.includes(label), label);
+});
+
+test("the docs show the app's own list of the board's keys, and it has every key that works there and no other", () => {
+  assert.ok(repo("apps/web/src/components/site/DocsPage.tsx").includes("<BoardKeys />"));
+  assert.ok(repo("apps/web/src/app/board/KeyList.tsx").includes("<BoardKeys />"));
+  const signs: Record<string, string> = { "↑": "ArrowUp", "↓": "ArrowDown", "←": "ArrowLeft", "→": "ArrowRight" };
+  const does = (together: string[]) => {
+    const key = together.at(-1)!;
+    return boardAction({ key: signs[key] ?? key, code: "", altKey: together.includes("Alt"), shiftKey: together.includes("Shift"), ctrlKey: together.includes("Ctrl"), metaKey: false });
+  };
+  const others: string[] = [];
+  const actions = new Set<string>();
+  for (const together of boardKeys.flatMap(([keys]) => keys)) {
+    const action = does(together);
+    if (action) actions.add(action);
+    else others.push(together.join("+"));
+  }
+  // The message with Undo and the app's frame listen for these two.
+  assert.deepEqual(others, ["Ctrl+Z", "C"]);
+  const type = repo("apps/web/src/app/board/keys.ts").split("export type Action =")[1].split(";")[0];
+  assert.deepEqual([...actions].sort(), [...type.matchAll(/"(\w+)"/g)].map(([, name]) => name).sort());
+});
+
+test("the docs and the README say that agents get Next in the board's order, and that every plan has the board", () => {
+  const docs = repo("apps/web/src/components/site/DocsPage.tsx");
+  assert.match(docs, /id: "board"/);
+  assert.match(docs, /every plan, free included/);
+  assert.match(docs, /up to 100 tickets at once/);
+  for (const text of [docs, repo("README.md")]) assert.match(text, /agents get Next in (that|the same) order/);
+  assert.match(repo("README.md"), /versolle\.com\/docs#board/);
+  // Both would be new promises.
+  for (const text of [docs, repo("README.md")]) assert.doesNotMatch(text, /Linear|Jira/);
 });
 
 test("no text says that a verdict is about the code as it is now", () => {
