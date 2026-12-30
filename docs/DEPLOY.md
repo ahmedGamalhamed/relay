@@ -2,7 +2,7 @@
 
 Once Versolle is online, every computer and agent shares the same workspace. It runs as a Cloudflare Worker with a D1 database.
 
-Every merge to `main` deploys it, after the tests pass. Cloudflare's own build (Workers Builds) does the deploy, and GitHub only runs the tests on pull requests. You do the setup below once.
+Every merge to `main` deploys it. Cloudflare's own build (Workers Builds) does the deploy and runs no tests, so run `pnpm test` before you merge. You do the setup below once.
 
 ## 1. Create the database
 
@@ -32,13 +32,13 @@ In the Cloudflare dashboard, open **Workers & Pages**. If the `relay` Worker exi
 | Setting | Value |
 | --- | --- |
 | Root directory | `/` (the repository's root) |
-| Build command | `pnpm test && pnpm run build` |
+| Build command | `pnpm run build` |
 | Deploy command | `pnpm run deploy` |
 | Production branch (**Branch control**) | `main` |
 | **Enable Preview Builds** (**Branch control**) | Off, so only `main` builds |
 | API token | A user token made from the "Edit Cloudflare Workers" template, with **D1 > Edit** added. For your own domain, include its zone under **Zone Resources**. The token Cloudflare makes by itself has no D1 or domain access |
 
-The build installs with the pnpm version in `package.json`. Cloudflare deploys only when the build command succeeds, so failing tests stop a deploy.
+The build installs with the pnpm version in `package.json`. Cloudflare deploys only when the build command succeeds. The build runs no tests, to save build minutes: run `pnpm test` before you merge.
 
 ## 4. Add the settings
 

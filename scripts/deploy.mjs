@@ -1,4 +1,4 @@
-// The deploy command in Cloudflare's build (Workers Builds), run after `pnpm test && pnpm run build` on every push
+// The deploy command in Cloudflare's build (Workers Builds), run after `pnpm run build` on every push
 // to main. It checks the build variables, deploys the built Worker, and tells IndexNow which public pages changed.
 // Usage: pnpm run deploy   (Cloudflare runs it; don't run it by hand: merging to main is the only way to deploy)
 import { spawnSync } from "node:child_process";
