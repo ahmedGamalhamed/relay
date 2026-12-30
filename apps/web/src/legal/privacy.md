@@ -55,10 +55,10 @@ Uninstalling the plugin removes its folder, unless it's still installed for anot
 ## Cookies
 
 - `relay_session` keeps you signed in. Pages can't read it.
-- `relay_oauth_state` and `relay_oauth_next` last 10 minutes while you sign in with GitHub.
+- `relay_oauth_state` and `relay_oauth_next` last 10 minutes while you sign in with GitHub. `relay_oauth_next` holds the address of the page to return to, which can include what you typed in Find.
 - `relay_signed_in` lasts 5 minutes after you sign in, so the page can record the sign-up or sign-in once.
 - Google Analytics sets `_ga` and `_ga_` cookies to recognize your browser across visits.
-- Paddle and Firebase may set their own cookies, or use your browser's storage, during checkout and sign-in.
+- Paddle and Firebase may set their own cookies, or use your browser's storage. Paddle's code loads when an owner opens Settings, where checkout is, and Firebase's when you use Google or email sign-in.
 
 The site doesn't ask before setting these cookies. To keep Google Analytics from recording your visits, block it in your browser or install [Google's opt-out add-on](https://tools.google.com/dlpage/gaoptout).
 
@@ -68,10 +68,10 @@ Besides cookies, the app uses your browser's own storage.
 
 - **How you like your boards.** When you change how a board looks, or choose a column on a phone, the app keeps what you chose for that board: its layout, order and rows, what cards show, the rows you closed and the column you last looked at. It keeps them under ids: your account's, the team's or repository's, the column's, and for a closed row the person's or repository's. They stay after you close the browser. Signing out in Settings removes your account's. Changing, joining or wiping a workspace, or a session that expires, doesn't.
 - **Where you were on a board.** So that Back returns you to the same spot, the app keeps how far you had scrolled, which hidden columns you had opened, the column you were on and the board's address, which can hold your filters and what you typed in Find. Each tab keeps its own, until you sign out in Settings, or change, join or wipe a workspace, in that tab. Closing the tab removes it too, but your browser can bring it back if you reopen the tab.
-- **Small reminders.** The app keeps that you closed a notice or skipped connecting an agent, under your account's id. This stays after you sign out. While the tab is open, the Connect page can also keep the id of the token it made for you, but not the token, so that it can delete one you didn't use.
-- **Firebase's sign-in.** When you sign in with Google or an email and password, Firebase keeps the date in your browser, and sometimes its own version number. Signing out doesn't remove them.
+- **Small reminders.** The app keeps that you closed a notice or skipped connecting an agent, under your account's id. This stays after you sign out. While the tab is open, the Connect page can also keep the id of the token it made for you, but not the token, so that it can delete one you didn't use. Your browser can bring that id back if you reopen the tab.
+- **Firebase's sign-in.** When you use Google or email sign-in, also to create an account or reset a password, Firebase keeps the date in your browser, and sometimes its own version number. Signing out doesn't remove them.
 
-**Text you haven't sent.** Comments you haven't sent are held only in the open page, not in your browser's storage. So are a ticket's details, a new ticket's title and a column's name until they are saved. They are gone when you close or reload the page, or when you sign out in Settings, or change, join or wipe a workspace, in that tab.
+**Text you haven't sent.** Comments you haven't sent are held only in the open page, not in your browser's storage. So are a ticket's details, a new ticket's title, a column's name and what you type in a form, until they are saved. They are gone when you close or reload the page, or when you sign out in Settings, or change, join or wipe a workspace, in that tab. If changing the workspace or signing out in Settings would lose any of it, the app asks first.
 
 ## How we use it
 

@@ -68,7 +68,7 @@ export function TicketView({ id: name, inPanel, isChanging = false, onItem, onOp
     }
   }, [isChanging]);
   if (!data) {
-    if (error?.status === 404) return <Missing title="This work item doesn't exist" inPanel={inPanel}><p>It may be in another workspace.</p></Missing>;
+    if (error?.status === 404) return <Missing title="This ticket doesn't exist" inPanel={inPanel}><p>It may be in another workspace.</p></Missing>;
     return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="work" />;
   }
 

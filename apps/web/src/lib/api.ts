@@ -139,7 +139,8 @@ async function withFollows(db: Awaited<ReturnType<typeof getDb>>, workspaceId: s
 
 /**
  * Whether a page asked for its team or repo without the tickets, which it gets from /api/board. A tab from before this
- * release asks for all in one and goes blank without them, so that form stays until such tabs are gone.
+ * release asks for all in one and goes blank without them, so that form stays until such tabs are gone: this, `?items=0` and
+ * `pageItems` can go once the board has been live for a release (written on 2026-12-30, before it was).
  */
 const withoutItems = (url: URL) => url.searchParams.get("items") === "0";
 
