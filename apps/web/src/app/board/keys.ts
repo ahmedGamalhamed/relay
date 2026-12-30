@@ -85,6 +85,9 @@ export function stillThere(was: string[][], now: string[][], id: string | null):
   return near.find((one) => here.has(one)) ?? now.flat()[0] ?? null;
 }
 
+/** The card that keeps the focus while a key moves it: the one that had it at the start. On a phone it can go to a column that isn't drawn, and come back. */
+export const heldFocus = (held: string | null, focused: string | null, isMoving: boolean) => (isMoving ? (held ?? focused) : null);
+
 /** The next label that starts with what was typed, or -1. The same letter again goes to the one after it. */
 export function findTyped(labels: string[], at: number, typed: string): number {
   const again = Array.from(typed).every((letter) => letter === typed[0]);

@@ -129,6 +129,7 @@ export function Menu<Page extends string>({ label, lists, titles, hasHeading, st
   const row = "flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm hover:bg-raised focus-visible:-outline-offset-2 max-md:min-h-11 any-pointer-coarse:min-h-11";
   const title = page === "all" ? null : titles[page as Page];
   const list = (
+    // Over a message, z-70, which shows where the lists of the selection bar open. A dialog is over both.
     <div
       ref={box}
       data-first="" // The sheet puts focus in here.
@@ -138,7 +139,7 @@ export function Menu<Page extends string>({ label, lists, titles, hasHeading, st
       aria-label={label(title)}
       onKeyDown={onKeyDown}
       onContextMenu={(event) => event.preventDefault()}
-      className={isSheet ? "-mx-2.5 outline-none" : "fixed z-50 outline-none max-h-[min(26rem,calc(100dvh-1rem))] w-60 overflow-y-auto overscroll-contain rounded-xl border border-line bg-surface p-1 shadow-lift [scrollbar-color:rgb(255_255_255/0.18)_transparent] [scrollbar-width:thin]"}
+      className={isSheet ? "-mx-2.5 outline-none" : "fixed z-80 outline-none max-h-[min(26rem,calc(100dvh-1rem))] w-60 overflow-y-auto overscroll-contain rounded-xl border border-line bg-surface p-1 shadow-lift [scrollbar-color:rgb(255_255_255/0.18)_transparent] [scrollbar-width:thin]"}
     >
       {(hasHeading || (title && start !== "all")) && <p aria-hidden className="px-2.5 pt-1.5 pb-1 text-[13px] wrap-anywhere text-faint">{hasHeading ? label(start === "all" ? null : title) : title}</p>}
       {items.map((item) => item.isBack ? (

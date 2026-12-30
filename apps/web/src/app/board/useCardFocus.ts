@@ -1,7 +1,7 @@
 // Which card Tab goes to, and focus that goes with a card when it moves.
 import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { stillThere } from "./keys";
+import { heldFocus, stillThere } from "./keys";
 
 /** The card that something on the page belongs to: itself, or the button for its menu. */
 export const cardAt = (element: Element | null) => element?.closest("li")?.querySelector<HTMLElement>("[data-card]")?.dataset.card ?? null;
@@ -20,6 +20,7 @@ export function useCardFocus({ root, columns, standsFor, isMoving }: Options) {
   const [current, setCurrent] = useState<string | null>(null); // The card that had focus last.
   const [following, setFollowing] = useState<string | null>(null);
   const was = useRef(columns);
+  const held = useRef<string | null>(null); // The card that a key moves.
   const stop = stillThere(was.current, columns, current);
   useEffect(() => {
     if (current && stop === current) was.current = columns;
@@ -38,12 +39,14 @@ export function useCardFocus({ root, columns, standsFor, isMoving }: Options) {
   const wasInBar = document.activeElement?.closest("[data-selection-bar]") != null;
   useLayoutEffect(() => {
     setFollowing(null);
+    held.current = heldFocus(held.current, focused, isMoving);
     const active = document.activeElement;
     const isLost = active === document.body;
     // Not when the person has moved on. A drop in a hidden column or a collapsed row leaves focus on its name, and the button
     // for more tickets moves down with them.
     if (following) (isLost || active?.matches("button[data-drop], [data-row-name], [data-more] *")) && focusOn(following);
-    else if (focused && (isLost || isMoving)) focusOn(focused);
+    else if (held.current) focusOn(held.current);
+    else if (focused && isLost) focusOn(focused);
     else if (wasInBar && isLost) focusOn(stop ?? ""); // Nothing is selected any more, and the bar went.
   });
 

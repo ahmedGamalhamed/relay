@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { atLeast, countLeft, foundTotal, leftBy, movedSince, totalOf, withClosed, withList, withMore } from "../apps/web/src/app/board/closed.ts";
 import { dropAt, heldStill, scrollSpeed } from "../apps/web/src/app/board/drop.ts";
 import { chips, filterAt, fromFilter, fromIssuesTab, fromListTab, matches, queryOf, readFilter, toggled, writeFilter } from "../apps/web/src/app/board/filters.ts";
-import { boardAction, findTyped, isUndo, nextFocus, stillThere, type Action } from "../apps/web/src/app/board/keys.ts";
+import { boardAction, findTyped, heldFocus, isUndo, nextFocus, stillThere, type Action } from "../apps/web/src/app/board/keys.ts";
 import { askedAbout, askWords, keyMove, meantByKey, movedByKey, runByKey, whereWords } from "../apps/web/src/app/board/moves.ts";
 import { cardClick, hasRoom, isCalled, isUnderneath, isUnderneathAsIs, openedOn, withTicket } from "../apps/web/src/app/board/open-ticket.ts";
 import { neighbours, sortCards, staysPut } from "../apps/web/src/app/board/order.ts";
@@ -1246,6 +1246,19 @@ test("a place up or down among only selected cards sends none of the column's ow
     assert.equal(go(action, ["s1", "s2"]), null);
   }
   assert.deepEqual(go("moveUp", ["s2", "x1"]), { ids: ["s2", "x1"], columnId: "next", at: { before: "s1" } }, "s1 isn't selected and shows the place");
+});
+
+test("focus stays with the card that a key moves, also after it was in a column that isn't drawn", () => {
+  let held: string | null = null;
+  const goes = (focused: string | null, isMoving = true) => (held = heldFocus(held, focused, isMoving));
+  assert.equal(goes("a", false), null);
+  assert.equal(goes("a"), "a");
+  assert.equal(goes("b"), "a", "a went to another tab and its neighbour has the focus meanwhile");
+  assert.equal(goes("b"), "a", "it is back");
+  assert.equal(goes("a", false), null, "the key is up");
+  assert.equal(goes("b"), "b", "the next move is of another card");
+  held = null;
+  assert.equal(goes(null), null, "the focus wasn't on a card");
 });
 
 test("several that are at the top already in the shared order aren't moved by the key for that", () => {
