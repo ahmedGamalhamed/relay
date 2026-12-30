@@ -1,6 +1,6 @@
 // Where a key moves a card, and the words for where cards are, what they lose and what was done.
 import type { Neighbours } from "../../lib/place.ts";
-import { lostInRepo, type BoardColumn } from "../logic.ts";
+import { columnOn, lostInRepo, type BoardColumn } from "../logic.ts";
 import type { Card } from "../types.ts";
 import type { Question } from "./changes.ts";
 import type { Action } from "./keys.ts";
@@ -35,7 +35,10 @@ export function keyMove(action: Action, id: string, { shown, whole, ordered, ids
   const { column, cards } = shown[from];
   const moving = new Set(ids);
   const spot = (at: Neighbours) => (isAsBefore(whole, ids, at) ? null : { columnId: column.id, at });
-  const beside = (index: number) => (staysPut(cards, index, moving) ? null : spot(neighbours(cards, index, moving)));
+  // With rows on, others of them can be in other cells of the column. This one shows whether there is anywhere to go.
+  const here = new Set(cards.flatMap((card) => (moving.has(card.id) ? [card.id] : [])));
+  const isAllHere = ids.every((one) => whole.includes(one));
+  const beside = (index: number) => (isAllHere && staysPut(cards, index, here) ? null : spot(neighbours(cards, index, moving)));
   if (action === "moveUp") return beside(Math.max(cards.findIndex((card) => moving.has(card.id)) - 1, 0));
   if (action === "moveDown") return beside(Math.min(cards.findLastIndex((card) => moving.has(card.id)) + 2, cards.length));
   if (action === "moveTop") return spot({});
@@ -44,6 +47,16 @@ export function keyMove(action: Action, id: string, { shown, whole, ordered, ids
     return spot(after === undefined ? {} : { after });
   }
   return null;
+}
+
+/**
+ * Which tickets a move by key changes. Without a place to go to, those that are in the column already stay where they are.
+ * `cards` are as they were before it.
+ */
+export function movedByKey({ ids, at, columnId }: Spot & { ids: string[] }, cards: Card[], columns: BoardColumn[]): string[] {
+  if (at) return ids;
+  const stay = new Set(cards.filter((card) => columnOn(card, columns)?.id === columnId).map(({ id }) => id));
+  return ids.filter((id) => !stay.has(id));
 }
 
 /** "Active, 2 of 5", or "Active, 2 to 4 of 9" for several. `index` is a place in the list as it is shown, with the moving cards still in it. Null: it has no order. */

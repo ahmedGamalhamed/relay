@@ -1,7 +1,7 @@
 // The selected cards of a board, and what a press on a card does while there are any.
 import { useCallback, useRef, useState, type MouseEvent, type RefObject } from "react";
 import type { Card } from "../types";
-import { clickSelects, keepShown, MOST, NO_SELECTION, selectTo, toggle, type Selection } from "./selection";
+import { clickSelects, keepShown, MOST, NO_SELECTION, putBack, selectTo, toggle, without } from "./selection";
 import { onTicketClick, type OpenTicket } from "./useOpenTicket";
 
 type Options = {
@@ -10,10 +10,12 @@ type Options = {
   stacks: string[][];
   /** The board is held as it is, so a card that comes back to its place isn't on screen yet. */
   isHeld: boolean;
+  /** Ends a move by key, with the cards that were selected when it began. */
+  endNow: () => void;
   open: OpenTicket["open"];
 };
 
-export function useSelection({ root, stacks, isHeld, open }: Options) {
+export function useSelection({ root, stacks, isHeld, endNow, open }: Options) {
   const [kept, setKept] = useState(NO_SELECTION);
   const onScreen = kept.ids.size ? stacks.flat() : [];
   const selection = kept.ids.size ? keepShown(kept, new Set(onScreen)) : kept;
@@ -21,8 +23,11 @@ export function useSelection({ root, stacks, isHeld, open }: Options) {
   const ids = onScreen.filter((id) => selection.ids.has(id));
 
   const pointer = useRef("mouse"); // What the last press on the board was made with. Not every browser says so of a click.
+  const below = useRef(stacks);
+  below.current = stacks;
   function select(id: string, isRange: boolean) {
-    setKept(isRange ? selectTo(selection, id, stacks.find((stack) => stack.includes(id)) ?? []) : toggle(selection, id));
+    endNow(); // That can change what is selected and where the cards are.
+    setKept((now) => (isRange ? selectTo(now, id, below.current.find((stack) => stack.includes(id)) ?? []) : toggle(now, id)));
   }
   const press = useRef<{ card: (event: MouseEvent, card: Card) => void; box: (event: MouseEvent, id: string) => void }>(null!);
   /** The keys that work on a card should work on this one next. */
@@ -49,8 +54,10 @@ export function useSelection({ root, stacks, isHeld, open }: Options) {
     /** One more or one less, or everything from the last one to this one. */
     select,
     clear: () => setKept(NO_SELECTION),
-    /** Selects these again, unless the person has gone on to select others. */
-    restore: (last: Selection) => setKept((now) => (now.ids.size ? now : last)),
+    /** While they are being changed. */
+    leaveOut: (some: string[]) => setKept((now) => without(now, some)),
+    /** Selects them again after that, unless the person has selected others than `was`. */
+    putBack: (some: string[], was: Set<string>) => setKept((now) => putBack(now, some, was)),
     onPointerDown: useCallback((event: { pointerType: string }) => {
       pointer.current = event.pointerType;
     }, []),

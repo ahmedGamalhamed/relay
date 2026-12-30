@@ -112,6 +112,7 @@ export function keepChanges(page: Page) {
   let failures: Failure[] = [];
   let saved: { key: number; text: string; undo?: () => void; isSaid?: boolean } | null = null; // The newest one.
   let hasLeft = false;
+  let onBoard: Set<string> | null = null; // The tickets of the board that came last.
   const slow = new Map<number, { ids: string[]; isSaid: boolean; timer: ReturnType<typeof setTimeout> }>(); // Changes of several that are being saved.
 
   function draw(next: Partial<State>) {
@@ -148,12 +149,18 @@ export function keepChanges(page: Page) {
     };
   }
 
+  const problemNow = () => {
+    const here = onBoard ?? new Set(page.sent()?.cards.map(({ id }) => id));
+    return notMoved(failures.map((one) => ({ ...one, isGone: !here.has(one.id) })));
+  };
+  let problemSaid: string | null = null;
+
   /** Says what failed, and once nothing is on its way also what was saved last. Undo is only about the latest change. */
   function say() {
     const isLast = lastEnded === lastKey;
     const done = isLast ? saved : null;
     if (done) done.isSaid = true;
-    const problem = notMoved(failures);
+    const problem = (problemSaid = problemNow());
     const undo = done ? done.undo : isLast ? failures.at(-1)?.again : undefined;
     const saving = new Set([...slow.values()].flatMap(({ ids, isSaid }) => (isSaid ? ids : []))).size;
     const text = done?.text ?? (saving ? `Saving ${count(saving, "ticket")}…` : undefined);
@@ -282,6 +289,7 @@ export function keepChanges(page: Page) {
     change,
     /** The page shows this board, that was asked for at `askedAt`, by performance.now. */
     shown(askedAt: number, board: BoardData) {
+      onBoard = new Set(board.cards.map(({ id }) => id));
       const known = failures.filter(({ isUnsure, at }) => isUnsure && at < askedAt);
       const arrived = known.filter(({ id, lost }) => isSaved(id, lost, board));
       for (const lost of new Set(arrived.map((one) => one.lost))) {
@@ -296,7 +304,7 @@ export function keepChanges(page: Page) {
           if (ids.length) lost.onLeft?.(ids);
         }
         say();
-      }
+      } else if (failures.length && problemNow() !== problemSaid) say(); // One of them has left the board, or is back.
       const pending = settled(state.pending, askedAt);
       if (pending !== state.pending) draw({ pending });
     },

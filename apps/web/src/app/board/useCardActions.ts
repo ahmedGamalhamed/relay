@@ -22,6 +22,8 @@ type Options = Pick<ReturnType<typeof useKeyRun>, "go" | "endNow"> & Pick<Return
   /** The ids of all cards of a column, with those that a filter hides. */
   whole: Map<string, string[]>;
   hasOrder: (columnId: string) => boolean;
+  /** These tickets as they go to a new place. */
+  inOrder: (ids: string[]) => string[];
   isDragging: boolean;
   selection: Pick<ReturnType<typeof useSelection>, "ids" | "select" | "clear">;
   onBusy: (busy: boolean) => void;
@@ -32,7 +34,7 @@ type Options = Pick<ReturnType<typeof useKeyRun>, "go" | "endNow"> & Pick<Return
 /** `ids` are the tickets it was opened for. Focus goes back to the card with this `id`, or to the button it was opened with. */
 type Open = { ids: string[]; isSelection: boolean; id: string | null; button?: HTMLElement; start: MenuPage; at: Anchor };
 
-export function useCardActions({ root, columns, cards, listsAround, nextTo, whole, hasOrder, isDragging, selection, onBusy, closeTicket, go, endNow, follow, goTo }: Options) {
+export function useCardActions({ root, columns, cards, listsAround, nextTo, whole, inOrder, hasOrder, isDragging, selection, onBusy, closeTicket, go, endNow, follow, goTo }: Options) {
   const [menu, setMenu] = useState<Open | null>(null);
   const chosen = useRef(selection.ids);
   chosen.current = selection.ids;
@@ -101,8 +103,8 @@ export function useCardActions({ root, columns, cards, listsAround, nextTo, whol
     } else if (action.startsWith("move")) {
       event.preventDefault();
       const isSelection = selection.ids.length > 0;
-      const ids = isSelection ? selection.ids : [id];
-      const first = ids.includes(id) ? card : cards.find((one) => one.id === ids[0])!;
+      const ids = inOrder(isSelection ? selection.ids : [id]);
+      const first = ids.includes(id) ? card : cards.find((one) => one.id === selection.ids[0])!;
       const columnId = columnOn(first, columns)!.id;
       const spot = keyMove(action, first.id, { shown: listsAround(first), whole: whole.get(columnId) ?? [], ordered: hasOrder(columnId), ids });
       if (!spot) return;

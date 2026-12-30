@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { Spot } from "./moves";
 
-/** `ids` are all that go with the card. `isSelection`: they are the selected ones. */
+/** `ids` are all that go with the card, in the shared order. `isSelection`: they are the selected ones. */
 export type Run = Spot & { id: string; ids: string[]; isSelection: boolean };
 
 /** For a key that never comes up, as with some tools that send keys. A key held down repeats sooner than this. */

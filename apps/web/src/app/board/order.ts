@@ -1,6 +1,7 @@
 // The order of the cards in a column, and what is next to a place in it.
 import { PRIORITIES } from "@relay/shared";
 import type { Neighbours } from "../../lib/place.ts";
+import { inColumns, type BoardColumn } from "../logic.ts";
 import type { Card } from "../types.ts";
 
 /** `shared` is the team's own order, which everyone sees. The others are worked out here. */
@@ -20,6 +21,15 @@ const orders = {
 
 /** The shared order is the one the cards come in: the server sends them so, and `withPending` keeps to it. */
 export const sortCards = (cards: Card[], order: Order): Card[] => (order === "shared" ? cards : [...cards].sort(orders[order]));
+
+/**
+ * These tickets as they go to a new place: column by column, each in its shared order. On screen, rows and a sort of one's own
+ * have them in other orders, and the server puts them down in the order they are sent in.
+ */
+export function sharedOrder(ids: string[], cards: Card[], columns: BoardColumn[]): string[] {
+  const these = new Set(ids);
+  return inColumns(columns, cards.filter(({ id }) => these.has(id))).flatMap(({ items }) => items.map(({ id }) => id));
+}
 
 /** The cards on both sides of a place in a column's list. `moving` are the cards that go there, which can be in the list too. */
 export function neighbours(cards: Card[], index: number, moving: Set<string>): Neighbours {
@@ -41,8 +51,9 @@ function thereAlready(cards: Card[], index: number, moving: Set<string>): Card[]
 export const staysPut = (cards: Card[], index: number, moving: Set<string>): boolean => thereAlready(cards, index, moving).length === moving.size;
 
 /**
- * Which of the cards that are dropped at a place have to go there, and between which. `ids` are all of them, in the order they
- * keep. Those that are there already stay when the others go above or below them. Without `at` there is nothing to be next to.
+ * Which of the cards that are dropped at a place have to go there, and between which. `cards` are those of the column, or of
+ * its cell in one row, and `ids` all that are dropped, in the shared order. Those that are there already stay when the others go
+ * above or below them. Without `at` none needs another place.
  */
 export function toPlace(cards: Card[], index: number, ids: string[]): { ids: string[]; at?: Neighbours } {
   const moving = new Set(ids);
@@ -50,9 +61,12 @@ export function toPlace(cards: Card[], index: number, ids: string[]): { ids: str
   const there = thereAlready(cards, index, moving).map(({ id }) => id);
   const at = beside.after || beside.before ? beside : undefined;
   if (!there.length) return { ids, at };
-  const above = ids.slice(0, ids.indexOf(there[0]));
-  const below = ids.slice(ids.indexOf(there.at(-1)!) + 1);
-  if (above.length && below.length) return { ids, at: beside };
+  const [first, last] = [ids.indexOf(there[0]), ids.indexOf(there.at(-1)!)];
+  const [above, below] = [ids.slice(0, first), ids.slice(last + 1)];
+  // Cards of other rows can be between them in the column. They have their place already, unless the others move past them.
+  const isMixed = last - first + 1 > there.length;
+  if ((above.length && below.length) || (isMixed && above.length + below.length)) return { ids, at: beside };
+  if (isMixed) return { ids };
   if (above.length) return { ids: above, at: { ...(beside.after && { after: beside.after }), before: there[0] } };
   return { ids: below, at: below.length ? { after: there.at(-1), ...(beside.before && { before: beside.before }) } : undefined };
 }

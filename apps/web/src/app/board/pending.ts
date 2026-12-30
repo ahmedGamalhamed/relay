@@ -49,19 +49,24 @@ export function settled<T extends { savedAt?: number }>(list: T[], askedAt: numb
 
 /** A ticket that wasn't changed, and why. */
 export type Refused = { id: string; number: string; why: string };
-/** `not` is what it wasn't, when that isn't "moved". `isUnsure`: the answer was lost, so it can have been saved. */
-export type NotMoved = Omit<Refused, "id"> & { not?: string; isUnsure?: boolean };
+/**
+ * `not` is what it wasn't, when that isn't "moved". `isUnsure`: the answer was lost, so it can have been saved. `isGone`: it isn't
+ * on the board any more, so only the message can say which it was.
+ */
+export type NotMoved = Omit<Refused, "id"> & { not?: string; isUnsure?: boolean; isGone?: boolean };
 
-/** So that a message stays short: how many tickets it names, and how many reasons it gives. */
+/** So that a message stays short: how many tickets it names, unless more are gone, and how many reasons it gives. */
 const MOST_NAMED = 5;
 const MOST_REASONS = 3;
 
 /** The reasons are about one ticket. */
 const ofSeveral = (why: string) => why.replace(/^Someone changed it\b/, "Someone changed them").replace(/^It couldn't\b/, "They couldn't");
 
-function listed(numbers: string[]) {
-  const more = numbers.length - MOST_NAMED;
-  return more > 1 ? `${numbers.slice(0, MOST_NAMED).join(", ")} and ${more} more` : numbers.join(", ");
+function listed(numbers: string[], gone: string[]) {
+  const all = [...new Set([...gone, ...numbers])];
+  const named = Math.max(MOST_NAMED, gone.length);
+  const more = all.length - named;
+  return more > (gone.length > MOST_NAMED ? 0 : 1) ? `${all.slice(0, named).join(", ")} and ${more} more` : numbers.join(", ");
 }
 
 /** What to say of tickets that weren't moved: each with its reason, and how many aren't named. */
@@ -72,14 +77,15 @@ export function notMoved(failed: NotMoved[]): string | null {
     reasons.set(reason, [...(reasons.get(reason) ?? []), one]);
   }
   const numbersOf = (some: NotMoved[]) => [...new Set(some.map(({ number }) => number))];
+  const goneOf = (some: NotMoved[]) => numbersOf(some.filter(({ isGone }) => isGone));
   const all = [...reasons.values()];
   const words = all.slice(0, MOST_REASONS).map((some) => {
     const [{ not = "moved", isUnsure, why }, numbers] = [some[0], numbersOf(some)];
     const isOne = numbers.length === 1;
     const what = `${isUnsure ? "may not have been" : isOne ? "wasn't" : "weren't"} ${not}`;
-    return isOne ? `${numbers[0]} ${what}. ${why}` : `${numbers.length} ${what}: ${listed(numbers)}. ${ofSeveral(why)}`;
+    return isOne ? `${numbers[0]} ${what}. ${why}` : `${numbers.length} ${what}: ${listed(numbers, goneOf(some))}. ${ofSeveral(why)}`;
   });
-  const others = numbersOf(all.slice(MOST_REASONS).flat()).length;
-  if (others) words.push(`${others} more had other problems.`);
+  const others = all.slice(MOST_REASONS).flat();
+  if (others.length) words.push(`${numbersOf(others).length} more had other problems${goneOf(others).length ? `, among them ${goneOf(others).join(", ")}` : ""}.`);
   return words.map((text, i) => (i < words.length - 1 && !/[.!?]$/.test(text) ? `${text}.` : text)).join(" ") || null;
 }

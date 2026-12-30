@@ -36,8 +36,19 @@ export function keepShown(selection: Selection, shown: Set<string>): Selection {
   return { ids: new Set(ids), last: selection.last !== null && shown.has(selection.last) ? selection.last : null };
 }
 
-/** Shift alone. With Ctrl or Cmd too, the browser opens a tab. */
-export const clickSelects = ({ button, ctrlKey, metaKey, shiftKey, altKey }: Press) => button === 0 && shiftKey && !ctrlKey && !metaKey && !altKey;
+/** Without some of them, which are being changed. The same selection when it has none of those. */
+export function without(selection: Selection, ids: string[]): Selection {
+  const left = [...selection.ids].filter((id) => !ids.includes(id));
+  if (left.length === selection.ids.size) return selection;
+  return { ids: new Set(left), last: selection.last !== null && left.includes(selection.last) ? selection.last : null };
+}
+
+/** With those again that weren't changed. Not once the person has selected others than were selected then, in `was`. */
+export const putBack = (now: Selection, ids: string[], was: Set<string>): Selection =>
+  [...now.ids].every((id) => was.has(id)) ? { ids: new Set([...now.ids, ...ids]), last: now.last } : now;
+
+/** Shift alone, and a real click: a key's has no detail. With Ctrl or Cmd too, the browser opens a tab. */
+export const clickSelects = ({ button, ctrlKey, metaKey, shiftKey, altKey, detail }: Press & Pick<MouseEvent, "detail">) => detail > 0 && button === 0 && shiftKey && !ctrlKey && !metaKey && !altKey;
 
 /** What is done to a card is done to all that are selected, if it is one of them. */
 export const actsOn = (chosen: string[], id: string): string[] => (chosen.includes(id) ? chosen : [id]);

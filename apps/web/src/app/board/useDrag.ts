@@ -12,6 +12,9 @@ const SETTLE = 160;
 /** How long after a drag the browser's menu for the hold can still come. Windows opens it when the finger goes up. */
 const MENU = 500;
 
+/** What a drag carries: the card that was lifted, and all that go with it. Settled then, whatever happens to the selection meanwhile. */
+export type Lifted = { id: string; ids: string[] };
+
 type Options = {
   /**
    * Holds the columns or their cells ([data-drop], a cell with its [data-row] in a [data-band]; their lists [data-list]) and the
@@ -21,16 +24,16 @@ type Options = {
   /** Whether a card is dropped at a place in a column. */
   ordered: boolean;
   /** The target, or null when a drop there would change nothing. */
-  accepts: (id: string, target: Target) => Target | null;
-  onLift: (id: string) => void;
-  /** How many cards go with this one, itself included. */
-  many: (id: string) => number;
+  accepts: (lifted: Lifted, target: Target) => Target | null;
+  /** The ids of all the cards that go with this one, itself included. Asked once, when it is lifted. */
+  goingWith: (id: string) => string[];
+  onLift: (lifted: Lifted) => void;
   /** The drag is over. Without a target it was cancelled, or changes nothing. */
-  onEnd: (id: string, target: Target | null) => void;
+  onEnd: (lifted: Lifted, target: Target | null) => void;
 };
 
 /** A press on a card. Once the card is lifted it has a `copy`, and a `cover` over the page so that nothing under the pointer reacts. */
-type Press = { pointer: number; touch: boolean; id: string; startX: number; startY: number; x: number; y: number; hold?: ReturnType<typeof setTimeout>; copy?: HTMLElement; cover?: HTMLElement; follow?: KeyframeEffect; turn?: string; at?: string };
+type Press = Lifted & { pointer: number; touch: boolean; startX: number; startY: number; x: number; y: number; hold?: ReturnType<typeof setTimeout>; copy?: HTMLElement; cover?: HTMLElement; follow?: KeyframeEffect; turn?: string; at?: string };
 
 /** Wider ones, as in a list, are carried straight: turned, their ends would be far from where the pointer has them. */
 const TURNS = 480;
@@ -53,7 +56,7 @@ const isSame = (a: Target | null, b: Target | null) => a?.columnId === b?.column
 const isCalm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export function useDrag(options: Options) {
-  const [lifted, setLifted] = useState<string | null>(null);
+  const [lifted, setLifted] = useState<Lifted | null>(null);
   const [over, setOver] = useState<Target | null>(null);
   const now = useRef(options);
   now.current = options;
@@ -103,11 +106,11 @@ export function useDrag(options: Options) {
       return boxes;
     }
 
-    function aim({ id, x, y }: Press) {
+    function aim({ id, ids, x, y }: Press) {
       if (!measured) measure();
       const { ordered, accepts } = now.current;
       const found = dropAt({ x, y }, columns.map(({ box }) => box), cardsIn, ordered);
-      return found && accepts(id, found);
+      return found && accepts({ id, ids }, found);
     }
 
     /** What scrolls up and down for this part of the board. */
@@ -178,7 +181,8 @@ export function useDrag(options: Options) {
       copy.setAttribute("aria-hidden", "true");
       copy.classList.add("pointer-events-none", "fixed", "z-50", "rounded-lg", "border", "border-faint", "bg-raised", "shadow-[0_12px_32px_rgb(0_0_0/0.55)]");
       Object.assign(copy.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`, transition: "none", willChange: "transform", opacity: "" }); // The card is hidden while the copy of its last drag settles.
-      const many = now.current.many(by.id);
+      by.ids = now.current.goingWith(by.id);
+      const many = by.ids.length;
       if (many > 1) {
         const badge = document.createElement("span");
         badge.className = "absolute -top-2.5 -right-2.5 flex h-6 min-w-6 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-medium text-on-primary";
@@ -199,8 +203,9 @@ export function useDrag(options: Options) {
       clearTimeout(menuTimer);
       if (by.touch) window.addEventListener("contextmenu", noMenu, true);
       window.addEventListener("keydown", onKey, true);
-      setLifted(by.id);
-      now.current.onLift(by.id);
+      const lifted = { id: by.id, ids: by.ids };
+      setLifted(lifted);
+      now.current.onLift(lifted);
       drawnAt = performance.now();
       draw();
     }
@@ -248,7 +253,7 @@ export function useDrag(options: Options) {
       flushSync(() => {
         setLifted(null);
         setOver(null);
-        now.current.onEnd(by.id, to);
+        now.current.onEnd(by, to);
       });
       // A row above that the card has left can be lower now, or gone. What it was dropped in stays where it is on the screen.
       if (list && place!.isConnected) list.scrollTop += place!.getBoundingClientRect().top - top!;
@@ -264,7 +269,7 @@ export function useDrag(options: Options) {
       const card = (event.target as Element).closest<HTMLElement>("[data-card]");
       if (press || !card || !event.isPrimary || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const { clientX: x, clientY: y } = event;
-      const by: Press = { pointer: event.pointerId, touch: event.pointerType !== "mouse", id: card.dataset.card!, startX: x, startY: y, x, y };
+      const by: Press = { pointer: event.pointerId, touch: event.pointerType !== "mouse", id: card.dataset.card!, ids: [], startX: x, startY: y, x, y };
       press = by;
       if (by.touch) by.hold = setTimeout(() => lift(by), HOLD);
       window.addEventListener("pointermove", onMove);

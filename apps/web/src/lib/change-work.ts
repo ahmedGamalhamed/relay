@@ -162,11 +162,14 @@ function reasonOf(error: unknown): string {
   return "It couldn't be saved. Try again.";
 }
 
+/** How often one request tries again, over all its tickets. D1 allows 1,000 queries in a request, and each try takes a few. */
+const TRIES_AGAIN = 50;
+
 /**
  * Runs `write` again while the ticket, or one next to its place, changes at the same moment. `look` reads them again first,
- * and gives why to stop, if so.
+ * and gives why to stop, if so. `again` is how many tries the request has left for that.
  */
-async function untilSaved(write: () => Promise<Left>, look: () => Promise<string | undefined>): Promise<Left | { why: string }> {
+async function untilSaved(again: { left: number }, write: () => Promise<Left>, look: () => Promise<string | undefined>): Promise<Left | { why: string }> {
   try {
     for (let tries = 0; tries < TRIES; tries++) {
       try {
@@ -174,6 +177,7 @@ async function untilSaved(write: () => Promise<Left>, look: () => Promise<string
       } catch (error) {
         if (!(error instanceof WorkChanged)) throw error;
       }
+      if (again.left-- <= 0) break;
       const why = await look();
       if (why) return { why };
     }
@@ -239,6 +243,7 @@ export async function changeWork(db: Db, workspaceId: string, by: Actor, given: 
     tasks.delete(entry.id);
   };
 
+  const again = { left: TRIES_AGAIN };
   for (const group of byColumn(planned)) {
     const { placed, to, status } = group[0].plan;
     let at = (isOpen(status) && change.at) || {};
@@ -246,6 +251,7 @@ export async function changeWork(db: Db, workspaceId: string, by: Actor, given: 
     for (const [i, entry] of group.entries()) {
       const rest = group.slice(i).map(({ id }) => id);
       const saved = await untilSaved(
+        again,
         async () => {
           if (placed) spot ??= await placeFor(db, to!.id, at, rest.length, rest);
           return carryOut(db, by, entry.plan, spot?.places.at(-rest.length), spot?.holds, tasks.get(entry.id));
@@ -256,8 +262,10 @@ export async function changeWork(db: Db, workspaceId: string, by: Actor, given: 
           return lookAgain(entry);
         },
       );
-      if ("why" in saved) entry.why = saved.why;
-      else {
+      if ("why" in saved) {
+        entry.why = saved.why;
+        if (spot?.holds) spot = undefined; // It may be why, and the next one has to get its own chance.
+      } else {
         entry.left = saved;
         // For when the places of the others have to be worked out again.
         if (spot?.holds) at = { ...at, after: entry.id };
@@ -371,6 +379,7 @@ export async function undoWork(db: Db, workspaceId: string, by: Actor, given: Un
   const away = new Map(undo.flatMap(({ id, before }) => (before.at ? [[id, before.at] as const] : [])));
   // Tickets that go back next to each other get their places together, as finding a place reads the whole column.
   let spot: (Spot & { from: number }) | undefined;
+  const again = { left: TRIES_AGAIN };
   for (const [i, entry] of planned.entries()) {
     if (i && !isNextTo(planned[i - 1], entry)) spot = undefined;
     const rest = planned.slice(i);
@@ -383,6 +392,7 @@ export async function undoWork(db: Db, workspaceId: string, by: Actor, given: Un
       return { ...found, from: i };
     };
     const saved = await untilSaved(
+      again,
       async () => {
         if (entry.plan.placed) spot ??= await findSpot();
         const holds = and(sql`${workItems.place} IS ${entry.plan.item.place}`, spot?.holds);
@@ -399,8 +409,10 @@ export async function undoWork(db: Db, workspaceId: string, by: Actor, given: Un
         entry.plan = plan;
       },
     );
-    if ("why" in saved) entry.why = saved.why;
-    else {
+    if ("why" in saved) {
+      entry.why = saved.why;
+      spot = undefined;
+    } else {
       entry.left = saved;
       away.delete(entry.id);
     }

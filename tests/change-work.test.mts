@@ -672,6 +672,90 @@ test("moving 100 tickets runs at most 900 statements", async () => {
   assert.deepEqual(await order(column("next")), ["top", ...titles, "end"]);
 });
 
+test("a request with 100 tickets asks the database far less than the 1,000 times that D1 allows", async () => {
+  const { relay, app, done, fill, change, undo, column, setProof, teammate, emails } = await setup();
+  const site = await done("repos", "POST", { name: "Site" });
+  teammate("usr_ana", "Ana");
+  emails();
+  const titles = (letter: string) => Array.from({ length: 100 }, (_, i) => `${letter}${i}`);
+  const proven = async (letter: string) => {
+    const ids = Object.values(await fill(titles(letter), { status: "built" }));
+    for (const id of ids) setProof(id, VERIFIED);
+    return ids;
+  };
+  /** A batch counts once, as D1 counts it. The first answer of what asks is a request of its own. */
+  const trips = async (body: Record<string, unknown>) => {
+    const { asks } = await change(body);
+    const from = relay.trips();
+    const reply = asks ? await change({ ...body, agreed: asks }) : null;
+    assert.equal(reply?.done.length, 100);
+    return { many: relay.trips() - from, reply };
+  };
+  const many: Record<string, number> = {};
+  const { top } = await fill(["top", "end"]);
+  many["move with proof"] = (await trips({ ids: await proven("p"), columnId: column("next"), at: { after: top }, assigneeId: "usr_ana", priority: "low" })).many;
+  const inRepo = await proven("r");
+  many["repo"] = (await trips({ ids: inRepo, repoId: site.id })).many;
+  for (const id of inRepo) setProof(id, VERIFIED);
+  many["move and repo"] = (await trips({ ids: inRepo, columnId: column("next"), at: { after: top }, repoId: app })).many;
+
+  // Every other ticket of a column: each goes back to a place of its own.
+  const mixed = await fill(Array.from({ length: 200 }, (_, i) => `m${i}`), { status: "backlog" });
+  const apart = Array.from({ length: 100 }, (_, i) => mixed[`m${i * 2}`]);
+  let from = relay.trips();
+  const moved = await change({ ids: apart, columnId: column("active"), assigneeId: "usr_ana" });
+  many["move"] = relay.trips() - from;
+  from = relay.trips();
+  assert.equal((await undo(moved.undo)).done.length, 100);
+  many["undo"] = relay.trips() - from;
+
+  // 100 to save or read them one by one, twice for a repo or a place of its own, and a few for all of them.
+  for (const [what, times] of Object.entries(many)) assert.ok(times <= 220, `${what}: ${times}`);
+});
+
+test("100 tickets that keep changing while they are saved don't bring a request near D1's limit", async () => {
+  const { relay, all, fill, change, undo, column } = await setup();
+  const mixed = await fill(Array.from({ length: 200 }, (_, i) => `m${i}`), { status: "backlog" });
+  const apart = Array.from({ length: 100 }, (_, i) => mixed[`m${i * 2}`]);
+  const { top } = await fill(["top", "end"], { status: "active" });
+  const shift = (name: string) => all("UPDATE work_items SET place = coalesce(place, -created_at) + 0.5 WHERE column_id = ?", column(name));
+  const d1 = relay.env.DB as any;
+  const { batch } = d1;
+  /** How often the database is asked when `meanwhile` happens right before each of the app's batches. */
+  const trips = async (meanwhile: () => void, run: () => Promise<any>) => {
+    d1.batch = async (statements: unknown[]) => (meanwhile(), batch(statements));
+    const from = relay.trips();
+    const reply = await run().finally(() => (d1.batch = batch));
+    return { many: relay.trips() - from, reply };
+  };
+  const each = await trips(
+    () => (all("UPDATE work_items SET updated_at = updated_at + 1"), shift("active")),
+    () => change({ ids: apart, columnId: column("active"), at: { after: top } }),
+  );
+  assert.deepEqual([each.reply.done.length, each.reply.failed.length], [0, 100]);
+  assert.ok(each.many <= 700, `move: ${each.many}`);
+
+  // Once it is quiet again, the others are saved, also when no ticket may be tried again.
+  let times = 0;
+  const some = await trips(
+    () => void (++times <= 130 && shift("active")),
+    () => change({ ids: apart, columnId: column("active"), at: { after: top } }),
+  );
+  const { done, failed } = some.reply;
+  assert.ok(failed.length > 0 && failed.length < 90, `${failed.length} failed`);
+  assert.deepEqual([...failed.map(({ id }: any) => id), ...done], apart);
+  await undo(some.reply.undo);
+  const moved = await change({ ids: apart, columnId: column("active") });
+  assert.equal(moved.done.length, 100);
+  // The tickets that they go back between move each time.
+  const back = await trips(
+    () => shift("backlog"),
+    () => undo(moved.undo),
+  );
+  assert.equal(back.reply.done.length + back.reply.failed.length, 100);
+  assert.ok(back.many <= 700, `undo: ${back.many}`);
+});
+
 test("a drop whose neighbour moves on the way, or whose column is numbered again, still lands beside it", async () => {
   const { relay, db, all, by, workspace, column, order, fill, rightBefore } = await setup();
   const { A, B, C } = await fill(["A", "B", "C"]);

@@ -501,6 +501,20 @@ test("a ticket that can't take part is also named when the answer for the others
   assert.deepEqual([said.at(-1).text, said.at(-1).problem, left], ["Moved 2 tickets.", "C wasn't moved. No.", [["c"]]]);
 });
 
+test("of many that weren't changed, the ones that have left the board are named, as soon as that shows", async () => {
+  const ids = Array.from({ length: 9 }, (_, i) => `t${i}`);
+  const { changes, sent, said, load } = board(ids.map((id) => card(id)));
+  void changes.change({ ids, columnId: "active" }, { says: saysMany });
+  await moment();
+  await sent[0].answer({ done: [], failed: ids.map((id) => ({ id, number: id.toUpperCase(), why: "No." })) });
+  assert.equal(said.at(-1).problem, "9 weren't moved: T0, T1, T2, T3, T4 and 4 more. No.");
+  load(ids.slice(0, 7).map((id) => card(id)));
+  assert.equal(said.at(-1).problem, "9 weren't moved: T7, T8, T0, T1, T2 and 4 more. No.");
+  const many = said.length;
+  load(ids.slice(0, 7).map((id) => card(id)));
+  assert.equal(said.length, many, "said again only when it is another text");
+});
+
 test("a no to the question changes none of them, and says nothing", async () => {
   const { changes, sent, said, shows, state } = board([card("a", { status: "built", columnId: "built" }), card("b")]);
   const left: string[][] = [];
