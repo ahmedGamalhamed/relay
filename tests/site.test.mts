@@ -406,6 +406,14 @@ test("the privacy page says what the app keeps in the browser, and what takes it
   for (const file of using) assert.ok(told.includes(file.replaceAll("\\", "/")), `${file} keeps something in the browser that the policy may not name`);
 });
 
+test("the app's pages keep their address out of the Referer header, which the server's logs have", () => {
+  // The address can have what was typed in Find. Astro's pages can't run here, so this reads the line that sets the header.
+  for (const page of ["app/[...slug]", "login"]) {
+    const [, top] = repo(`apps/web/src/pages/${page}.astro`).split(/^---$/m);
+    assert.match(top, /^Astro\.response\.headers\.set\("referrer-policy", "strict-origin"\);$/m, page);
+  }
+});
+
 test("everything that signs out or changes the workspace lets go of what the tab kept", () => {
   // Every route that writes the session's cookie, so that a new one has to be added here.
   const routes = repo("apps/web/src/lib/api.ts").split(/\n  if \((?=route)/).filter((route) => /(?:create|clear)SessionCookie\(/.test(route));

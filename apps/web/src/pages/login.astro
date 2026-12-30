@@ -3,6 +3,9 @@
 import App from "../app/App";
 import Base from "../layouts/Base.astro";
 import "../styles/theme.css";
+
+// The way back in the address can have what was typed in Find, and the logs of the API keep the Referer header.
+Astro.response.headers.set("referrer-policy", "strict-origin");
 ---
 <Base title="Sign in | Versolle" description="Sign in to Versolle with Google, GitHub or email and password to open the same project context, rules, tasks and agent handoffs on any computer you use.">
   <App client:only="react" />
