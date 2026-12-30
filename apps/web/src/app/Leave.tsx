@@ -41,7 +41,7 @@ export function LeavePlace({ children }: { children: ReactNode }) {
         <Dialog title="Discard what you typed?" onClose={() => setLeaving(null)}>
           <p className="text-sm leading-relaxed text-muted">{words}</p>
           <div data-first className="mt-6 flex justify-end gap-2">
-            <Button kind="quiet" className={touch} onClick={() => setLeaving(null)}>Go back</Button>
+            <Button kind="quiet" className={touch} onClick={() => setLeaving(null)}>Cancel</Button>
             <Button className={touch} onClick={discard}>Discard and {leaving.action}</Button>
           </div>
         </Dialog>
