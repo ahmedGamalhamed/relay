@@ -10,7 +10,7 @@ import { readChange, readUndo, type Asks, type Change, type Undo } from "./chang
 import { columnOf, columnsOf, findColumn, landing, type Column } from "./columns";
 import { idList } from "./ids";
 import { notifyUsers } from "./notify";
-import { neighboursOf, placeFor, setPlace, type Neighbours, type Spot } from "./place";
+import { neighboursOf, placeFor, setPlace, straysIn, type Neighbours, type Spot } from "./place";
 import { readProof } from "./proof";
 import type { RepoRow } from "./repos";
 import { teamsOf, ticketIds, written, type Team } from "./teams";
@@ -377,7 +377,8 @@ export async function undoWork(db: Db, workspaceId: string, by: Actor, given: Un
   const befores = new Map(undo.map(({ id, before }) => [id, before]));
   // A ticket next to it that isn't back yet, or won't be, is somewhere else.
   const away = new Map(undo.flatMap(({ id, before }) => (before.at ? [[id, before.at] as const] : [])));
-  // Tickets that go back next to each other get their places together, as finding a place reads the whole column.
+  const strays = new Map<string, string[]>(); // By column, as finding them reads all of it.
+  // Tickets that go back next to each other get their places together.
   let spot: (Spot & { from: number }) | undefined;
   const again = { left: TRIES_AGAIN };
   for (const [i, entry] of planned.entries()) {
@@ -387,7 +388,9 @@ export async function undoWork(db: Db, workspaceId: string, by: Actor, given: Un
       const { at, plan } = entry;
       const beside = at && isOpen(plan.status) ? { after: backInPlace("after", at, away), before: backInPlace("before", at, away) } : {};
       const end = rest.findIndex((one, n) => n > 0 && !isNextTo(rest[n - 1], one));
-      const found = await placeFor(db, plan.to!.id, beside, end < 0 ? rest.length : end, rest.map(({ id }) => id));
+      const to = plan.to!.id;
+      if (!strays.has(to) && (beside.after || beside.before)) strays.set(to, await straysIn(db, to));
+      const found = await placeFor(db, to, beside, end < 0 ? rest.length : end, rest.map(({ id }) => id), strays.get(to));
       if (found.renumbered) await readPlaces(db, rest);
       return { ...found, from: i };
     };

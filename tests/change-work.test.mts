@@ -493,7 +493,7 @@ test("undo reads the column once for tickets that go back next to each other", a
   const { undo: entries } = await change({ ids: pick(9, 2, 1, 8, 3, 7, 4), columnId: column("active") });
   const from = relay.sql().length;
   assert.equal((await undo(entries)).done.length, 7);
-  assert.equal(relay.sql().slice(from).filter((sql) => /OVER \(/.test(sql)).length, 2);
+  assert.equal(relay.sql().slice(from).filter((sql) => /above_id/.test(sql)).length, 2);
   assert.deepEqual(await order(column("next")), titles);
 
   // The one above them leaves when the first is back.
@@ -847,7 +847,7 @@ test("the finished columns have no shared order, so none of their tickets are re
   const { R, S } = await fill(["R", "S"], { status: "released" });
   const before = all("SELECT id, place, updated_at FROM work_items WHERE id IN (?, ?)", R, S);
   const steps = await plansOf(() => changeWork(db, workspace, by, { ids: [A], columnId: column("released"), at: { after: R } }));
-  assert.ok(!steps.some(({ sql }) => /OVER \(/i.test(sql)));
+  assert.ok(!steps.some(({ sql }) => /above_id|column_id" IS NOT/i.test(sql)));
   // One that is there stays as it is.
   assert.deepEqual((await change({ ids: [S], at: { before: R } })).done, [S]);
   assert.deepEqual(all("SELECT id, place, updated_at FROM work_items WHERE id IN (?, ?)", R, S), before);
@@ -871,6 +871,21 @@ test("the neighbours before a change are found by the index, also beside tickets
     assert.equal(plan.filter((step) => /idx_work_place \(column_id=\? AND place/.test(step)).length, 4, plan.join("\n"));
     assert.ok(!plan.some((step) => /idx_work_(team|status)/.test(step)), first);
   }
+});
+
+test("an undo in which each ticket has a place of its own reads the column once", async () => {
+  const { db, by, workspace, relay, column, order, fill, plansOf } = await setup();
+  const titles = Array.from({ length: 24 }, (_, i) => `T${i}`);
+  const ids = await fill(titles);
+  const every = titles.filter((_, i) => i % 2).map((title) => ids[title]);
+  const { undo } = await changeWork(db, workspace, by, { ids: every, columnId: column("active") });
+  const from = relay.trips();
+  const steps = await plansOf(async () => assert.deepEqual((await undoWork(db, workspace, by, undo!)).done, every));
+  assert.ok(relay.trips() - from <= 2 * every.length + 10, `${relay.trips() - from} calls`);
+  assert.deepEqual(await order(column("next")), titles);
+  // By its status all of a column is read, and by its place only what is next to a ticket.
+  const whole = steps.filter(({ plan }) => plan.some((step) => /work_items|near/.test(step) && /idx_work_(team|status)|^SCAN (work_items|near)/.test(step)));
+  assert.equal(whole.length, 1, whole.map(({ sql }) => sql).join("\n"));
 });
 
 test("every ticket of a change is looked up by an index", async () => {

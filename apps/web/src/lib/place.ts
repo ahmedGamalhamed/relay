@@ -1,5 +1,6 @@
 // The order of the tickets in a column, the same for everyone. A smaller place is higher.
-import { and, eq, inArray, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/sqlite-core";
 import type { Db } from "../db";
 import { workItems } from "../db/schema";
 import { columnOf, shownColumn, type Column } from "./columns";
@@ -48,10 +49,17 @@ export function workOrder(teams: Pick<Team, "id">[], columns: Column[], ownTeamI
   };
 }
 
+const teamOf = (columnId: string) => sql`(SELECT team_id FROM board_columns WHERE id = ${columnId})`;
+const statusOf = (columnId: string) => sql`(SELECT status FROM board_columns WHERE id = ${columnId})`;
+
 /** The tickets a column shows. The team and the status are there for the index. */
-function inColumn(columnId: string) {
-  const its = (name: SQL) => sql`(SELECT ${name} FROM board_columns WHERE id = ${columnId})`;
-  return sql`${workItems.teamId} = ${its(sql`team_id`)} AND ${workItems.status} = ${its(sql`status`)} AND ${shownColumn} = ${columnId}`;
+const inColumn = (columnId: string) =>
+  sql`${workItems.teamId} = ${teamOf(columnId)} AND ${workItems.status} = ${statusOf(columnId)} AND ${shownColumn} = ${columnId}`;
+
+/** The ids of tickets that a column shows and that aren't in it, as an older Worker moved them. Reads all of the team's with its status. */
+export async function straysIn(db: Db, columnId: string): Promise<string[]> {
+  const found = await db.select({ id: workItems.id }).from(workItems).where(and(sql`${workItems.columnId} IS NOT ${columnId}`, inColumn(columnId)));
+  return found.map(({ id }) => id);
 }
 
 /** Numbers a column again from its smallest place up, so what goes to the top next still lands above it. */
@@ -63,6 +71,27 @@ function spreadOut(db: Db, columnId: string) {
   return db.update(workItems).set({ place: sql`placed.place` }).from(placed).where(eq(workItems.id, sql`placed.id`));
 }
 
+type Side = "above" | "below";
+/**
+ * The id of the ticket directly above or below another one in a column, among those that `which` picks as `near`. It is
+ * looked up from the other's place, by the index on the column and the place. The plus keeps SQLite from reading the whole
+ * status instead. Tickets without a place come first in that index, whatever their time is, so they are looked up apart, and
+ * so are `strays`.
+ */
+function nextTo(side: Side, columnId: string, status: SQL | string, { id, place }: { id: SQL | string; place: SQL | number }, which: SQL = sql`1`, strays: string[] = []) {
+  const [beyond, reaches, order] = side === "above" ? [sql`<`, sql`<=`, sql`DESC`] : [sql`>`, sql`>=`, sql`ASC`];
+  const nearest = (among: SQL, spot: SQL) => sql`SELECT * FROM (
+    SELECT near.id, ${spot} AS spot FROM work_items AS near
+    WHERE ${among} AND +near.status = ${status} AND ${which} AND ${spot} ${reaches} ${place} AND (${spot} ${beyond} ${place} OR near.id ${beyond} ${id})
+    ORDER BY ${spot} ${order}, near.id ${order} LIMIT 1)`;
+  const its = sql`near.column_id = ${columnId}`;
+  return sql<string | null>`(SELECT id FROM (
+    ${nearest(its, sql`near.place`)}
+    UNION ALL ${nearest(sql`${its} AND near.place IS NULL`, sql`-near.created_at`)}
+    ${strays.length ? sql`UNION ALL ${nearest(sql`near.id IN ${idList(strays)}`, sql`coalesce(near.place, -near.created_at)`)}` : sql``}
+  ) ORDER BY spot ${order}, id ${order} LIMIT 1)`;
+}
+
 /**
  * Places to give tickets. `holds` is for the write: the tickets that they go between are still where they were read. The
  * top needs nothing to hold. `renumbered` says that the tickets in the column got other places first.
@@ -72,27 +101,34 @@ export type Spot = { places: number[]; holds?: SQL; renumbered: boolean };
 /**
  * Places for `many` tickets, in their order: directly after `after` if that is still in the column, else directly before
  * `before`, else at the top. What is next to that ticket is read here, as the person may not have seen it. The tickets
- * that are `moving` don't count as next to it. A column without enough room there is numbered again first.
+ * that are `moving` don't count as next to it. A column without enough room there is numbered again first. Whoever asks for
+ * several places in a column can read its `strays` once.
  */
-export async function placeFor(db: Db, columnId: string, { after, before }: Neighbours, many = 1, moving: string[] = []): Promise<Spot> {
+export async function placeFor(db: Db, columnId: string, { after, before }: Neighbours, many = 1, moving: string[] = [], strays?: string[]): Promise<Spot> {
   const places = (first: number, step: number) => Array.from({ length: many }, (_, i) => first + i * step);
   const above = (limit: number) => places(Math.min(top() - (many - 1) * TOP_GAP, limit - many * TOP_GAP), TOP_GAP);
   const asked = [after, before].filter((id) => id !== undefined);
   if (!asked.length) return { places: above(Infinity), renumbered: false };
 
-  const shown = db
+  strays ??= await straysIn(db, columnId);
+  const passed = moving.filter((id) => !asked.includes(id));
+  const which = sql`+near.team_id = ${teamOf(columnId)}${passed.length ? sql` AND near.id NOT IN ${idList(passed)}` : sql``}`;
+  const beside = (side: Side) => nextTo(side, columnId, statusOf(columnId), { id: sql`${workItems.id}`, place: placeNow }, which, strays);
+  const [upper, lower] = [alias(workItems, "upper"), alias(workItems, "lower")];
+  // Each has a name of its own, as a batch gives rows by name.
+  const read = db
     .select({
       id: workItems.id,
       place: placeNow.as("place_now"),
-      above: sql<number | null>`lag(${placeNow}) OVER (ORDER BY ${byPlace})`.as("above"),
-      aboveId: sql<string | null>`lag(${workItems.id}) OVER (ORDER BY ${byPlace})`.as("above_id"),
-      below: sql<number | null>`lead(${placeNow}) OVER (ORDER BY ${byPlace})`.as("below"),
-      belowId: sql<string | null>`lead(${workItems.id}) OVER (ORDER BY ${byPlace})`.as("below_id"),
+      aboveId: sql<string | null>`${upper.id}`.as("above_id"),
+      above: sql<number | null>`coalesce(${upper.place}, -${upper.createdAt})`.as("above"),
+      belowId: sql<string | null>`${lower.id}`.as("below_id"),
+      below: sql<number | null>`coalesce(${lower.place}, -${lower.createdAt})`.as("below"),
     })
     .from(workItems)
-    .where(and(inColumn(columnId), moving.length ? or(inArray(workItems.id, asked), notInArray(workItems.id, idList(moving))) : undefined))
-    .as("shown");
-  const read = db.select().from(shown).where(inArray(shown.id, asked));
+    .leftJoin(upper, eq(upper.id, beside("above")))
+    .leftJoin(lower, eq(lower.id, beside("below")))
+    .where(and(inArray(workItems.id, asked), inColumn(columnId)));
   const room = (found: Awaited<typeof read>) => {
     const upper = found.find((ticket) => ticket.id === after);
     if (upper) return { from: upper.place, to: upper.below, upperId: upper.id, lowerId: upper.belowId };
@@ -113,25 +149,9 @@ export async function placeFor(db: Db, columnId: string, { after, before }: Neig
   return { places: places(from + step, step), holds: and(isAt(upperId!, from), to === null ? undefined : isAt(lowerId!, to)), renumbered };
 }
 
-/**
- * The tickets directly above and below one in the column it shows in, for a batch. Each is looked up from its place, by
- * the index on the column and the place. The plus keeps SQLite from reading the whole status instead. Tickets without a
- * place come first in that index, whatever their time is, so they are looked up apart.
- */
+/** The tickets directly above and below one in the column it shows in, for a batch. */
 export function neighboursOf(db: Db, item: Pick<WorkRow, "id" | "status" | "place" | "createdAt">, columnId: string) {
-  const place = item.place ?? -item.createdAt;
-  const next = (side: "above" | "below") => {
-    const [beyond, order] = side === "above" ? [sql`<`, sql`DESC`] : [sql`>`, sql`ASC`];
-    const nearest = (among: SQL, spot: SQL) => sql`SELECT * FROM (
-      SELECT id, ${spot} AS spot FROM work_items
-      WHERE column_id = ${columnId} AND ${among} AND +status = ${item.status} AND (${spot} ${beyond} ${place} OR id ${beyond} ${item.id})
-      ORDER BY ${spot} ${order}, id ${order} LIMIT 1)`;
-    const reaches = side === "above" ? sql`<=` : sql`>=`;
-    return sql<string | null>`(SELECT id FROM (
-      ${nearest(sql`place ${reaches} ${place}`, sql`place`)}
-      UNION ALL ${nearest(sql`place IS NULL AND -created_at ${reaches} ${place}`, sql`-created_at`)}
-    ) ORDER BY spot ${order}, id ${order} LIMIT 1)`;
-  };
+  const next = (side: Side) => nextTo(side, columnId, item.status, { id: item.id, place: item.place ?? -item.createdAt });
   return db.select({ after: next("above").as("above_it"), before: next("below").as("below_it") }).from(workItems).where(eq(workItems.id, item.id));
 }
 
