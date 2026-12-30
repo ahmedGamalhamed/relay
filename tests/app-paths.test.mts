@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { afterSignIn, asksAboutReleases, changedField, changedFields, errorText, mergeLabel, noteByline, opensCapture, mergeTargets, openTicketMerge, reposKey, releaseNote, restoreMovesNote, reviewActions, shownTicket, signInPath, tooSoonAfterChange } from "../apps/web/src/app/logic.ts";
+import { KEPT_NEXT, REFUSED_NEXT } from "./support/next-paths.mts";
 
 test("signing in again returns to the same screen", () => {
   const path = signInPath({ pathname: "/app/work/1", search: "?a=1" });
@@ -9,9 +10,14 @@ test("signing in again returns to the same screen", () => {
 });
 
 test("sign-in never sends people to another site", () => {
-  for (const next of ["", "?next=", "?next=//evil.com", "?next=https://evil.com", "?next=/%5Cevil.com"]) {
-    assert.equal(afterSignIn(next), "/app", next);
+  for (const search of ["", "?next=", "?next=//evil.com", "?next=https://evil.com", "?next=/%5Cevil.com", "?next=/%09/evil.com", "?next=/%0A/evil.com", "?next=/%0D/evil.com"]) {
+    assert.equal(afterSignIn(search), "/app", search);
   }
+  for (const next of REFUSED_NEXT) assert.equal(afterSignIn(`?next=${encodeURIComponent(next)}`), "/app", JSON.stringify(next.slice(0, 40)));
+});
+
+test("sign-in goes back to a page of ours exactly as it was", () => {
+  for (const next of KEPT_NEXT) assert.equal(afterSignIn(`?next=${encodeURIComponent(next)}`), next, next.slice(0, 40));
 });
 
 test("only a plain C outside a text field opens Capture", () => {

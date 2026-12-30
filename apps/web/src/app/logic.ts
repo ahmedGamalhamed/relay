@@ -1,5 +1,5 @@
 // The app's rules that need no browser, so the tests can run them.
-import { CLOSED_STATUSES, COLUMN_NAMES, parseNumber, WORK_STATUSES, type WorkStatus } from "@relay/shared";
+import { CLOSED_STATUSES, COLUMN_NAMES, parseNumber, safeNextPath, WORK_STATUSES, type WorkStatus } from "@relay/shared";
 import { PASSED, readProof, type Proof } from "../lib/proof.ts";
 import type { Column, HomeData, Me, Team, WorkData } from "./types.ts";
 
@@ -10,8 +10,7 @@ export function signInPath({ pathname, search }: { pathname: string; search: str
 
 /** Where to go after signing in. Only this site's own paths: anything else opens the workspace. */
 export function afterSignIn(search: string) {
-  const next = new URLSearchParams(search).get("next") || "";
-  return next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") ? next : "/app";
+  return safeNextPath(new URLSearchParams(search).get("next"));
 }
 
 /** A plain C opens Capture. With Ctrl or Cmd it's a copy. */
