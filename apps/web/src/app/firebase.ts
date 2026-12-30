@@ -1,5 +1,6 @@
 // Google and email sign-in through Firebase Authentication. Firebase proves who the person is, then the server
-// checks Firebase's token and starts its own session. Firebase keeps nothing in the browser afterwards.
+// checks Firebase's token and starts its own session. Firebase doesn't keep the person signed in, but it leaves the date
+// and sometimes its version in IndexedDB, which the privacy policy says.
 import type { Auth, User } from "firebase/auth";
 import { ApiError, request } from "./api";
 import { dropFind } from "./logic";

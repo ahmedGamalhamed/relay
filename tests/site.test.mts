@@ -400,10 +400,15 @@ test("the privacy page says what the app keeps in the browser, and what takes it
   assert.deepEqual([...Object.keys(firstPrefs({ shared: true, manyRepos: false })), "column"].sort(), Object.keys(words).sort());
   for (const [name, said] of Object.entries(words)) assert.match(display, said, name);
   assert.match(display, /Signing out in Settings removes/);
-  assert.match(display, /Changing or wiping a workspace, or a session that expires, doesn't/);
-  assert.match(saying(kept, /Where you were on a board/), /typed in Find.*until you close the tab, sign out in Settings, or change or wipe your workspace/);
-  assert.match(saying(kept, /Text you haven't sent/), /only in the open page.*sign out in Settings, or change or wipe your workspace/);
-  assert.match(saying(privacy, /^\*\*Your workspace\.\*\*/), /place in its column.*blocked/);
+  assert.match(display, /Changing, joining or wiping a workspace, or a session that expires, doesn't/);
+  assert.match(saying(kept, /Where you were on a board/), /typed in Find.*Each tab keeps its own, until you sign out in Settings, or change, join or wipe a workspace, in that tab.*can bring it back/);
+  assert.match(saying(kept, /Text you haven't sent/), /only in the open page.*close or reload the page, or when you sign out in Settings, or change, join or wipe a workspace, in that tab/);
+  // Blocking also writes the reason in a comment, which stays, so it isn't only there while the task is blocked.
+  assert.match(saying(privacy, /^\*\*Your workspace\.\*\*/), /place in its column and the reason given for a blocked task\./);
+  assert.match(saying(privacy, /^\*\*How the site is used\.\*\*/), /type in Find or Search is sent to Versolle in a request's address/);
+  // What a library keeps can't be found by reading our code. Firebase uses IndexedDB (seen in a browser with 13.5.1).
+  assert.match(section(privacy, "Cookies"), /Paddle and Firebase may set their own cookies, or use your browser's storage,/);
+  assert.match(saying(kept, /Firebase's sign-in/), /Signing out doesn't remove/);
   // Anything else that starts to use the browser's storage has to be told here as well.
   const app = join(web, "src/app");
   const using = readdirSync(app, { recursive: true, encoding: "utf8" }).filter((file) => /\.tsx?$/.test(file) && /\b(local|session)Storage\./.test(readFileSync(join(app, file), "utf8")));
