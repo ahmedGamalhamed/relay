@@ -44,7 +44,9 @@ export function startIn(id: string | null, columns: Pick<BoardColumn, "id" | "st
 }
 
 type Around = {
-  me: Pick<Me, "workspace" | "repos" | "teams">;
+  /** The one that it was typed in, which `me` can have left since. */
+  workspaceId: string;
+  me: Pick<Me, "repos" | "teams">;
   /** Whose page it is. */
   repoId?: string;
   teamId?: string;
@@ -52,9 +54,9 @@ type Around = {
 };
 
 /** What is sent for a title. */
-export function newTicket(title: string, column: BoardColumn, { me, repoId, teamId, given }: Around) {
+export function newTicket(title: string, column: BoardColumn, { workspaceId, me, repoId, teamId, given }: Around) {
   return {
-    workspaceId: me.workspace.id,
+    workspaceId,
     type: "task",
     ...given,
     title,

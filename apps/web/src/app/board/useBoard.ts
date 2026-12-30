@@ -72,6 +72,13 @@ export function useBoard(page: Page, busy: boolean, filter: Filter) {
     sorted.current = false;
   }, [paused, answered]);
 
+  // Another tab changed the workspace, and the other one has a board at this address too. The page around it and the sidebar
+  // don't load again by themselves.
+  const isElsewhere = data !== null && data.workspaceId !== me.workspace.id;
+  useEffect(() => {
+    if (isElsewhere) void refresh();
+  }, [isElsewhere]);
+
   const query = useMemo(() => queryOf(filter, "repo" in page), [filter]);
   const { lists, found, failed, full, load, search, again, recount } = useClosed({ data, address, query, version, onCounted: changes.counted });
 

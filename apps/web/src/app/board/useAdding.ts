@@ -12,7 +12,8 @@ import { SAVE_LIMIT } from "./useBoard";
 
 type Options = {
   columns: BoardColumn[];
-  /** Whose page it is. */
+  /** Whose board it is, by its own word: the page around it and `me` can be of another workspace for a moment. */
+  workspaceId: string;
   repoId?: string;
   teamId?: string;
   /** What the board is narrowed to, as it shows. */
@@ -29,7 +30,7 @@ export type Adds = ReturnType<typeof useAdding>;
 export function useAdding(options: Options) {
   const { me, refresh } = useWorkspace();
   const say = useMessage();
-  const { columns, repoId, teamId, filter, names } = options;
+  const { columns, workspaceId, repoId, teamId, filter, names } = options;
   const page = repoId ? `repo/${repoId}` : `team/${teamId}`;
   const now = useRef({ ...options, me, refresh });
   now.current = { ...options, me, refresh };
@@ -60,11 +61,12 @@ export function useAdding(options: Options) {
         const about = `new ${nameOf(columnId)}`;
         return {
           address,
+          workspaceId,
           column: columnOf(columnId).name,
           given,
-          async post(title, id) {
+          async post(title, id, workspaceId) {
             const { me, repoId, teamId, names, refresh } = now.current; // When it is sent: it can have waited for others.
-            const body = { id, ...newTicket(title, columnOf(columnId), { me, repoId, teamId, given: stillGiven(given, names) }) };
+            const body = { id, ...newTicket(title, columnOf(columnId), { workspaceId, me, repoId, teamId, given: stillGiven(given, names) }) };
             try {
               return await api<Made>("work", { method: "POST", body, signal: AbortSignal.timeout(SAVE_LIMIT) });
             } catch (error) {
@@ -83,11 +85,11 @@ export function useAdding(options: Options) {
         };
       },
     };
-  }, [page, said, known]);
+  }, [page, workspaceId, said, known]);
 
   useLayoutEffect(() => {
     const backlog = columns.find(({ status }) => status === "backlog");
     if (backlog) moveBoxes(page, columns.map(({ id }) => id), backlog.id, (row, given) => adds.pageOf(backlog.id, row, given));
-  }, [columns]);
+  }, [columns, page]);
   return adds;
 }

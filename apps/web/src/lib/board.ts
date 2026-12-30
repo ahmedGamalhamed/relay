@@ -25,7 +25,7 @@ type Claim = { workItemId: string | null; agent: string; since: number };
 const isClosed = (value: string) => CLOSED_STATUSES.some((one) => one === value);
 
 /** The tickets for one page, which only the workspace that has it can open. */
-async function openPage(db: Db, workspaceId: string, page: Page): Promise<{ teams: Team[]; where: Where }> {
+async function openPage(db: Db, workspaceId: string, page: Page): Promise<{ teams: Team[]; where: { teamId: string } | { repoId: string } }> {
   if ("team" in page) {
     const team = await findTeam(db, workspaceId, page.team);
     return { teams: [team], where: { teamId: team.id } };
@@ -97,7 +97,7 @@ export async function readBoard(db: Db, workspaceId: string, page: Page): Promis
       readClaims(db, workspaceId),
     ]),
   ]);
-  return { columns, shared: teams.length === 1, cards: toCards([...open, ...released, ...dropped], teams, columns, claims) };
+  return { workspaceId, ...where, columns, shared: teams.length === 1, cards: toCards([...open, ...released, ...dropped], teams, columns, claims) };
 }
 
 /** The column that a list of closed tickets is about. */

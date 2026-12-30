@@ -205,6 +205,15 @@ test("a repo's board in a workspace with two teams has the eight statuses and no
   assert.equal((await board("team=DES")).shared, true);
 });
 
+test("a board says which workspace's it is, and which team's or repo's", async () => {
+  const { all, board } = await setup();
+  const [{ id: repoId, workspace_id: workspaceId }] = all("SELECT id, workspace_id FROM projects WHERE slug = 'app'");
+  const [{ id: teamId }] = all("SELECT id FROM teams");
+  const whose = ({ workspaceId, teamId, repoId }: any) => ({ workspaceId, teamId, repoId });
+  assert.deepEqual(whose(await board("team=SAM")), { workspaceId, teamId, repoId: undefined });
+  assert.deepEqual(whose(await board("repo=app")), { workspaceId, teamId: undefined, repoId });
+});
+
 test("open cards come in the order of their places, and closed ones latest first", async () => {
   const { insert, ticket, done, board, column } = await setup();
   const made = [];

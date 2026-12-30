@@ -176,6 +176,100 @@ test("Try again sends a title to where it is now, with what it was given", async
   assert.deepEqual(below(), [["one", "saved"]]);
 });
 
+test("a title is sent for the workspace it was typed in, whatever the page shows by then", async () => {
+  const boardOf = (letter: string) => ({
+    workspaceId: `ws_${letter}`,
+    me: { workspace: { id: `ws_${letter}` }, teams: [{ id: `team_${letter}` }], repos: [] } as any,
+    columns: ["backlog", "next"].map((status) => ({ id: `col_${letter}_${status}`, name: status, status, hidden: false })) as any[],
+  });
+  let shown = boardOf("a");
+  const sent: { body: any; no: () => Promise<unknown> }[] = [];
+  const pageNow = () => ({
+    address: BOARD,
+    workspaceId: shown.workspaceId,
+    column: "Next",
+    given: {},
+    post: (title: string, _: string, workspaceId: string) =>
+      new Promise<any>((_, no) => sent.push({ body: newTicket(title, columnFor("col_a_next", shown.columns), { workspaceId, me: shown.me, teamId: "team_a", given: {} }), no: () => (no(LOST), moment()) })),
+    onSaved: () => undefined,
+    onFailed: () => undefined,
+    onFine: () => undefined,
+  });
+  const box = boxOf("team/a col_a_next");
+  box.open(null);
+  for (const title of ["one", "two", "three"]) {
+    box.type(title);
+    box.add(pageNow());
+  }
+  await moment();
+  shown = boardOf("b");
+  await sent[0].no();
+  await sent[1].no();
+  box.again(box.get().tickets.find(({ title }: any) => title === "one").key, pageNow());
+  await sent[2].no();
+  moveBoxes("team/a", ["col_b_backlog"], "col_b_backlog", pageNow);
+  const moved = boxOf("team/a col_b_backlog");
+  moved.again(moved.get().tickets.find(({ title }: any) => title === "two").key, pageNow());
+  await sent[3].no();
+  await moment();
+  assert.deepEqual(sent.map(({ body }) => [body.title, body.workspaceId]), [["one", "ws_a"], ["two", "ws_a"], ["three", "ws_a"], ["one", "ws_a"], ["two", "ws_a"]]);
+  assert.equal(sent[1].body.columnId, "col_b_backlog", "by then the page only has the other workspace's columns");
+});
+
+test("titles that wait while another tab changes the workspace aren't saved in the other one, and are once it is back", async () => {
+  const { relay, first, done, all, workspace } = await samsTeams();
+  try {
+    const here = { me: await done("me"), board: await done("board?team=SAM") };
+    relay.sqlite.exec("INSERT INTO workspaces (id, name, slug, created_at) VALUES ('ws_other', 'Other', 'other', 1)");
+    let shown = here;
+    let answer: () => void;
+    const held = new Promise<void>((done) => (answer = done));
+    const page = {
+      address: BOARD,
+      workspaceId: here.board.workspaceId,
+      column: "Next",
+      given: {},
+      post: async (title: string, id: string, workspaceId: string) => {
+        const column = columnFor(here.board.columns.find(({ status }: any) => status === "next").id, shown.board.columns);
+        const res = await relay.api("work", { method: "POST", body: { id, ...newTicket(title, column, { workspaceId, me: shown.me, teamId: first, given: {} }) } });
+        const data = (await res.json()) as any;
+        if (title === "one") await held;
+        if (!res.ok) throw new Error(data.error);
+        return data;
+      },
+      onSaved: () => undefined,
+      onFailed: () => undefined,
+      onFine: () => undefined,
+    };
+    const box = boxOf(`team/${first} next`);
+    box.shown();
+    box.open(null);
+    for (const title of ["one", "two", "three"]) {
+      box.type(title);
+      box.add(page);
+    }
+    const until = async (is: () => boolean) => {
+      for (let tries = 0; !is() && tries < 500; tries++) await new Promise((done) => setTimeout(done, 10));
+    };
+    await until(() => all("SELECT 1 FROM work_items").length === 1);
+    await relay.joinWorkspace("ws_other");
+    const me = await done("me");
+    shown = { me, board: await done(`board?team=${me.teams[0].key}`) };
+    answer!();
+    const failed = () => box.get().tickets.filter(({ state }: any) => state === "failed");
+    await until(() => failed().length === 2);
+    assert.deepEqual(failed().map(({ title, why }: any) => [title, why]), ["three", "two"].map((title) => [title, "You changed the workspace in another tab, so this wasn't saved."]));
+    assert.equal(all("SELECT 1 FROM work_items WHERE workspace_id = 'ws_other'").length, 0);
+    await relay.joinWorkspace(workspace);
+    shown = here;
+    for (const { key } of failed().toReversed()) box.again(key, page);
+    await until(() => failed().length === 0 && box.get().tickets.every(({ state }: any) => state === "saved"));
+    assert.deepEqual(all("SELECT title, workspace_id FROM work_items ORDER BY place"), ["three", "two", "one"].map((title) => ({ title, workspace_id: workspace })));
+  } finally {
+    relay.sqlite.close();
+  }
+});
+
 test("titles of a deleted column are sent to Backlog, the failed one and the ones that still wait", async () => {
   const { box, page, sent } = column("team/t1 col_soon");
   box.open(null);
@@ -374,12 +468,12 @@ test("a new ticket takes the row over the filter, and nothing that can't be give
 
 test("a new ticket goes to the page's team and repo, and on a board of several teams to a status", () => {
   const teams = [{ id: "team_a" }, { id: "team_b" }] as any[];
-  const me = { workspace: { id: "ws_a" }, teams, repos: [{ id: "prj_app", teamId: "team_b" }, { id: "prj_web", teamId: "team_a" }] } as any;
+  const me = { teams, repos: [{ id: "prj_app", teamId: "team_b" }, { id: "prj_web", teamId: "team_a" }] } as any;
   const next = columns.find(({ status }) => status === "next");
-  assert.deepEqual(newTicket("one", next, { me, repoId: "prj_app", given: {} }), { workspaceId: "ws_a", type: "task", title: "one", team: "team_b", repoId: "prj_app", status: "next", columnId: "col_next" });
-  assert.deepEqual(newTicket("one", { ...next, id: "next" }, { me, repoId: "prj_app", given: { type: "issue" } }), { workspaceId: "ws_a", type: "issue", title: "one", team: "team_b", repoId: "prj_app", status: "next" }, "columns that are a status");
-  assert.equal(newTicket("one", next, { me, repoId: "prj_app", given: { repoId: "prj_web" } }).repoId, "prj_app", "the page's repo");
-  assert.deepEqual([newTicket("one", next, { me, teamId: "team_a", given: {} }).repoId, newTicket("one", next, { me, teamId: "team_a", given: { repoId: "prj_web" } }).repoId], [null, "prj_web"]);
+  assert.deepEqual(newTicket("one", next, { workspaceId: "ws_a", me, repoId: "prj_app", given: {} }), { workspaceId: "ws_a", type: "task", title: "one", team: "team_b", repoId: "prj_app", status: "next", columnId: "col_next" });
+  assert.deepEqual(newTicket("one", { ...next, id: "next" }, { workspaceId: "ws_a", me, repoId: "prj_app", given: { type: "issue" } }), { workspaceId: "ws_a", type: "issue", title: "one", team: "team_b", repoId: "prj_app", status: "next" }, "columns that are a status");
+  assert.equal(newTicket("one", next, { workspaceId: "ws_a", me, repoId: "prj_app", given: { repoId: "prj_web" } }).repoId, "prj_app", "the page's repo");
+  assert.deepEqual([newTicket("one", next, { workspaceId: "ws_a", me, teamId: "team_a", given: {} }).repoId, newTicket("one", next, { workspaceId: "ws_a", me, teamId: "team_a", given: { repoId: "prj_web" } }).repoId], [null, "prj_web"]);
 });
 
 test("a message has no more than the start of a long title", () => {
@@ -410,7 +504,7 @@ test("a ticket added in Sam's row with High filtered is Sam's and high", async (
     const next = board.columns.find(({ status }: any) => status === "next");
     const people = { people: new Map([[me.user.id, "Sam"]]), repos: new Map(me.repos.map(({ id, name }: any) => [id, name])) } as any;
     const given = givenIn({ priority: ["high"] }, { by: "person", key: me.user.id }, people);
-    const made = await done("work", "POST", newTicket("Fix the menu", next, { me, teamId: first, given }));
+    const made = await done("work", "POST", newTicket("Fix the menu", next, { workspaceId: me.workspace.id, me, teamId: first, given }));
     const { assignee_id, priority, type, column_id, status, team_id } = row(made.id);
     assert.deepEqual({ assignee_id, priority, type, column_id, status, team_id }, { assignee_id: me.user.id, priority: "high", type: "task", column_id: next.id, status: "next", team_id: first });
   } finally {
@@ -427,10 +521,10 @@ test("a title for a deleted column and someone who left is saved in Backlog, wit
     assert.equal((await send(`columns/${soon.id}`, "DELETE")).status, 200);
     const given = { priority: "high", assigneeId: "usr_left" } as const;
     const id = `wrk_${crypto.randomUUID()}`;
-    const typed = await send("work", "POST", { id, ...newTicket("one", soon, { me, teamId: first, given }) });
+    const typed = await send("work", "POST", { id, ...newTicket("one", soon, { workspaceId: me.workspace.id, me, teamId: first, given }) });
     assert.equal(typed.status, 404, "as it was typed");
     const { columns } = await done("board?team=SAM");
-    const now = { me, teamId: first, given: stillGiven(given, { people: new Map([[me.user.id, "Sam"]]), repos: new Map() } as any) };
+    const now = { workspaceId: me.workspace.id, me, teamId: first, given: stillGiven(given, { people: new Map([[me.user.id, "Sam"]]), repos: new Map() } as any) };
     await done("work", "POST", { id, ...newTicket("one", columnFor(soon.id, columns), now) });
     const { status, priority, assignee_id, column_id } = row(id);
     assert.deepEqual([status, priority, assignee_id, column_id], ["backlog", "high", null, columns.find(({ status }: any) => status === "backlog").id]);
@@ -449,7 +543,7 @@ test("each new ticket is at the top of its column, so the last of three is first
     const next = columns.find(({ status }: any) => status === "next");
     const box = boxOf(`team/${first} ${next.id}`);
     const made: any[] = [];
-    const page = { address: BOARD, column: "Next", post: (title: string, id: string) => done("work", "POST", { ...newTicket(title, next, { me, teamId: first, given: {} }), id }), onSaved: (one: any) => void made.push(one), onFailed: assert.fail, onFine: () => undefined };
+    const page = { address: BOARD, workspaceId: me.workspace.id, column: "Next", post: (title: string, id: string, workspaceId: string) => done("work", "POST", { ...newTicket(title, next, { workspaceId, me, teamId: first, given: {} }), id }), onSaved: (one: any) => void made.push(one), onFailed: assert.fail, onFine: () => undefined };
     for (const title of ["A", "B", "C"]) {
       box.type(title);
       box.add(page);
@@ -474,7 +568,7 @@ test("the server takes a new ticket from a person in every column with a plus", 
     const open = columns.filter(takesNew);
     assert.deepEqual(open.map(({ status }: any) => status), ["inbox", "backlog", "next", "active", "blocked", "built"]);
     for (const column of open) {
-      const made = await done("work", "POST", newTicket(column.name, column, { me, teamId: first, given: {} }));
+      const made = await done("work", "POST", newTicket(column.name, column, { workspaceId: me.workspace.id, me, teamId: first, given: {} }));
       assert.deepEqual([made.columnId, made.status], [column.id, column.status]);
       assert.equal(matches({ ...made, state: null }, { type: ["task"] }), true);
     }

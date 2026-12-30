@@ -159,7 +159,8 @@ export const Board = memo(function Board({ board, closed, passes, left, filter, 
     [lists, opened],
   );
 
-  const adds = useAdding({ columns, teamId, repoId, filter, names, address, reload });
+  // An old Worker doesn't say whose board it is.
+  const adds = useAdding({ columns, workspaceId: board.workspaceId, teamId: board.teamId ?? teamId, repoId: board.repoId ?? repoId, filter, names, address, reload });
   // The column that a phone shows. Which one it starts on is settled once it has something to show: with a filter on, finished
   // tickets come later than the others.
   const tabs = useMemo(() => (isAlone ? [...lists.filter(({ column }) => !column.hidden), ...hidden] : []), [lists, isAlone]);

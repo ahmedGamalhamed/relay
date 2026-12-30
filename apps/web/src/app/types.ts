@@ -180,8 +180,9 @@ export type Card = {
 /**
  * GET /api/board?team=ENG or ?repo=app. `cards` has every open ticket, by place, and then the latest 50 released and the
  * latest 50 dropped ones. `shared`: the columns are one team's and have an order. Otherwise they are the eight statuses.
+ * It says whose it is, as another tab can change the workspace and the same address can then be another board.
  */
-export type BoardData = { columns: BoardColumn[]; shared: boolean; cards: Card[] };
+export type BoardData = { workspaceId: string; teamId?: string; repoId?: string; columns: BoardColumn[]; shared: boolean; cards: Card[] };
 /**
  * GET /api/board/closed with the same page, the filters, `skip`, and which list: `column` with a shared order, else `status`.
  * 50 at a time, latest updated first. `total` counts all that match.

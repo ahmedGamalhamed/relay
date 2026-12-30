@@ -13,6 +13,8 @@ export type NewTicket = {
   why: string | null;
   savedAt?: number;
   made?: Made;
+  /** The workspace that it was typed in. It is never sent for another one, whatever its page is by then. */
+  workspaceId: string;
   /** Where it goes, with what the row and the filters gave it when it was typed. */
   page: AddPage;
 };
@@ -34,12 +36,13 @@ export type Box = {
 export type AddPage = {
   /** The board, as the server is asked for it. */
   address: string;
+  workspaceId: string;
   /** The column's name. */
   column: string;
   /** What its tickets get besides the title. */
   given: Given;
   /** Saves a ticket. When it has saved one with this id before, it gives that one. */
-  post: (title: string, id: string) => Promise<Made>;
+  post: (title: string, id: string, workspaceId: string) => Promise<Made>;
   onSaved: (ticket: Made) => void;
   /** No box on screen says this. */
   onFailed: (text: string) => void;
@@ -61,6 +64,7 @@ export function onNew(hear: () => void) {
 }
 
 const EMPTY: Box = { isOpen: false, isFocused: false, turn: 0, title: "", row: null, tickets: [] };
+const asTicket = (title: string, page: AddPage): NewTicket => ({ key: ++lastKey, id: newId(), title, state: "failed", why: null, workspaceId: page.workspaceId, page });
 const isBlank = ({ title }: { title: string }) => !title.trim();
 const isShown = (name: string) => (fields.get(name) ?? 0) > 0;
 
@@ -119,7 +123,7 @@ async function send(key: number) {
   const ticket = find(key)?.[1];
   if (!ticket) return; // The person signed out meanwhile.
   try {
-    const made = await ticket.page.post(ticket.title.trim(), ticket.id);
+    const made = await ticket.page.post(ticket.title.trim(), ticket.id, ticket.workspaceId);
     const now = find(key)?.[1];
     if (now) settle(now, made);
   } catch (cause) {
@@ -136,7 +140,6 @@ export function boxOf(name: string) {
   const get = () => boxes.get(name) ?? null;
   const box = () => get() ?? EMPTY;
   const putTicket = (ticket: NewTicket) => put(name, { tickets: [ticket, ...box().tickets] });
-  const asTicket = (title: string, page: AddPage): NewTicket => ({ key: ++lastKey, id: newId(), title, state: "failed", why: null, page });
   return {
     get,
     /** What was typed before is still in it. */
@@ -234,7 +237,7 @@ export function moveBoxes(page: string, columnIds: string[], fallback: string, p
       isOpen: there.isOpen || goesOn,
       ...(goesOn && isFree && { title, row, isFocused, turn: there.turn + 1 }),
       tickets: [
-        ...(isTyped && !isFree ? [{ key: ++lastKey, id: newId(), title, state: "failed" as const, why: null, page: pageOf(row) }] : []),
+        ...(isTyped && !isFree ? [asTicket(title, pageOf(row))] : []),
         ...tickets.map((one) => ({ ...one, page: pageOf(null, one.page.given) })),
         ...there.tickets,
       ],
