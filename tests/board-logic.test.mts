@@ -1167,6 +1167,9 @@ test("tickets that were in the column already are counted apart from those that 
   assert.equal(said([one, two], [], sam), "Moved 2 tickets to Next, 2 of 5 and assigned them to Sam.");
   assert.equal(said([one, two], [two], sam), "Assigned 2 tickets to Sam and moved 1 to Next.");
   assert.equal(said([one, sams], [one], sam), "Assigned ENG-1 to Sam and moved ENG-4 to Next.", "it was in Sam's row already");
+  assert.equal(said([one, sams], [sams], sam), "Moved ENG-1 to Next and assigned it to Sam.", "the one that came is the one that was assigned");
+  assert.equal(said([one, two, sams], [sams], ["priority", "high"]), "Set the priority of 3 tickets to high and moved 2 to Next.");
+  assert.equal(said([one, two, sams], [sams], sam), "Moved 2 tickets to Next and assigned them to Sam.");
   assert.equal(said([one, two], [two], ["person", null]), "Unassigned 2 tickets and moved 1 to Next.");
   assert.equal(said([one, two], [two], ["priority", "high"]), "Set the priority of 2 tickets to high and moved 1 to Next.");
 });

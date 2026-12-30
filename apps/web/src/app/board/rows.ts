@@ -146,6 +146,7 @@ export function landedWords(done: Card[], there: Set<string>, { column, place, r
   if (came.length === done.length) return movedWords(nameOf(done), place, row, many);
   if (!came.length) return row || !many ? movedWords(nameOf(done), row ? null : place, row, many) : `Moved ${nameOf(done)} within ${column}.`;
   const turned = row ? done.filter((card) => rowKey(card, row.by) !== row.key) : [];
+  if (turned.length === came.length && came.every((card) => turned.includes(card))) return movedWords(nameOf(came), column, row, came.length > 1);
   const rest = done.length - came.length;
   if (!turned.length) return `Moved ${nameOf(came)} to ${column} and ${came.length > 1 ? rest : count(rest, "ticket")} within it.`;
   const those = turned.length > 1 && came.every((card) => turned.includes(card)) ? came.length : nameOf(came);
