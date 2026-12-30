@@ -2,6 +2,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Filter } from "@relay/shared";
 import type { Change } from "../lib/change-request";
+import { columnFor } from "./board/adding";
 import { BoardRows } from "./board/BoardRows";
 import { CardMenu, type List as Choice } from "./board/CardMenu";
 import { atLeast } from "./board/closed";
@@ -13,7 +14,7 @@ import { NothingMatches } from "./board/FilterBar";
 import { KeyList } from "./board/KeyList";
 import { nextFocus, type Action } from "./board/keys";
 import { movedByKey, whereWords, type List } from "./board/moves";
-import { boxOf, dropShown } from "./board/new-tickets";
+import { boxOf, dropShown, holdsTitles } from "./board/new-tickets";
 import { newlyOpened } from "./board/open-ticket";
 import { sharedOrder, sortCards } from "./board/order";
 import { withPending, type Refused } from "./board/pending";
@@ -167,6 +168,7 @@ export const Board = memo(function Board({ board, closed, passes, left, filter, 
     [lists, opened],
   );
 
+  const adds = useAdding({ columns, teamId, repoId, filter, names, address, reload });
   // The column that a phone shows. Which one it starts on is settled once it has something to show: with a filter on, finished
   // tickets come later than the others.
   const tabs = useMemo(() => (isAlone ? [...lists.filter(({ column }) => !column.hidden), ...hidden] : []), [lists, isAlone]);
@@ -177,6 +179,7 @@ export const Board = memo(function Board({ board, closed, passes, left, filter, 
       tabs,
       isFiltered: left !== null,
       // Only from a wider window, where something can be typed, or from a ticket. Not after that.
+      ...(tab && holdsTitles(adds.nameOf(tab.id)) && { inUse: columnFor(tab.id, columns).id }), // It was deleted, and what was typed in it goes on there.
       ...(!tab && { inUse: columnInUse() ?? columnAround(root.current?.querySelector("[data-adding]")) ?? undefined, kept: spot.start?.column }),
       remembered,
     });
@@ -272,7 +275,6 @@ export const Board = memo(function Board({ board, closed, passes, left, filter, 
     goTo,
   });
   const inColumn = menu ? columns.find((column) => menu.cards.every((card) => columnOn(card, columns) === column)) : undefined;
-  const adds = useAdding({ columns, teamId, repoId, filter, names, address, reload });
   const columnMenu = useColumnMenu({ root, columns, teamId, onAdd: ({ id }) => adds.open(id, null), onBusy, setOpened });
   useEffect(() => dropShown(new Set(board.cards.map(({ id }) => id))), [board]);
   // A teammate can hide a column while something is typed in it.

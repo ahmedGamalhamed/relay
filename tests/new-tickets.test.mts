@@ -1,9 +1,9 @@
 // Titles typed at the top of a column: when they are sent, in which order the tickets land, and what happens to a title that isn't saved.
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { addedWords, givenIn, givenWords, idsForSame, inQuotes, newTicket, oneLine, startIn, takesNew } from "../apps/web/src/app/board/adding.ts";
+import { addedWords, columnFor, givenIn, givenWords, idsForSame, inQuotes, newTicket, oneLine, startIn, stillGiven, takesNew } from "../apps/web/src/app/board/adding.ts";
 import { matches } from "../apps/web/src/app/board/filters.ts";
-import { boardCame, boxOf, dropShown, forgetTitles, hasUnsavedTitles, moveBoxes, onNew, openBoxes } from "../apps/web/src/app/board/new-tickets.ts";
+import { boardCame, boxOf, dropShown, forgetTitles, hasUnsavedTitles, holdsTitles, moveBoxes, onNew, openBoxes } from "../apps/web/src/app/board/new-tickets.ts";
 import { sortCards } from "../apps/web/src/app/board/order.ts";
 import { columnOn } from "../apps/web/src/lib/board-columns.ts";
 import { warnOfUnsaved } from "../apps/web/src/app/unsaved.ts";
@@ -30,6 +30,7 @@ function column(name = `team/t1 col_${++opened}`) {
   const page = {
     address: BOARD,
     column: "Next",
+    given: {},
     post: (title: string, id: string) =>
       new Promise<any>((yes, no) =>
         sent.push({
@@ -82,7 +83,7 @@ test("a title without a word saves nothing", async () => {
 });
 
 test("a title that isn't saved comes back with the reason, and what is typed meanwhile stays", async () => {
-  const { box, sent, add, below, saved, titles } = column();
+  const { box, sent, add, below, saved, titles, page } = column();
   box.shown();
   box.open(null);
   await add("one");
@@ -94,7 +95,7 @@ test("a title that isn't saved comes back with the reason, and what is typed mea
   assert.deepEqual(saved, ["SAM-1"], "the next one is sent all the same");
   const { key } = box.get().tickets.at(-1);
   box.edit(key, "one more");
-  box.again(key);
+  box.again(key, page);
   await moment();
   assert.deepEqual(titles(), ["one", "two", "one more"]);
   await sent[2].ok();
@@ -102,14 +103,14 @@ test("a title that isn't saved comes back with the reason, and what is typed mea
 });
 
 test("a title keeps the id of its ticket through every try, so that a lost answer can't make two", async () => {
-  const { box, sent, add, below, saved } = column();
+  const { box, sent, add, below, saved, page } = column();
   box.open(null);
   await add("one");
   await add("one");
   await sent[0].no(LOST);
   await sent[1].no(REFUSED);
   assert.deepEqual(below(), [["one", "failed", "Assignee not found"], ["one", "failed", "Couldn't reach the server."]]);
-  for (const { key } of box.get().tickets.toReversed()) box.again(key);
+  for (const { key } of box.get().tickets.toReversed()) box.again(key, page);
   await moment();
   await sent[2].ok({ number: "SAM-1" });
   await sent[3].ok({ number: "SAM-2" });
@@ -130,23 +131,117 @@ test("someone else's ticket with the same title is never taken for the person's 
 });
 
 test("a title that was changed after its first try was saved can be added as another ticket", async () => {
-  const { box, sent, add, saved, below } = column();
+  const { box, sent, add, saved, below, page } = column();
   box.open(null);
   await add("two");
   await sent[0].no(LOST);
   const { key } = box.get().tickets[0];
   box.edit(key, "two and a half");
-  box.again(key);
+  box.again(key, page);
   await moment();
   await sent[1].ok({ title: "two", number: "SAM-2" });
   assert.deepEqual([below(), saved], [[["two and a half", "failed", "It was added as SAM-2 “two” after all. Try again to add this too."]], []]);
   boardCame(BOARD, performance.now() + 1, [{ id: sent[0].id, title: "two", number: "SAM-2" }]);
   assert.equal(below().length, 1);
-  box.again(key);
+  box.again(key, page);
   await moment();
   assert.notEqual(sent[2].id, sent[0].id);
   await sent[2].ok({ number: "SAM-3" });
   assert.deepEqual(saved, ["SAM-3"]);
+});
+
+/** Pages of a board whose column was deleted, as `moveBoxes` asks for them. */
+function renewed(sent: any[] = [], said: string[] = []) {
+  return (row: any, given = row ? { assigneeId: row.key } : {}) => ({
+    address: BOARD,
+    column: "Backlog",
+    given,
+    post: (title: string, id: string) => new Promise<any>((yes) => sent.push({ title, id, given, ok: () => (yes({ id, number: "SAM-9", title }), moment()) })),
+    onSaved: () => undefined,
+    onFailed: (text: string) => void said.push(text),
+    onFine: () => void said.push("fine in Backlog"),
+  });
+}
+
+test("Try again sends a title to where it is now, with what it was given", async () => {
+  const { box, sent, add, below } = column("team/t1 col_soon");
+  box.open(null);
+  await add("one");
+  await sent[0].no(REFUSED);
+  const again: any[] = [];
+  box.again(box.get().tickets[0].key, renewed(again)(null, { priority: "high" }));
+  await moment();
+  assert.deepEqual([sent.length, again.map(({ title, id, given }) => [title, id, given])], [1, [["one", sent[0].id, { priority: "high" }]]]);
+  await again[0].ok();
+  assert.deepEqual(below(), [["one", "saved"]]);
+});
+
+test("titles of a deleted column are sent to Backlog, the failed one and the ones that still wait", async () => {
+  const { box, page, sent } = column("team/t1 col_soon");
+  box.open(null);
+  for (const [title, given] of [["one", { assigneeId: "usr_sam" }], ["two", { priority: "high" }], ["three", {}]] as const) {
+    box.type(title);
+    box.add({ ...page, given });
+  }
+  await moment();
+  await sent[0].no(REFUSED);
+  assert.equal(sent.length, 2, "the third waits for the second");
+  const to: any[] = [];
+  moveBoxes("team/t1", ["col_backlog"], "col_backlog", renewed(to));
+  const moved = boxOf("team/t1 col_backlog");
+  assert.deepEqual(moved.get().tickets.map(({ title, state, page }: any) => [title, state, page.column, page.given]), [
+    ["three", "waiting", "Backlog", {}],
+    ["two", "waiting", "Backlog", { priority: "high" }],
+    ["one", "failed", "Backlog", { assigneeId: "usr_sam" }],
+  ]);
+  assert.deepEqual([moved.get().isOpen, moved.get().isFocused], [true, true], "the person was still in the field, to type the next one");
+  await sent[1].no(Object.assign(new Error("Column not found"), { status: 404 }));
+  assert.deepEqual(to.map(({ title }) => title), ["three"], "it wasn't sent yet, so it goes to Backlog at once");
+  await to[0].ok();
+  moved.again(moved.get().tickets.find(({ title }: any) => title === "two").key, renewed(to)(null, { priority: "high" }));
+  await moment();
+  assert.deepEqual(to.map(({ title, id }) => [title, id]).at(-1), ["two", sent[1].id]);
+});
+
+test("a title that moves keeps its row and the focus, and one that finds another there keeps what it was given", () => {
+  const sams = { by: "person", key: "usr_sam" } as const;
+  const soon = boxOf("team/t1 col_soon");
+  const backlog = boxOf("team/t1 col_backlog");
+  soon.open(sams);
+  soon.type("one");
+  moveBoxes("team/t1", ["col_backlog"], "col_backlog", renewed());
+  assert.deepEqual([backlog.get().title, backlog.get().row, backlog.get().isFocused], ["one", sams, true]);
+  soon.open({ by: "person", key: "usr_kim" });
+  soon.type("two");
+  moveBoxes("team/t1", ["col_backlog"], "col_backlog", renewed());
+  assert.deepEqual(["col_backlog", "col_soon"].map((id) => holdsTitles(`team/t1 ${id}`)), [true, false], "a phone goes to the column that has them");
+  const { title, row, tickets } = backlog.get();
+  assert.deepEqual([title, row, tickets.map(({ title, page }: any) => [title, page.given])], ["one", sams, [["two", { assigneeId: "usr_kim" }]]]);
+});
+
+test("what was said of a deleted column is taken back, and said of Backlog where no box says it", async () => {
+  const { box, sent, add, said } = column("team/t1 col_soon");
+  box.open(null);
+  await add("one");
+  await sent[0].no(REFUSED);
+  assert.deepEqual(said, ["“one” wasn't added to Next. Assignee not found"]);
+  const saidThere: string[] = [];
+  moveBoxes("team/t1", ["col_backlog"], "col_backlog", renewed([], saidThere));
+  await moment();
+  assert.deepEqual([said.at(-1), saidThere], ["fine", ["“one” wasn't added to Backlog. Assignee not found"]]);
+  boxOf("team/t1 col_backlog").shown(renewed([], saidThere)(null));
+  assert.equal(saidThere.at(-1), "fine in Backlog");
+});
+
+test("someone who left, a repo that was removed and a column that was deleted aren't sent", () => {
+  const given = { type: "issue", priority: "high", assigneeId: "usr_lee", repoId: "prj_gone" } as any;
+  assert.deepEqual(stillGiven(given, names), { type: "issue", priority: "high" });
+  assert.deepEqual(stillGiven({ assigneeId: "usr_sam", repoId: "prj_app" }, names), { assigneeId: "usr_sam", repoId: "prj_app" });
+  assert.deepEqual(stillGiven({ assigneeId: null, repoId: null }, names), { assigneeId: null, repoId: null });
+  const backlog = { id: "col_backlog", name: "Later", status: "backlog", hidden: false } as any;
+  assert.equal(columnFor("col_next", [...columns, backlog]).id, "col_next");
+  assert.equal(columnFor("col_soon", [...columns, backlog]), backlog);
+  assert.equal(columnFor("col_soon", []).status, "backlog");
 });
 
 test("the form sends the same id only for the same ticket", () => {
@@ -183,7 +278,7 @@ test("Escape ends it, and gives what was typed so that it can come back", async 
   box.type("two");
   box.restore("one", page);
   assert.deepEqual([box.get().title, below()], ["two", [["one", "failed"]]], "neither takes the other's place");
-  box.again(box.get().tickets[0].key);
+  box.again(box.get().tickets[0].key, page);
   await moment();
   assert.equal(sent[0].title, "one");
 });
@@ -193,13 +288,13 @@ test("a failure is said elsewhere while its box isn't on screen, and not any mor
   box.shown();
   box.open(null);
   await add("one");
-  box.gone(page);
+  box.gone();
   await moment();
   await sent[0].no(REFUSED);
   assert.deepEqual(said, ["“one” wasn't added to Next. Assignee not found"]);
   box.shown(page);
   assert.equal(said.at(-1), "fine");
-  box.gone(page);
+  box.gone();
   await moment();
   assert.equal(said.at(-1), "“one” wasn't added to Next. Assignee not found");
 });
@@ -209,18 +304,18 @@ test("the box that a typed title is in can go from the screen and come back", as
   box.shown(page);
   box.open({ by: "person", key: "usr_sam" });
   box.type("one");
-  box.gone(page);
+  box.gone();
   box.shown(page); // Another layout: the new field comes as the old one goes.
   await moment();
   assert.deepEqual([box.get().title, box.get().row], ["one", { by: "person", key: "usr_sam" }]);
   assert.equal(box.get().isFocused, true);
   box.blur();
-  box.gone(page);
+  box.gone();
   await moment();
   assert.deepEqual([box.get().title, box.get().isOpen, box.get().isFocused], ["one", true, false]);
   box.type("");
   box.shown(page);
-  box.gone(page);
+  box.gone();
   await moment();
   assert.equal(box.get()?.isOpen ?? false, false, "an empty one is closed");
 });
@@ -233,7 +328,7 @@ test("a title goes on to another column when its own is deleted", () => {
   other.open(null);
   other.type("theirs");
   assert.equal(openBoxes("team/t1"), "col_gone:none:");
-  moveBoxes("team/t1", ["col_next", "col_backlog"], "col_backlog");
+  moveBoxes("team/t1", ["col_next", "col_backlog"], "col_backlog", renewed());
   assert.deepEqual([box.get(), boxOf("team/t1 col_backlog").get().title, other.get().title], [null, "one", "theirs"]);
 });
 
@@ -318,6 +413,28 @@ test("a ticket added in Sam's row with High filtered is Sam's and high", async (
     const made = await done("work", "POST", newTicket("Fix the menu", next, { me, teamId: first, given }));
     const { assignee_id, priority, type, column_id, status, team_id } = row(made.id);
     assert.deepEqual({ assignee_id, priority, type, column_id, status, team_id }, { assignee_id: me.user.id, priority: "high", type: "task", column_id: next.id, status: "next", team_id: first });
+  } finally {
+    relay.sqlite.close();
+  }
+});
+
+test("a title for a deleted column and someone who left is saved in Backlog, without them", async () => {
+  const { relay, first, done, send, row } = await samsTeams();
+  try {
+    const me = await done("me");
+    const next = (await done("board?team=SAM")).columns.find(({ status }: any) => status === "next");
+    const soon = await done(`teams/${first}/columns`, "POST", { name: "Soon", status: "next" });
+    assert.equal((await send(`columns/${soon.id}`, "DELETE")).status, 200);
+    const given = { priority: "high", assigneeId: "usr_left" } as const;
+    const id = `wrk_${crypto.randomUUID()}`;
+    const typed = await send("work", "POST", { id, ...newTicket("one", soon, { me, teamId: first, given }) });
+    assert.equal(typed.status, 404, "as it was typed");
+    const { columns } = await done("board?team=SAM");
+    const now = { me, teamId: first, given: stillGiven(given, { people: new Map([[me.user.id, "Sam"]]), repos: new Map() } as any) };
+    await done("work", "POST", { id, ...newTicket("one", columnFor(soon.id, columns), now) });
+    const { status, priority, assignee_id, column_id } = row(id);
+    assert.deepEqual([status, priority, assignee_id, column_id], ["backlog", "high", null, columns.find(({ status }: any) => status === "backlog").id]);
+    assert.notEqual(column_id, next.id);
   } finally {
     relay.sqlite.close();
   }

@@ -8,7 +8,7 @@ import { inPlace } from "../messages";
 import { watchPresses } from "../presses";
 import type { Card } from "../types";
 import { inQuotes, oneLine } from "./adding";
-import { boxOf, onNew, type Box, type NewTicket } from "./new-tickets";
+import { boxOf, onNew, type AddPage, type Box, type NewTicket } from "./new-tickets";
 import type { Adds } from "./useAdding";
 
 type Props = {
@@ -47,7 +47,7 @@ function Adding({ columnId, adds, isInRow = false, className = "", name, now, ti
     presses.current = watchPresses(window);
     return () => {
       presses.current!.stop();
-      box.gone(latest.current());
+      box.gone();
     };
   }, []);
   useLayoutEffect(() => {
@@ -82,10 +82,10 @@ function Adding({ columnId, adds, isInRow = false, className = "", name, now, ti
     if (gone?.title.trim()) say(inPlace({ text: `Discarded ${inQuotes(gone.title)}.`, undo: () => box.putBack(gone!) }));
     passFocus(button);
   }
-  function again(event: FormEvent, key: number) {
+  function again(event: FormEvent, key: number, { given }: AddPage) {
     event.preventDefault();
     const button = opener();
-    flushSync(() => box.again(key, pageNow()));
+    flushSync(() => box.again(key, adds.pageOf(columnId, row, given)));
     passFocus(button);
   }
   function add(event: FormEvent) {
@@ -142,8 +142,8 @@ function Adding({ columnId, adds, isInRow = false, className = "", name, now, ti
           </div>
         </form>
       )}
-      {tickets.map(({ key, title, state, why, made }) => state === "failed" ? (
-        <form key={key} onSubmit={(event) => again(event, key)} className="grid gap-2 rounded-lg border border-bad/40 bg-raised p-2">
+      {tickets.map(({ key, title, state, why, made, page }) => state === "failed" ? (
+        <form key={key} onSubmit={(event) => again(event, key, page)} className="grid gap-2 rounded-lg border border-bad/40 bg-raised p-2">
           <Input
             aria-label="Title of a ticket that wasn't added"
             autoComplete="off"
@@ -156,7 +156,8 @@ function Adding({ columnId, adds, isInRow = false, className = "", name, now, ti
             className="px-2.5 max-md:min-h-11 md:min-h-9"
           />
           {why && <p role="alert" className="px-1 text-[13px] wrap-anywhere text-bad">{why}</p>}
-          <div className="flex items-center justify-end gap-1">
+          <div className="flex items-center gap-1">
+            <p className="mr-auto min-w-0 truncate px-1 text-xs text-muted" title={adds.wordsFor(page.given)}>{adds.wordsFor(page.given)}</p>
             <Button kind="quiet" className={`border-transparent text-muted ${buttonSize}`} onClick={() => discard(key)}>Discard</Button>
             <Button kind="quiet" type="submit" aria-disabled={!title.trim()} className={`${buttonSize} ${dimmed}`}>Try again</Button>
           </div>

@@ -1,12 +1,12 @@
 // What the small cards for new tickets need from the board that they are on.
 import type { Filter } from "@relay/shared";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { api, useWorkspace } from "../api";
+import { api, ApiError, useWorkspace } from "../api";
 import type { BoardColumn } from "../logic";
 import { useMessage } from "../Message";
 import { beside, isSavedNow, notSaved } from "../messages";
-import { addedWords, givenIn, givenWords, newTicket, type InRow, type Made } from "./adding";
-import type { Names } from "./filters";
+import { addedWords, columnFor, givenIn, givenWords, newTicket, stillGiven, type InRow, type Made } from "./adding";
+import type { Given, Names } from "./filters";
 import { boxOf, moveBoxes, type AddPage } from "./new-tickets";
 import { SAVE_LIMIT } from "./useBoard";
 
@@ -40,31 +40,39 @@ export function useAdding(options: Options) {
       isHere.current = false;
     };
   }, []);
-  useLayoutEffect(() => {
-    const backlog = columns.find(({ status }) => status === "backlog");
-    if (backlog) moveBoxes(page, columns.map(({ id }) => id), backlog.id);
-  }, [columns]);
 
   const said = givenWords(givenIn(filter, null, names), names); // All of the filter that they show.
-  return useMemo(() => {
-    const columnOf = (id: string) => now.current.columns.find((column) => column.id === id);
+  const known = [...names.people.keys(), ...names.repos.keys()].join(); // They can be gone from what a title was given.
+  const adds = useMemo(() => {
+    const columnOf = (id: string) => columnFor(id, now.current.columns);
+    const wordsFor = (given: Given) => givenWords(stillGiven(given, now.current.names), now.current.names);
     const nameOf = (columnId: string) => `${page} ${columnId}`;
     return {
       page,
       nameOf,
-      columnName: (columnId: string) => columnOf(columnId)?.name ?? "",
+      columnName: (columnId: string) => columnOf(columnId).name,
       open: (columnId: string, row: InRow | null) => boxOf(nameOf(columnId)).open(row),
-      wordsOf: (row: InRow | null) => givenWords(givenIn(now.current.filter, row, now.current.names), now.current.names),
-      /** As things are now: another filter later changes nothing for a title that was typed before. */
-      pageOf(columnId: string, row: InRow | null): AddPage {
-        const { me, repoId, teamId, filter, names, address } = now.current;
-        const column = columnOf(columnId) ?? { id: "backlog", name: "Backlog", status: "backlog" as const, hidden: false };
-        const given = givenIn(filter, row, names);
+      wordsOf: (row: InRow | null) => wordsFor(givenIn(now.current.filter, row, now.current.names)),
+      wordsFor,
+      /** `given` is from when a title was typed: another filter later changes nothing for it. */
+      pageOf(columnId: string, row: InRow | null, given = givenIn(now.current.filter, row, now.current.names)): AddPage {
+        const { address } = now.current;
         const about = `new ${nameOf(columnId)}`;
         return {
           address,
-          column: column.name,
-          post: (title, id) => api<Made>("work", { method: "POST", body: { id, ...newTicket(title, column, { me, repoId, teamId, given }) }, signal: AbortSignal.timeout(SAVE_LIMIT) }),
+          column: columnOf(columnId).name,
+          given,
+          async post(title, id) {
+            const { me, repoId, teamId, names, refresh } = now.current; // When it is sent: it can have waited for others.
+            const body = { id, ...newTicket(title, columnOf(columnId), { me, repoId, teamId, given: stillGiven(given, names) }) };
+            try {
+              return await api<Made>("work", { method: "POST", body, signal: AbortSignal.timeout(SAVE_LIMIT) });
+            } catch (error) {
+              // A column, a person or a repo that is gone. Then the next try goes without it.
+              if (error instanceof ApiError && [400, 404, 409].includes(error.status)) void refresh();
+              throw error;
+            }
+          },
           onSaved(ticket) {
             say(beside({ text: addedWords(ticket, now.current.columns, now.current.filter) }));
             // The sidebar counts what waits in Triage, and another page can show the ticket too.
@@ -75,5 +83,11 @@ export function useAdding(options: Options) {
         };
       },
     };
-  }, [page, said]);
+  }, [page, said, known]);
+
+  useLayoutEffect(() => {
+    const backlog = columns.find(({ status }) => status === "backlog");
+    if (backlog) moveBoxes(page, columns.map(({ id }) => id), backlog.id, (row, given) => adds.pageOf(backlog.id, row, given));
+  }, [columns]);
+  return adds;
 }

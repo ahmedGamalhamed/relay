@@ -11,16 +11,24 @@ export type InRow = { by: By; key: string | null };
 /** Whether a person adds new work here. A finished ticket is never new, and nothing goes to a Triage that is off. */
 export const takesNew = ({ status, off }: Pick<BoardColumn, "status" | "off">) => !off && !CLOSED_STATUSES.includes(status);
 
-/** What the filters and the row say of a new ticket. Someone who left, or a repo that was removed, can't be given to one. */
-export function givenIn(filter: Filter, row: InRow | null, names: Names): Given {
-  const { assigneeId, repoId, ...given } = fromFilter(filter);
+/** Without someone who left and a repo that was removed: they can't be given to a ticket. */
+export function stillGiven({ assigneeId, repoId, ...given }: Given, names: Names): Given {
   return {
     ...given,
     ...(assigneeId !== undefined && (assigneeId === null || names.people.has(assigneeId)) && { assigneeId }),
     ...(repoId !== undefined && (repoId === null || names.repos.has(repoId)) && { repoId }),
-    ...(row && takesTickets(row.by, row.key, names) && rowChange(row.by, row.key)),
   };
 }
+
+/** What the filters and the row say of a new ticket. */
+export const givenIn = (filter: Filter, row: InRow | null, names: Names): Given => ({
+  ...stillGiven(fromFilter(filter), names),
+  ...(row && takesTickets(row.by, row.key, names) && rowChange(row.by, row.key)),
+});
+
+/** The column that a title is for, or Backlog when it was deleted since. */
+export const columnFor = (id: string, columns: BoardColumn[]): BoardColumn =>
+  columns.find((column) => column.id === id) ?? columns.find(({ status }) => status === "backlog") ?? { id: "backlog", name: "Backlog", status: "backlog", hidden: false };
 
 /** The same in words. The rest is what every new ticket gets. */
 export const givenWords = ({ type, priority, assigneeId, repoId }: Given, { people, repos }: Names) =>

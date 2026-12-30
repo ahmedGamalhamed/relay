@@ -1,6 +1,7 @@
 // The titles that a person types at the top of a column, until the board has their tickets. They are kept outside their
 // fields, as in `renames.ts`, so another layout, another column on a phone or another page loses nothing. Only in memory.
 import { inQuotes, newId, type InRow, type Made } from "./adding.ts";
+import type { Given } from "./filters.ts";
 
 export type NewTicket = {
   key: number;
@@ -12,8 +13,8 @@ export type NewTicket = {
   why: string | null;
   savedAt?: number;
   made?: Made;
-  /** From when it was added, as the row and the filters can be others by the time that it is sent. */
-  page?: AddPage;
+  /** Where it goes, with what the row and the filters gave it when it was typed. */
+  page: AddPage;
 };
 
 /** One for each column of a page. */
@@ -35,6 +36,8 @@ export type AddPage = {
   address: string;
   /** The column's name. */
   column: string;
+  /** What its tickets get besides the title. */
+  given: Given;
   /** Saves a ticket. When it has saved one with this id before, it gives that one. */
   post: (title: string, id: string) => Promise<Made>;
   onSaved: (ticket: Made) => void;
@@ -93,7 +96,7 @@ function sayWhy(name: string) {
   if (!failed.length || isShown(name)) return;
   const [{ title, why, page }] = failed;
   told.add(name);
-  page?.onFailed(`${failed.length === 1 ? `${inQuotes(title)} wasn't` : `${failed.length} tickets weren't`} added to ${page.column}. ${why}`);
+  page.onFailed(`${failed.length === 1 ? `${inQuotes(title)} wasn't` : `${failed.length} tickets weren't`} added to ${page.column}. ${why}`);
 }
 
 function fail(key: number, what: Partial<NewTicket>) {
@@ -105,7 +108,7 @@ function fail(key: number, what: Partial<NewTicket>) {
 function settle(ticket: NewTicket, made: Made): boolean {
   if (made.title === ticket.title.trim()) {
     change(ticket.key, { state: "saved", why: null, savedAt: performance.now(), made });
-    ticket.page!.onSaved(made);
+    ticket.page.onSaved(made);
     return true;
   }
   fail(ticket.key, { id: newId(), why: `It was added as ${made.number ?? "a ticket"} ${inQuotes(made.title)} after all. Try again to add this too.` });
@@ -116,7 +119,7 @@ async function send(key: number) {
   const ticket = find(key)?.[1];
   if (!ticket) return; // The person signed out meanwhile.
   try {
-    const made = await ticket.page!.post(ticket.title.trim(), ticket.id);
+    const made = await ticket.page.post(ticket.title.trim(), ticket.id);
     const now = find(key)?.[1];
     if (now) settle(now, made);
   } catch (cause) {
@@ -133,7 +136,7 @@ export function boxOf(name: string) {
   const get = () => boxes.get(name) ?? null;
   const box = () => get() ?? EMPTY;
   const putTicket = (ticket: NewTicket) => put(name, { tickets: [ticket, ...box().tickets] });
-  const asTicket = (title: string, page?: AddPage): NewTicket => ({ key: ++lastKey, id: newId(), title, state: "failed", why: null, page });
+  const asTicket = (title: string, page: AddPage): NewTicket => ({ key: ++lastKey, id: newId(), title, state: "failed", why: null, page });
   return {
     get,
     /** What was typed before is still in it. */
@@ -150,11 +153,11 @@ export function boxOf(name: string) {
       queue(ticket.key);
     },
     edit: (key: number, title: string) => find(key)?.[1].state === "failed" && change(key, { title }),
-    /** Sends one that wasn't saved once more. With `page` for one that has none from before. */
-    again(key: number, page?: AddPage) {
+    /** Sends one that wasn't saved once more. `page` is where it goes now, as what it was going to can be gone. */
+    again(key: number, page: AddPage) {
       const ticket = find(key)?.[1];
       if (ticket?.state !== "failed" || isBlank(ticket)) return;
-      change(key, { state: "waiting", why: null, page: ticket.page ?? page });
+      change(key, { state: "waiting", why: null, page });
       queue(key);
     },
     /** Takes one away that wasn't saved, and gives it for `putBack`. */
@@ -183,12 +186,11 @@ export function boxOf(name: string) {
       if (told.delete(name)) page?.onFine();
     },
     /** It isn't any more. */
-    gone(page: AddPage) {
+    gone() {
       fields.set(name, fields.get(name)! - 1);
       queueMicrotask(() => {
         if (isShown(name) || !get()) return;
         if (isBlank(box())) put(name, { isOpen: false, isFocused: false });
-        if (box().tickets.some((one) => !one.page)) put(name, { tickets: box().tickets.map((one) => ({ ...one, page: one.page ?? page })) });
         sayWhy(name);
       });
     },
@@ -203,11 +205,11 @@ export function boardCame(address: string, askedAt: number, cards: Made[]) {
       const made = ticket.state === "failed" && there.get(ticket.id); // It was saved, and only the answer got lost.
       if (!made || !settle(ticket, made)) continue;
       take(({ key }) => key !== ticket.key);
-      if (!boxes.get(name)?.tickets.some(({ state }) => state === "failed") && told.delete(name)) ticket.page!.onFine();
+      if (!boxes.get(name)?.tickets.some(({ state }) => state === "failed") && told.delete(name)) ticket.page.onFine();
     }
   }
   // Someone closed it or moved it to another team before this board was asked for.
-  take(({ savedAt, page, id }) => savedAt === undefined || page!.address !== address || savedAt >= askedAt || there.has(id));
+  take(({ savedAt, page, id }) => savedAt === undefined || page.address !== address || savedAt >= askedAt || there.has(id));
 }
 
 /** The page shows these tickets now, so nothing has to stand for them. */
@@ -217,24 +219,34 @@ export const dropShown = (ids: Set<string>) => take(({ made }) => !made || !ids.
 export const openBoxes = (page: string) =>
   [...boxes].flatMap(([name, { row }]) => (name.startsWith(`${page} `) ? [`${name.slice(page.length + 1)}:${row?.by ?? "none"}:${row?.key ?? ""}`] : [])).join(" ");
 
-/** The columns of a page are these now. What was typed in one that is gone goes on in `fallback`. */
-export function moveBoxes(page: string, columnIds: string[], fallback: string) {
-  for (const [name, { title, tickets }] of [...boxes]) {
+/** The columns of a page are these now. What was typed in one that is gone goes on in `fallback`, whose pages `pageOf` makes. */
+export function moveBoxes(page: string, columnIds: string[], fallback: string, pageOf: (row: InRow | null, given?: Given) => AddPage) {
+  const to = `${page} ${fallback}`;
+  for (const [name, { title, row, isFocused, tickets }] of [...boxes]) {
     if (!name.startsWith(`${page} `) || columnIds.includes(name.slice(page.length + 1))) continue;
+    if (told.delete(name)) tickets[0]?.page.onFine();
     boxes.delete(name);
-    const to = `${page} ${fallback}`;
     const there = boxes.get(to) ?? EMPTY;
-    const isTaken = !isBlank(there) && title.trim() !== "";
+    const isTyped = !isBlank({ title });
+    const isFree = isBlank(there);
+    const goesOn = isTyped || (isFocused && tickets.length > 0);
     put(to, {
-      isOpen: there.isOpen || title.trim() !== "",
-      title: isTaken ? there.title : title || there.title,
-      tickets: [...(isTaken ? [{ key: ++lastKey, id: newId(), title, state: "failed" as const, why: null }] : []), ...tickets, ...there.tickets],
+      isOpen: there.isOpen || goesOn,
+      ...(goesOn && isFree && { title, row, isFocused, turn: there.turn + 1 }),
+      tickets: [
+        ...(isTyped && !isFree ? [{ key: ++lastKey, id: newId(), title, state: "failed" as const, why: null, page: pageOf(row) }] : []),
+        ...tickets.map((one) => ({ ...one, page: pageOf(null, one.page.given) })),
+        ...there.tickets,
+      ],
     });
+    queueMicrotask(() => sayWhy(to)); // By then its box is on screen, if it will be.
   }
 }
 
+const isUnsaved = (box: Box) => !isBlank(box) || box.tickets.some(({ state }) => state !== "saved");
 /** Also of a ticket that is still on its way. */
-export const hasUnsavedTitles = () => [...boxes.values()].some((box) => !isBlank(box) || box.tickets.some(({ state }) => state !== "saved"));
+export const hasUnsavedTitles = () => [...boxes.values()].some(isUnsaved);
+export const holdsTitles = (name: string) => isUnsaved(boxes.get(name) ?? EMPTY);
 
 /** When someone signs out or changes the workspace. What still waits isn't sent for whoever is next. */
 export function forgetTitles() {
