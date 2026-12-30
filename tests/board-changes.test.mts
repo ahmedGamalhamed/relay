@@ -104,7 +104,7 @@ test("a question holds up what is behind it, and the shown answer is what was ag
   const asks = { ...NOTHING, verified: ["A"] };
   await sent[0].answer({ done: [], failed: [], asks });
   const { answer: _, key: __, ...question } = state().question!;
-  assert.deepEqual(question, { asks, many: 1, from: "Built", hadRepo: false });
+  assert.deepEqual(question, { asks, many: 1, from: "Built", hadRepo: false, leavesRepo: false });
   assert.deepEqual([shows("next"), sent.length], ["a", 1], "it stays at its new place meanwhile");
   state().question!.answer(true);
   await moment();
@@ -229,7 +229,7 @@ test("leaving the page: what waits is still sent, and an open question counts as
   await sent[2].answer(asks("C"));
   assert.deepEqual([state().question, sent.length], [null, 3], "nobody is there to ask");
   const { undo: _, ...last } = said.at(-1);
-  assert.deepEqual(last, { text: "Moved b to active.", problem: "A and C weren't moved. That would clear proof, and you left the board before saying yes to it." });
+  assert.deepEqual(last, { text: "Moved b to active.", problem: "2 weren't moved: A, C. That would clear proof, and you left the board before saying yes to it." });
 });
 
 test("a move whose answer was lost: first it may not have been saved, and then the board says whether it was", async () => {
@@ -441,4 +441,141 @@ test("against the real server, quick corrections all arrive in the order they we
   said.at(-1).undo();
   await changes.change({ ids: [id], priority: "high" }, { says: "Set." });
   assert.equal(place(id)[0], "backlog", "the undo went first");
+});
+
+// Several at once
+
+const saysMany = (ids: string[]) => `Moved ${ids.length} tickets.`;
+/** Undo entries for these, as the server sends them. */
+const undoFor = (...ids: string[]) => ids.map((id) => ({ id, updatedAt: 2, place: 1, before: { columnId: "next", at: {}, assigneeId: null, priority: null } }));
+
+test("several are one change, and what came of it is said once, with those that failed", async () => {
+  const { changes, sent, said, shows } = board();
+  const left: string[][] = [];
+  void changes.change({ ids: ["a", "b", "c"], columnId: "active" }, { says: saysMany, onLeft: (ids) => left.push(ids) });
+  await moment();
+  assert.deepEqual([sent.length, sent[0].body.ids, shows("active")], [1, ["a", "b", "c"], "a b c"]);
+  const why = "Someone changed it at the same moment.";
+  await sent[0].answer({ done: ["b"], failed: [{ id: "a", number: "A", why }, { id: "c", number: "C", why }], undo: undoFor("b") });
+  const { undo, ...words } = said.at(-1);
+  assert.deepEqual(words, { text: "Moved 1 tickets.", problem: "2 weren't moved: A, C. Someone changed them at the same moment." });
+  assert.equal(typeof undo, "function");
+  assert.deepEqual([shows("active"), shows("next"), left], ["b", "a c", [["a", "c"]]]);
+});
+
+test("the message says how many Undo leaves, before and after", async () => {
+  const { changes, sent, said } = board();
+  void changes.change({ ids: ["a", "b", "c"], columnId: "active" }, { says: saysMany });
+  await moment();
+  await sent[0].answer({ done: ["a", "b", "c"], failed: [], undo: undoFor("a") });
+  assert.equal(said.at(-1).text, "Moved 3 tickets. Undo leaves 2 of them as they are.");
+  said.at(-1).undo();
+  await moment();
+  await sent[1].answer({ done: ["a"], failed: [] });
+  assert.equal(said.at(-1).text, "Undid the change to A. 2 stay as they are.");
+  void changes.change({ ids: ["b", "c"], columnId: "active" }, { says: saysMany });
+  await moment();
+  await sent[2].answer({ done: ["b", "c"], failed: [] });
+  assert.deepEqual(said.at(-1), { text: "Moved 2 tickets." }, "nothing of it when there is no Undo at all");
+});
+
+test("a ticket that can't take part is named with the others that failed", async () => {
+  const { changes, sent, said } = board();
+  const left: string[][] = [];
+  const cannot = [{ id: "c", number: "C", why: "A priority can't be taken away." }];
+  const saved = changes.change({ ids: ["a", "b"], columnId: "active" }, { says: saysMany, left: cannot, onLeft: (ids) => left.push(ids) });
+  await moment();
+  await sent[0].answer({ done: ["a", "b"], failed: [] });
+  assert.deepEqual((await saved).failed, cannot);
+  assert.deepEqual([said.at(-1).text, said.at(-1).problem, left], ["Moved 2 tickets.", "C wasn't moved. A priority can't be taken away.", [["c"]]]);
+});
+
+test("a ticket that can't take part is also named when the answer for the others is lost", async () => {
+  const { changes, sent, said, load } = board();
+  const left: string[][] = [];
+  void changes.change({ ids: ["a", "b"], columnId: "active" }, { says: saysMany, left: [{ id: "c", number: "C", why: "No." }], onLeft: (ids) => left.push(ids) });
+  await moment();
+  await sent[0].fail(LOST);
+  assert.equal(said.at(-1).problem, "2 may not have been moved: A, B. Couldn't reach the server. C wasn't moved. No.");
+  load([card("a", { status: "active", columnId: "active" }), card("b", { status: "active", columnId: "active" }), card("c")]);
+  assert.deepEqual([said.at(-1).text, said.at(-1).problem, left], ["Moved 2 tickets.", "C wasn't moved. No.", [["c"]]]);
+});
+
+test("a no to the question changes none of them, and says nothing", async () => {
+  const { changes, sent, said, shows, state } = board([card("a", { status: "built", columnId: "built" }), card("b")]);
+  const left: string[][] = [];
+  const saved = changes.change({ ids: ["a", "b"], columnId: "active" }, { says: saysMany, left: [{ id: "c", number: "C", why: "No." }], onLeft: (ids) => left.push(ids) });
+  await moment();
+  await sent[0].answer({ done: [], failed: [], asks: { ...NOTHING, verified: ["A"] } });
+  const { many, asks } = state().question!;
+  assert.deepEqual([many, asks.verified], [2, ["A"]]);
+  state().question!.answer(false);
+  assert.deepEqual([await saved, shows("active"), left], [{ done: [], failed: [] }, "", []]);
+  assert.deepEqual(said.filter(Boolean), []);
+});
+
+test("which of several weren't changed is known after a lost answer, once the board has come", async () => {
+  const { changes, sent, said, load } = board();
+  const left: string[][] = [];
+  void changes.change({ ids: ["a", "b", "c"], columnId: "active" }, { says: saysMany, onLeft: (ids) => left.push(ids) });
+  await moment();
+  await sent[0].fail(LOST);
+  assert.equal(said.at(-1).problem, "3 may not have been moved: A, B, C. Couldn't reach the server.");
+  assert.deepEqual(left, [], "nobody knows yet");
+  load([card("a", { status: "active", columnId: "active" }), card("b", { status: "active", columnId: "active" }), card("c")]);
+  assert.deepEqual(left, [["c"]]);
+  assert.deepEqual(said.at(-1), { text: "Moved 2 tickets.", problem: "C wasn't moved. Couldn't reach the server." });
+});
+
+test("a change of several that takes long says that it is being saved, but not while it asks", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { changes, sent, said, state } = board([card("a", { status: "built", columnId: "built" }), card("b"), card("c")]);
+  void changes.change({ ids: ["a", "b"], columnId: "active" }, { says: saysMany });
+  void changes.change({ ids: ["b", "c"], priority: "high" }, { says: () => "Set." });
+  void changes.change({ ids: ["c"], priority: "low" }, { says: "Set one." });
+  await moment();
+  assert.equal(said.at(-1), null);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(said.at(-1), { text: "Saving 3 tickets…", isSaving: true }, "each ticket counts once");
+  await sent[0].answer({ done: [], failed: [], asks: { ...NOTHING, verified: ["A"] } });
+  assert.deepEqual(said.at(-1), { text: "Saving 2 tickets…", isSaving: true }, "the first waits for the person now");
+  state().question!.answer(true);
+  await moment();
+  t.mock.timers.tick(1000);
+  assert.equal(said.at(-1).text, "Saving 3 tickets…");
+  await sent[1].answer({ done: ["a", "b"], failed: [] });
+  assert.equal(said.at(-1).text, "Saving 2 tickets…");
+  await sent[2].answer({ done: ["b", "c"], failed: [] });
+  assert.equal(said.at(-1), null, "one alone shows on its card");
+  await sent[3].answer(done("c"));
+  assert.equal(said.at(-1).text, "Set one.");
+  t.mock.timers.tick(10_000);
+  assert.equal(said.at(-1).text, "Set one.");
+});
+
+test("against the real server, several from different columns keep their order, and Undo puts each back in its old place", async () => {
+  const { done, ticket, first } = await samsTeams();
+  const make = async (title: string, status: string) => (await ticket(title, { status })).id as string;
+  // The newest is at the top.
+  const names = new Map<string, string>();
+  for (const [status, titles] of [["next", "n4 n3 n2 n1"], ["backlog", "b3 b2 b1"], ["active", "a3 a2 a1"]]) for (const title of titles.split(" ")) names.set(title, await make(title, status));
+  const id = (title: string) => names.get(title)!;
+  const look = async () => {
+    const { cards } = await done("board?team=SAM");
+    return Object.fromEntries(["backlog", "next", "active"].map((status) => [status, cards.filter((one: any) => one.status === status).map((one: any) => one.title).join(" ")]));
+  };
+  const before = { backlog: "b1 b2 b3", next: "n1 n2 n3 n4", active: "a1 a2 a3" };
+  assert.deepEqual(await look(), before);
+  const moving = ["b1", "b3", "n2", "n4", "a3"].map(id);
+  const go = async (at: object | undefined, active: string) => {
+    const { undo, failed } = await done("work/change", "POST", { ids: moving, columnId: `col_${first}_active`, at });
+    assert.deepEqual([failed, undo.length], [[], 5]);
+    assert.deepEqual(await look(), { backlog: "b2", next: "n1 n3", active });
+    assert.deepEqual((await done("work/undo", "POST", { undo })).failed, []);
+    assert.deepEqual(await look(), before);
+  };
+  await go({ after: id("a1"), before: id("a2") }, "a1 b1 b3 n2 n4 a3 a2");
+  await go({}, "b1 b3 n2 n4 a3 a1 a2");
+  await go({ after: id("a2") }, "a1 a2 b1 b3 n2 n4 a3");
+  await go(undefined, "b1 b3 n2 n4 a1 a2 a3");
 });

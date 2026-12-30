@@ -12,8 +12,9 @@ const rows: [keys: string[][], what: string][] = [
   [[["Alt", "↑"], ["Alt", "↓"]], "Move the card one place"],
   [[["Alt", "Shift", "↑"], ["Alt", "Shift", "↓"]], "Move the card to the top or bottom"],
   [[["Shift", "←"], ["Shift", "→"]], "Move the card to the next column"],
+  [[["X"], ["Shift", "X"]], "Select this card, or everything up to it"],
   [[["Ctrl", "Z"]], "Undo, while the message offers it"],
-  [[["Escape"]], "Close what is open"],
+  [[["Escape"]], "Close what is open, or select nothing"],
   [[["C"]], "Capture work"],
   [[["/"]], "Find tickets"],
   [[["?"]], "List these keys"],
@@ -29,7 +30,7 @@ const Key = ({ name }: { name: string }) => (
 export function KeyList({ onClose }: { onClose: () => void }) {
   return (
     <Dialog title="Keys on the board" onClose={onClose}>
-      <p className="mb-4 text-sm text-muted">Most of these work while a card has focus. Press Tab to get to one.</p>
+      <p className="mb-4 text-sm text-muted">Most of these work while a card has focus. Press Tab to get to one. With cards selected, S, A, P and the keys that move a card act on all of them.</p>
       <dl className="divide-y divide-line text-sm">
         {rows.map(([keys, what]) => (
           <div key={what} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">

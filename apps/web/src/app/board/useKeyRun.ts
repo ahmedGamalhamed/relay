@@ -1,9 +1,12 @@
-// A move by keyboard. The card goes on moving while its key is held down, and is saved once, when the key comes up.
+// A move by keyboard. The card goes on moving while its key is held down, and is saved once, when the key comes up. The
+// selected ones go on until Alt or Shift comes up: once they are saved they aren't selected any more, and another press of
+// the arrow would move only the card that has focus.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { Spot } from "./moves";
 
-export type Run = Spot & { id: string };
+/** `ids` are all that go with the card. `isSelection`: they are the selected ones. */
+export type Run = Spot & { id: string; ids: string[]; isSelection: boolean };
 
 /** For a key that never comes up, as with some tools that send keys. A key held down repeats sooner than this. */
 const NO_KEY_UP = 1200;
@@ -29,18 +32,25 @@ export function useKeyRun(onEnd: (run: Run) => void) {
   const go = useCallback((next: Run) => {
     clearTimeout(now.current.timer);
     now.current.run = next;
-    now.current.timer = setTimeout(end, NO_KEY_UP);
+    if (!next.isSelection) now.current.timer = setTimeout(end, NO_KEY_UP);
     setRun(next);
   }, []);
 
   useEffect(() => {
     const onKeyUp = ({ key }: KeyboardEvent) => {
-      if (key.startsWith("Arrow")) end();
+      if (key.startsWith("Arrow") && !now.current.run?.isSelection) end();
     };
+    /** Any other event tells as well, should that key have come up where the page couldn't hear it. */
+    const onLetGo = ({ altKey, shiftKey }: KeyboardEvent | PointerEvent) => {
+      if (now.current.run?.isSelection && !altKey && !shiftKey) end();
+    };
+    const tells = ["keyup", "keydown", "pointermove", "pointerdown"] as const;
     window.addEventListener("keyup", onKeyUp);
+    for (const name of tells) window.addEventListener(name, onLetGo, true);
     window.addEventListener("blur", end);
     return () => {
       window.removeEventListener("keyup", onKeyUp);
+      for (const name of tells) window.removeEventListener(name, onLetGo, true);
       window.removeEventListener("blur", end);
       end(); // The board leaves the page, and the move is still wanted.
     };

@@ -14,17 +14,28 @@ import type { Shown } from "./prefs";
 export const AT_ONCE = 15;
 const MORE = 6;
 
-/** The cards that something is going on with, by id: the one that is dragged, the one that Tab goes to, the one with the open menu, and the one whose ticket is open. */
-export type Marks = { lifted: string | null; stop: string | null; menu: string | null; openId: string | null };
+/**
+ * The cards that something is going on with, by id: those that are dragged, the one that Tab goes to, the one with the open
+ * menu, the one whose ticket is open, and those that are selected. Several ids are one text, which is the same whenever they are.
+ */
+export type Marks = { lifted: string; stop: string | null; menu: string | null; openId: string | null; selected: string };
+
+/** Ids as one text, and back. */
+export const idText = (ids: string[]) => ids.join(" ");
+const idsIn = (text: string) => new Set(text ? text.split(" ") : []);
 
 /** The ids of these cards that something is going on with, so that what has none of them isn't drawn again when they change. */
 export function marksIn(cards: Ticket[], marks: Marks): Marks {
   const here = (id: string | null) => (id !== null && cards.some((card) => card.id === id) ? id : null);
-  return { lifted: here(marks.lifted), stop: here(marks.stop), menu: here(marks.menu), openId: here(marks.openId) };
+  const those = (text: string) => {
+    const ids = idsIn(text);
+    return ids.size ? idText(cards.flatMap(({ id }) => (ids.has(id) ? [id] : []))) : "";
+  };
+  return { lifted: those(marks.lifted), stop: here(marks.stop), menu: here(marks.menu), openId: here(marks.openId), selected: those(marks.selected) };
 }
 
 /** What all cards of a board need. The same object until something in it changes. */
-export type Faces = Pick<CardProps, "onOpen" | "onMenu"> & {
+export type Faces = Pick<CardProps, "onCard" | "onBox" | "onMenu"> & {
   show: Shown[];
   now: number;
   personOf: (card: Ticket) => string | undefined;
@@ -54,7 +65,7 @@ type Props = Marks & {
   more?: ReactNode;
 };
 
-export function Stack({ id, label, cards, over, lifted, stop, menu, openId, faces, Look, drawn: atFirst = AT_ONCE, scrolls, className = "", isDense, none, more }: Props) {
+export function Stack({ id, label, cards, over, lifted, stop, menu, openId, selected, faces, Look, drawn: atFirst = AT_ONCE, scrolls, className = "", isDense, none, more }: Props) {
   const [limit, setLimit] = useState(Math.max(atFirst, AT_ONCE));
   // Focus can only go to a card that is drawn.
   const stopAt = stop ? cards.findIndex((card) => card.id === stop) : -1;
@@ -63,7 +74,8 @@ export function Stack({ id, label, cards, over, lifted, stop, menu, openId, face
   const isCut = cards.length > limit;
   useMoreAtEnd(end, isCut, limit, () => setLimit(limit + MORE));
   const drawn = cards.slice(0, limit);
-  const { show, now, personOf, repoNames, onOpen, onMenu } = faces;
+  const { show, now, personOf, repoNames, onCard, onBox, onMenu } = faces;
+  const [areLifted, areSelected] = [idsIn(lifted), idsIn(selected)];
   const [above, below] = isDense ? ["-top-[2px]", "-bottom-[2px]"] : ["-top-[5.5px]", "-bottom-[5.5px]"];
   return (
     <ul data-list={id} data-scrolls={scrolls ? "" : undefined} aria-label={label} tabIndex={-1} className={className}>
@@ -82,11 +94,13 @@ export function Stack({ id, label, cards, over, lifted, stop, menu, openId, face
             repo={show.includes("repo") && card.repoId ? repoNames.get(card.repoId) : undefined}
             show={show}
             now={card.state?.kind === "agent" ? now : 0}
-            lifted={card.id === lifted}
+            lifted={areLifted.has(card.id)}
+            isSelected={areSelected.has(card.id)}
             isStop={card.id === stop}
             isMenuOpen={card.id === menu}
             isOpen={card.id === openId}
-            onOpen={onOpen}
+            onCard={onCard}
+            onBox={onBox}
             onMenu={onMenu}
           />
           {over === index + 1 && index === drawn.length - 1 && <DropLine className={`inset-x-0 ${below}`} />}

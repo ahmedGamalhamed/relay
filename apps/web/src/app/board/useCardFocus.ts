@@ -35,6 +35,7 @@ export function useCardFocus({ root, columns, standsFor, isMoving }: Options) {
   }
 
   const focused = cardAt(document.activeElement); // Read while rendering: afterwards it can be gone.
+  const wasInBar = document.activeElement?.closest("[data-selection-bar]") != null;
   useLayoutEffect(() => {
     setFollowing(null);
     const active = document.activeElement;
@@ -43,6 +44,7 @@ export function useCardFocus({ root, columns, standsFor, isMoving }: Options) {
     // for more tickets moves down with them.
     if (following) (isLost || active?.matches("button[data-drop], [data-row-name], [data-more] *")) && focusOn(following);
     else if (focused && (isLost || isMoving)) focusOn(focused);
+    else if (wasInBar && isLost) focusOn(stop ?? ""); // Nothing is selected any more, and the bar went.
   });
 
   return {

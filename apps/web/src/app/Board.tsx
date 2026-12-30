@@ -2,7 +2,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Change } from "../lib/change-request";
 import { BoardRows } from "./board/BoardRows";
-import { CardMenu } from "./board/CardMenu";
+import { CardMenu, type List as Choice } from "./board/CardMenu";
 import { atLeast } from "./board/closed";
 import { Column, quietBar, type ColumnProps } from "./board/Column";
 import type { Target } from "./board/drop";
@@ -12,9 +12,11 @@ import { nextFocus, type Action } from "./board/keys";
 import { whereWords, type List } from "./board/moves";
 import { newlyOpened } from "./board/open-ticket";
 import { sortCards } from "./board/order";
-import { withPending } from "./board/pending";
-import { dropChange, inRows, movedWords, rowId, rowKey } from "./board/rows";
-import { marksIn, type Faces } from "./board/Stack";
+import { withPending, type Refused } from "./board/pending";
+import { dropChange, inRows, movedWords, rowChange, rowId, rowKey } from "./board/rows";
+import { SelectionBar } from "./board/SelectionBar";
+import { actsOn, MOST } from "./board/selection";
+import { idText, marksIn, type Faces } from "./board/Stack";
 import { TicketPanel } from "./board/TicketPanel";
 import { ListColumn } from "./board/TicketList";
 import type { useBoard } from "./board/useBoard";
@@ -23,13 +25,14 @@ import { useCardFocus } from "./board/useCardFocus";
 import { useColumnMenu } from "./board/useColumnMenu";
 import type { Display } from "./board/useDisplay";
 import { useDrag } from "./board/useDrag";
-import { useKeyRun } from "./board/useKeyRun";
+import { useKeyRun, type Run } from "./board/useKeyRun";
 import { useWide } from "./board/useMedia";
 import { useNames } from "./board/useNames";
 import { useOpenCard } from "./board/useOpenCard";
+import { useSelection } from "./board/useSelection";
 import type { OpenTicket } from "./board/useOpenTicket";
 import { useKeptSpot, useSpot } from "./board/useSpot";
-import { columnOn, inColumns, type BoardColumn } from "./logic";
+import { columnOn, count, inColumns, type BoardColumn } from "./logic";
 import { Status } from "./parts";
 import type { Card as Ticket } from "./types";
 
@@ -53,17 +56,19 @@ type BoardProps = Pick<ReturnType<typeof useBoard>, "closed" | "passes" | "left"
   display: Display;
   /** Whose columns these are, when they are one team's. */
   teamId?: string;
-  /** While a card is dragged or moved by key, or its menu is open. */
+  /** While a card is dragged or moved by key, or its menu is open. Then the board stays as it is. */
+  isBusy: boolean;
   onBusy: (busy: boolean) => void;
   onAdd: (column: BoardColumn) => void;
   /** The ticket beside it. */
   beside: OpenTicket;
 };
 
-const nameOf = ({ number, title }: Ticket) => number ?? title;
+/** A ticket's number, or how many tickets it is. */
+const nameOf = (cards: Ticket[]) => (cards.length === 1 ? (cards[0].number ?? cards[0].title) : count(cards.length, "ticket"));
 
 /** Fills what is left of the screen, with the open ticket beside it. Each column scrolls by itself, or rows and a list as a whole, and so does the ticket. */
-export const Board = memo(function Board({ board, closed, passes, left, onClear, display, teamId, change, showMore, isChanging, onBusy, onAdd, beside }: BoardProps) {
+export const Board = memo(function Board({ board, closed, passes, left, onClear, display, teamId, change, showMore, isChanging, isBusy, onBusy, onAdd, beside }: BoardProps) {
   const root = useRef<HTMLDivElement>(null);
   const isWide = useWide();
   const now = useMinute();
@@ -78,28 +83,67 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
   const ordered = shared && order === "shared";
   const hasOrder = (columnId: string) => ordered && !closed[columnId];
 
-  const { run, go, endNow } = useKeyRun(({ id, columnId, at }) => {
+  const { run, go, endNow } = useKeyRun((run) => {
     onBusy(false);
-    const card = cards.find((one) => one.id === id);
-    const list = lists.find(({ column }) => column.id === columnId);
-    if (card && list) act(card, to(columnId, at), moved(card, list, list.cards.indexOf(card)));
+    const [meant, moving] = [cardsOf(run.ids), cardsOf(movingIn(run))];
+    const list = lists.find(({ column }) => column.id === run.columnId);
+    if (moving.length && list) act(meant, moving, to(run.columnId, run.at), moved(moving, list, placeOf(moving, list)));
   });
+  /** The ones of these that were in a column before a key began to move them. */
+  const wereIn = (columnId: string, ids: string[]) => new Set(board.cards.filter((card) => ids.includes(card.id) && columnOn(card, columns)?.id === columnId).map(({ id }) => id));
+  /** Without a place to go to, those that were in the column stay where they are. */
+  const movingIn = ({ ids, at, columnId }: Run) => {
+    const stay = at ? new Set() : wereIn(columnId, ids);
+    return ids.filter((id) => !stay.has(id));
+  };
   const cards = useMemo(() => {
     const column = run && columns.find(({ id }) => id === run.columnId);
-    return column ? withPending(board.cards, [{ key: 0, ids: [run.id], at: run.at, change: { columnId: column.id, status: column.status, updatedAt: Date.now() } }]) : board.cards;
+    return column ? withPending(board.cards, [{ key: 0, ids: run.ids, at: run.at, change: { columnId: column.id, status: column.status, updatedAt: Date.now() } }]) : board.cards;
   }, [board, run]);
+  const byId = useMemo(() => new Map(cards.map((card) => [card.id, card])), [cards]);
+  const cardsOf = (ids: string[]) => ids.flatMap((id) => byId.get(id) ?? []);
   const lists = useMemo(
-    () => inColumns(columns, cards.filter((card) => card.id === run?.id || passes(card))).map(({ column, items }) => ({ column, cards: sortCards(items, closed[column.id] ? "updated" : order) })),
+    () => inColumns(columns, cards.filter((card) => run?.ids.includes(card.id) || passes(card))).map(({ column, items }) => ({ column, cards: sortCards(items, closed[column.id] ? "updated" : order) })),
     [cards, passes, order],
   );
   const all = useMemo(() => new Map(inColumns(columns, cards).map(({ column, items }) => [column.id, items.map(({ id }) => id)])), [cards]);
 
-  /** Saves a change of one ticket. Focus goes with it, also back when it can't stay where it went. */
-  const act = (card: Ticket, what: Omit<Change, "ids">, says: string) => void change({ ids: [card.id], ...what }, { says, back: () => follow(card.id) });
+  /**
+   * Saves a change that is `meant` for these tickets and says what came of it. `moving` are those that it changes. Selected
+   * ones aren't any more, unless they weren't changed. Focus goes with the ticket, also back when it can't stay where it went.
+   */
+  async function act(meant: Ticket[], moving: Ticket[], what: Omit<Change, "ids">, says: (done: Ticket[]) => string, left: Refused[] = []) {
+    const [card] = meant;
+    const before = { ids: new Set(selection.ids), last: null };
+    const isSelection = before.ids.has(card.id);
+    if (isSelection) selection.clear();
+    const all = new Map(moving.map((one) => [one.id, one]));
+    const { done, failed } = await change({ ids: [...all.keys()], ...what }, {
+      says: (ids) => says(ids.map((id) => all.get(id)!)),
+      back: () => follow(card.id),
+      left,
+      onLeft: (ids) => isSelection && selection.restore({ ids: new Set(ids), last: null }),
+    });
+    if (isSelection && !done.length && !failed.length) selection.restore(before); // The person said no, so nothing happened.
+  }
   const to = (columnId: string, at?: Change["at"]) => (shared ? { columnId, ...(at && { at }) } : { status: columns.find(({ id }) => id === columnId)!.status });
-  /** The column, and the place in it. With rows on that isn't the place that the person sees. */
-  const where = (card: Ticket, list: List, index: number | null) => whereWords(list, hasOrder(list.column.id) && !hasRows ? index : null, new Set([card.id]), left !== null);
-  const moved = (card: Ticket, list: List, index: number | null) => movedWords(nameOf(card), where(card, list, index));
+  const idsOf = (some: Ticket[]) => new Set(some.map(({ id }) => id));
+  const placeOf = (moving: Ticket[], list: List) => list.cards.findIndex(({ id }) => idsOf(moving).has(id));
+  /** The column, and for one ticket the place in it. With rows on that isn't the place that the person sees. */
+  const where = (moving: Ticket[], list: List, index: number | null) => whereWords(list, moving.length === 1 && hasOrder(list.column.id) && !hasRows ? index : null, idsOf(moving), left !== null);
+  /** What to say of tickets that go to a column, once it is known which of them did, and to a row. */
+  const moved = (moving: Ticket[], list: List, index: number | null, row?: Parameters<typeof movedWords>[2]) => {
+    const wereThere = wereIn(list.column.id, moving.map(({ id }) => id));
+    return (done: Ticket[]) => {
+      const stay = done.every(({ id }) => wereThere.has(id));
+      if (stay && !row && done.length > 1) return `Moved ${nameOf(done)} within ${list.column.name}.`;
+      return movedWords(nameOf(done), row && stay ? null : where(moving, list, index), row, done.length > 1);
+    };
+  };
+
+  /** Gives tickets a person, a priority or a repo, or none. */
+  const give = (meant: Ticket[], what: "person" | "priority" | "repo", key: string | null) =>
+    void act(meant, meant.filter((card) => rowKey(card, what) !== key), rowChange(what, key), (done) => movedWords(nameOf(done), null, { by: what, key, names }, done.length > 1));
 
   const hidden = lists.filter(({ column }) => column.hidden);
   const shown = useMemo(
@@ -114,40 +158,43 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
   // A board that goes in the middle of something never hears that it ended.
   useEffect(() => () => onBusy(false), [onBusy]);
   const [heard, setHeard] = useState(""); // For a screen reader, while a card is on its way.
+  const goingWith = (id: string) => cardsOf(actsOn(selection.ids, id));
   const { lifted, over } = useDrag({
     root,
     ordered,
+    many: (id) => goingWith(id).length,
     onLift: (id) => {
       endNow();
       onBusy(true);
-      setHeard(`Picked up ${nameOf(cards.find((card) => card.id === id)!)}.`);
+      setHeard(`Picked up ${nameOf(goingWith(id))}.`);
     },
     accepts: (id, target) => (dropped(id, target) ? target : null),
     onEnd: (id, target) => {
       onBusy(false);
-      const card = cards.find((one) => one.id === id);
-      const what = target && dropped(id, target);
-      setHeard(card && !what ? `Put ${nameOf(card)} back.` : ""); // The message says where it landed.
-      if (!card || !what) return;
+      const going = goingWith(id);
+      const drop = target && dropped(id, target);
+      setHeard(going.length && !drop ? `Put ${nameOf(going)} back.` : ""); // The message says where they landed.
+      if (!drop) return;
+      const moving = cardsOf(drop.ids);
       const list = lists.find(({ column }) => column.id === target.columnId)!;
-      const row = target.row !== undefined && target.row !== rowKey(card, by) ? { by, key: target.row, names } : undefined;
-      act(card, what, movedWords(nameOf(card), row && columnOn(card, columns) === list.column ? null : where(card, list, target.index), row));
+      const row = target.row !== undefined && moving.some((card) => rowKey(card, by) !== target.row) ? { by, key: target.row, names } : undefined;
+      // The one that was dragged is first, as focus goes with it.
+      void act([...going].sort((a, b) => Number(b.id === id) - Number(a.id === id)), moving, drop.what, moved(moving, list, target.index, row), drop.left);
     },
   });
   function dropped(id: string, target: Target) {
-    const card = cards.find((one) => one.id === id);
-    const list = listAt(target);
-    return card && list && dropChange(card, target, { columns, cell: list.cards, by, names, shared });
+    const [going, list] = [goingWith(id), listAt(target)];
+    return going.length && list ? dropChange(going, target, { columns, cell: list.cards, by, names, shared }) : null;
   }
   useEffect(() => {
     const list = over && listAt(over);
-    if (lifted && list) setHeard(`${whereWords(list, over.index, new Set([lifted]), left !== null)}.`);
+    if (lifted && list) setHeard(`${whereWords(list, over.index, idsOf(goingWith(lifted)), left !== null)}.`);
   }, [over]);
 
   const isCollapsed = (key: string | null) => collapsed.includes(rowId(by, key));
-  const idsOf = (some: List[]) => some.map((list) => list.cards.map(({ id }) => id));
+  const cells = (some: List[]) => some.map((list) => list.cards.map(({ id }) => id));
   // By row, and the cards that are below each other: in a column, through all its rows, or in the whole list.
-  const grid = hasRows ? bands.filter(({ key }) => !isCollapsed(key)).map((row) => idsOf(row.lists)) : [idsOf(shown)];
+  const grid = hasRows ? bands.filter(({ key }) => !isCollapsed(key)).map((row) => cells(row.lists)) : [cells(shown)];
   const stacks = layout === "list" ? [grid[0].flat()] : shown.map((_, column) => grid.flatMap((cells) => cells[column]));
   const { stop, follow, goTo, onFocus } = useCardFocus({
     root,
@@ -163,6 +210,8 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
   });
 
   const { ticket, isNew, open, close } = beside;
+  const selection = useSelection({ root, stacks, isHeld: isBusy, open });
+  const many = selection.ids.length;
   const openCard = useOpenCard({ root, cards, ticket, stop, follow });
   useKeptSpot(root, spot, opened);
 
@@ -170,7 +219,7 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
   toggled.current = (id) => changeDisplay({ collapsed: collapsed.includes(id) ? collapsed.filter((one) => one !== id) : [...collapsed, id] });
   const toggleRow = useCallback((id: string) => toggled.current(id), []);
 
-  const { menu, onMenu, closeMenu, onContextMenu, listsKeys, closeKeys } = useCardActions({
+  const { menu, openList, onMenu, closeMenu, onContextMenu, listsKeys, closeKeys } = useCardActions({
     root,
     columns,
     cards,
@@ -179,6 +228,7 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
     whole: all,
     hasOrder,
     isDragging: lifted !== null,
+    selection,
     onBusy,
     closeTicket: ticket === null ? null : close,
     go,
@@ -186,13 +236,15 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
     follow,
     goTo,
   });
+  const inColumn = menu ? columns.find((column) => menu.cards.every((card) => columnOn(card, columns) === column)) : undefined;
   const columnMenu = useColumnMenu({ root, columns, teamId, onAdd, onBusy, setOpened });
 
   // Each step of a card that is moved by key.
   useEffect(() => {
     const card = run && cards.find(({ id }) => id === run.id);
     const list = card && listAt({ columnId: run.columnId, index: null, ...(hasRows && { row: rowKey(card, by) }) });
-    if (list) setHeard(`${whereWords(list, hasOrder(run.columnId) ? list.cards.findIndex(({ id }) => id === run.id) : null, new Set([run.id]), left !== null)}.`);
+    const moving = run ? cardsOf(movingIn(run)) : [];
+    if (list && moving.length) setHeard(`${whereWords(list, hasOrder(run!.columnId) ? placeOf(moving, list) : null, idsOf(moving), left !== null)}.`);
     else if (!lifted) setHeard("");
   }, [run]);
 
@@ -230,8 +282,8 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
   }, [asked]);
 
   const personOf = useCallback(({ assigneeId }: Ticket) => (assigneeId ? (names.people.get(assigneeId) ?? "Unknown") : undefined), [names]);
-  const faces = useMemo<Faces>(() => ({ show, now, personOf, repoNames: names.repos, onOpen: open, onMenu }), [show, now, personOf, names, open, onMenu]);
-  const marks = { lifted, stop, menu: menu?.id ?? null, openId: openCard.id };
+  const faces = useMemo<Faces>(() => ({ show, now, personOf, repoNames: names.repos, onCard: selection.onCard, onBox: selection.onBox, onMenu }), [show, now, personOf, names, onMenu]);
+  const marks = { lifted: lifted ? idText(actsOn(selection.ids, lifted)) : "", stop, menu: menu?.id ?? null, openId: openCard.id, selected: idText(selection.ids) };
   const ListOrColumn = layout === "list" ? ListColumn : Column;
   const isBeside = isWide && layout === "board"; // Where the hidden columns are. Otherwise they are below.
   const strip = !!hidden.length && (
@@ -261,8 +313,9 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
 
   return (
     <div className="flex min-h-[75dvh] flex-[1_1_0] gap-4 md:min-h-[26rem]">
-      <div ref={root} onContextMenu={onContextMenu} onFocus={onFocus} className="relative flex min-w-0 flex-1 flex-col gap-3">
+      <div ref={root} data-selecting={many ? "" : undefined} onContextMenu={onContextMenu} onFocus={onFocus} onPointerDownCapture={selection.onPointerDown} className="group/board relative flex min-w-0 flex-1 flex-col gap-3">
         <p role="status" className="sr-only">{heard}</p>
+        <p role="status" className="sr-only">{many > 0 && `${many} selected${selection.isFull ? `. ${MOST} is the most at once` : ""}.`}</p>
         <div
           key={layout + by} // Another view starts at the top.
           data-scroller=""
@@ -318,20 +371,27 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
         {menu && (
           <CardMenu
             key={`${menu.id} ${menu.start}`}
-            card={menu.card}
-            name={nameOf(menu.card)}
-            person={personOf(menu.card)}
-            columns={columns.filter((column) => !column.off || column === menu.column)}
-            column={menu.column}
+            cards={menu.cards}
+            isSelection={menu.isSelection}
+            name={nameOf(menu.cards)}
+            columns={columns.filter((column) => !column.off || column === inColumn)}
+            column={inColumn}
             start={menu.start}
             at={menu.at}
-            onColumn={(column) => act(menu.card, to(column.id), moved(menu.card, lists.find((list) => list.column === column)!, 0))}
-            onAssignee={(assigneeId, name) => act(menu.card, { assigneeId }, name ? `Assigned ${nameOf(menu.card)} to ${name}.` : `Unassigned ${nameOf(menu.card)}.`)}
-            onPriority={(priority) => act(menu.card, { priority }, `Set the priority of ${nameOf(menu.card)} to ${priority}.`)}
-            onOpen={() => open(menu.card)}
+            onColumn={(column) => {
+              const moving = menu.cards.filter((card) => columnOn(card, columns) !== column);
+              void act(menu.cards, moving, to(column.id), moved(moving, lists.find((list) => list.column === column)!, 0));
+            }}
+            onAssignee={(assigneeId) => give(menu.cards, "person", assigneeId)}
+            onPriority={(priority) => give(menu.cards, "priority", priority)}
+            onRepo={(repoId) => give(menu.cards, "repo", repoId)}
+            onSelect={selection.isFull ? undefined : () => selection.select(menu.id!, false)}
+            onClear={selection.clear}
+            onOpen={() => open(menu.cards[0])}
             onClose={closeMenu}
           />
         )}
+        {many > 0 && <SelectionBar many={many} isFull={selection.isFull} hasRepos={names.repos.size > 0} open={menu?.button ? (menu.start as Choice) : null} onList={openList} onClear={selection.clear} />}
         {columnMenu.opened}
         {listsKeys && <KeyList onClose={closeKeys} />}
       </div>

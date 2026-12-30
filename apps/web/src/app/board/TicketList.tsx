@@ -32,11 +32,12 @@ export const ListColumn = memo(function ListColumn({ column, cards, many, saysNo
  * first, and its number and state are below it.
  */
 const Line = memo(function Line(props: CardProps) {
-  const { card, person, repo, show, now, isMenuOpen, isOpen } = props;
+  const { card, person, repo, show, now, isMenuOpen, isOpen, isSelected } = props;
   return (
     <TicketShell
       {...props}
-      className={`@container block hover:bg-raised ${isMenuOpen || isOpen ? "bg-raised" : ""}`}
+      className={`@container block ${isSelected ? "bg-chosen" : `hover:bg-raised ${isMenuOpen || isOpen ? "bg-raised" : ""}`}`}
+      boxClass="top-1"
       menuClass="top-1.5 right-1.5 size-8 max-md:top-0 max-md:right-0 max-md:size-11 any-pointer-coarse:top-0 any-pointer-coarse:right-0 any-pointer-coarse:size-11"
     >
       <span className="flex min-h-11 flex-wrap items-center gap-x-2.5 gap-y-1 py-2.5 pr-12 pl-3.5 text-xs text-faint @2xl:flex-nowrap @2xl:gap-x-3 @2xl:py-1.5">

@@ -5,12 +5,13 @@ import { atLeast, countLeft, foundTotal, leftBy, movedSince, totalOf, withClosed
 import { dropAt, scrollSpeed } from "../apps/web/src/app/board/drop.ts";
 import { chips, filterAt, fromFilter, fromIssuesTab, fromListTab, matches, queryOf, readFilter, toggled, writeFilter } from "../apps/web/src/app/board/filters.ts";
 import { boardAction, findTyped, isUndo, nextFocus, stillThere, type Action } from "../apps/web/src/app/board/keys.ts";
-import { askWords, keyMove, whereWords } from "../apps/web/src/app/board/moves.ts";
+import { askedAbout, askWords, keyMove, whereWords } from "../apps/web/src/app/board/moves.ts";
 import { cardClick, hasRoom, isCalled, isUnderneath, isUnderneathAsIs, openedOn, withTicket } from "../apps/web/src/app/board/open-ticket.ts";
 import { neighbours, sortCards, staysPut } from "../apps/web/src/app/board/order.ts";
 import { notMoved, settled, withPending, type Pending } from "../apps/web/src/app/board/pending.ts";
 import { firstPrefs, forgetPrefs, keepPrefs, orderNames, prefsPage, readPrefs, type Prefs } from "../apps/web/src/app/board/prefs.ts";
 import { dropChange, inRows, movedWords, rowChange, rowsOf } from "../apps/web/src/app/board/rows.ts";
+import { actsOn, clickSelects, keepShown, MOST, NO_SELECTION, selectTo, toggle, type Selection } from "../apps/web/src/app/board/selection.ts";
 import { keepSpot, spotAt } from "../apps/web/src/app/board/spots.ts";
 import { draftOf, forgetDrafts, onDraft } from "../apps/web/src/app/drafts.ts";
 import { agoInWords, boardError, cardName, initials, opensCapture, repoWarning, stateWords } from "../apps/web/src/app/logic.ts";
@@ -121,10 +122,10 @@ test("a change ends with an answer that was asked for after it was saved", () =>
 test("what is said when changes aren't saved names each ticket once per reason", () => {
   assert.equal(notMoved([]), null);
   assert.equal(notMoved([{ number: "ENG-4", why: "Try again." }]), "ENG-4 wasn't moved. Try again.");
-  assert.equal(notMoved([{ number: "ENG-4", why: "Try again." }, { number: "ENG-9", why: "Try again." }]), "ENG-4 and ENG-9 weren't moved. Try again.");
+  assert.equal(notMoved([{ number: "ENG-4", why: "Try again." }, { number: "ENG-9", why: "Try again." }]), "2 weren't moved: ENG-4, ENG-9. Try again.");
   assert.equal(notMoved([{ number: "ENG-4", why: "Try again." }, { number: "ENG-9", why: "Column not found" }]), "ENG-4 wasn't moved. Try again. ENG-9 wasn't moved. Column not found");
   assert.equal(notMoved([{ number: "ENG-4", why: "Try again.", isUnsure: true }]), "ENG-4 may not have been moved. Try again.");
-  assert.equal(notMoved([{ number: "ENG-4", why: "Try again.", isUnsure: true }, { number: "ENG-9", why: "Try again.", isUnsure: true }]), "ENG-4 and ENG-9 may not have been moved. Try again.");
+  assert.equal(notMoved([{ number: "ENG-4", why: "Try again.", isUnsure: true }, { number: "ENG-9", why: "Try again.", isUnsure: true }]), "2 may not have been moved: ENG-4, ENG-9. Try again.");
   assert.equal(notMoved([{ number: "ENG-4", why: "Try again.", not: "changed" }, { number: "ENG-4", why: "Try again." }]), "ENG-4 wasn't changed. Try again. ENG-4 wasn't moved. Try again.");
 });
 
@@ -499,7 +500,8 @@ test("a drop in another row changes that too, and Nobody clears it", () => {
 });
 
 const boardOf = ["next", "active", "built"].map((id) => ({ id, name: id.toUpperCase(), status: id, hidden: false })) as any[];
-const drop = (moving: any, target: any, cell: any[], over = {}) => dropChange(moving, target, { columns: boardOf, cell, by: "person", names: known, shared: true, ...over });
+const dropAll = (moving: any[], target: any, cell: any[], over = {}) => dropChange(moving, target, { columns: boardOf, cell, by: "person", names: known, shared: true, ...over });
+const drop = (moving: any, target: any, cell: any[], over = {}) => dropAll([moving], target, cell, over)?.what ?? null;
 
 test("what a drop changes with rows on: the column, the place in the cell, the row, or all of them", () => {
   const mine = ["s1", "s2"].map((id) => card(id, { assigneeId: "u2" }));
@@ -562,7 +564,7 @@ test("a drop in another row and column is saved as one change, seen where it was
   const before = await look();
   assert.deepEqual(ids(before.sam), ids([{ id: second }, { id: mine }]), "with a ticket of nobody between them in the column");
   const active = `col_${first}_active`;
-  const change = dropChange(before.cards.find(({ id }: any) => id === moving), { columnId: active, row: user.id, index: 1 }, { columns: before.columns, cell: before.sam, by: "person", names: people, shared: true })!;
+  const change = dropChange([before.cards.find(({ id }: any) => id === moving)], { columnId: active, row: user.id, index: 1 }, { columns: before.columns, cell: before.sam, by: "person", names: people, shared: true })!.what;
   assert.deepEqual(change, { columnId: active, at: { after: second, before: mine }, assigneeId: user.id });
   const { undo, asks } = await done("work/change", "POST", { ids: [moving], ...change });
   assert.equal(asks, undefined);
@@ -570,7 +572,7 @@ test("a drop in another row and column is saved as one change, seen where it was
   assert.equal(ids(after.sam), [second, moving, mine].join(" "));
   assert.equal(ids(after.cards.filter(({ columnId }: any) => columnId === active)), [second, moving, theirs, mine].join(" "));
   // An empty cell: the row changes, and the place in the column doesn't.
-  const alone = dropChange(after.cards.find(({ id }: any) => id === moving), { columnId: active, row: null, index: 0 }, { columns: after.columns, cell: [], by: "person", names: people, shared: true })!;
+  const alone = dropChange([after.cards.find(({ id }: any) => id === moving)], { columnId: active, row: null, index: 0 }, { columns: after.columns, cell: [], by: "person", names: people, shared: true })!.what;
   assert.deepEqual(alone, { assigneeId: null });
   await done("work/undo", "POST", { undo });
   const back = (await look()).cards.find(({ id }: any) => id === moving);
@@ -1026,4 +1028,143 @@ test("how long ago, in words", () => {
 
 test("initials", () => {
   assert.deepEqual(["Sam Lee", "sam", "Ana Maria de Souza", " ", "أحمد جمال", "👩‍🚀 Kim"].map(initials), ["SL", "S", "AS", "?", "أج", "👩‍🚀K"]);
+});
+
+// Several at once
+
+const chosen = (...some: string[]): Selection => ({ ids: new Set(some), last: some.at(-1) ?? null });
+const many = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `t${from + i}`);
+const says = ({ ids: some, last }: Selection) => `${[...some].join(" ")} (${last})`;
+
+test("toggle selects a ticket, and takes it out again", () => {
+  const one = toggle(NO_SELECTION, "a");
+  assert.equal(says(one), "a (a)");
+  assert.equal(says(toggle(one, "b")), "a b (b)");
+  assert.equal(says(toggle(chosen("a", "b"), "a")), "b (b)");
+  assert.equal(says(toggle(chosen("a", "b"), "b")), "a (null)", "a range can't start from one that isn't selected");
+  assert.equal(says(one), "a (a)", "the old one is as it was");
+});
+
+test("selectTo takes everything from the last one, both ways, and only this card from another column", () => {
+  const column = ["a", "b", "c", "d", "e"];
+  assert.equal(says(selectTo(chosen("b"), "d", column)), "b c d (d)");
+  assert.equal(says(selectTo(chosen("d"), "b", column)), "d c b (b)");
+  assert.equal(says(selectTo(chosen("x"), "d", column)), "x d (d)", "the last one is in another column");
+  assert.equal(says(selectTo(NO_SELECTION, "c", column)), "c (c)");
+  assert.equal(says(selectTo(chosen("a", "c"), "d", column)), "a c d (d)", "what was selected stays");
+  assert.equal(says(selectTo(chosen("a", "b"), "b", column)), "a b (b)", "up to itself changes nothing");
+});
+
+test("no more than 100 are selected, as the server takes no more", async () => {
+  const { readChange } = await import("../apps/web/src/lib/change-request.ts");
+  const full = chosen(...many(1, MOST));
+  assert.equal(toggle(full, "t101"), full);
+  assert.equal(toggle(full, "t100").ids.size, 99, "one can still be taken out");
+  const all = selectTo(chosen("t1"), "t150", many(1, 150));
+  assert.deepEqual([[...all.ids], all.last], [many(1, 100), "t100"], "those nearest to where it began");
+  assert.equal(readChange({ ids: [...all.ids], priority: "low" }).ids.length, 100);
+  assert.throws(() => readChange({ ids: many(1, MOST + 1), priority: "low" }), /1 to 100/);
+});
+
+test("a card that a filter hides is no longer selected", () => {
+  const some = chosen("a", "b", "c");
+  assert.equal(keepShown(some, new Set(["a", "b", "c", "d"])), some, "the same one when all are there");
+  assert.equal(says(keepShown(some, new Set(["a", "c"]))), "a c (c)");
+  assert.equal(says(keepShown(some, new Set(["a"]))), "a (null)");
+});
+
+test("Shift and a click selects, Ctrl and a click is the browser's", () => {
+  assert.equal(clickSelects({ ...click, shiftKey: true }), true);
+  for (const held of ["ctrlKey", "metaKey", "altKey"]) assert.equal(clickSelects({ ...click, shiftKey: true, [held]: true }), false, held);
+  assert.equal(clickSelects({ ...click, button: 1, shiftKey: true }), false, "a middle click");
+  assert.equal(clickSelects(click), false);
+  assert.equal(cardClick({ ...click, ctrlKey: true }, true), "browser");
+});
+
+test("dragging a card that isn't selected moves only that one", () => {
+  assert.deepEqual(actsOn(["b", "d"], "a"), ["a"]);
+  assert.deepEqual(actsOn(["b", "d"], "d"), ["b", "d"], "and a selected one takes the others along, in the order on screen");
+  assert.deepEqual(actsOn([], "a"), ["a"]);
+});
+
+test("several are dropped together, and what is there already isn't sent", () => {
+  const list = [a, b, c, d];
+  const x = card("x", { status: "active", columnId: "active" });
+  const plain = (moving: any[], index: number | null, over = {}) => dropAll(moving, { columnId: "next", index }, list, { by: "none", ...over });
+  assert.deepEqual(plain([a, c], 4), { ids: ["a", "c"], what: { columnId: "next", at: { after: "d" } }, left: [] });
+  assert.deepEqual(plain([a, c], 1), { ids: ["c"], what: { columnId: "next", at: { after: "a", before: "b" } }, left: [] }, "a stays where it is");
+  assert.deepEqual(plain([a, c], 2), { ids: ["a"], what: { columnId: "next", at: { after: "b", before: "c" } }, left: [] });
+  assert.deepEqual(plain([b, c], 2), null, "they are together there already");
+  assert.deepEqual(plain([b, x], 2), { ids: ["x"], what: { columnId: "next", at: { after: "b", before: "c" } }, left: [] });
+  assert.deepEqual(plain([a, b, d], 2), { ids: ["d"], what: { columnId: "next", at: { after: "b", before: "c" } }, left: [] });
+  assert.deepEqual(plain([a, x], null, { shared: false }), { ids: ["x"], what: { status: "next" }, left: [] }, "without an order only those from elsewhere");
+  assert.deepEqual(dropAll([a, x], { columnId: "next", index: 1 }, [a], { by: "none" }), { ids: ["x"], what: { columnId: "next", at: { after: "a" } }, left: [] }, "below the one that is all there is");
+  assert.equal(plain([a, b], null), null);
+});
+
+test("several are dropped in a row, and one that can't take its value doesn't stop the rest", () => {
+  const mine = ["s1", "s2"].map((id) => card(id, { assigneeId: "u2" }));
+  const other = card("x", { assigneeId: "u1", columnId: "active", status: "active" });
+  const target = { columnId: "next", row: "u2", index: 2 };
+  assert.deepEqual(dropAll([mine[0], other], target, mine), { ids: ["s1", "x"], what: { columnId: "next", at: { after: "s2" }, assigneeId: "u2" }, left: [] });
+  assert.deepEqual(dropAll([mine[0], other], { ...target, index: 1 }, mine)!.ids, ["x"]);
+  const [none, low] = [card("n", { columnId: "active", status: "active" }), card("l", { priority: "low" })];
+  const dropped = dropAll([none, low], { columnId: "next", row: null, index: 0 }, [], { by: "priority" });
+  assert.deepEqual(dropped, { ids: ["n"], what: { columnId: "next" }, left: [{ id: "l", number: low.number ?? low.title, why: "A priority can't be taken away." }] });
+  assert.equal(dropAll([low], { columnId: "next", row: null, index: 0 }, [], { by: "priority" }), null);
+});
+
+test("several go by key to one place above the first of them, or below the last", () => {
+  const five = [a, b, c, d, card("e")];
+  const go = (action: Action, ids: string[], shown = [on("next", five)], whole = ["a", "b", "c", "d", "e"]) => keyMove(action, ids[0], { shown, whole, ordered: true, ids });
+  assert.deepEqual(go("moveUp", ["b", "d"]), { columnId: "next", at: { before: "a" } });
+  assert.deepEqual(go("moveUp", ["c", "d"]), { columnId: "next", at: { after: "a", before: "b" } });
+  assert.deepEqual(go("moveDown", ["b", "d"]), { columnId: "next", at: { after: "e" } });
+  assert.deepEqual(go("moveDown", ["a", "b"]), { columnId: "next", at: { after: "c", before: "d" } });
+  assert.deepEqual([go("moveUp", ["a", "b"]), go("moveDown", ["d", "e"])], [null, null], "together at the end already");
+  assert.deepEqual(go("moveUp", ["a", "c"]), { columnId: "next", at: { before: "b" } }, "at the top they still come together");
+  assert.deepEqual([go("moveTop", ["a", "b"]), go("moveBottom", ["d", "e"])], [null, null]);
+  assert.deepEqual([go("moveTop", ["a", "c"]), go("moveBottom", ["c", "e"])], [{ columnId: "next", at: {} }, { columnId: "next", at: { after: "d" } }]);
+  // From several columns they come to that of the first one named.
+  const two = [on("next", [a, b]), on("active", [c, d])];
+  assert.deepEqual(go("moveUp", ["a", "c"], two, ["a", "b"]), { columnId: "next", at: { before: "b" } });
+  assert.deepEqual(go("moveBottom", ["b", "c"], two, ["a", "b"]), { columnId: "next", at: { after: "a" } });
+  assert.deepEqual(go("moveRight", ["a", "c"], two), { columnId: "active" });
+});
+
+test("where several are, in words", () => {
+  const next = on("Next", [a, b, c]);
+  assert.equal(whereWords(next, 1, new Set(["x", "y"])), "NEXT, 2 to 3 of 5");
+  assert.equal(whereWords(next, 3, new Set(["a", "b"])), "NEXT, 2 to 3 of 3");
+});
+
+test("what was done with several, in words", () => {
+  const said = (to: string | null, row?: [any, string | null]) => movedWords("12 tickets", to, row && { by: row[0], key: row[1], names: known }, true);
+  assert.equal(said("Active"), "Moved 12 tickets to Active.");
+  assert.equal(said("Active", ["person", "u2"]), "Moved 12 tickets to Active and assigned them to Sam.");
+  assert.equal(said("Active", ["person", null]), "Moved 12 tickets to Active and unassigned them.");
+  assert.equal(said("Active", ["priority", "high"]), "Moved 12 tickets to Active and set their priority to high.");
+  assert.equal(said("Active", ["repo", "r2"]), "Moved 12 tickets to Active and changed their repo to app.");
+  assert.equal(said(null, ["repo", null]), "Took 12 tickets out of their repo.");
+});
+
+test("tickets that weren't changed are named with the reason, and none is left out without a word", () => {
+  const failed = (numbers: string[], why: string, over = {}) => numbers.map((number) => ({ number, why, ...over }));
+  const [meanwhile, team] = ["Someone changed it at the same moment.", "That column belongs to another team."];
+  assert.equal(notMoved(failed(["ENG-4", "ENG-9"], meanwhile)), "2 weren't moved: ENG-4, ENG-9. Someone changed them at the same moment.");
+  assert.equal(notMoved(failed(["ENG-4", "ENG-9"], "It couldn't be saved. Try again.", { not: "changed" })), "2 weren't changed: ENG-4, ENG-9. They couldn't be saved. Try again.");
+  assert.equal(notMoved([...failed(["A-1"], "Column not found"), ...failed(["B-1", "B-2"], team)]), "A-1 wasn't moved. Column not found. 2 weren't moved: B-1, B-2. That column belongs to another team.");
+  assert.equal(notMoved(failed(many(1, 6), team)), "6 weren't moved: t1, t2, t3, t4, t5, t6. That column belongs to another team.");
+  assert.equal(notMoved(failed(many(1, 100), team)), "100 weren't moved: t1, t2, t3, t4, t5 and 95 more. That column belongs to another team.");
+  const five = ["One.", "Two.", "Three.", "Four.", "Five."].flatMap((why, i) => failed([`A-${i}`, `B-${i}`], why));
+  assert.equal(notMoved(five), "2 weren't moved: A-0, B-0. One. 2 weren't moved: A-1, B-1. Two. 2 weren't moved: A-2, B-2. Three. 4 more had other problems.");
+});
+
+test("the question about several says how many lose what, also when they leave their repo", () => {
+  const ask = (verified: string[], repo: string[], leavesRepo = false) => askWords({ asks: { verified, repo }, many: 12, from: "Built", hadRepo: true, leavesRepo });
+  assert.equal(ask(["A-1", "A-2", "A-3"], []).text, "3 of these have proof that will be cleared.");
+  assert.equal(ask([], ["A-1"], true).text, "1 of these has proof or a merge from its repo, which won't count any more.");
+  assert.equal(ask([], ["A-1", "A-2"], true).text, "2 of these have proof or a merge from their repo, which won't count any more.");
+  assert.equal(ask(["A-1"], ["A-2"], true).title, "Move 12 tickets?");
+  assert.equal(askedAbout({ verified: ["A-1", "A-2"], repo: ["A-2", "A-3"] }), "A-1, A-2, A-3", "yes is said to what was shown, so each is named, once");
 });

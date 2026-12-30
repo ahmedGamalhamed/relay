@@ -4,18 +4,26 @@ import { lostInRepo, type BoardColumn } from "../logic.ts";
 import type { Card } from "../types.ts";
 import type { Question } from "./changes.ts";
 import type { Action } from "./keys.ts";
-import { neighbours } from "./order.ts";
+import { neighbours, staysPut } from "./order.ts";
 
 /** A column with its cards as they are shown, or with rows on one of its cells, with the row's name. */
 export type List = { column: BoardColumn; cards: Card[]; row?: string };
 /** Without `at`, the top of a column that it comes to. */
 export type Spot = { columnId: string; at?: Neighbours };
 
+/** Whether a column has the same order with these tickets there. */
+function isAsBefore(whole: string[], ids: string[], { after, before }: Neighbours) {
+  const rest = whole.filter((one) => !ids.includes(one));
+  const at = after !== undefined && rest.includes(after) ? rest.indexOf(after) + 1 : Math.max(rest.indexOf(before ?? ""), 0);
+  return rest.toSpliced(at, 0, ...ids).join() === whole.join();
+}
+
 /**
  * Null when the card is there already, or has nowhere to go. `whole` are the ids of its column in their order, with those
- * that a filter hides. `ordered`: people set the order of that column.
+ * that a filter hides. `ordered`: people set the order of that column. `ids` are all that go with the card, in the order they
+ * keep: together, to its column or the one beside it, one place above the first of them that is there, or below the last.
  */
-export function keyMove(action: Action, id: string, { shown, whole, ordered }: { shown: List[]; whole: string[]; ordered: boolean }): Spot | null {
+export function keyMove(action: Action, id: string, { shown, whole, ordered, ids = [id] }: { shown: List[]; whole: string[]; ordered: boolean; ids?: string[] }): Spot | null {
   const from = shown.findIndex(({ cards }) => cards.some((card) => card.id === id));
   if (from < 0) return null;
   if (action === "moveLeft" || action === "moveRight") {
@@ -25,25 +33,30 @@ export function keyMove(action: Action, id: string, { shown, whole, ordered }: {
   }
   if (!ordered) return null;
   const { column, cards } = shown[from];
-  const at = cards.findIndex((card) => card.id === id);
-  const spot = (at: Neighbours) => ({ columnId: column.id, at });
-  if (action === "moveUp") return at > 0 ? spot(neighbours(cards, at - 1, new Set([id]))) : null;
-  if (action === "moveDown") return at < cards.length - 1 ? spot(neighbours(cards, at + 2, new Set([id]))) : null;
-  if (action === "moveTop") return whole[0] === id ? null : spot({});
-  if (action === "moveBottom") return whole.at(-1) === id ? null : spot({ after: whole.at(-1) });
+  const moving = new Set(ids);
+  const spot = (at: Neighbours) => (isAsBefore(whole, ids, at) ? null : { columnId: column.id, at });
+  const beside = (index: number) => (staysPut(cards, index, moving) ? null : spot(neighbours(cards, index, moving)));
+  if (action === "moveUp") return beside(Math.max(cards.findIndex((card) => moving.has(card.id)) - 1, 0));
+  if (action === "moveDown") return beside(Math.min(cards.findLastIndex((card) => moving.has(card.id)) + 2, cards.length));
+  if (action === "moveTop") return spot({});
+  if (action === "moveBottom") {
+    const after = whole.findLast((one) => !moving.has(one));
+    return spot(after === undefined ? {} : { after });
+  }
   return null;
 }
 
-/** "Active, 2 of 5". `index` is a place in the list as it is shown, with the moving cards still in it. Null: it has no order. */
+/** "Active, 2 of 5", or "Active, 2 to 4 of 9" for several. `index` is a place in the list as it is shown, with the moving cards still in it. Null: it has no order. */
 export function whereWords({ column, cards, row }: List, index: number | null, moving: Set<string>, isFiltered = false): string {
   const name = row === undefined ? column.name : `${column.name}, ${row}`;
   if (index === null || isFiltered) return name; // Among only some of the cards, a place says little.
   const stay = (some: Card[]) => some.filter(({ id }) => !moving.has(id)).length;
-  return `${name}, ${stay(cards.slice(0, index)) + 1} of ${stay(cards) + 1}`;
+  const [first, many] = [stay(cards.slice(0, index)) + 1, moving.size];
+  return `${name}, ${first}${many > 1 ? ` to ${first + many - 1}` : ""} of ${stay(cards) + many}`;
 }
 
 /** What to ask before proof or a merge is lost. */
-export function askWords({ asks: { verified, repo }, many, from, hadRepo }: Omit<Question, "key" | "answer">): { title: string; text: string; yes: string } {
+export function askWords({ asks: { verified, repo }, many, from, hadRepo, leavesRepo }: Omit<Question, "key" | "answer">): { title: string; text: string; yes: string } {
   if (many === 1) {
     if (verified.length) return { title: `Move ${verified[0]}${from ? ` out of ${from}` : ""}?`, text: repo.length && hadRepo ? lostInRepo(true) : "Its proof will be cleared.", yes: "Move it" };
     return { title: `Change the repo of ${repo[0]}?`, text: lostInRepo(hadRepo), yes: "Change repo" };
@@ -51,7 +64,10 @@ export function askWords({ asks: { verified, repo }, many, from, hadRepo }: Omit
   const have = (numbers: string[]) => `${numbers.length} of these ${numbers.length === 1 ? "has" : "have"}`;
   const text = [
     verified.length && `${have(verified)} proof that will be cleared.`,
-    repo.length && `${have(repo)} proof or a merge that won't count in the new repo.`,
+    repo.length && `${have(repo)} proof or a merge ${leavesRepo ? `from ${repo.length === 1 ? "its" : "their"} repo, which won't count any more` : "that won't count in the new repo"}.`,
   ];
   return { title: verified.length ? `Move ${many} tickets?` : `Change the repo of ${many} tickets?`, text: text.filter(Boolean).join(" "), yes: verified.length ? "Move them" : "Change repo" };
 }
+
+/** All the tickets that it is asked for. A yes covers only these, so none is left out. */
+export const askedAbout = ({ verified, repo }: Question["asks"]) => [...new Set([...verified, ...repo])].join(", ");

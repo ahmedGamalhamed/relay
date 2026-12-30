@@ -78,7 +78,7 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
         <DisplayMenu display={display} shared />
         <Button className={`ml-auto ${touch}`} onClick={() => setAdding(board.columns.find(({ status }) => status === "backlog")!)}>Add work</Button>
       </FilterBar>
-      <Board {...rest} board={board} onClear={filter.clear} display={display} teamId={team.id} onBusy={setBusy} onAdd={setAdding} beside={beside} />
+      <Board {...rest} board={board} onClear={filter.clear} display={display} teamId={team.id} isBusy={busy} onBusy={setBusy} onAdd={setAdding} beside={beside} />
       <AskFirst question={question} />
       {adding && <CaptureDialog adding teamId={team.id} column={adding} given={fromFilter(filter.filter)} onClose={() => setAdding(null)} />}
     </div>

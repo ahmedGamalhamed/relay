@@ -32,13 +32,15 @@ type Props<Page extends string> = {
   label: (title: string | null) => string;
   lists: Record<Page | "all", Item<Page>[]>;
   titles: Record<Page, string>;
+  /** Says what it is for above everything, as `label` does. For when that isn't what it opens beside. */
+  hasHeading?: boolean;
   /** The first list, or one that opens by itself. */
   start: Page | "all";
   at: Anchor;
   onClose: () => void;
 };
 
-export function Menu<Page extends string>({ label, lists, titles, start, at, onClose }: Props<Page>) {
+export function Menu<Page extends string>({ label, lists, titles, hasHeading, start, at, onClose }: Props<Page>) {
   const [page, setPage] = useState(start);
   const box = useRef<HTMLDivElement>(null);
   const typed = useRef({ text: "", at: 0 });
@@ -134,7 +136,7 @@ export function Menu<Page extends string>({ label, lists, titles, start, at, onC
         onContextMenu={(event) => event.preventDefault()}
         className="fixed z-50 outline-none max-h-[min(26rem,calc(100dvh-1rem))] w-60 overflow-y-auto overscroll-contain rounded-xl border border-line bg-surface p-1 shadow-lift [scrollbar-color:rgb(255_255_255/0.18)_transparent] [scrollbar-width:thin]"
       >
-        {title && start !== "all" && <p aria-hidden className="px-2.5 pt-1.5 pb-1 text-[13px] text-faint">{title}</p>}
+        {(hasHeading || (title && start !== "all")) && <p aria-hidden className="px-2.5 pt-1.5 pb-1 text-[13px] wrap-anywhere text-faint">{hasHeading ? label(start === "all" ? null : title) : title}</p>}
         {items.map((item) => item.isBack ? (
           <button key={item.key} type="button" data-item="" role="menuitem" tabIndex={-1} aria-label={item.label} onClick={goBack} className={`${row} mb-1 text-muted`}><ChevronLeft aria-hidden className="size-4 shrink-0" />{title}</button>
         ) : (

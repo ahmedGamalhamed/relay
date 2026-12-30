@@ -6,7 +6,8 @@ import type { Card } from "../types.ts";
 import type { Target } from "./drop.ts";
 import { choiceName, type Names } from "./filters.ts";
 import type { List } from "./moves.ts";
-import { neighbours, staysPut } from "./order.ts";
+import { toPlace } from "./order.ts";
+import type { Refused } from "./pending.ts";
 import type { Prefs } from "./prefs.ts";
 
 export type By = Prefs["rows"];
@@ -66,8 +67,12 @@ export function rowChange(by: By, key: string | null): Partial<Change> {
   return by === "priority" && key !== null ? { priority: key } : {};
 }
 
-/** Whether a ticket from another row can come here. Not to someone who left, or a repo that was removed, and a priority can't be taken away. */
-const canTake = (by: By, key: string | null, names: Names) => (key === null ? by !== "priority" : isKnown(by, key, names));
+/** Why a ticket from another row can't come here, if so. */
+function refusal(by: By, key: string | null, names: Names): string | null {
+  if (key === null) return by === "priority" ? "A priority can't be taken away." : null;
+  if (isKnown(by, key, names)) return null;
+  return by === "person" ? "That person left the workspace." : by === "repo" ? "That repo was removed." : "There's no such priority.";
+}
 
 type Around = {
   columns: BoardColumn[];
@@ -79,37 +84,47 @@ type Around = {
   shared: boolean;
 };
 
+/** The tickets to change, what changes, and those that can't take it. */
+export type Drop = { ids: string[]; what: Omit<Change, "ids">; left: Refused[] };
+
 /**
- * What dropping a card at a target changes, or null when that is nothing, or isn't possible. Only what is different goes in
- * it. In a cell without other cards any place looks the same: there it keeps its place in its own column, and goes to the
- * top of another one.
+ * What dropping cards at a target changes, or null when that is nothing, or isn't possible. They come in the order they
+ * keep. Only what is different goes in it, and only the tickets that aren't there already. In a cell without other cards any
+ * place looks the same: there they keep their place in their own column, and go to the top of another one.
  */
-export function dropChange(card: Card, { columnId, row, index }: Target, { columns, cell, by, names, shared }: Around): Omit<Change, "ids"> | null {
+export function dropChange(cards: Card[], { columnId, row, index }: Target, { columns, cell, by, names, shared }: Around): Drop | null {
   const to = columns.find(({ id }) => id === columnId);
-  if (!to) return null; // It went while the card was on its way.
-  const moves = columnOn(card, columns) !== to;
-  const turns = row !== undefined && row !== rowKey(card, by);
-  if (turns && !canTake(by, row, names)) return null;
-  const moving = new Set([card.id]);
-  const beside = index === null ? {} : neighbours(cell, index, moving);
-  const at = beside.after || beside.before ? beside : undefined;
-  if (!moves && !turns && (!at || staysPut(cell, index!, moving))) return null;
+  if (!to) return null; // It went while the cards were on their way.
+  const moves = (card: Card) => columnOn(card, columns) !== to;
+  const turns = (card: Card) => row !== undefined && row !== rowKey(card, by);
+  const why = row === undefined ? null : refusal(by, row, names);
+  const left = why === null ? [] : cards.filter(turns).map(({ id, number, title }) => ({ id, number: number ?? title, why }));
+  const going = why === null ? cards : cards.filter((card) => !turns(card));
+  const place = index === null ? null : toPlace(cell, index, going.map(({ id }) => id));
+  const at = place?.at;
+  const sent = at ? going.filter(({ id }) => place!.ids.includes(id)) : going.filter((card) => moves(card) || turns(card));
+  if (!sent.length) return null;
   return {
-    ...((moves || at) && (shared ? { columnId, ...(at && { at }) } : { status: to.status })),
-    ...(turns && rowChange(by, row)),
+    ids: sent.map(({ id }) => id),
+    what: {
+      ...((at || sent.some(moves)) && (shared ? { columnId, ...(at && { at }) } : { status: to.status })),
+      ...(sent.some(turns) && rowChange(by, row!)),
+    },
+    left,
   };
 }
 
-/** What to say of a ticket that went to a column, `to`, to a row, or to both. */
-export function movedWords(name: string, to: string | null, row?: { by: By; key: string | null; names: Names }): string {
+/** What to say of a ticket that went to a column, `to`, to a row, or to both. `many`: the name stands for several. */
+export function movedWords(name: string, to: string | null, row?: { by: By; key: string | null; names: Names }, many = false): string {
   if (!row) return `Moved ${name} to ${to}.`;
   const { by, key, names } = row;
-  const its = rowName(by, key, names);
+  const value = rowName(by, key, names);
+  const [it, its] = many ? ["them", "their"] : ["it", "its"];
   const [alone, also] = {
     none: ["", ""],
-    person: key === null ? [`Unassigned ${name}`, "unassigned it"] : [`Assigned ${name} to ${its}`, `assigned it to ${its}`],
-    priority: [`Set the priority of ${name} to ${key}`, `set its priority to ${key}`],
-    repo: key === null ? [`Took ${name} out of its repo`, "took it out of its repo"] : [`Changed the repo of ${name} to ${its}`, `changed its repo to ${its}`],
+    person: key === null ? [`Unassigned ${name}`, `unassigned ${it}`] : [`Assigned ${name} to ${value}`, `assigned ${it} to ${value}`],
+    priority: [`Set the priority of ${name} to ${key}`, `set ${its} priority to ${key}`],
+    repo: key === null ? [`Took ${name} out of ${its} repo`, `took ${it} out of ${its} repo`] : [`Changed the repo of ${name} to ${value}`, `changed ${its} repo to ${value}`],
   }[by];
   return to === null ? `${alone}.` : `Moved ${name} to ${to} and ${also}.`;
 }

@@ -29,9 +29,30 @@ export function neighbours(cards: Card[], index: number, moving: Set<string>): N
   return { ...(after && { after }), ...(before && { before }) };
 }
 
-/** Whether the cards that go to this place are there already, one after the other. */
-export function staysPut(cards: Card[], index: number, moving: Set<string>): boolean {
-  const first = cards.findIndex((card) => moving.has(card.id));
-  const end = first + moving.size;
-  return first >= 0 && index >= first && index <= end && cards.slice(first, end).every((card) => moving.has(card.id));
+/** Those of the moving cards that are at this place already, one after the other. */
+function thereAlready(cards: Card[], index: number, moving: Set<string>): Card[] {
+  let [first, end] = [index, index];
+  while (first > 0 && moving.has(cards[first - 1].id)) first--;
+  while (end < cards.length && moving.has(cards[end].id)) end++;
+  return cards.slice(first, end);
+}
+
+/** Whether the cards that go to this place are all there already. */
+export const staysPut = (cards: Card[], index: number, moving: Set<string>): boolean => thereAlready(cards, index, moving).length === moving.size;
+
+/**
+ * Which of the cards that are dropped at a place have to go there, and between which. `ids` are all of them, in the order they
+ * keep. Those that are there already stay when the others go above or below them. Without `at` there is nothing to be next to.
+ */
+export function toPlace(cards: Card[], index: number, ids: string[]): { ids: string[]; at?: Neighbours } {
+  const moving = new Set(ids);
+  const beside = neighbours(cards, index, moving);
+  const there = thereAlready(cards, index, moving).map(({ id }) => id);
+  const at = beside.after || beside.before ? beside : undefined;
+  if (!there.length) return { ids, at };
+  const above = ids.slice(0, ids.indexOf(there[0]));
+  const below = ids.slice(ids.indexOf(there.at(-1)!) + 1);
+  if (above.length && below.length) return { ids, at: beside };
+  if (above.length) return { ids: above, at: { ...(beside.after && { after: beside.after }), before: there[0] } };
+  return { ids: below, at: below.length ? { after: there.at(-1), ...(beside.before && { before: beside.before }) } : undefined };
 }

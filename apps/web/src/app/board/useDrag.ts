@@ -23,6 +23,8 @@ type Options = {
   /** The target, or null when a drop there would change nothing. */
   accepts: (id: string, target: Target) => Target | null;
   onLift: (id: string) => void;
+  /** How many cards go with this one, itself included. */
+  many: (id: string) => number;
   /** The drag is over. Without a target it was cancelled, or changes nothing. */
   onEnd: (id: string, target: Target | null) => void;
 };
@@ -175,6 +177,14 @@ export function useDrag(options: Options) {
       copy.setAttribute("aria-hidden", "true");
       copy.classList.add("pointer-events-none", "fixed", "z-50", "rounded-lg", "border", "border-faint", "bg-raised", "shadow-[0_12px_32px_rgb(0_0_0/0.55)]");
       Object.assign(copy.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`, transition: "none", willChange: "transform", opacity: "" }); // The card is hidden while the copy of its last drag settles.
+      const many = now.current.many(by.id);
+      if (many > 1) {
+        const badge = document.createElement("span");
+        badge.className = "absolute -top-2.5 -right-2.5 flex h-6 min-w-6 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-medium text-on-primary";
+        badge.textContent = String(many);
+        copy.append(badge);
+        copy.classList.replace("shadow-[0_12px_32px_rgb(0_0_0/0.55)]", "shadow-[5px_5px_0_-1px_var(--raised),5px_5px_0_0_var(--faint),0_16px_32px_rgb(0_0_0/0.55)]");
+      }
       const cover = document.createElement("div");
       cover.className = "fixed inset-0 z-40 cursor-grabbing";
       cover.addEventListener("wheel", onWheel, { passive: true });

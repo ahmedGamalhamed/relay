@@ -20,6 +20,7 @@
   --color-bg: var(--bg);
   --color-surface: var(--surface);
   --color-raised: var(--raised);
+  --color-chosen: var(--chosen);
   --color-line: var(--line);
   --color-fg: var(--fg);
   --color-muted: var(--muted);
@@ -43,6 +44,7 @@
   --bg: #0a0a0b;
   --surface: #111113;
   --raised: #19191c;
+  --chosen: #202024;
   --line: rgb(255 255 255 / 0.09);
   --fg: #f4f4f5;
   --muted: #a0a0a9;

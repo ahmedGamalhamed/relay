@@ -2,12 +2,14 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type RefObject } from "react";
 import { columnOn, type BoardColumn } from "../logic";
 import type { Card } from "../types";
-import type { MenuPage } from "./CardMenu";
+import type { List as Choice, MenuPage } from "./CardMenu";
 import { boardAction, closesTicket, keysAreTaken, type Action } from "./keys";
 import type { Anchor } from "./Menu";
 import { keyMove, type List } from "./moves";
 import { cardAt, type useCardFocus } from "./useCardFocus";
+import { actsOn } from "./selection";
 import type { useKeyRun } from "./useKeyRun";
+import type { useSelection } from "./useSelection";
 
 type Options = Pick<ReturnType<typeof useKeyRun>, "go" | "endNow"> & Pick<ReturnType<typeof useCardFocus>, "follow" | "goTo"> & {
   root: RefObject<HTMLElement | null>;
@@ -21,28 +23,42 @@ type Options = Pick<ReturnType<typeof useKeyRun>, "go" | "endNow"> & Pick<Return
   whole: Map<string, string[]>;
   hasOrder: (columnId: string) => boolean;
   isDragging: boolean;
+  selection: Pick<ReturnType<typeof useSelection>, "ids" | "select" | "clear">;
   onBusy: (busy: boolean) => void;
   /** Closes the ticket beside the board, if one is open. */
   closeTicket: (() => void) | null;
 };
 
-export function useCardActions({ root, columns, cards, listsAround, nextTo, whole, hasOrder, isDragging, onBusy, closeTicket, go, endNow, follow, goTo }: Options) {
-  const [menu, setMenu] = useState<{ id: string; start: MenuPage; at: Anchor } | null>(null);
-  const openMenu = useCallback((id: string, start: MenuPage, at: Anchor) => {
-    endNow();
+/** `ids` are the tickets it was opened for. Focus goes back to the card with this `id`, or to the button it was opened with. */
+type Open = { ids: string[]; isSelection: boolean; id: string | null; button?: HTMLElement; start: MenuPage; at: Anchor };
+
+export function useCardActions({ root, columns, cards, listsAround, nextTo, whole, hasOrder, isDragging, selection, onBusy, closeTicket, go, endNow, follow, goTo }: Options) {
+  const [menu, setMenu] = useState<Open | null>(null);
+  const chosen = useRef(selection.ids);
+  chosen.current = selection.ids;
+  const openFor = useCallback((next: Open) => {
     onBusy(true);
-    setMenu({ id, start, at });
+    setMenu(next);
   }, [onBusy]);
+  /** `byKey`: with some selected, a key is for those, also on another card. */
+  const openMenu = useCallback((id: string, start: MenuPage, at: Anchor, byKey = false) => {
+    endNow();
+    const now = chosen.current;
+    openFor({ ids: byKey && now.length ? now : actsOn(now, id), isSelection: now.length > 0 && (byKey || now.includes(id)), id, start, at });
+  }, [openFor]);
   const closeMenu = () => {
     onBusy(false);
     setMenu(null);
-    if (menu) follow(menu.id);
+    if (menu?.id) follow(menu.id);
+    menu?.button?.focus();
   };
   const onMenu = useCallback((id: string, button: HTMLElement) => openMenu(id, "all", button.getBoundingClientRect()), [openMenu]);
-  const card = menu && cards.find(({ id }) => id === menu.id);
-  const column = card && columnOn(card, columns);
+  const cardsOf = menu?.ids.flatMap((id) => {
+    const card = cards.find((one) => one.id === id);
+    return card && columnOn(card, columns) ? [card] : [];
+  });
   useEffect(() => {
-    if (menu && !column) closeMenu(); // The ticket left the board.
+    if (cardsOf && !cardsOf.length) closeMenu(); // They left the board.
   });
   function onContextMenu(event: MouseEvent) {
     const target = event.target as Element;
@@ -62,9 +78,10 @@ export function useCardActions({ root, columns, cards, listsAround, nextTo, whol
     if (event.defaultPrevented || isDragging || menu) return;
     const action = boardAction(event);
     // Not while the key is held, as it can have closed a dialog, nor for a word that is still being composed.
-    if (action === "close" && closeTicket && !event.repeat && !event.isComposing && closesTicket(event.target)) {
+    const close = selection.ids.length ? selection.clear : closeTicket;
+    if (action === "close" && close && !event.repeat && !event.isComposing && closesTicket(event.target)) {
       event.preventDefault();
-      return closeTicket();
+      return close();
     }
     if (keysAreTaken(event.target)) return;
     if (action === "help") {
@@ -77,14 +94,20 @@ export function useCardActions({ root, columns, cards, listsAround, nextTo, whol
     if (!action || !card) return;
     if (action === "column" || action === "assignee" || action === "priority") {
       event.preventDefault();
-      if (!event.repeat) openMenu(id, action, target.getBoundingClientRect());
+      if (!event.repeat) openMenu(id, action, target.getBoundingClientRect(), true);
+    } else if (action === "select" || action === "selectTo") {
+      event.preventDefault();
+      if (!event.repeat) selection.select(id, action === "selectTo");
     } else if (action.startsWith("move")) {
       event.preventDefault();
-      const columnId = columnOn(card, columns)!.id;
-      const spot = keyMove(action, id, { shown: listsAround(card), whole: whole.get(columnId) ?? [], ordered: hasOrder(columnId) });
+      const isSelection = selection.ids.length > 0;
+      const ids = isSelection ? selection.ids : [id];
+      const first = ids.includes(id) ? card : cards.find((one) => one.id === ids[0])!;
+      const columnId = columnOn(first, columns)!.id;
+      const spot = keyMove(action, first.id, { shown: listsAround(first), whole: whole.get(columnId) ?? [], ordered: hasOrder(columnId), ids });
       if (!spot) return;
       onBusy(true);
-      go({ id, ...spot });
+      go({ id: first.id, ids, isSelection, ...spot });
     } else if (action === "up" || action === "down" || action === "left" || action === "right") {
       event.preventDefault();
       goTo(nextTo(id, action));
@@ -97,8 +120,13 @@ export function useCardActions({ root, columns, cards, listsAround, nextTo, whol
   }, []);
 
   return {
-    /** The open menu, with the card it is for. */
-    menu: menu && card && column ? { ...menu, card, column } : null,
+    /** The open menu, with the cards it is for. */
+    menu: menu && cardsOf?.length ? { ...menu, cards: cardsOf } : null,
+    /** Opens one of its lists for the selected cards, from a button for that. */
+    openList: (list: Choice, button: HTMLElement) => {
+      const { left, top, bottom } = button.getBoundingClientRect();
+      openFor({ ids: selection.ids, isSelection: true, id: null, button, start: list, at: { left, top, bottom } });
+    },
     /** Always the same function, so that a card isn't drawn again for it. */
     onMenu,
     closeMenu,

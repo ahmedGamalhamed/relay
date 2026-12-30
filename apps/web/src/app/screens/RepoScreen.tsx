@@ -125,7 +125,7 @@ function Tickets({ repo, isBoard, asList, onLayout, busy, onBusy, onSaving, besi
         <DisplayMenu display={display} shared={shared} onRepo />
         <Button className={`ml-auto ${touch}`} onClick={() => setAdding(board.columns.find(({ status }) => status === "backlog")!)}>Add work</Button>
       </FilterBar>
-      <Board {...rest} board={board} onClear={filter.clear} display={display} teamId={shared ? me.teams[0]?.id : undefined} onBusy={onBusy} onAdd={setAdding} beside={beside} />
+      <Board {...rest} board={board} onClear={filter.clear} display={display} teamId={shared ? me.teams[0]?.id : undefined} isBusy={busy} onBusy={onBusy} onAdd={setAdding} beside={beside} />
       <AskFirst question={question} />
       {adding && <CaptureDialog adding repoId={repo.id} column={adding} given={fromFilter(filter.filter)} onClose={() => setAdding(null)} />}
     </>
