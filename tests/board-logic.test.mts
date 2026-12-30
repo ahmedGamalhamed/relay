@@ -2,20 +2,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { atLeast, countLeft, foundTotal, leftBy, movedSince, totalOf, withClosed, withList, withMore } from "../apps/web/src/app/board/closed.ts";
-import { dropAt, scrollSpeed } from "../apps/web/src/app/board/drop.ts";
+import { dropAt, heldStill, scrollSpeed } from "../apps/web/src/app/board/drop.ts";
 import { chips, filterAt, fromFilter, fromIssuesTab, fromListTab, matches, queryOf, readFilter, toggled, writeFilter } from "../apps/web/src/app/board/filters.ts";
 import { boardAction, findTyped, isUndo, nextFocus, stillThere, type Action } from "../apps/web/src/app/board/keys.ts";
-import { askedAbout, askWords, keyMove, movedByKey, whereWords } from "../apps/web/src/app/board/moves.ts";
+import { askedAbout, askWords, keyMove, meantByKey, movedByKey, whereWords } from "../apps/web/src/app/board/moves.ts";
 import { cardClick, hasRoom, isCalled, isUnderneath, isUnderneathAsIs, openedOn, withTicket } from "../apps/web/src/app/board/open-ticket.ts";
 import { neighbours, sharedOrder, sortCards, staysPut } from "../apps/web/src/app/board/order.ts";
 import { notMoved, settled, withPending, type Pending } from "../apps/web/src/app/board/pending.ts";
 import { firstPrefs, forgetPrefs, keepPrefs, orderNames, prefsPage, readPrefs, type Prefs } from "../apps/web/src/app/board/prefs.ts";
-import { dropChange, inRows, movedWords, rowChange, rowsOf } from "../apps/web/src/app/board/rows.ts";
+import { dropChange, inRows, movedWords, rowChange, rowsOf, standIn } from "../apps/web/src/app/board/rows.ts";
 import { actsOn, clickSelects, keepShown, putBack, without, MOST, NO_SELECTION, selectTo, toggle, type Selection } from "../apps/web/src/app/board/selection.ts";
-import { keepSpot, spotAt } from "../apps/web/src/app/board/spots.ts";
+import { keepSpot, spotAt, spotOf } from "../apps/web/src/app/board/spots.ts";
 import { draftOf, forgetDrafts, onDraft } from "../apps/web/src/app/drafts.ts";
 import { agoInWords, boardError, cardName, initials, opensCapture, repoWarning, stateWords } from "../apps/web/src/app/logic.ts";
-import { firstColumn, tabAt } from "../apps/web/src/app/board/tabs.ts";
+import { firstColumn, startTab, tabAt } from "../apps/web/src/app/board/tabs.ts";
 import { samsTeams } from "./support/teams.mts";
 
 const MINUTE = 60_000;
@@ -1261,6 +1261,58 @@ test("a phone starts on the column it remembers, else on Active, else on the fir
   assert.equal(firstColumn([], []), "");
   const two = [...columns, { id: "col_review", name: "In review", status: "active", hidden: false }] as any[];
   assert.equal(firstColumn(two, [card("c", { status: "active", columnId: "col_review" })]), "col_review", "the one of them that has some");
+});
+
+test("with a filter a phone starts on a column that shows something, and stays there once it does", () => {
+  const list = (status: string, many: number, hidden = false) => ({ column: { id: `col_${status}`, name: status, status, hidden } as any, cards: Array.from({ length: many }, (_, i) => card(`${status}${i}`, { status, columnId: `col_${status}` })) });
+  const tabs = [list("backlog", 0), list("next", 2), list("active", 0), list("released", 0), list("blocked", 0, true)];
+  const start = (over: object) => startTab({ tabs, isFiltered: true, ...over });
+  assert.deepEqual(start({}), { id: "col_next", isSettled: true });
+  assert.deepEqual(start({ remembered: "col_active" }), { id: "col_next", isSettled: true }, "the filter leaves nothing of it");
+  assert.deepEqual(start({ remembered: "col_active", isFiltered: false }), { id: "col_active", isSettled: true });
+  assert.deepEqual(start({ kept: "col_backlog" }), { id: "col_next", isSettled: true });
+  assert.deepEqual(start({ kept: "col_backlog", isFiltered: false }), { id: "col_backlog", isSettled: true }, "back from a ticket");
+  assert.deepEqual(start({ kept: "col_released" }), { id: "col_released", isSettled: true }, "its tickets can still be on their way");
+  assert.deepEqual(start({ inUse: "col_blocked", kept: "col_next" }), { id: "col_blocked", isSettled: true }, "what is done there goes on, whatever the filter leaves");
+  assert.deepEqual(start({ inUse: "col_gone" }), { id: "col_next", isSettled: true });
+  assert.deepEqual(start({ tabs: tabs.map(({ column }) => ({ column, cards: [] })) }), { id: "col_backlog", isSettled: false }, "until something comes");
+});
+
+test("a card that goes back holds nothing still, and one that lands holds its list, or a phone's page", () => {
+  const [place, list, page] = [{}, {}, {}];
+  assert.equal(heldStill(null, undefined, page), null, "let go in place, or cancelled, on a phone");
+  assert.equal(heldStill(null, undefined, null), null);
+  assert.equal(heldStill(place, undefined, page), page);
+  assert.equal(heldStill(place, list, null), list);
+  assert.equal(heldStill(place, undefined, null), null, "the name of a hidden column");
+});
+
+test("while tickets are on their way by key, the key is for them, whichever card has focus", () => {
+  const run = { id: "a", ids: ["a"], lasts: true, columnId: "active" };
+  assert.deepEqual(meantByKey(run, "b", []), { id: "a", ids: ["a"] }, "a phone doesn't show the column that it went to, so the next card has focus");
+  assert.deepEqual(meantByKey(run, null, []), { id: "a", ids: ["a"] }, "or none has, when it was the last one");
+  assert.deepEqual(meantByKey(null, "b", []), { id: "b", ids: ["b"] });
+  assert.deepEqual(meantByKey(null, "b", ["c", "b"]), { id: "b", ids: ["c", "b"] });
+  assert.deepEqual(meantByKey(null, "b", ["c", "d"]), { id: "c", ids: ["c", "d"] }, "the selected ones, also from another card");
+  assert.equal(meantByKey(null, null, ["c"]), null);
+});
+
+test("what stands for a card that isn't drawn: its row, its hidden column, and on a phone nothing", () => {
+  const columns = [{ id: "col_next", name: "Next", status: "next", hidden: false }, { id: "col_blocked", name: "Blocked", status: "blocked", hidden: true }] as any[];
+  const next = card("a", { status: "next", columnId: "col_next", assigneeId: "u1" });
+  const on = { columns, shown: ["col_next"], by: "person" as const, isAlone: false };
+  assert.deepEqual(standIn(next, on), { row: "person:u1" });
+  assert.deepEqual(standIn({ ...next, status: "blocked", columnId: "col_blocked" }, on), { column: "col_blocked" });
+  assert.equal(standIn(next, { ...on, isAlone: true }), null, "the person stays in their column");
+  assert.equal(standIn(undefined, on), null);
+});
+
+test("a place has the column of a phone, and what was drawn also where the page scrolls", () => {
+  const at = { left: 0, top: 0, down: 0, rows: 0, opened: [], lists: [["next", 0, 40], ["built", 0, 0]] as [string, number, number][] };
+  assert.deepEqual(spotOf(at), { left: 0, top: 0, opened: [], columns: {} }, "nothing was scrolled");
+  assert.deepEqual(spotOf({ ...at, top: 900.4, column: "next" }), { left: 0, top: 900, opened: [], column: "next", columns: { next: [0, 40] } });
+  assert.deepEqual(spotOf({ ...at, lists: [["next", 300, 20], ["built", 0, 15]] }), { left: 0, top: 0, opened: [], columns: { next: [300, 20] } });
+  assert.deepEqual(spotOf({ ...at, down: 500, rows: 3 }).rows, 3);
 });
 
 test("arrows go round the tabs, and Home and End to their ends", () => {

@@ -10,6 +10,19 @@ import { neighbours, staysPut } from "./order.ts";
 export type List = { column: BoardColumn; cards: Card[]; row?: string };
 /** Without `at`, the top of a column that it comes to. */
 export type Spot = { columnId: string; at?: Neighbours };
+/**
+ * A move by key that isn't saved yet. `ids` are all that go with the card, in the shared order. `lasts`: it goes on until Alt
+ * or Shift comes up, and not only the arrow.
+ */
+export type Run = Spot & { id: string; ids: string[]; lasts: boolean };
+
+/** Which tickets a move key is for, and the one of them that it starts from. Those on their way come first: focus can be on another card by then. */
+export function meantByKey(run: Pick<Run, "id" | "ids"> | null, focused: string | null, selected: string[]): Pick<Run, "id" | "ids"> | null {
+  if (run) return { id: run.id, ids: run.ids };
+  if (focused === null) return null;
+  const ids = selected.length ? selected : [focused];
+  return { id: ids.includes(focused) ? focused : ids[0], ids };
+}
 
 /** Whether a column has the same order with these tickets there. */
 function isAsBefore(whole: string[], ids: string[], { after, before }: Neighbours) {

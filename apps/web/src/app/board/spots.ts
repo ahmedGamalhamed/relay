@@ -20,6 +20,13 @@ export type Spot = {
   columns: Record<string, [top: number, drawn: number]>;
 };
 
+/** From what was measured. `lists`: by column or cell, how far it was scrolled and how many cards it had drawn. */
+export function spotOf({ left, down, top, rows, lists, opened, column }: Pick<Spot, "opened" | "column"> & { left: number; down: number; top: number; rows: number; lists: [id: string, top: number, drawn: number][] }): Spot {
+  const isScrolled = Math.round(down) > 0 || top > 0; // As a whole, or with the page. Then all that was drawn above has to be there again.
+  const columns = Object.fromEntries(lists.flatMap(([id, top, drawn]) => (top || (isScrolled && drawn) ? [[id, [Math.round(top), drawn] as [number, number]]] : [])));
+  return { left: Math.round(left), top: Math.round(top), opened, columns, ...(column && { column }), ...(Math.round(down) > 0 && { down: Math.round(down), rows }) };
+}
+
 /** The newest first. A browser can refuse storage, and then there are none. */
 function read(): [address: string, spot: Spot][] {
   try {

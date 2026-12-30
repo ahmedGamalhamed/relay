@@ -45,7 +45,7 @@ export function ColumnHead({ column, many, heads: { onAdd, onMenu, pageOf }, sta
     <div className={`flex items-center ${hasTab ? "pb-1" : "py-1 pr-1 pl-3.5"}`}>
       {!hasTab && <h2 className="mr-auto flex min-w-0 items-baseline gap-2 font-medium"><Status status={column.status} label={column.name} /><span className="shrink-0 text-[13px] font-normal text-faint">{many}</span></h2>}
       {hasTab && isOpen && (
-        <button type="button" data-add="" onClick={() => onAdd(column)} className="flex min-h-11 flex-1 cursor-pointer items-center gap-2 rounded-lg px-3 text-left text-sm text-muted transition-colors hover:bg-raised hover:text-fg focus-visible:-outline-offset-2">
+        <button type="button" data-add={column.id} onClick={() => onAdd(column)} className="flex min-h-11 flex-1 cursor-pointer items-center gap-2 rounded-lg px-3 text-left text-sm text-muted transition-colors hover:bg-raised hover:text-fg focus-visible:-outline-offset-2">
           <Plus aria-hidden className="size-4" />Add a ticket
         </button>
       )}
@@ -65,7 +65,7 @@ export function ColumnHead({ column, many, heads: { onAdd, onMenu, pageOf }, sta
         </button>
       )}
       {!hasTab && isOpen && (
-        <button type="button" data-add="" aria-label={`Add a ticket to ${column.name}`} title={`Add a ticket to ${column.name}`} onClick={() => onAdd(column)} className={tool}>
+        <button type="button" data-add={column.id} aria-label={`Add a ticket to ${column.name}`} title={`Add a ticket to ${column.name}`} onClick={() => onAdd(column)} className={tool}>
           <Plus aria-hidden className="size-4" />
         </button>
       )}

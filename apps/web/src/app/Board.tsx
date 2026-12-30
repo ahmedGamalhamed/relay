@@ -17,11 +17,11 @@ import { boxOf, dropShown } from "./board/new-tickets";
 import { newlyOpened } from "./board/open-ticket";
 import { sharedOrder, sortCards } from "./board/order";
 import { withPending, type Refused } from "./board/pending";
-import { dropChange, inRows, movedWords, rowChange, rowId, rowKey } from "./board/rows";
+import { dropChange, inRows, movedWords, rowChange, rowId, rowKey, standIn } from "./board/rows";
 import { SelectionBar } from "./board/SelectionBar";
 import { actsOn, MOST } from "./board/selection";
 import { idText, marksIn, type Faces } from "./board/Stack";
-import { firstColumn } from "./board/tabs";
+import { startTab } from "./board/tabs";
 import { TicketPanel } from "./board/TicketPanel";
 import { ListColumn } from "./board/TicketList";
 import { useAdding } from "./board/useAdding";
@@ -99,7 +99,7 @@ export const Board = memo(function Board({ board, closed, passes, left, filter, 
   const ordered = shared && order === "shared";
   const hasOrder = (columnId: string) => ordered && !closed[columnId];
 
-  const { run, go, endNow } = useKeyRun((run) => {
+  const { run, runNow, go, endNow } = useKeyRun((run) => {
     onBusy(false);
     const moving = cardsOf(movedByKey(run, board.cards, columns));
     const list = lists.find(({ column }) => column.id === run.columnId);
@@ -171,19 +171,17 @@ export const Board = memo(function Board({ board, closed, passes, left, filter, 
   // tickets come later than the others.
   const tabs = useMemo(() => (isAlone ? [...lists.filter(({ column }) => !column.hidden), ...hidden] : []), [lists, isAlone]);
   const [tab, setTab] = useState<{ id: string; isSettled: boolean } | null>(null);
-  const showsIn = (id: string | null | undefined) => left === null || Boolean(tabs.find(({ column }) => column.id === id)?.cards.length);
-  function startTab() {
-    // An address with a filter starts on a column that shows something. What matches in a closed one can still be on its way.
-    const kept = tabs.find(({ column }) => column.id === spot.start?.column)?.column;
-    const isKept = kept && (showsIn(kept.id) || kept.status === "released" || kept.status === "dropped");
-    // From a wider window, where something can be typed, or from a ticket.
-    const back = tab ? undefined : (columnInUse() ?? columnAround(root.current?.querySelector("[data-adding]")) ?? (isKept ? kept.id : undefined));
-    if (back && tabs.some(({ column }) => column.id === back)) return { id: back, isSettled: true };
-    const id = firstColumn(tabs.map(({ column }) => column), tabs.flatMap(({ cards }) => cards), showsIn(remembered) ? remembered : undefined);
-    return { id, isSettled: showsIn(id) };
-  }
+  const showsIn = (id: string) => left === null || Boolean(tabs.find(({ column }) => column.id === id)?.cards.length);
+  const start = () =>
+    startTab({
+      tabs,
+      isFiltered: left !== null,
+      // Only from a wider window, where something can be typed, or from a ticket. Not after that.
+      ...(!tab && { inUse: columnInUse() ?? columnAround(root.current?.querySelector("[data-adding]")) ?? undefined, kept: spot.start?.column }),
+      remembered,
+    });
   const isThere = tabs.some(({ column }) => column.id === tab?.id);
-  const nowTab = !isAlone ? null : tab && isThere && (tab.isSettled || showsIn(tab.id)) ? tab : startTab();
+  const nowTab = !isAlone ? null : tab && isThere && (tab.isSettled || showsIn(tab.id)) ? tab : start();
   if (nowTab?.id !== tab?.id || nowTab?.isSettled !== tab?.isSettled) setTab(nowTab);
   const alone = tabs.find(({ column }) => column.id === nowTab?.id);
   /** The columns that are drawn. */
@@ -237,11 +235,8 @@ export const Board = memo(function Board({ board, closed, passes, left, filter, 
     root,
     columns: stacks,
     standsFor: (id) => {
-      const card = cards.find((one) => one.id === id);
-      const its = card && columnOn(card, columns);
-      if (!its || isAlone) return null; // On a phone the person stays in their column.
-      const isShown = shown.some(({ column }) => column === its);
-      return isShown ? `[data-row-name="${CSS.escape(rowId(by, rowKey(card, by)))}"]` : `button[data-drop="${CSS.escape(its.id)}"]`;
+      const its = standIn(cards.find((one) => one.id === id), { columns, shown: shown.map(({ column }) => column.id), by, isAlone });
+      return its && ("row" in its ? `[data-row-name="${CSS.escape(its.row)}"]` : `button[data-drop="${CSS.escape(its.column)}"]`);
     },
     isMoving: run !== null,
   });
@@ -265,10 +260,12 @@ export const Board = memo(function Board({ board, closed, passes, left, filter, 
     whole: all,
     inOrder,
     hasOrder,
+    isAlone,
     isDragging: lifted !== null,
     selection,
     onBusy,
     closeTicket: ticket === null ? null : close,
+    runNow,
     go,
     endNow,
     follow,

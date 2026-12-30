@@ -36,3 +36,6 @@ export function scrollSpeed(position: number, start: number, end: number): numbe
   const into = (distance: number) => Math.min(Math.max((edge - distance) / edge, 0), 1) * FASTEST;
   return into(end - position) - into(position - start);
 }
+
+/** What must not scroll by itself while a card lands in `place`: its list, or on a phone the page. Nothing for a card that goes back. */
+export const heldStill = <T>(place: object | null, list: T | null | undefined, page: T | null): T | null => (place ? (list ?? page) : null);

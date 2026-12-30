@@ -131,3 +131,10 @@ export function movedWords(name: string, to: string | null, row?: { by: By; key:
   }[by];
   return to === null ? `${alone}.` : `Moved ${name} to ${to} and ${also}.`;
 }
+
+/** What takes focus for a card that isn't drawn: the name of its collapsed row, by `rowId`, or of its hidden column. `shown` are ids of columns. */
+export function standIn(card: Card | undefined, { columns, shown, by, isAlone }: { columns: BoardColumn[]; shown: string[]; by: By; isAlone: boolean }): { row: string } | { column: string } | null {
+  const its = card && columnOn(card, columns);
+  if (!its || isAlone) return null; // On a phone the person stays in their column.
+  return shown.includes(its.id) ? { row: rowId(by, rowKey(card, by)) } : { column: its.id };
+}

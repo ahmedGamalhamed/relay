@@ -2,7 +2,7 @@
 // doesn't know, so moving it draws nothing else again.
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { dropAt, scrollSpeed, type Box, type ColumnBox, type Target } from "./drop";
+import { dropAt, heldStill, scrollSpeed, type Box, type ColumnBox, type Target } from "./drop";
 
 /** How far a mouse goes before it is a drag, and how long a finger stays, within how much, before it lifts the card. */
 const START = 5;
@@ -247,7 +247,8 @@ export function useDrag(options: Options) {
       const from = spot(by);
       // Else the browser can scroll the list to hold the next card where it was, and the dropped one goes out of view.
       const place = to && placeOf(to);
-      const list = (scrollsFor(place) ?? (root.querySelector("[data-tabs]") && document.documentElement)) as HTMLElement | undefined; // With tabs the page scrolls.
+      const page = root.querySelector("[data-tabs]") && document.documentElement; // With tabs the page scrolls.
+      const list = heldStill(place, scrollsFor(place) as HTMLElement | undefined, page);
       if (list) list.style.overflowAnchor = "none";
       const top = place?.getBoundingClientRect().top;
       flushSync(() => {

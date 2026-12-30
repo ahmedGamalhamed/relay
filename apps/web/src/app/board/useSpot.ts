@@ -2,7 +2,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useLocation, useNavigationType } from "react-router";
 import { withTicket } from "./open-ticket";
-import { keepSpot, spotAt, type Spot } from "./spots";
+import { keepSpot, spotAt, spotOf } from "./spots";
 
 /** The place to start from, or null on a board that wasn't come back to. */
 export function useSpot() {
@@ -31,13 +31,10 @@ export function useKeptSpot(root: RefObject<HTMLElement | null>, { address, star
       window.scrollTo({ top: start.top, behavior: "instant" });
     }
     const keep = () => {
-      const scroller = scrollerNow();
-      const down = Math.round(scroller.scrollTop);
-      const lists = Array.from(board.querySelectorAll<HTMLElement>("[data-list]"), (list) => [list.dataset.list!, Math.round(list.scrollTop), list.querySelectorAll("[data-card]").length] as const);
-      const columns: Spot["columns"] = Object.fromEntries(lists.filter(([, top, drawn]) => top || ((down || scrollY) && drawn)).map(([id, top, drawn]) => [id, [top, drawn]]));
-      const rows = board.querySelectorAll("[data-band]").length;
+      const { scrollLeft: left, scrollTop: down } = scrollerNow();
+      const lists = Array.from(board.querySelectorAll<HTMLElement>("[data-list]"), (list): [string, number, number] => [list.dataset.list!, list.scrollTop, list.querySelectorAll("[data-card]").length]);
       const { address, opened, column } = now.current;
-      keepSpot(address, { left: Math.round(scroller.scrollLeft), top: Math.round(scrollY), opened, columns, ...(column && { column }), ...(down && { down, rows }) });
+      keepSpot(address, spotOf({ left, down, top: scrollY, rows: board.querySelectorAll("[data-band]").length, lists, opened, column }));
     };
     window.addEventListener("pagehide", keep);
     return () => {

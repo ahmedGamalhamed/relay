@@ -29,7 +29,7 @@ export function QuickAdd(props: Props) {
   return now.isOpen || tickets.length ? <Adding key={name} {...props} name={name} now={now} tickets={tickets} /> : null;
 }
 
-const button = "min-h-8 max-md:min-h-11 any-pointer-coarse:min-h-11";
+const buttonSize = "min-h-8 max-md:min-h-11 any-pointer-coarse:min-h-11";
 
 function Adding({ columnId, adds, isInRow = false, className = "", name, now, tickets }: Props & { name: string; now: Box; tickets: NewTicket[] }) {
   const { isOpen, title, row, turn } = now;
@@ -60,30 +60,33 @@ function Adding({ columnId, adds, isInRow = false, className = "", name, now, ti
   }, [turn]);
 
   /** What had focus is gone, and the next thing here takes it, or else the button that opens this. */
-  function passFocus(around: Element | null) {
-    const next = field.current ?? root.current?.querySelector<HTMLElement>("input") ?? around?.querySelector<HTMLElement>("[data-add]");
+  function passFocus(opener: HTMLElement | null | undefined) {
+    const next = field.current ?? root.current?.querySelector<HTMLElement>("input") ?? opener;
     next?.focus({ preventScroll: true });
   }
-  const around = () => root.current!.closest("[data-drop]") ?? root.current!.closest("[data-column]");
+  /** The button of its cell, or the one in the column's head: above all rows, the box isn't in one place with that. */
+  const opener = () =>
+    (root.current!.closest("[data-drop]") ?? root.current!.closest("[data-column]"))?.querySelector<HTMLElement>("[data-add]") ??
+    root.current!.closest("[data-scroller]")?.querySelector<HTMLElement>(`[data-add="${CSS.escape(columnId)}"]`);
   function end() {
-    const [page, place] = [pageNow(), around()];
+    const [page, button] = [pageNow(), opener()];
     let typed = "";
     flushSync(() => (typed = box.close()));
     if (typed) say(inPlace({ text: `Discarded ${inQuotes(typed)}.`, undo: () => box.restore(typed, page) }));
-    passFocus(place);
+    passFocus(button);
   }
   function discard(key: number) {
-    const place = around();
+    const button = opener();
     let gone: NewTicket | undefined;
     flushSync(() => (gone = box.discard(key)));
     if (gone?.title.trim()) say(inPlace({ text: `Discarded ${inQuotes(gone.title)}.`, undo: () => box.putBack(gone!) }));
-    passFocus(place);
+    passFocus(button);
   }
   function again(event: FormEvent, key: number) {
     event.preventDefault();
-    const place = around();
+    const button = opener();
     flushSync(() => box.again(key, pageNow()));
-    passFocus(place);
+    passFocus(button);
   }
   function add(event: FormEvent) {
     event.preventDefault();
@@ -134,8 +137,8 @@ function Adding({ columnId, adds, isInRow = false, className = "", name, now, ti
           />
           <div className="flex items-center gap-1">
             <p className="mr-auto min-w-0 truncate px-1 text-xs text-muted" title={words}>{words}</p>
-            <Button kind="quiet" className={`border-transparent text-muted ${button}`} onClick={end}>Cancel</Button>
-            <Button type="submit" aria-disabled={!title.trim()} className={`${button} ${dimmed}`}>Add</Button>
+            <Button kind="quiet" className={`border-transparent text-muted ${buttonSize}`} onClick={end}>Cancel</Button>
+            <Button type="submit" aria-disabled={!title.trim()} className={`${buttonSize} ${dimmed}`}>Add</Button>
           </div>
         </form>
       )}
@@ -154,8 +157,8 @@ function Adding({ columnId, adds, isInRow = false, className = "", name, now, ti
           />
           {why && <p role="alert" className="px-1 text-[13px] wrap-anywhere text-bad">{why}</p>}
           <div className="flex items-center justify-end gap-1">
-            <Button kind="quiet" className={`border-transparent text-muted ${button}`} onClick={() => discard(key)}>Discard</Button>
-            <Button kind="quiet" type="submit" aria-disabled={!title.trim()} className={`${button} ${dimmed}`}>Try again</Button>
+            <Button kind="quiet" className={`border-transparent text-muted ${buttonSize}`} onClick={() => discard(key)}>Discard</Button>
+            <Button kind="quiet" type="submit" aria-disabled={!title.trim()} className={`${buttonSize} ${dimmed}`}>Try again</Button>
           </div>
         </form>
       ) : (

@@ -5,13 +5,13 @@ import type { Card } from "../types";
 import type { List as Choice, MenuPage } from "./CardMenu";
 import { boardAction, closesTicket, keysAreTaken, type Action } from "./keys";
 import type { Anchor } from "./Menu";
-import { keyMove, type List } from "./moves";
+import { keyMove, meantByKey, type List } from "./moves";
 import { cardAt, type useCardFocus } from "./useCardFocus";
 import { actsOn } from "./selection";
 import type { useKeyRun } from "./useKeyRun";
 import type { useSelection } from "./useSelection";
 
-type Options = Pick<ReturnType<typeof useKeyRun>, "go" | "endNow"> & Pick<ReturnType<typeof useCardFocus>, "follow" | "goTo"> & {
+type Options = Pick<ReturnType<typeof useKeyRun>, "runNow" | "go" | "endNow"> & Pick<ReturnType<typeof useCardFocus>, "follow" | "goTo"> & {
   root: RefObject<HTMLElement | null>;
   columns: BoardColumn[];
   cards: Card[];
@@ -24,6 +24,8 @@ type Options = Pick<ReturnType<typeof useKeyRun>, "go" | "endNow"> & Pick<Return
   hasOrder: (columnId: string) => boolean;
   /** These tickets as they go to a new place. */
   inOrder: (ids: string[]) => string[];
+  /** One column at a time: a card that goes to another one isn't on the screen any more. */
+  isAlone: boolean;
   isDragging: boolean;
   selection: Pick<ReturnType<typeof useSelection>, "ids" | "select" | "clear">;
   onBusy: (busy: boolean) => void;
@@ -34,7 +36,7 @@ type Options = Pick<ReturnType<typeof useKeyRun>, "go" | "endNow"> & Pick<Return
 /** `ids` are the tickets it was opened for. Focus goes back to the card with this `id`, or to the button it was opened with. */
 type Open = { ids: string[]; isSelection: boolean; id: string | null; button?: HTMLElement; start: MenuPage; at: Anchor };
 
-export function useCardActions({ root, columns, cards, listsAround, nextTo, whole, inOrder, hasOrder, isDragging, selection, onBusy, closeTicket, go, endNow, follow, goTo }: Options) {
+export function useCardActions({ root, columns, cards, listsAround, nextTo, whole, inOrder, hasOrder, isAlone, isDragging, selection, onBusy, closeTicket, runNow, go, endNow, follow, goTo }: Options) {
   const [menu, setMenu] = useState<Open | null>(null);
   const chosen = useRef(selection.ids);
   chosen.current = selection.ids;
@@ -93,6 +95,18 @@ export function useCardActions({ root, columns, cards, listsAround, nextTo, whol
     const target = event.target as HTMLElement;
     const id = root.current?.contains(target) && target.dataset?.card;
     const card = id && cards.find((one) => one.id === id);
+    if (action?.startsWith("move")) {
+      const meant = meantByKey(runNow(), card ? id : null, selection.ids);
+      const first = meant && cards.find((one) => one.id === meant.id);
+      const column = first && columnOn(first, columns);
+      if (!column) return;
+      event.preventDefault();
+      const ids = inOrder(meant.ids);
+      const spot = keyMove(action, first.id, { shown: listsAround(first), whole: whole.get(column.id) ?? [], ordered: hasOrder(column.id), ids });
+      if (!spot) return;
+      onBusy(true);
+      return go({ id: first.id, ids, lasts: isAlone || selection.ids.length > 0, ...spot });
+    }
     if (!action || !card) return;
     if (action === "column" || action === "assignee" || action === "priority") {
       event.preventDefault();
@@ -100,16 +114,6 @@ export function useCardActions({ root, columns, cards, listsAround, nextTo, whol
     } else if (action === "select" || action === "selectTo") {
       event.preventDefault();
       if (!event.repeat) selection.select(id, action === "selectTo");
-    } else if (action.startsWith("move")) {
-      event.preventDefault();
-      const isSelection = selection.ids.length > 0;
-      const ids = inOrder(isSelection ? selection.ids : [id]);
-      const first = ids.includes(id) ? card : cards.find((one) => one.id === selection.ids[0])!;
-      const columnId = columnOn(first, columns)!.id;
-      const spot = keyMove(action, first.id, { shown: listsAround(first), whole: whole.get(columnId) ?? [], ordered: hasOrder(columnId), ids });
-      if (!spot) return;
-      onBusy(true);
-      go({ id: first.id, ids, isSelection, ...spot });
     } else if (action === "up" || action === "down" || action === "left" || action === "right") {
       event.preventDefault();
       goTo(nextTo(id, action));
