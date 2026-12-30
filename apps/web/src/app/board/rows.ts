@@ -6,7 +6,7 @@ import type { Card } from "../types.ts";
 import type { Target } from "./drop.ts";
 import { choiceName, type Names } from "./filters.ts";
 import type { List } from "./moves.ts";
-import { toPlace } from "./order.ts";
+import { sharedOrder, toPlace } from "./order.ts";
 import type { Refused } from "./pending.ts";
 import type { Prefs } from "./prefs.ts";
 
@@ -78,6 +78,8 @@ function refusal(by: By, key: string | null, names: Names): string | null {
 export const takesTickets = (by: By, key: string | null, names: Names) => refusal(by, key, names) === null;
 
 type Around = {
+  /** All the board's cards, in the shared order. */
+  board: Card[];
   columns: BoardColumn[];
   /** The cards of the cell, or of the column, as they are shown. */
   cell: Card[];
@@ -91,19 +93,21 @@ type Around = {
 export type Drop = { ids: string[]; what: Omit<Change, "ids">; left: Refused[] };
 
 /**
- * What dropping cards at a target changes, or null when that is nothing, or isn't possible. They come in the order they
- * keep. Only what is different goes in it, and only the tickets that aren't there already. In a cell without other cards any
- * place looks the same: there they keep their place in their own column, and go to the top of another one.
+ * What dropping these cards at a target changes, or null when that is nothing, or isn't possible. They keep their shared
+ * order, whichever they are given in. Only what is different goes in it, and only the tickets that aren't there already. In a
+ * cell without other cards any place looks the same: there they keep their place in their own column, and go to the top of
+ * another one.
  */
-export function dropChange(cards: Card[], { columnId, row, index }: Target, { columns, cell, by, names, shared }: Around): Drop | null {
+export function dropChange(ids: string[], { columnId, row, index }: Target, { board, columns, cell, by, names, shared }: Around): Drop | null {
   const to = columns.find(({ id }) => id === columnId);
   if (!to) return null; // It went while the cards were on their way.
+  const cards = sharedOrder(ids, board, columns);
   const moves = (card: Card) => columnOn(card, columns) !== to;
   const turns = (card: Card) => row !== undefined && row !== rowKey(card, by);
   const why = row === undefined ? null : refusal(by, row, names);
   const left = why === null ? [] : cards.filter(turns).map(({ id, number, title }) => ({ id, number: number ?? title, why }));
   const going = why === null ? cards : cards.filter((card) => !turns(card));
-  const place = index === null ? null : toPlace(cell, index, going.map(({ id }) => id));
+  const place = index === null ? null : toPlace(cell, index, going.map(({ id }) => id), new Set(going.filter(moves).map(({ id }) => id)));
   const at = place?.at;
   const sent = at ? going.filter(({ id }) => place!.ids.includes(id)) : going.filter((card) => moves(card) || turns(card));
   if (!sent.length) return null;

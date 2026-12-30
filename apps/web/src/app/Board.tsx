@@ -16,7 +16,7 @@ import { nextFocus, type Action } from "./board/keys";
 import { movedByKey, whereWords, type List } from "./board/moves";
 import { boxOf, dropShown, holdsTitles } from "./board/new-tickets";
 import { newlyOpened } from "./board/open-ticket";
-import { sharedOrder, sortCards } from "./board/order";
+import { sortCards } from "./board/order";
 import { withPending, type Refused } from "./board/pending";
 import { dropChange, inRows, movedWords, rowChange, rowId, rowKey, standIn } from "./board/rows";
 import { SelectionBar } from "./board/SelectionBar";
@@ -116,8 +116,6 @@ export const Board = memo(function Board({ board, closed, passes, left, filter, 
   const cardsOf = (ids: string[]) => ids.flatMap((id) => byId.get(id) ?? []);
   /** The one that the person has hold of is first, as focus goes with it. */
   const firstOf = (id: string, some: Ticket[]) => [...some].sort((a, b) => Number(b.id === id) - Number(a.id === id));
-  /** These as they go to a new place, also in the middle of a move by key. */
-  const inOrder = (ids: string[]) => sharedOrder(ids, board.cards, columns);
   const lists = useMemo(
     () => inColumns(columns, cards.filter((card) => run?.ids.includes(card.id) || passes(card))).map(({ column, items }) => ({ column, cards: sortCards(items, closed[column.id] ? "updated" : order) })),
     [cards, passes, order],
@@ -222,7 +220,7 @@ export const Board = memo(function Board({ board, closed, passes, left, filter, 
   });
   function dropped(ids: string[], target: Target) {
     const list = listAt(target);
-    return list && dropChange(cardsOf(inOrder(ids)), target, { columns, cell: list.cards, by, names, shared });
+    return list && dropChange(ids, target, { board: board.cards, columns, cell: list.cards, by, names, shared });
   }
   useEffect(() => {
     const list = over && listAt(over);
@@ -257,11 +255,11 @@ export const Board = memo(function Board({ board, closed, passes, left, filter, 
   const { menu, openList, onMenu, closeMenu, onContextMenu, listsKeys, closeKeys } = useCardActions({
     root,
     columns,
+    board: board.cards,
     cards,
     listsAround: (card) => bands.find(({ key }) => key === rowKey(card, by))?.lists ?? (alone && !shown.includes(alone) ? [...shown, alone] : shown),
     nextTo: (id: string, action: Action) => nextFocus(stacks, id, action, grid),
     whole: all,
-    inOrder,
     hasOrder,
     isAlone,
     isDragging: lifted !== null,

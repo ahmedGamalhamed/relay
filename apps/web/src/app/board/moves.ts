@@ -4,7 +4,7 @@ import { columnOn, lostInRepo, type BoardColumn } from "../logic.ts";
 import type { Card } from "../types.ts";
 import type { Question } from "./changes.ts";
 import type { Action } from "./keys.ts";
-import { neighbours, staysPut } from "./order.ts";
+import { neighbours, sharedOrder, staysPut } from "./order.ts";
 
 /** A column with its cards as they are shown, or with rows on one of its cells, with the row's name. */
 export type List = { column: BoardColumn; cards: Card[]; row?: string };
@@ -24,6 +24,9 @@ export function meantByKey(run: Pick<Run, "id" | "ids"> | null, focused: string 
   return { id: ids.includes(focused) ? focused : ids[0], ids };
 }
 
+/** What `keyMove` looks at. */
+type Lists = { shown: List[]; whole: string[]; ordered: boolean };
+
 /** Whether a column has the same order with these tickets there. */
 function isAsBefore(whole: string[], ids: string[], { after, before }: Neighbours) {
   const rest = whole.filter((one) => !ids.includes(one));
@@ -36,7 +39,7 @@ function isAsBefore(whole: string[], ids: string[], { after, before }: Neighbour
  * that a filter hides. `ordered`: people set the order of that column. `ids` are all that go with the card, in the order they
  * keep: together, to its column or the one beside it, one place above the first of them that is there, or below the last.
  */
-export function keyMove(action: Action, id: string, { shown, whole, ordered, ids = [id] }: { shown: List[]; whole: string[]; ordered: boolean; ids?: string[] }): Spot | null {
+export function keyMove(action: Action, id: string, { shown, whole, ordered, ids = [id] }: Lists & { ids?: string[] }): Spot | null {
   const from = shown.findIndex(({ cards }) => cards.some((card) => card.id === id));
   if (from < 0) return null;
   if (action === "moveLeft" || action === "moveRight") {
@@ -60,6 +63,16 @@ export function keyMove(action: Action, id: string, { shown, whole, ordered, ids
     return spot(after === undefined ? {} : { after });
   }
   return null;
+}
+
+/**
+ * What a key does with these tickets, starting from the one with this `id`, or null when that is nothing. They keep their
+ * shared order, whichever they are given in. `board` are all the cards as they were before the move began.
+ */
+export function runByKey(action: Action, { id, ids }: Pick<Run, "id" | "ids">, { board, columns, ...lists }: Lists & { board: Card[]; columns: BoardColumn[] }): Omit<Run, "lasts"> | null {
+  const all = sharedOrder(ids, board, columns).map((card) => card.id);
+  const spot = keyMove(action, id, { ...lists, ids: all });
+  return spot && { id, ids: all, ...spot };
 }
 
 /**

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { keepChanges, type State } from "../apps/web/src/app/board/changes.ts";
+import { withClosed } from "../apps/web/src/app/board/closed.ts";
 import { withPending } from "../apps/web/src/app/board/pending.ts";
 import { samsTeams } from "./support/teams.mts";
 
@@ -13,7 +14,7 @@ const card = (id: string, over: Record<string, unknown> = {}): any => ({
 const moment = () => new Promise((done) => setImmediate(done));
 
 /** A board with a server that answers when the test says so. */
-function board(cards = ["a", "b", "c"].map((id) => card(id)), shared = true) {
+function board(cards = ["a", "b", "c"].map((id) => card(id)), shared = true, older: any[] = []) {
   const columns = ["next", "active", "blocked", "built", "released"].map((id) => column(id)) as any[];
   const sent: { path: string; body: any; answer: (reply: unknown) => Promise<unknown>; fail: (error: unknown) => Promise<unknown> }[] = [];
   const said: any[] = [];
@@ -23,6 +24,7 @@ function board(cards = ["a", "b", "c"].map((id) => card(id)), shared = true) {
   const changes = keepChanges({
     board: () => ({ columns, shared, cards: withPending(cards, state?.pending ?? []) }),
     sent: () => ({ columns, shared, cards }),
+    withOlder: (cards) => withClosed(cards, [{ cards: older } as any]),
     statusOf: (id) => ({ col_next: "next", col_active: "active" })[id] as any,
     post: (path, body) => new Promise((resolve, reject) => sent.push({ path, body, answer: (reply) => (resolve(reply as any), moment()), fail: (error) => (reject(error), moment()) })),
     draw: (next) => (state = next),
@@ -424,6 +426,7 @@ test("against the real server, quick corrections all arrive in the order they we
   const changes = keepChanges({
     board: () => ({ ...base, cards: withPending(base.cards, state?.pending ?? []) }),
     sent: () => base,
+    withOlder: (cards) => cards,
     statusOf: () => undefined,
     // The first request takes the longest.
     post: async (path, body) => {
@@ -513,6 +516,21 @@ test("of many that weren't changed, the ones that have left the board are named,
   const many = said.length;
   load(ids.slice(0, 7).map((id) => card(id)));
   assert.equal(said.length, many, "said again only when it is another text");
+});
+
+test("older closed tickets that were loaded are on the board, though the board request leaves them out", async () => {
+  const closed = Array.from({ length: 110 }, (_, i) => card(`t${i}`, { status: "released", columnId: "released", updatedAt: 1000 - i }));
+  const [latest, older] = [closed.slice(0, 50), closed.slice(50)];
+  const { changes, sent, said, load } = board(closed, true, older);
+  load(latest);
+  const ids = older.map(({ id }) => id);
+  void changes.change({ ids, priority: "low" }, { says: saysMany });
+  await moment();
+  await sent[0].answer({ done: [], failed: older.map(({ id, number }) => ({ id, number, why: "No." })) });
+  assert.match(said.at(-1).problem, /^60 weren't changed: T50, T51, T52, T53, T54 and 55 more\. No\.$/);
+  const many = said.length;
+  load(latest);
+  assert.equal(said.length, many);
 });
 
 test("a no to the question changes none of them, and says nothing", async () => {

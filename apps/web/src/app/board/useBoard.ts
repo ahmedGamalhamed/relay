@@ -9,7 +9,7 @@ import { useMessage } from "../Message";
 import { inPlace } from "../messages";
 import type { BoardData, Card } from "../types";
 import { keepChanges, NO_CHANGES } from "./changes";
-import { countLeft, foundTotal, leftBy, movedSince, totalOf, withClosed, type ClosedCount } from "./closed";
+import { countLeft, foundTotal, leftBy, movedSince, totalOf, withClosed, type ClosedCount, type ClosedList } from "./closed";
 import { queryOf } from "./filters";
 import { boardCame } from "./new-tickets";
 import { withPending } from "./pending";
@@ -29,11 +29,12 @@ export function useBoard(page: Page, busy: boolean, filter: Filter) {
   const sorted = useRef(false); // One of them took a ticket into or out of Triage, which the sidebar counts.
 
   // Changes go on after the board has left the page, so what they need is looked up when they need it.
-  const now = useRef<{ board: BoardData | null; sent: BoardData | null; statusOf: (id: string) => Card["status"] | undefined; answered: (change: { triage: boolean; closed: string[] }) => void }>(null!);
+  const now = useRef<{ board: BoardData | null; sent: BoardData | null; older: ClosedList[]; statusOf: (id: string) => Card["status"] | undefined; answered: (change: { triage: boolean; closed: string[] }) => void }>(null!);
   const [changes] = useState(() =>
     keepChanges({
       board: () => now.current.board,
       sent: () => now.current.sent,
+      withOlder: (cards) => withClosed(cards, now.current.older),
       statusOf: (id) => now.current.statusOf(id),
       post: (path, body) => api<Changed>(`work/${path}`, { method: "POST", body, signal: AbortSignal.timeout(SAVE_LIMIT) }),
       draw,
@@ -86,10 +87,8 @@ export function useBoard(page: Page, busy: boolean, filter: Filter) {
     return data?.cards.map(same);
   }, [data]);
   const isFiltered = query !== "";
-  const sent = useMemo(
-    () => data && { ...data, cards: withClosed(cards!, [...Object.values(lists), ...(isFiltered ? Object.values(found) : [])]) },
-    [data, lists, found, isFiltered],
-  );
+  const older = useMemo(() => [...Object.values(lists), ...(isFiltered ? Object.values(found) : [])], [lists, found, isFiltered]);
+  const sent = useMemo(() => data && { ...data, cards: withClosed(cards!, older) }, [data, older]);
   const view = useMemo(() => {
     if (!sent) return null;
     const { columns } = sent;
@@ -125,6 +124,7 @@ export function useBoard(page: Page, busy: boolean, filter: Filter) {
   now.current = {
     board,
     sent,
+    older,
     statusOf: (id) => me.columns.find((column) => column.id === id)?.status,
     answered: ({ triage, closed }) => {
       if (hasLeft.current) return void refresh(); // The page that is open now can show the ticket too.

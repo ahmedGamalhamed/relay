@@ -38,6 +38,8 @@ type Page = {
   board: () => BoardData | null;
   /** The board as the server last sent it, without the changes that are on their way. */
   sent: () => BoardData | null;
+  /** The cards of a board as the server sends it, which has only the latest closed ones, with the older ones that were loaded. */
+  withOlder: (cards: Card[]) => Card[];
   /** The status of any team's column. A board of statuses doesn't have those. */
   statusOf: (columnId: string) => WorkStatus | undefined;
   post: (path: "change" | "undo", body: unknown) => Promise<Changed>;
@@ -112,7 +114,7 @@ export function keepChanges(page: Page) {
   let failures: Failure[] = [];
   let saved: { key: number; text: string; undo?: () => void; isSaid?: boolean } | null = null; // The newest one.
   let hasLeft = false;
-  let onBoard: Set<string> | null = null; // The tickets of the board that came last.
+  let latest: Card[] | null = null; // The board that came last.
   const slow = new Map<number, { ids: string[]; isSaid: boolean; timer: ReturnType<typeof setTimeout> }>(); // Changes of several that are being saved.
 
   function draw(next: Partial<State>) {
@@ -150,7 +152,7 @@ export function keepChanges(page: Page) {
   }
 
   const problemNow = () => {
-    const here = onBoard ?? new Set(page.sent()?.cards.map(({ id }) => id));
+    const here = new Set((latest ? page.withOlder(latest) : (page.sent()?.cards ?? [])).map(({ id }) => id));
     return notMoved(failures.map((one) => ({ ...one, isGone: !here.has(one.id) })));
   };
   let problemSaid: string | null = null;
@@ -289,7 +291,7 @@ export function keepChanges(page: Page) {
     change,
     /** The page shows this board, that was asked for at `askedAt`, by performance.now. */
     shown(askedAt: number, board: BoardData) {
-      onBoard = new Set(board.cards.map(({ id }) => id));
+      latest = board.cards;
       const known = failures.filter(({ isUnsure, at }) => isUnsure && at < askedAt);
       const arrived = known.filter(({ id, lost }) => isSaved(id, lost, board));
       for (const lost of new Set(arrived.map((one) => one.lost))) {

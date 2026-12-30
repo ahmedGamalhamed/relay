@@ -26,9 +26,9 @@ export const sortCards = (cards: Card[], order: Order): Card[] => (order === "sh
  * These tickets as they go to a new place: column by column, each in its shared order. On screen, rows and a sort of one's own
  * have them in other orders, and the server puts them down in the order they are sent in.
  */
-export function sharedOrder(ids: string[], cards: Card[], columns: BoardColumn[]): string[] {
+export function sharedOrder(ids: string[], board: Card[], columns: BoardColumn[]): Card[] {
   const these = new Set(ids);
-  return inColumns(columns, cards.filter(({ id }) => these.has(id))).flatMap(({ items }) => items.map(({ id }) => id));
+  return inColumns(columns, board.filter(({ id }) => these.has(id))).flatMap(({ items }) => items);
 }
 
 /** The cards on both sides of a place in a column's list. `moving` are the cards that go there, which can be in the list too. */
@@ -52,10 +52,11 @@ export const staysPut = (cards: Card[], index: number, moving: Set<string>): boo
 
 /**
  * Which of the cards that are dropped at a place have to go there, and between which. `cards` are those of the column, or of
- * its cell in one row, and `ids` all that are dropped, in the shared order. Those that are there already stay when the others go
- * above or below them. Without `at` none needs another place.
+ * its cell in one row, and `ids` all that are dropped, in the shared order. `coming` are those from another column. Those that
+ * are there already stay when the others go above or below them. Without `at` there is no place to go to: those of the column
+ * keep theirs, and those that come go to its top.
  */
-export function toPlace(cards: Card[], index: number, ids: string[]): { ids: string[]; at?: Neighbours } {
+export function toPlace(cards: Card[], index: number, ids: string[], coming: Set<string>): { ids: string[]; at?: Neighbours } {
   const moving = new Set(ids);
   const beside = neighbours(cards, index, moving);
   const there = thereAlready(cards, index, moving).map(({ id }) => id);
@@ -65,8 +66,10 @@ export function toPlace(cards: Card[], index: number, ids: string[]): { ids: str
   const [above, below] = [ids.slice(0, first), ids.slice(last + 1)];
   // Cards of other rows can be between them in the column. They have their place already, unless the others move past them.
   const isMixed = last - first + 1 > there.length;
-  if ((above.length && below.length) || (isMixed && above.length + below.length)) return { ids, at: beside };
-  if (isMixed) return { ids };
+  const isAll = isMixed || (above.length > 0 && below.length > 0);
+  // With no other card to be next to, the column's own don't move, as that would take them past cards of other rows or hidden ones.
+  if (!at && (isAll ? ids : [...above, ...below]).some((id) => !coming.has(id))) return { ids };
+  if (isAll) return above.length + below.length ? { ids, at: beside } : { ids };
   if (above.length) return { ids: above, at: { ...(beside.after && { after: beside.after }), before: there[0] } };
   return { ids: below, at: below.length ? { after: there.at(-1), ...(beside.before && { before: beside.before }) } : undefined };
 }

@@ -5,7 +5,7 @@ import type { Card } from "../types";
 import type { List as Choice, MenuPage } from "./CardMenu";
 import { boardAction, closesTicket, keysAreTaken, type Action } from "./keys";
 import type { Anchor } from "./Menu";
-import { keyMove, meantByKey, type List } from "./moves";
+import { meantByKey, runByKey, type List } from "./moves";
 import { cardAt, type useCardFocus } from "./useCardFocus";
 import { actsOn } from "./selection";
 import type { useKeyRun } from "./useKeyRun";
@@ -14,6 +14,8 @@ import type { useSelection } from "./useSelection";
 type Options = Pick<ReturnType<typeof useKeyRun>, "runNow" | "go" | "endNow"> & Pick<ReturnType<typeof useCardFocus>, "follow" | "goTo"> & {
   root: RefObject<HTMLElement | null>;
   columns: BoardColumn[];
+  /** All cards, without the move by key that is going on, and with it. */
+  board: Card[];
   cards: Card[];
   /** The columns as they are shown for a card: with rows on, the cells of its row. */
   listsAround: (card: Card) => List[];
@@ -22,8 +24,6 @@ type Options = Pick<ReturnType<typeof useKeyRun>, "runNow" | "go" | "endNow"> & 
   /** The ids of all cards of a column, with those that a filter hides. */
   whole: Map<string, string[]>;
   hasOrder: (columnId: string) => boolean;
-  /** These tickets as they go to a new place. */
-  inOrder: (ids: string[]) => string[];
   /** One column at a time: a card that goes to another one isn't on the screen any more. */
   isAlone: boolean;
   isDragging: boolean;
@@ -36,7 +36,7 @@ type Options = Pick<ReturnType<typeof useKeyRun>, "runNow" | "go" | "endNow"> & 
 /** `ids` are the tickets it was opened for. Focus goes back to the card with this `id`, or to the button it was opened with. */
 type Open = { ids: string[]; isSelection: boolean; id: string | null; button?: HTMLElement; start: MenuPage; at: Anchor };
 
-export function useCardActions({ root, columns, cards, listsAround, nextTo, whole, inOrder, hasOrder, isAlone, isDragging, selection, onBusy, closeTicket, runNow, go, endNow, follow, goTo }: Options) {
+export function useCardActions({ root, columns, board, cards, listsAround, nextTo, whole, hasOrder, isAlone, isDragging, selection, onBusy, closeTicket, runNow, go, endNow, follow, goTo }: Options) {
   const [menu, setMenu] = useState<Open | null>(null);
   const chosen = useRef(selection.ids);
   chosen.current = selection.ids;
@@ -101,11 +101,10 @@ export function useCardActions({ root, columns, cards, listsAround, nextTo, whol
       const column = first && columnOn(first, columns);
       if (!column) return;
       event.preventDefault();
-      const ids = inOrder(meant.ids);
-      const spot = keyMove(action, first.id, { shown: listsAround(first), whole: whole.get(column.id) ?? [], ordered: hasOrder(column.id), ids });
-      if (!spot) return;
+      const run = runByKey(action, meant, { board, columns, shown: listsAround(first), whole: whole.get(column.id) ?? [], ordered: hasOrder(column.id) });
+      if (!run) return;
       onBusy(true);
-      return go({ id: first.id, ids, lasts: isAlone || selection.ids.length > 0, ...spot });
+      return go({ ...run, lasts: isAlone || selection.ids.length > 0 });
     }
     if (!action || !card) return;
     if (action === "column" || action === "assignee" || action === "priority") {

@@ -5,9 +5,9 @@ import { atLeast, countLeft, foundTotal, leftBy, movedSince, totalOf, withClosed
 import { dropAt, heldStill, scrollSpeed } from "../apps/web/src/app/board/drop.ts";
 import { chips, filterAt, fromFilter, fromIssuesTab, fromListTab, matches, queryOf, readFilter, toggled, writeFilter } from "../apps/web/src/app/board/filters.ts";
 import { boardAction, findTyped, isUndo, nextFocus, stillThere, type Action } from "../apps/web/src/app/board/keys.ts";
-import { askedAbout, askWords, keyMove, meantByKey, movedByKey, whereWords } from "../apps/web/src/app/board/moves.ts";
+import { askedAbout, askWords, keyMove, meantByKey, movedByKey, runByKey, whereWords } from "../apps/web/src/app/board/moves.ts";
 import { cardClick, hasRoom, isCalled, isUnderneath, isUnderneathAsIs, openedOn, withTicket } from "../apps/web/src/app/board/open-ticket.ts";
-import { neighbours, sharedOrder, sortCards, staysPut } from "../apps/web/src/app/board/order.ts";
+import { neighbours, sortCards, staysPut } from "../apps/web/src/app/board/order.ts";
 import { notMoved, settled, withPending, type Pending } from "../apps/web/src/app/board/pending.ts";
 import { firstPrefs, forgetPrefs, keepPrefs, orderNames, prefsPage, readPrefs, type Prefs } from "../apps/web/src/app/board/prefs.ts";
 import { dropChange, inRows, movedWords, rowChange, rowsOf, standIn } from "../apps/web/src/app/board/rows.ts";
@@ -501,7 +501,7 @@ test("a drop in another row changes that too, and Nobody clears it", () => {
 });
 
 const boardOf = ["next", "active", "built"].map((id) => ({ id, name: id.toUpperCase(), status: id, hidden: false })) as any[];
-const dropAll = (moving: any[], target: any, cell: any[], over = {}) => dropChange(moving, target, { columns: boardOf, cell, by: "person", names: known, shared: true, ...over });
+const dropAll = (moving: any[], target: any, cell: any[], over = {}) => dropChange(moving.map(({ id }) => id), target, { board: [...moving, ...cell.filter((one) => !moving.includes(one))], columns: boardOf, cell, by: "person", names: known, shared: true, ...over });
 const drop = (moving: any, target: any, cell: any[], over = {}) => dropAll([moving], target, cell, over)?.what ?? null;
 
 test("what a drop changes with rows on: the column, the place in the cell, the row, or all of them", () => {
@@ -565,7 +565,7 @@ test("a drop in another row and column is saved as one change, seen where it was
   const before = await look();
   assert.deepEqual(ids(before.sam), ids([{ id: second }, { id: mine }]), "with a ticket of nobody between them in the column");
   const active = `col_${first}_active`;
-  const change = dropChange([before.cards.find(({ id }: any) => id === moving)], { columnId: active, row: user.id, index: 1 }, { columns: before.columns, cell: before.sam, by: "person", names: people, shared: true })!.what;
+  const change = dropChange([moving], { columnId: active, row: user.id, index: 1 }, { board: before.cards, columns: before.columns, cell: before.sam, by: "person", names: people, shared: true })!.what;
   assert.deepEqual(change, { columnId: active, at: { after: second, before: mine }, assigneeId: user.id });
   const { undo, asks } = await done("work/change", "POST", { ids: [moving], ...change });
   assert.equal(asks, undefined);
@@ -573,7 +573,7 @@ test("a drop in another row and column is saved as one change, seen where it was
   assert.equal(ids(after.sam), [second, moving, mine].join(" "));
   assert.equal(ids(after.cards.filter(({ columnId }: any) => columnId === active)), [second, moving, theirs, mine].join(" "));
   // An empty cell: the row changes, and the place in the column doesn't.
-  const alone = dropChange([after.cards.find(({ id }: any) => id === moving)], { columnId: active, row: null, index: 0 }, { columns: after.columns, cell: [], by: "person", names: people, shared: true })!.what;
+  const alone = dropChange([moving], { columnId: active, row: null, index: 0 }, { board: after.cards, columns: after.columns, cell: [], by: "person", names: people, shared: true })!.what;
   assert.deepEqual(alone, { assigneeId: null });
   await done("work/undo", "POST", { undo });
   const back = (await look()).cards.find(({ id }: any) => id === moving);
@@ -1178,14 +1178,20 @@ const whose = { s: "u2", a: "u1", x: "u1", c: null } as Record<string, string | 
 const urgency = { s1: "low", a1: "high", s2: "medium", c1: "urgent", a2: "high", x1: "urgent" } as Record<string, string>;
 const team = ["s1", "a1", "s2", "c1", "a2", "x1"].map((id) => card(id, { assigneeId: whose[id[0]], priority: urgency[id], ...(id === "x1" && { status: "active", columnId: "active" }) }));
 const inNext = team.slice(0, 5);
-const teamColumns = [on("next", []).column, on("active", [], { status: "active" }).column];
+const teamColumns = ["next", "active", "built"].map((id) => on(id, [], { status: id }).column);
 const nextIds = inNext.map(({ id }) => id);
-/** The selected cards as the screen has them, by row or by a sort of one's own, and what goes out for them. */
-const goes = (screen: string[], id = screen[0]) => sharedOrder(actsOn(screen, id), team, teamColumns);
 const cell = (key: string | null) => inNext.filter(({ assigneeId }) => assigneeId === key);
-const dropOf = (screen: string[], target: any, shownCards: any[], by: any = "person") => dropChange(goes(screen).map((one) => team.find(({ id }) => id === one)!), target, { columns: teamColumns, cell: shownCards, by, names: known, shared: true });
+/** What is sent when one of the selected cards is dropped. `screen` has them as the screen does, by row or by a sort of one's own. */
+const dropOf = (screen: string[], target: any, shownCards: any[], { by = "person", board = team, id = screen[0] }: { by?: any; board?: any[]; id?: string } = {}) =>
+  dropChange(actsOn(screen, id), target, { board, columns: teamColumns, cell: shownCards, by, names: known, shared: true });
+/** The move by key that begins with a card, with these selected. */
+const runOf = (action: Action, screen: string[], shown: any[], focused = screen[0]) =>
+  runByKey(action, meantByKey(null, focused, screen)!, { board: team, columns: teamColumns, shown, whole: nextIds, ordered: true });
+/** What is sent once the key is up. */
+const sentByKey = (run: any) => run && { ids: movedByKey(run, team, teamColumns), columnId: run.columnId, ...(run.at && { at: run.at }) };
 
-test("sharedOrder: column by column, each in the team's order, whatever the screen shows", () => {
+test("dropped tickets go column by column, each in the team's order, whatever the screen shows", () => {
+  const goes = (screen: string[], id?: string) => dropOf(screen, { columnId: "built", index: null }, [], { id })?.ids;
   assert.deepEqual(goes(["a1", "a2", "s1", "s2"]), ["s1", "a1", "s2", "a2"], "rows by person show Ana's first");
   assert.deepEqual(goes(["c1", "a1", "s1"]), ["s1", "a1", "c1"], "sorted by priority");
   assert.deepEqual(goes(["x1", "a2", "s1"]), ["s1", "a2", "x1"], "from two columns");
@@ -1198,21 +1204,21 @@ test("rows or a sort of one's own don't change the order that several arrive in,
   const sent = { ids: ["s1", "a1", "s2", "a2"], what: { columnId: "active" }, left: [] };
   // On a heading or in a column sorted by priority, and with the menu.
   assert.deepEqual(dropOf(rows, { columnId: "active", index: null }, [team[5]]), sent);
-  assert.deepEqual(dropOf(["a1", "a2", "s2", "s1"], { columnId: "active", index: null }, [team[5]], "none"), sent);
-  const ids = goes(rows);
-  const right = keyMove("moveRight", "a1", { shown: [on("next", cell("u1")), on("active", [team[5]])], whole: nextIds, ordered: true, ids });
-  assert.deepEqual(right, { columnId: "active" });
-  assert.deepEqual(movedByKey({ ids, ...right! }, team, teamColumns), ["s1", "a1", "s2", "a2"]);
-  assert.deepEqual(movedByKey({ ids: goes(["a1", "x1"]), columnId: "active" }, team, teamColumns), ["a1"], "x1 is there already and stays");
-  assert.deepEqual(movedByKey({ ids: goes(["x1", "a1"]), columnId: "active", at: {} }, team, teamColumns), ["a1", "x1"], "to a place they all go");
+  assert.deepEqual(dropOf(["a1", "a2", "s2", "s1"], { columnId: "active", index: null }, [team[5]], { by: "none" }), sent);
+  const anas = [on("next", cell("u1")), on("active", [team[5]])];
+  assert.deepEqual(runOf("moveRight", rows, anas), { id: "a1", ids: ["s1", "a1", "s2", "a2"], columnId: "active" });
+  assert.deepEqual(sentByKey(runOf("moveRight", rows, anas)), { ids: ["s1", "a1", "s2", "a2"], columnId: "active" });
+  assert.deepEqual(sentByKey(runOf("moveRight", ["a1", "x1"], anas)), { ids: ["a1"], columnId: "active" }, "x1 is there already and stays");
+  assert.deepEqual(sentByKey(runOf("moveTop", ["x1", "a2"], anas, "a2")), { ids: ["a2", "x1"], columnId: "next", at: {} }, "to a place they all go");
+  assert.equal(runOf("moveRight", ["gone"], anas), null);
 });
 
 test("several that are at the top already in the shared order aren't moved by the key for that", () => {
-  const top = (screen: string[], cards: any[], action: Action) => keyMove(action, screen[0], { shown: [on("next", cards)], whole: nextIds, ordered: true, ids: goes(screen) });
+  const top = (screen: string[], cards: any[], action: Action) => sentByKey(runOf(action, screen, [on("next", cards)]));
   assert.equal(top(["a1", "s1"], cell("u1"), "moveTop"), null);
   assert.equal(top(["a1", "s1"], cell("u1"), "moveUp"), null);
   assert.equal(top(["a2", "c1"], cell("u1"), "moveBottom"), null);
-  assert.deepEqual(top(["a2", "s1"], cell("u1"), "moveTop"), { columnId: "next", at: {} });
+  assert.deepEqual(top(["a2", "s1"], cell("u1"), "moveTop"), { ids: ["s1", "a2"], columnId: "next", at: {} });
 });
 
 test("a card of another row between two that are in the cell already isn't left out of a drop", () => {
@@ -1221,10 +1227,33 @@ test("a card of another row between two that are in the cell already isn't left 
   assert.deepEqual(at(["a1", "s1", "s2"], 1), { ids: ["a1"], what: { assigneeId: "u2" }, left: [] }, "its place is right, so only its person changes");
   const extra = card("s0", { assigneeId: "u2" });
   // With one from below as well, all of them go, or they wouldn't keep their order.
-  const all = dropChange([...inNext.slice(0, 3), team[4]], { columnId: "next", row: "u2", index: 1 }, { columns: teamColumns, cell: [extra, ...sams], by: "person", names: known, shared: true });
+  const all = dropOf(["a1", "a2", "s1", "s2"], { columnId: "next", row: "u2", index: 1 }, [extra, ...sams], { board: [extra, ...team] });
   assert.deepEqual(all, { ids: ["s1", "a1", "s2", "a2"], what: { columnId: "next", at: { after: "s0" }, assigneeId: "u2" }, left: [] });
-  const alone = at(["a1", "a2", "s1", "s2"], 1);
-  assert.deepEqual(alone, { ids: ["s1", "a1", "s2", "a2"], what: { columnId: "next", at: {}, assigneeId: "u2" }, left: [] }, "also with nothing else in the cell");
+});
+
+test("in a cell with no other cards, the tickets of its column keep their place and the others don't push them", () => {
+  // Next is c0, s1, a1, s2, c1, a2, and c0 is the one to take first.
+  const board = [card("c0"), ...team];
+  const sams = cell("u2");
+  const on2 = (screen: string[], row: string | null, shownCards: any[], index = 0) => dropOf(screen, { columnId: "next", row, index }, shownCards, { board });
+  for (const index of [0, 1, 2]) assert.deepEqual(on2(["a1", "a2", "s1", "s2"], "u2", sams, index), { ids: ["a1", "a2"], what: { assigneeId: "u2" }, left: [] }, `at ${index}`);
+  assert.deepEqual(on2(["s1", "s2", "c1"], "u2", sams), { ids: ["c1"], what: { assigneeId: "u2" }, left: [] }, "also when all to change are below them");
+  assert.deepEqual(on2(["a2", "s1", "a1"], null, []), { ids: ["s1", "a1", "a2"], what: { assigneeId: null }, left: [] }, "an empty cell");
+  // One from Active goes to the top, as it does alone, or next to those that are there when it is the only one to go.
+  assert.deepEqual(on2(["a1", "x1", "s1", "s2"], "u2", sams), { ids: ["a1", "x1"], what: { columnId: "next", assigneeId: "u2" }, left: [] });
+  assert.deepEqual(on2(["x1", "a1", "s1"], null, []), { ids: ["s1", "a1", "x1"], what: { columnId: "next", assigneeId: null }, left: [] });
+  assert.deepEqual(on2(["x1", "s1"], "u2", [sams[0]]), { ids: ["x1"], what: { columnId: "next", at: { after: "s1" }, assigneeId: "u2" }, left: [] });
+});
+
+test("a filter that hides what is next to them doesn't send them to the top", () => {
+  const board = [card("c0"), ...team];
+  const shownCards = [team[0], team[2]]; // s1 and s2. The filter hides the others, c0 at the top among them.
+  const at = (screen: string[], index: number, over = {}) => dropOf(screen, { columnId: "next", index }, shownCards, { by: "none", board, ...over });
+  assert.deepEqual([0, 1, 2].map((index) => at(["s2", "s1"], index)), [null, null, null], "they are where they were");
+  assert.deepEqual(at(["x1", "s2", "s1"], 0), { ids: ["x1"], what: { columnId: "next", at: { after: "s2" } }, left: [] });
+  const inRow = dropOf(["a1", "a2", "s1", "s2"], { columnId: "next", row: "u2", index: 0 }, shownCards, { board: [card("s0", { assigneeId: "u2" }), ...board] });
+  assert.deepEqual(inRow, { ids: ["a1", "a2"], what: { assigneeId: "u2" }, left: [] }, "with rows on too, and one of the cell hidden");
+  assert.deepEqual(at(["x1", "s1"], 0), { ids: ["x1"], what: { columnId: "next", at: { after: "s1", before: "s2" } }, left: [] }, "beside one that shows they go there");
 });
 
 test("a change takes only its own tickets out of the selection, and those that failed come back to it", () => {

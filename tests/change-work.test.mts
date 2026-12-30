@@ -714,13 +714,21 @@ test("a request with 100 tickets asks the database far less than the 1,000 times
 });
 
 test("100 tickets that keep changing while they are saved don't bring a request near D1's limit", async () => {
-  const { relay, all, fill, change, undo, column } = await setup();
+  const { relay, all, fill, change, undo, column, row } = await setup();
   const mixed = await fill(Array.from({ length: 200 }, (_, i) => `m${i}`), { status: "backlog" });
   const apart = Array.from({ length: 100 }, (_, i) => mixed[`m${i * 2}`]);
   const { top } = await fill(["top", "end"], { status: "active" });
   const shift = (name: string) => all("UPDATE work_items SET place = coalesce(place, -created_at) + 0.5 WHERE column_id = ?", column(name));
   const d1 = relay.env.DB as any;
   const { batch } = d1;
+  /** Those that failed, all for this reason, in this column as it was, and those that were saved in the other. */
+  const check = ({ done, failed }: any, stays: string, goes: string) => {
+    assert.deepEqual([...new Set(failed.map(({ why }: any) => why))], ["Someone changed it at the same moment."]);
+    const ids = failed.map(({ id }: any) => id);
+    for (const [name, some] of [[stays, ids], [goes, done]] as const) for (const id of some) assert.deepEqual([row(id).column_id, row(id).status, row(id).assignee_id], [column(name), name, null]);
+    assert.deepEqual([...ids, ...done].sort(), [...apart].sort());
+    return ids;
+  };
   /** How often the database is asked when `meanwhile` happens right before each of the app's batches. */
   const trips = async (meanwhile: () => void, run: () => Promise<any>) => {
     d1.batch = async (statements: unknown[]) => (meanwhile(), batch(statements));
@@ -732,7 +740,7 @@ test("100 tickets that keep changing while they are saved don't bring a request 
     () => (all("UPDATE work_items SET updated_at = updated_at + 1"), shift("active")),
     () => change({ ids: apart, columnId: column("active"), at: { after: top } }),
   );
-  assert.deepEqual([each.reply.done.length, each.reply.failed.length], [0, 100]);
+  assert.deepEqual(check(each.reply, "backlog", "active"), apart);
   assert.ok(each.many <= 700, `move: ${each.many}`);
 
   // Once it is quiet again, the others are saved, also when no ticket may be tried again.
@@ -741,9 +749,9 @@ test("100 tickets that keep changing while they are saved don't bring a request 
     () => void (++times <= 130 && shift("active")),
     () => change({ ids: apart, columnId: column("active"), at: { after: top } }),
   );
-  const { done, failed } = some.reply;
+  const failed = check(some.reply, "backlog", "active");
   assert.ok(failed.length > 0 && failed.length < 90, `${failed.length} failed`);
-  assert.deepEqual([...failed.map(({ id }: any) => id), ...done], apart);
+  assert.deepEqual([...failed, ...some.reply.done], apart, "the first ones");
   await undo(some.reply.undo);
   const moved = await change({ ids: apart, columnId: column("active") });
   assert.equal(moved.done.length, 100);
@@ -752,7 +760,7 @@ test("100 tickets that keep changing while they are saved don't bring a request 
     () => shift("backlog"),
     () => undo(moved.undo),
   );
-  assert.equal(back.reply.done.length + back.reply.failed.length, 100);
+  assert.deepEqual(check(back.reply, "active", "backlog"), apart.slice(1), "the first has only the top above it");
   assert.ok(back.many <= 700, `undo: ${back.many}`);
 });
 
