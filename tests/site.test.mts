@@ -9,6 +9,8 @@ import { pricingOnSale, publicPages, shareImage, siteUrl, teamPrice } from "../a
 import { SERVER_INSTRUCTIONS, TOOL_DEFS } from "../apps/web/src/lib/mcp-tools.ts";
 import { boardAction } from "../apps/web/src/app/board/keys.ts";
 import { firstPrefs } from "../apps/web/src/app/board/prefs.ts";
+import { hasRoom } from "../apps/web/src/app/board/open-ticket.ts";
+import { MOST } from "../apps/web/src/app/board/selection.ts";
 import { boardKeys } from "../apps/web/src/lib/board-keys.ts";
 import { SENT } from "./support/sent-fields.mts";
 import { useCaseImage, useCasePath, useCases, useCasesHub } from "../apps/web/src/lib/use-cases.ts";
@@ -355,6 +357,7 @@ test("every tool that the docs, the README and the skill name exists, and every 
 test("the docs show the app's own list of the board's keys, and it has every key that works there and no other", () => {
   assert.ok(repo("apps/web/src/components/site/DocsPage.tsx").includes("<BoardKeys />"));
   assert.ok(repo("apps/web/src/app/board/KeyList.tsx").includes("<BoardKeys />"));
+  for (const file of ["components/site/DocsPage.tsx", "app/board/KeyList.tsx"]) assert.ok(repo(`apps/web/src/${file}`).includes("{keysOnSelected}"), file);
   const signs: Record<string, string> = { "↑": "ArrowUp", "↓": "ArrowDown", "←": "ArrowLeft", "→": "ArrowRight" };
   const does = (together: string[]) => {
     const key = together.at(-1)!;
@@ -377,7 +380,11 @@ test("the docs and the README say that agents get Next in the board's order, and
   const docs = repo("apps/web/src/components/site/DocsPage.tsx");
   assert.match(docs, /id: "board"/);
   assert.match(docs, /every plan, free included/);
-  assert.match(docs, /up to 100 tickets at once/);
+  assert.ok(docs.includes(`up to ${MOST} tickets at once`) && repo("README.md").includes(`change up to ${MOST} at once`));
+  const stays = Number(repo("apps/web/src/app/Message.tsx").match(/^const STAYS = ([\d_]+);$/m)![1].replaceAll("_", ""));
+  assert.ok(docs.includes(`press Undo for ${stays / 1000} seconds`));
+  const wide = Number(docs.match(/opens beside the board, if the window is at least ([\d,]+) pixels wide/)![1].replace(",", ""));
+  assert.deepEqual([hasRoom(wide - 1), hasRoom(wide)], [false, true]);
   for (const text of [docs, repo("README.md")]) assert.match(text, /agents get Next in (that|the same) order/);
   assert.match(repo("README.md"), /versolle\.com\/docs#board/);
   // Both would be new promises.

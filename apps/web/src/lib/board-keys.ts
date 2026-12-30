@@ -18,5 +18,9 @@ export const boardKeys: [keys: string[][], what: string][] = [
   [[["/"]], "Find tickets"],
   [[["?"]], "List these keys"],
 ];
+
+/** Said above the list. */
+export const keysOnSelected = "With cards selected, S, A, P and the keys that move a card act on all of them.";
+
 /** What a screen reader says for a sign. */
 export const keyNames: Record<string, string> = { "↑": "Up", "↓": "Down", "←": "Left", "→": "Right" };

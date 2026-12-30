@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { keysOnSelected } from "../../lib/board-keys";
 import { pluginNeeds, testCommands, testScripts } from "../../lib/commands";
 import { guidePath, guides } from "../../lib/guides";
 import { repoUrl } from "../../lib/site";
@@ -51,8 +52,8 @@ const boardWork: [string, ReactNode][] = [
   ["See what needs you at a glance", <>A blocked card shows the reason, if one was given. A card that an agent has claimed says which agent and how long ago. A built card says whether <a className={link} href="#proof">your checks passed</a>, and which pull request was merged.</>],
   ["Read and edit a ticket without losing your place", "Click a card and the ticket opens beside the board, if the window is at least 1,024 pixels wide. In a narrower one it opens on its own page, and Back returns you to the same spot. Its details save when you leave the box. A comment you haven't sent waits for you while you look at other tickets, until you reload or close the page."],
   ["Find the few tickets you mean", "Type words or a number in Find. Under Filter, pick types, priorities, people or repos, or only tickets an agent is on. The page's address keeps your filters, so you can bookmark that view or send it to a teammate."],
-  ["Show the board your way", "Under Display, switch to a list, sort by priority, newest or last updated, choose what cards show, or split the board into rows by person, priority or repo. Drag a card into another person's row and the ticket is theirs. These settings are yours alone, one set for each board, and stay in this browser."],
-  ["Change up to 100 tickets at once", "Tick the box on each card, or click with Shift to take everything between two cards. Then drag them together, or set their column, assignee, priority or repo in the bar below. Someone who is given 40 tickets in one go gets one email, not 40."],
+  ["Show the board your way", "Under Display, switch to a list, sort by priority, newest or last updated, choose what cards show, or split the board into rows by person, priority or repo. Drag a card into another person's row and the ticket is theirs. These settings are yours alone, one set for each board, and stay in this browser until you sign out."],
+  ["Change up to 100 tickets at once", "Tick the box on each card, or click with Shift to take everything between two cards in the same column. Then drag them together, or set their column, assignee, priority or repo in the bar below. Someone who is given 40 tickets in one go gets one email, not 40."],
   ["Add a list of tickets in one go", "Press + on a column, type a title and press Enter. The ticket is saved and the box is ready for the next one. Every column has a + except Released and Dropped."],
   ["Recover from a slip", "After most changes you can press Undo for 10 seconds. That isn't offered after a move out of Built or Released, a move of a merged ticket into either, or a change of repo. Before a change clears a Verified result, or a new repo clears proof or a merge, the board asks you first."],
   ["Order the work when you have several teams", "Each team's board has its own order. A repo's page then lists the tickets of every team by status, so it starts with the last updated first and has no order to set. With one team, the repo's page has the same columns and order as your board."],
@@ -250,7 +251,7 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
             <p>Find, Filter and Display work there too. Only rows need a wider screen.</p>
           </Part>
           <Part title="Move, assign and find tickets without the mouse">
-            <p>Press Tab to get to a card, then use these keys. <InlineCode>C</InlineCode>, <InlineCode>/</InlineCode> and <InlineCode>?</InlineCode> work anywhere on the page, but not while you type in a field. With cards selected, S, A, P and the keys that move a card act on all of them. On a Mac, Alt is Option, and Cmd works for Ctrl.</p>
+            <p>Press Tab to get to a card, then use these keys. <InlineCode>C</InlineCode>, <InlineCode>/</InlineCode> and <InlineCode>?</InlineCode> work anywhere on the page, but not while you type in a field. {keysOnSelected} On a Mac, Alt is Option, and Cmd works for Ctrl.</p>
             <div className="border-y border-line"><BoardKeys /></div>
           </Part>
         </div>
