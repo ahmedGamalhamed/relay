@@ -4,7 +4,8 @@ import { clearSpots, forgetSpots } from "./board/spots.ts";
 import { forgetDrafts } from "./drafts.ts";
 import { forgetEdits } from "./edits.ts";
 
-function forgetTyped() {
+/** When the person discards what isn't saved. Titles that wait for others aren't sent then. */
+export function forgetTyped() {
   forgetDrafts();
   forgetEdits();
   forgetNames();

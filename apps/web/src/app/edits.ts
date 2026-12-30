@@ -50,7 +50,8 @@ export function forgetEdits() {
 
 /** Typed, or on its way. */
 const isUnsaved = ({ text, base, isSending }: Edit) => text !== base || isSending;
-export const hasUnsavedEdits = () => [...edits.values()].some(isUnsaved);
+/** Of each text that isn't saved, whether it is on its way. */
+export const unsavedEdits = () => [...edits.values()].filter(isUnsaved).map(({ isSending }) => isSending);
 
 /** Whether the person has to see what is saved now, to choose between that and their own. */
 export const showsSaved = ({ problem, server, base }: Edit) => problem !== null && (server !== base || problem === REACHED);

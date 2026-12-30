@@ -8,6 +8,7 @@ import { Logo } from "../../components/ui/Logo";
 import { ApiError, request, useAction, useApi } from "../api";
 import { createAccount, NeedsVerification, resendVerification, resetPassword, signInWithGoogle, signInWithPassword, type FirebaseSettings } from "../firebase";
 import { forgetAll } from "../forget";
+import { LeavePlace, useLeaving } from "../Leave";
 import { afterSignIn } from "../logic";
 import { usePageTitle } from "../parts";
 
@@ -193,13 +194,16 @@ const noneWhen = (status: number) => (error: unknown) => {
   throw error;
 };
 
-export function InviteScreen() {
+export const InviteScreen = () => <LeavePlace><Invite /></LeavePlace>;
+
+function Invite() {
   usePageTitle("Join a workspace");
   const { token = "" } = useParams();
   const [state, setState] = useState<{ invite: Found | null; email: string | null } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const accept = useAction();
+  const leave = useLeaving();
   useEffect(() => {
     let current = true;
     async function load() {
@@ -236,7 +240,7 @@ export function InviteScreen() {
         <>
           <p className="leading-relaxed break-words text-muted">You'll join as {invite.email} and share its repos, rules and handoffs.</p>
           {email
-            ? <Button size="large" disabled={accept.busy} onClick={join}>Accept invite</Button>
+            ? <Button size="large" disabled={accept.busy} onClick={() => leave("join", join)}>Accept invite</Button>
             : <LinkButton href={`/login?next=${encodeURIComponent(`/invite/${token}`)}`}>Sign in to accept</LinkButton>}
           <ErrorNote message={accept.error} />
         </>

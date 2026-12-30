@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { backlogRows, boardColumns, columnAfter, columnOn, inColumns, isMissing, newTicketColumn, newTicketTeam, onScreen, readHome, readMe, readTicket, repoAddress, repoFields, repoQuery, repoWarning, teamGroups, triageState } from "../apps/web/src/app/logic.ts";
+import { backlogRows, boardColumns, columnAfter, columnOn, errorText, inColumns, isMissing, newTicketColumn, newTicketTeam, onScreen, readHome, readMe, readTicket, repoAddress, repoFields, repoQuery, repoWarning, teamGroups, triageState } from "../apps/web/src/app/logic.ts";
 import { samsTeams, scans } from "./support/teams.mts";
 
 const team = (name: string, key: string, over = {}) => ({ id: `team_${key}`, name, key, triage: true, position: 0, mine: true, inTriage: 0, ...over });
@@ -32,6 +32,7 @@ test("the app can show an old Worker's reply, which a new page gets during a dep
 test("what an old Worker has no address for isn't said to be gone", () => {
   assert.equal(isMissing({ status: 404, message: "Repo not found" }), true);
   assert.equal(isMissing({ status: 404, message: "Not found" }), false);
+  assert.equal(isMissing({ status: 404, message: errorText("<html>404</html>", 404) }), false, "it didn't come from our API");
   assert.equal(isMissing({ status: 500, message: "Repo not found" }), false);
   assert.equal(isMissing(null), false);
 });

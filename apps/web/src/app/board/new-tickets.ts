@@ -244,8 +244,13 @@ export function moveBoxes(page: string, columnIds: string[], fallback: string, p
 }
 
 const isUnsaved = (box: Box) => !isBlank(box) || box.tickets.some(({ state }) => state !== "saved");
-/** Also of a ticket that is still on its way. */
-export const hasUnsavedTitles = () => [...boxes.values()].some(isUnsaved);
+/** Of each title that isn't a ticket yet, whether it is on its way. Of those that wait, one is: they go one after the other. */
+export function unsavedTitles(): boolean[] {
+  const all = [...boxes.values()];
+  const waiting = all.flatMap(({ tickets }) => tickets.filter(({ state }) => state === "waiting"));
+  const failed = all.flatMap(({ tickets }) => tickets.filter(({ state }) => state === "failed"));
+  return [...waiting.map((_, i) => i === 0), ...failed.map(() => false), ...all.filter((box) => !isBlank(box)).map(() => false)];
+}
 export const holdsTitles = (name: string) => isUnsaved(boxes.get(name) ?? EMPTY);
 
 /** When someone signs out or changes the workspace. What still waits isn't sent for whoever is next. */

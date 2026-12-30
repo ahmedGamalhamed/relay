@@ -16,11 +16,11 @@ import { useBoard } from "../board/useBoard";
 import { useDisplay } from "../board/useDisplay";
 import { useFilter } from "../board/useFilter";
 import { useOpenTicket } from "../board/useOpenTicket";
+import { GoneNote } from "../Leave";
 import { boardColumns, boardError, boardPath, isMissing, SAME_PAGE, teamState, yourTeams } from "../logic";
 import { CaptureDialog } from "../Overlays";
 import { Missing, PageHead, useGone, useKeptFocus, WorkList } from "../parts";
 import type { Column, TeamAround, TriageData } from "../types";
-import { hasUnsaved } from "../unsaved";
 import { followUpActions, TriageOff } from "./lists";
 
 /** The sidebar and the forms take teams from `me`, which doesn't refresh by itself. Asks once for each change that this page shows. */
@@ -67,9 +67,8 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
   const error = around.error ?? boardFailed;
   const retry = () => void Promise.all([around.reload(), reload()]);
   const isGone = isMissing(around.error) || isMissing(boardFailed);
-  useGone(isGone);
-  // Text that isn't saved stays on screen, with the reason above the board, until the person has let go of it.
-  if (isGone && !(board && hasUnsaved())) return <Missing title="There's no board at this address"><p>It may be in another workspace.</p></Missing>;
+  const goes = useGone(isGone, board !== null);
+  if (goes) return <Missing title="There's no board at this address"><p>It may be in another workspace.</p></Missing>;
   if (!around.data || !board) return error ? <ErrorNote message={boardError(error)} retry={retry} /> : <Loading what="board" />;
   const { team } = around.data;
   // Not while something is being typed: the new address opens the page anew.
@@ -79,7 +78,7 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
       <PageHead title={me.teams.length > 1 ? team.name : "Board"}>
         <Link to={`/app/settings/teams/${team.key}`} className={`${buttonClass("quiet", "small")} ${touch}`}><Columns3Cog aria-hidden className="size-4 text-muted sm:hidden" /><span className="max-sm:sr-only">Edit columns</span></Link>
       </PageHead>
-      <ErrorNote message={error && boardError(error)} retry={retry} className="mb-6" />
+      {isGone ? <GoneNote what="board" /> : <ErrorNote message={error && boardError(error)} retry={retry} className="mb-6" />}
       <FilterBar filter={filter} left={rest.left} again={again}>
         <DisplayMenu display={display} shared />
         <NewTicketButton columns={board.columns} onOpen={setAdding} />

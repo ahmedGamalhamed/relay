@@ -18,11 +18,11 @@ import { useDisplay } from "../board/useDisplay";
 import { useFilter } from "../board/useFilter";
 import { useOpenTicket, type OpenTicket } from "../board/useOpenTicket";
 import FormDialog from "../FormDialog";
+import { GoneNote } from "../Leave";
 import { agentName, ago, boardError, changedFields, count, isMissing } from "../logic";
 import { CaptureDialog } from "../Overlays";
 import { Checks, Missing, PageHead, Panel, useGone, useKeptFocus, useKnownColumns } from "../parts";
 import type { GithubData, Repo, RepoAround, Untracked } from "../types";
-import { hasUnsaved } from "../unsaved";
 import { ContextAndRules } from "./ContextScreen";
 import { NotesPanel } from "./NotesPanel";
 import { RecentChanges } from "./RecentChanges";
@@ -57,9 +57,8 @@ function RepoView({ slug, asList, onLayout }: RepoProps) {
   const [tick, setTick] = useState(0);
   const changed = () => setTick((n) => n + 1);
   const isGone = isMissing(error);
-  useGone(isGone);
-  // Text that isn't saved stays on screen, with the reason above the board, until the person has let go of it.
-  if (isGone && !(data && hasUnsaved())) return <Missing title="This repo doesn't exist"><p>It may be in another workspace.</p></Missing>;
+  const goes = useGone(isGone, data !== null);
+  if (goes) return <Missing title="This repo doesn't exist"><p>It may be in another workspace.</p></Missing>;
   if (!data) return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="repo" />;
 
   const { repo } = data;
@@ -79,7 +78,7 @@ function RepoView({ slug, asList, onLayout }: RepoProps) {
         {repo.repoUrl && <a href={repo.repoUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center gap-1.5 px-2 text-sm text-muted hover:text-fg">Open repo<ExternalLink aria-hidden className="size-3.5" /></a>}
         <Button kind="quiet" onClick={() => setEditing(true)}>Edit</Button>
       </PageHead>
-      <ErrorNote message={error?.message} retry={reload} className="mb-6" />
+      {isGone ? <GoneNote what="repo" /> : <ErrorNote message={error?.message} retry={reload} className="mb-6" />}
       {repo.repoUrl && repo.mergesProblem === "no_access" && (
         <Panel className="mb-6">
           <p className="text-sm leading-relaxed text-muted"><span className="text-fg">{siteName} can't see this repo's merges.</span> Sign in with GitHub using an account that can open the repo, and it checks again within a few minutes.</p>
@@ -125,7 +124,8 @@ function Tickets({ repo, isBoard, asList, onLayout, busy, onBusy, onSaving, besi
   if (!isBoard) return <AskFirst question={question} />;
   return (
     <>
-      <ErrorNote message={error && boardError(error)} retry={reload} className="mb-6" />
+      {/* The page says it when the repo is gone. */}
+      <ErrorNote message={error && !isMissing(error) ? boardError(error) : null} retry={reload} className="mb-6" />
       <FilterBar filter={filter} left={rest.left} again={again} onRepo>
         <DisplayMenu display={display} shared={shared} onRepo />
         <NewTicketButton columns={board.columns} onOpen={setAdding} />

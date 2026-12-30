@@ -5,13 +5,13 @@ import { keepSpot, spotAt } from "../apps/web/src/app/board/spots.ts";
 import { whenNoDialog } from "../apps/web/src/app/board/when-no-dialog.ts";
 import { boxOf } from "../apps/web/src/app/board/new-tickets.ts";
 import { renameOf } from "../apps/web/src/app/board/renames.ts";
-import { forgetAll, forgetWiped } from "../apps/web/src/app/forget.ts";
+import { forgetAll, forgetTyped, forgetWiped } from "../apps/web/src/app/forget.ts";
 import { draftOf, forgetDrafts } from "../apps/web/src/app/drafts.ts";
 import { CHANGED, editOf, forgetEdits, REACHED, showsSaved, whyNot } from "../apps/web/src/app/edits.ts";
 import { dropFind, withoutFind } from "../apps/web/src/app/logic.ts";
-import { beside, inPlace, isSavedNow, notSaved, stillNotSaved } from "../apps/web/src/app/messages.ts";
+import { beside, inPlace, isSavedNow, notSaved, stillNotSaved, withoutUnsaved } from "../apps/web/src/app/messages.ts";
 import { watchPresses } from "../apps/web/src/app/presses.ts";
-import { hasUnsaved, warnOfUnsaved } from "../apps/web/src/app/unsaved.ts";
+import { goesAway, hasUnsaved, holdForm, onUnsaved, unsavedWords, warnOfUnsaved } from "../apps/web/src/app/unsaved.ts";
 
 const OFFLINE = "Couldn't reach the server.";
 const soon = () => new Promise((done) => setTimeout(done));
@@ -575,6 +575,125 @@ test("closing the tab asks only while a text isn't saved, and never after signin
   forgetEdits();
 });
 
+/** A title on its way, and what the server answers. */
+const adding = { address: "", column: "Next", given: {}, onSaved() {}, onFailed() {}, onFine() {} };
+
+test("everything that was typed and isn't saved is named, whichever box it is in", async () => {
+  forgetTyped();
+  assert.deepEqual([hasUnsaved(), unsavedWords()], [false, ""]);
+  draftOf("wrk_a").set("  ");
+  assert.deepEqual([hasUnsaved(), unsavedWords()], [false, ""], "spaces aren't a comment");
+  draftOf("wrk_a").set("A comment");
+  assert.deepEqual([hasUnsaved(), unsavedWords()], [true, "Not saved yet: a comment."]);
+  draftOf("wrk_b").set("Another");
+  const box = details("old");
+  box.open();
+  box.type("mine");
+  assert.equal(unsavedWords(), "Not saved yet: 2 comments and a ticket's details.");
+  renameOf("col_words").open("Next", "t1");
+  assert.equal(unsavedWords(), "Not saved yet: 2 comments and a ticket's details.", "a name that is only looked at");
+  renameOf("col_words").type("Soon");
+  boxOf("team/words next").type("A title");
+  assert.equal(unsavedWords(), "Not saved yet: 2 comments, a ticket's details, a new ticket and a column's name.");
+  const close = holdForm();
+  assert.equal(unsavedWords(), "Not saved yet: 2 comments, a ticket's details, a new ticket, a column's name and an open form.");
+  forgetTyped();
+  assert.equal(unsavedWords(), "Not saved yet: an open form.", "the form is still there");
+  close();
+  assert.equal(hasUnsaved(), false);
+});
+
+test("what is on its way counts, and is said to be, as it can be saved in spite of leaving", async () => {
+  forgetTyped();
+  const answers: (() => void)[] = [];
+  const box = boxOf("team/sent next");
+  const page = { ...adding, post: (title: string, id: string) => new Promise<any>((done) => answers.push(() => done({ id, title }))) };
+  const add = (title: string) => {
+    box.type(title);
+    box.add(page);
+  };
+  add("one");
+  await soon();
+  assert.equal(unsavedWords(), "Not saved yet: a new ticket. It is on its way now, so it may still be saved.");
+  add("two");
+  assert.equal(unsavedWords(), "Not saved yet: 2 new tickets. Some of this is on its way now, so it may still be saved.", "one after the other");
+  let heard = 0;
+  const stop = onUnsaved(() => heard++);
+  answers.shift()!();
+  await soon();
+  answers.shift()!();
+  await soon();
+  assert.deepEqual([unsavedWords(), heard > 0], ["", true], "saved meanwhile");
+  stop();
+  const details1 = details("old");
+  details1.open();
+  details1.type("mine");
+  details1.close();
+  assert.equal(unsavedWords(), "Not saved yet: a ticket's details. It is on its way now, so it may still be saved.");
+  forgetTyped();
+  assert.equal(unsavedWords(), "");
+});
+
+test("discarding sends none of the titles that still wait", async () => {
+  forgetTyped();
+  const sent: string[] = [];
+  const answers: (() => void)[] = [];
+  const box = boxOf("team/queue next");
+  for (const title of ["one", "two"]) {
+    box.type(title);
+    box.add({ ...adding, post: (title: string, id: string) => new Promise<any>((done) => (sent.push(title), answers.push(() => done({ id, title })))) });
+  }
+  await soon();
+  forgetTyped();
+  answers.shift()!();
+  await soon();
+  assert.deepEqual([sent, hasUnsaved()], [["one"], false]);
+});
+
+test("a page whose board or repo is gone stays while something typed isn't saved", () => {
+  const now = (isGone: boolean, isShown: boolean, isUnsaved: boolean) => goesAway({ isGone, isShown, isUnsaved });
+  assert.deepEqual([now(true, true, true), now(true, true, false)], [false, true]);
+  assert.equal(now(true, false, true), true, "it had nothing on screen to keep");
+  assert.deepEqual([now(false, true, true), now(false, false, false)], [false, false]);
+});
+
+test("details of a ticket that is gone hold no page once they are discarded, and nothing says any more that they aren't saved", async () => {
+  forgetTyped();
+  const box = details("old", "wrk_gone");
+  box.open();
+  box.type("mine");
+  box.close();
+  await box.fails();
+  assert.equal(hasUnsaved(), true, "no box shows it any more");
+  forgetTyped();
+  assert.deepEqual([hasUnsaved(), box.edit.get()], [false, null]);
+  const said = notSaved("details wrk_gone", "Not saved.")({ text: "Moved ENG-4 to Next.", isSaving: true });
+  assert.deepEqual(withoutUnsaved(said), { text: "Moved ENG-4 to Next.", isSaving: true });
+  assert.equal(withoutUnsaved(notSaved("details wrk_gone", "Not saved.")(null)), null);
+  assert.equal(withoutUnsaved(null), null);
+});
+
+test("closing the tab asks for a comment that isn't sent and for an open form, and not after that", async () => {
+  forgetTyped();
+  const tab = new EventTarget();
+  const asks = () => !tab.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  const stop = warnOfUnsaved(tab);
+  const draft = draftOf("wrk_tab");
+  draft.set("A comment");
+  assert.equal(asks(), true);
+  let sent = () => {};
+  const sending = draft.send(() => new Promise<void>((done) => (sent = done)));
+  assert.equal(asks(), true, "on its way");
+  sent();
+  await sending;
+  assert.equal(asks(), false, "sent");
+  const close = holdForm();
+  assert.equal(asks(), true);
+  close();
+  assert.equal(asks(), false);
+  stop();
+});
+
 test("what is typed in any dialog is waited for", () => {
   const page = globalThis as unknown as Record<string, unknown>;
   let isOpen = true;
@@ -650,7 +769,7 @@ test("wiping the workspace lets go of what was typed for it, and the page goes o
   box.close(); // Its save is on its way.
   draftOf("wrk_wiped").set("A comment");
   boxOf("team/t1 next").type("A title");
-  renameOf("col_1").open("Next");
+  renameOf("col_1").open("Next", "t1");
   renameOf("col_1").type("Soon");
   keepSpot("/app/team/ENG?find=secret", spot);
   assert.equal(hasUnsaved(), true);

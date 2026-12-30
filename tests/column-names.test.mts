@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { forgetNames, openNames, renameOf } from "../apps/web/src/app/board/renames.ts";
+import { dropNames, forgetNames, openNames, renameOf } from "../apps/web/src/app/board/renames.ts";
 import { hasUnsaved, warnOfUnsaved } from "../apps/web/src/app/unsaved.ts";
 
 const TAKEN = "This team already has a column with that name.";
+const DELETED = Object.assign(new Error("Column not found"), { status: 404 });
 const soon = () => new Promise((done) => setTimeout(done));
 let made = 0;
 
@@ -11,12 +12,12 @@ let made = 0;
 function column(name: string, id = `col_${++made}`) {
   const rename = renameOf(id);
   const sent: string[] = [];
-  const answers: { ok: () => void; no: () => void }[] = [];
+  const answers: { ok: () => void; no: (why?: Error) => void }[] = [];
   let said: string | null = null; // The message about it, while it is on screen.
   const page = {
     save: (wanted: string) => {
       sent.push(wanted);
-      return new Promise<void>((ok, no) => answers.push({ ok, no: () => no(new Error(TAKEN)) }));
+      return new Promise<void>((ok, no) => answers.push({ ok, no: (why = new Error(TAKEN)) => no(why) }));
     },
     onFailed: (text: string) => void (said = text),
     onFine: () => void (said = null),
@@ -29,7 +30,7 @@ function column(name: string, id = `col_${++made}`) {
     why: () => rename.get()?.why ?? null,
     /** Chooses Rename, and its field comes on screen. */
     open() {
-      rename.open(name);
+      rename.open(name, "t1");
       page.onFine();
       rename.shown();
     },
@@ -56,10 +57,12 @@ function column(name: string, id = `col_${++made}`) {
       answers.shift()!.ok();
       await soon();
     },
-    async refuses() {
-      answers.shift()!.no();
+    async refuses(why?: Error) {
+      answers.shift()!.no(why);
       await soon();
     },
+    /** The team has only these columns now. */
+    columnsAre: (...ids: string[]) => dropNames("t1", ids, () => page),
   };
 }
 
@@ -268,4 +271,66 @@ test("the browser asks before the tab goes with a name that isn't saved", async 
   await next.refuses();
   assert.deepEqual([next.said(), next.rename.get()], [null, null], "nobody is left to tell");
   stop();
+});
+
+test("a name for a column that was deleted is said to be lost, once, and nothing waits for it any more", async () => {
+  forgetNames();
+  const lost = (why: string) => `Next wasn't renamed to “Later”. ${why}`;
+  const started = () => {
+    const next = column("Next");
+    next.open();
+    next.type("Later");
+    return next;
+  };
+  const over = (next: ReturnType<typeof column>, why: string) => assert.deepEqual([next.said(), next.rename.get(), hasUnsaved()], [lost(why), null, false]);
+
+  // The board came without it while its name was typed: the field goes, and what was typed is sent.
+  const sent = started();
+  await sent.goes();
+  sent.columnsAre("other");
+  assert.equal(hasUnsaved(), true, "on its way");
+  await sent.refuses(DELETED);
+  over(sent, "Column not found");
+
+  // The board says so before that.
+  const told = started();
+  const going = told.goes();
+  told.columnsAre("other");
+  await going;
+  over(told, "The column was deleted.");
+  assert.deepEqual(told.sent, []);
+
+  // The server said so while the field was there.
+  const shown = started();
+  shown.enter();
+  await shown.refuses(DELETED);
+  assert.deepEqual([shown.why(), shown.said(), hasUnsaved()], ["Column not found", null, true], "the field says it");
+  await shown.goes();
+  over(shown, "Column not found");
+
+  // It couldn't be saved for another reason, and the column was deleted later.
+  const earlier = started();
+  await earlier.goes();
+  await earlier.refuses();
+  earlier.columnsAre(earlier.id, "other");
+  assert.equal(hasUnsaved(), true, "it can be tried again");
+  earlier.columnsAre("other");
+  over(earlier, TAKEN);
+
+  // The answer was lost, and by then the column was gone.
+  const late = started();
+  await late.goes();
+  late.columnsAre("other");
+  await late.refuses(new Error("Couldn't reach the server."));
+  over(late, "Couldn't reach the server.");
+});
+
+test("names of another team's columns stay when a board shows its own", async () => {
+  forgetNames();
+  const next = column("Next");
+  next.open();
+  next.type("Later");
+  dropNames("t2", ["other"], () => assert.fail("nothing of theirs is gone"));
+  assert.equal(next.typed(), "Later");
+  forgetNames();
 });

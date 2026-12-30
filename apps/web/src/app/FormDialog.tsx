@@ -3,6 +3,7 @@ import { Button } from "../components/ui/Button";
 import Dialog from "../components/ui/Dialog";
 import { ErrorNote } from "../components/ui/feedback";
 import { useAction } from "./api";
+import { holdForm } from "./unsaved";
 
 type Props = {
   title: string;
@@ -18,6 +19,7 @@ type Props = {
 /** A form in a popup. It closes once `save` works. When that fails it stays, with what was typed and the reason. */
 export default function FormDialog({ title, action = "Save", save, onClose, stay, children }: Props) {
   const [typed, setTyped] = useState(false);
+  useEffect(() => (typed ? holdForm() : undefined), [typed]);
   const { run, busy, error } = useAction();
   // A browser can close a dialog in spite of `busy`. By the time the save ends, another one may be open in its place.
   const open = useRef(true);

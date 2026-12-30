@@ -40,9 +40,14 @@ export const stillNotSaved = (about: string, text: string): Next => (old) => {
 
 /** Takes that away again. */
 export const isSavedNow = (about: string): Next => (old) => {
-  if (!old?.unsaved?.some((one) => one.about === about)) return old;
-  const { unsaved, ...rest } = old;
-  const left = unsaved.filter((one) => one.about !== about);
-  if (left.length) return { ...rest, unsaved: left };
+  const left = old?.unsaved?.filter((one) => one.about !== about) ?? [];
+  if (left.length === (old?.unsaved?.length ?? 0)) return old;
+  return left.length ? { ...old, unsaved: left } : withoutUnsaved(old);
+};
+
+/** The person discarded all that wasn't saved. */
+export const withoutUnsaved: Next = (old) => {
+  if (!old?.unsaved) return old;
+  const { unsaved: _, ...rest } = old;
   return Object.keys(rest).length ? rest : null;
 };

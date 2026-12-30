@@ -93,8 +93,11 @@ export const repoAddress = ({ pathname, search, hash }: { pathname: string; sear
 /** Goes with a new address for the page that is open, so that it isn't treated as another screen. */
 export const SAME_PAGE = { samePage: true };
 
-/** Whether what was asked for isn't there. An old Worker answers "Not found" for an address it doesn't know. */
-export const isMissing = (error: { status: number; message: string } | null) => error?.status === 404 && error.message !== "Not found";
+/**
+ * Whether our API says that what was asked for isn't there. An old Worker answers "Not found" for an address it doesn't know,
+ * and a 404 can also come from what is in front of the API.
+ */
+export const isMissing = (error: { status: number; message: string } | null) => error?.status === 404 && / not found$/.test(error.message);
 
 /** What to say when a board didn't load. An old Worker, which a new page can get during a deploy, only says "Not found". */
 export const boardError = (error: { status: number; message: string }) =>

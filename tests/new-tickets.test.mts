@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { addedWords, columnFor, givenIn, givenWords, idsForSame, inQuotes, newTicket, oneLine, startIn, stillGiven, takesNew } from "../apps/web/src/app/board/adding.ts";
 import { matches } from "../apps/web/src/app/board/filters.ts";
-import { boardCame, boxOf, dropShown, forgetTitles, hasUnsavedTitles, holdsTitles, moveBoxes, onNew, openBoxes } from "../apps/web/src/app/board/new-tickets.ts";
+import { boardCame, boxOf, dropShown, forgetTitles, holdsTitles, moveBoxes, onNew, openBoxes } from "../apps/web/src/app/board/new-tickets.ts";
 import { sortCards } from "../apps/web/src/app/board/order.ts";
 import { columnOn } from "../apps/web/src/lib/board-columns.ts";
-import { warnOfUnsaved } from "../apps/web/src/app/unsaved.ts";
+import { hasUnsaved, warnOfUnsaved } from "../apps/web/src/app/unsaved.ts";
 import { samsTeams } from "./support/teams.mts";
 
 const moment = () => new Promise((done) => setTimeout(done));
@@ -79,7 +79,7 @@ test("a title without a word saves nothing", async () => {
   box.open(null);
   await add("");
   await add("   ");
-  assert.deepEqual([titles(), box.get().isOpen, hasUnsavedTitles()], [[], true, false]);
+  assert.deepEqual([titles(), box.get().isOpen, hasUnsaved()], [[], true, false]);
 });
 
 test("a title that isn't saved comes back with the reason, and what is typed meanwhile stays", async () => {
@@ -270,7 +270,7 @@ test("Escape ends it, and gives what was typed so that it can come back", async 
   assert.equal(box.close(), "");
   box.open(null);
   box.type("one");
-  assert.deepEqual([box.close(), box.get()?.title ?? "", hasUnsavedTitles()], ["one", "", false]);
+  assert.deepEqual([box.close(), box.get()?.title ?? "", hasUnsaved()], ["one", "", false]);
   box.restore("one", page);
   assert.deepEqual([box.get().isOpen, box.get().title], [true, "one"]);
   box.close();

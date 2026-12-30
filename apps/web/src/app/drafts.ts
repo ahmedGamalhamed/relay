@@ -36,6 +36,9 @@ export function draftOf(ticketId: string) {
   };
 }
 
+/** Of each comment that isn't sent yet, whether it is on its way. */
+export const unsentDrafts = () => [...texts].flatMap(([ticketId, text]) => (text.trim() ? [sending.has(ticketId)] : []));
+
 /** For a box that shows a draft. Gives what ends it. */
 export function onDraft(hear: () => void) {
   listeners.add(hear);

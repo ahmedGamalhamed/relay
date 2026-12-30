@@ -1,7 +1,7 @@
 // Pieces several screens share.
 import { COLUMN_NAMES, type WorkStatus } from "@relay/shared";
 import { Check, Minus, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router";
 import { Empty, ErrorNote } from "../components/ui/feedback";
 import type { Facts } from "../lib/facts";
@@ -10,6 +10,7 @@ import { siteName } from "../lib/site";
 import { useWorkspace } from "./api";
 import { ago, capitalize, clock, count, mergeLabel, verdictWords, workPath } from "./logic";
 import type { Handoff, WorkItem } from "./types";
+import { goesAway, hasUnsaved, onUnsaved } from "./unsaved";
 
 /** Null leaves the page's title as it is. */
 export function usePageTitle(title: string | null) {
@@ -71,12 +72,17 @@ export function useKnownColumns(items: { columnId?: string | null }[] | undefine
   }, [unknown]);
 }
 
-/** Someone deleted what the page shows. The sidebar can still have it, as `me` doesn't refresh by itself. */
-export function useGone(isGone: boolean) {
+/**
+ * Someone deleted what the page shows. The sidebar can still have it, as `me` doesn't refresh by itself. Gives whether the page
+ * goes. When it `isShown` and something typed would go with it, it stays until that is saved or discarded.
+ */
+export function useGone(isGone: boolean, isShown = false): boolean {
   const { refreshMe } = useWorkspace();
+  const isUnsaved = useSyncExternalStore(onUnsaved, hasUnsaved);
   useEffect(() => {
     if (isGone) void refreshMe();
   }, [isGone]);
+  return goesAway({ isGone, isShown, isUnsaved });
 }
 
 /** A ticket's title after its number, if it has one. */

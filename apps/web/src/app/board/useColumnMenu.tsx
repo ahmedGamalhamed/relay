@@ -12,7 +12,7 @@ import { beside, isSavedNow, notSaved } from "../messages";
 import type { Column } from "../types";
 import type { Heads, HeadState } from "./ColumnHead";
 import { Menu, type Anchor, type Item } from "./Menu";
-import { onRename, openNames, renameOf, type RenamePage } from "./renames";
+import { dropNames, onRename, openNames, renameOf, type RenamePage } from "./renames";
 
 type Options = {
   root: RefObject<HTMLElement | null>;
@@ -43,7 +43,7 @@ export function useColumnMenu({ root, columns, teamId, onAdd, onBusy, setOpened 
       onBusy(true);
       setMenu({ id: column.id, at: { right, top, bottom } });
     },
-    pageOf: ({ id }: BoardColumn): RenamePage => ({
+    pageOf: ({ id }: Pick<BoardColumn, "id">): RenamePage => ({
       async save(name) {
         await api(`columns/${id}`, { method: "PATCH", body: { name } });
         await refresh();
@@ -64,7 +64,10 @@ export function useColumnMenu({ root, columns, teamId, onAdd, onBusy, setOpened 
     [canChange],
   );
 
-  useEffect(() => columns.forEach((column) => renameOf(column.id).arrived(column.name, now.current.pageOf(column))), [columns]);
+  useEffect(() => {
+    columns.forEach((column) => renameOf(column.id).arrived(column.name, now.current.pageOf(column)));
+    if (teamId) dropNames(teamId, columns.map(({ id }) => id), (id) => now.current.pageOf({ id }));
+  }, [columns]);
 
   async function turn({ id, name }: BoardColumn, hidden: boolean) {
     try {
@@ -77,7 +80,7 @@ export function useColumnMenu({ root, columns, teamId, onAdd, onBusy, setOpened 
     await refresh();
   }
   function rename(column: BoardColumn) {
-    renameOf(column.id).open(column.name);
+    renameOf(column.id).open(column.name, teamId!);
     actions.pageOf(column).onFine(); // The field says it now.
   }
   // Its button goes with a column that gets hidden, and then its name under "Hidden" has the focus.
