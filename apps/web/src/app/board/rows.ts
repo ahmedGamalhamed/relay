@@ -74,6 +74,9 @@ function refusal(by: By, key: string | null, names: Names): string | null {
   return by === "person" ? "That person left the workspace." : by === "repo" ? "That repo was removed." : "There's no such priority.";
 }
 
+/** Whether a ticket can come to a row. */
+export const takesTickets = (by: By, key: string | null, names: Names) => refusal(by, key, names) === null;
+
 type Around = {
   columns: BoardColumn[];
   /** The cards of the cell, or of the column, as they are shown. */

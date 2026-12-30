@@ -88,8 +88,8 @@ export function PageHead({ title, number, note, children, inPanel }: { title: st
     );
   }
   return (
-    <div className="mb-7 flex flex-wrap items-start justify-between gap-4">
-      <div className="min-w-0">
+    <div className="mb-7 flex flex-wrap items-start justify-between gap-x-3 gap-y-4">
+      <div className="min-w-0 max-sm:grow max-sm:basis-52">
         <h1 className="text-2xl leading-tight font-medium tracking-[-0.025em] break-words"><Named item={{ number, title }} /></h1>
         {note && <div className="mt-1.5 text-sm text-muted">{note}</div>}
       </div>

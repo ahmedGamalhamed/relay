@@ -1,7 +1,8 @@
 // A team's board and its Triage. With one team these are the workspace's own, so then neither says "team".
+import { Columns3Cog } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, Navigate, useLocation, useParams } from "react-router";
-import { Button, buttonClass, touch } from "../../components/ui/Button";
+import { buttonClass, touch } from "../../components/ui/Button";
 import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { useApi, useWorkspace } from "../api";
 import { Board, fullScreen } from "../Board";
@@ -9,12 +10,13 @@ import { AskFirst } from "../board/AskFirst";
 import { DisplayMenu } from "../board/DisplayMenu";
 import { FilterBar } from "../board/FilterBar";
 import { fromFilter } from "../board/filters";
+import { NewTicketButton, type Start } from "../board/NewTicketButton";
 import { prefsPage } from "../board/prefs";
 import { useBoard } from "../board/useBoard";
 import { useDisplay } from "../board/useDisplay";
 import { useFilter } from "../board/useFilter";
 import { useOpenTicket } from "../board/useOpenTicket";
-import { boardColumns, boardError, boardPath, isMissing, SAME_PAGE, teamState, yourTeams, type BoardColumn } from "../logic";
+import { boardColumns, boardError, boardPath, isMissing, SAME_PAGE, teamState, yourTeams } from "../logic";
 import { CaptureDialog } from "../Overlays";
 import { Missing, PageHead, useKeptFocus, WorkList } from "../parts";
 import type { Column, TeamAround, TriageData } from "../types";
@@ -60,7 +62,7 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
   useEffect(() => {
     if (shown && around.data && shown !== JSON.stringify(boardColumns([around.data.team], around.data.columns))) void around.reload();
   }, [shown]);
-  const [adding, setAdding] = useState<BoardColumn | null>(null); // The column it goes to.
+  const [adding, setAdding] = useState<Start | null>(null);
   const error = around.error ?? boardFailed;
   const retry = () => void Promise.all([around.reload(), reload()]);
   if (isMissing(around.error) || isMissing(boardFailed)) return <Missing title="There's no board at this address"><p>It may be in another workspace.</p></Missing>;
@@ -71,16 +73,16 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
   return (
     <div className={fullScreen}>
       <PageHead title={me.teams.length > 1 ? team.name : "Board"}>
-        <Link to={`/app/settings/teams/${team.key}`} className={`${buttonClass("quiet", "small")} ${touch}`}>Edit columns</Link>
+        <Link to={`/app/settings/teams/${team.key}`} className={`${buttonClass("quiet", "small")} ${touch}`}><Columns3Cog aria-hidden className="size-4 text-muted sm:hidden" /><span className="max-sm:sr-only">Edit columns</span></Link>
       </PageHead>
       <ErrorNote message={error && boardError(error)} retry={retry} className="mb-6" />
       <FilterBar filter={filter} left={rest.left} again={again}>
         <DisplayMenu display={display} shared />
-        <Button className={`ml-auto ${touch}`} onClick={() => setAdding(board.columns.find(({ status }) => status === "backlog")!)}>Add work</Button>
+        <NewTicketButton columns={board.columns} onOpen={setAdding} />
       </FilterBar>
-      <Board {...rest} board={board} onClear={filter.clear} display={display} teamId={team.id} isBusy={busy} onBusy={setBusy} onAdd={setAdding} beside={beside} />
+      <Board {...rest} board={board} reload={reload} filter={filter.shown} onClear={filter.clear} display={display} teamId={team.id} isBusy={busy} onBusy={setBusy} beside={beside} />
       <AskFirst question={question} />
-      {adding && <CaptureDialog adding teamId={team.id} column={adding} given={fromFilter(filter.filter)} onClose={() => setAdding(null)} />}
+      {adding && <CaptureDialog adding teamId={team.id} column={adding.column} given={fromFilter(filter.filter)} onClose={() => setAdding(null)} />}
     </div>
   );
 }

@@ -115,7 +115,7 @@ export function Stack({ id, label, cards, over, lifted, stop, menu, openId, sele
 export function useMoreAtEnd(end: { current: HTMLElement | null }, isCut: boolean, drawn: number, drawMore: () => void) {
   useEffect(() => {
     if (!isCut) return;
-    const scroller = end.current!.closest<HTMLElement>("[data-scrolls]")!;
+    const scroller = end.current!.closest<HTMLElement>("[data-scrolls]"); // Without one, the page scrolls.
     const watch = new IntersectionObserver((seen) => seen.some((one) => one.isIntersecting) && drawAround(scroller, drawMore), { root: scroller, rootMargin: "600px" });
     watch.observe(end.current!);
     return () => watch.disconnect();
@@ -123,7 +123,8 @@ export function useMoreAtEnd(end: { current: HTMLElement | null }, isCut: boolea
 }
 
 /** In a cell with more cards, the rows below it go down. The card that has focus stays where it is on the screen. */
-function drawAround(scroller: HTMLElement, drawMore: () => void) {
+function drawAround(scroller: HTMLElement | null, drawMore: () => void) {
+  if (!scroller) return startTransition(drawMore);
   const held = scroller.matches("[data-scroller]") && scroller.contains(document.activeElement) ? document.activeElement!.closest("li") : null;
   const before = held?.getBoundingClientRect();
   const view = scroller.getBoundingClientRect();

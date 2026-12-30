@@ -201,6 +201,13 @@ export function newTicketTeam({ repos, teams }: Pick<Me, "repos" | "teams">, { r
   return teams.find(({ id }) => id === teamId) ?? (repo ? (teams.find(({ id }) => id === repo.teamId) ?? teams[0]) : yourTeams(teams)[0]);
 }
 
+/** The repo a new ticket starts in: the one on screen, or the one that was asked for, null for none. With several nobody can tell which one is meant, and an agent can't correct a wrong one. */
+export function newTicketRepo({ repos }: Pick<Me, "repos">, { repoId, given }: { repoId?: string; given?: string | null }): string | null {
+  if (repoId) return repoId;
+  if (given === null || repos.some(({ id }) => id === given)) return given ?? null;
+  return repos.length === 1 ? repos[0].id : null;
+}
+
 /** The column a new ticket goes to: the one asked for, or in another team the first of its status. Backlog where Triage is off. */
 export function newTicketColumn(columns: BoardColumn[], { id, status }: Pick<BoardColumn, "id" | "status">): BoardColumn {
   const open = columns.filter((column) => !column.off);

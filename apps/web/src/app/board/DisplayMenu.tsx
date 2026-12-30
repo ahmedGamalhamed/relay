@@ -4,7 +4,7 @@ import { SlidersHorizontal } from "lucide-react";
 import { useState } from "react";
 import { Button, touch } from "../../components/ui/Button";
 import { useWorkspace } from "../api";
-import { Menu, type Anchor, type Item } from "./Menu";
+import { Menu, type Item } from "./Menu";
 import { LAYOUTS, orderNames, ROWS, SHOWN, type Prefs } from "./prefs";
 import type { Display } from "./useDisplay";
 import { useWide } from "./useMedia";
@@ -25,7 +25,7 @@ type Props = {
 export function DisplayMenu({ display: { prefs, change }, shared, onRepo = false }: Props) {
   const { me } = useWorkspace();
   const isWide = useWide();
-  const [menu, setMenu] = useState<Anchor | null>(null);
+  const [menu, setMenu] = useState(false);
 
   const pick = <Name extends "layout" | "order" | "rows">(name: Name, choices: (readonly [Prefs[Name], string])[]): Item<Setting>[] =>
     choices.map(([value, label]) => ({ key: value, label, isChosen: prefs[name] === value, run: () => change({ [name]: value }) }));
@@ -53,12 +53,9 @@ export function DisplayMenu({ display: { prefs, change }, shared, onRepo = false
         kind="quiet"
         data-display=""
         aria-haspopup="menu"
-        aria-expanded={menu !== null}
+        aria-expanded={menu}
         className={touch}
-        onClick={(event) => {
-          const { left, top, bottom } = event.currentTarget.getBoundingClientRect();
-          setMenu({ left, top, bottom });
-        }}
+        onClick={() => setMenu(true)}
       >
         <SlidersHorizontal aria-hidden className="size-4 text-muted" /><span className="max-sm:sr-only">Display</span>
       </Button>
@@ -68,9 +65,10 @@ export function DisplayMenu({ display: { prefs, change }, shared, onRepo = false
           lists={{ all, ...lists }}
           titles={titles}
           start="all"
-          at={menu}
+          at={() => document.querySelector("[data-display]")!.getBoundingClientRect()}
+          isSheet={!isWide}
           onClose={() => {
-            setMenu(null);
+            setMenu(false);
             document.querySelector<HTMLElement>("[data-display]")?.focus();
           }}
         />

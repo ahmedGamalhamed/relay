@@ -10,6 +10,8 @@ import { siteName } from "../lib/site";
 import { api, useAction, WorkspaceContext, type ApiError } from "./api";
 import { forgetAll } from "./forget";
 import { boardPath, onScreen, opensCapture, readMe, teamGroups, yourTeams } from "./logic";
+import { startIn } from "./board/adding";
+import { columnInUse } from "./board/column-in-use";
 import { filterAt, fromFilter } from "./board/filters";
 import { isLetter, keysAreTaken } from "./board/keys";
 import { MergeNotice } from "./MergeNotice";
@@ -120,6 +122,11 @@ export default function Shell() {
   const [failed, setFailed] = useState<ApiError | null>(null);
   const [version, setVersion] = useState(0);
   const [open, setOpen] = useState<"search" | "capture" | "menu" | null>(null);
+  const [from, setFrom] = useState<string | null>(null); // The column that was in use when Capture opened.
+  const capture = () => {
+    setFrom(columnInUse());
+    setOpen("capture");
+  };
   const { pathname, search, state } = useLocation();
   // Its state stays with the address, so coming back to it later doesn't count.
   const samePage = useNavigationType() === "REPLACE" && state?.samePage === true;
@@ -166,7 +173,7 @@ export default function Shell() {
         setOpen("search");
       } else if (opensCapture(event, keysAreTaken(event.target))) {
         event.preventDefault();
-        setOpen("capture");
+        capture();
       }
     }
     window.addEventListener("keydown", onKey);
@@ -182,7 +189,7 @@ export default function Shell() {
   }
   // Only close what's still open: the menu closes itself after it has opened Search.
   const close = (which: typeof open) => () => setOpen((now) => (now === which ? null : now));
-  const sidebar = <Sidebar me={me} onSearch={() => setOpen("search")} onCapture={() => setOpen("capture")} />;
+  const sidebar = <Sidebar me={me} onSearch={() => setOpen("search")} onCapture={capture} />;
   const iconButton = "flex size-11 cursor-pointer items-center justify-center rounded-lg hover:bg-raised";
   return (
     <WorkspaceContext.Provider value={{ me, version, refresh, refreshMe: load }}>
@@ -208,7 +215,7 @@ export default function Shell() {
         </div>
         {open === "menu" && <Dialog side title={siteName} onClose={close("menu")}>{sidebar}</Dialog>}
         {open === "search" && <SearchDialog onClose={close("search")} />}
-        {open === "capture" && <CaptureDialog {...onScreen(pathname, me)} given={fromFilter(filterAt(pathname, search))} onClose={close("capture")} />}
+        {open === "capture" && <CaptureDialog {...onScreen(pathname, me)} column={startIn(from, me.columns)} given={fromFilter(filterAt(pathname, search))} onClose={close("capture")} />}
       </MessagePlace>
     </WorkspaceContext.Provider>
   );

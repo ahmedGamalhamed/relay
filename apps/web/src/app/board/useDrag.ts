@@ -122,7 +122,8 @@ export function useDrag(options: Options) {
       const down = list ? scrollSpeed(y, Math.max(top, 0), Math.min(bottom, innerHeight)) : 0;
       const before = list?.scrollTop;
       if (list && down) list.scrollTop += down * seconds;
-      const page = scrollSpeed(y, 0, innerHeight) * seconds;
+      const under = root.querySelector("[data-tabs]")?.getBoundingClientRect().bottom ?? 0; // The tabs stay on top of the page.
+      const page = scrollSpeed(y, under, innerHeight) * seconds;
       if (page && list?.scrollTop === before) scrollBy({ top: page, behavior: "instant" });
       const board = root.querySelector("[data-scroller]");
       const box = board?.getBoundingClientRect();
@@ -208,8 +209,8 @@ export function useDrag(options: Options) {
     function settle(copy: HTMLElement, id: string, from: string) {
       const card = cardOf(id);
       const to = card?.getBoundingClientRect();
-      const list = scrollsFor(card)?.getBoundingClientRect();
-      if (isCalm() || !card || !to || !list || to.bottom < list.top || to.top > list.bottom) return copy.remove();
+      const list = scrollsFor(card)?.getBoundingClientRect() ?? { top: 0, bottom: innerHeight };
+      if (isCalm() || !card || !to || to.bottom < list.top || to.top > list.bottom) return copy.remove();
       const [left, top] = [to.left - parseFloat(copy.style.left), to.top - parseFloat(copy.style.top)];
       card.style.opacity = "0";
       copy.animate([{ transform: from }, { transform: `translate3d(${left}px, ${top}px, 0)` }], { duration: SETTLE, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)", fill: "forwards" });
@@ -241,7 +242,7 @@ export function useDrag(options: Options) {
       const from = spot(by);
       // Else the browser can scroll the list to hold the next card where it was, and the dropped one goes out of view.
       const place = to && placeOf(to);
-      const list = scrollsFor(place) as HTMLElement | undefined;
+      const list = (scrollsFor(place) ?? (root.querySelector("[data-tabs]") && document.documentElement)) as HTMLElement | undefined; // With tabs the page scrolls.
       if (list) list.style.overflowAnchor = "none";
       const top = place?.getBoundingClientRect().top;
       flushSync(() => {

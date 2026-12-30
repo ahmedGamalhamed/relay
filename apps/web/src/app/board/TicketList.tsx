@@ -3,14 +3,16 @@ import { memo } from "react";
 import { Avatar, PriorityMark, StateLine, TicketShell, TypeIcon, type CardProps } from "./Card";
 import { withCount, type ColumnProps } from "./Column";
 import { ColumnHead } from "./ColumnHead";
+import { QuickAdd } from "./QuickAdd";
 import { moreOf, Stack } from "./Stack";
 
-export const ListColumn = memo(function ListColumn({ column, cards, many, saysNone, count, isOrdered, over, faces, heads, state, showMore, ...marks }: ColumnProps) {
+export const ListColumn = memo(function ListColumn({ column, cards, many, saysNone, count, isOrdered, over, faces, heads, adds, isAlone: _, state, showMore, ...marks }: ColumnProps) {
   const more = moreOf(count, column.id, showMore);
   const hasLines = cards.length > 0 || saysNone || more !== null;
   return (
     <section aria-label={withCount(column.name, many)} data-column={column.id} data-drop={column.off ? undefined : column.id} data-unordered={isOrdered ? undefined : ""} className="pb-4">
       <div data-head="" className="sticky top-0 z-20 bg-bg"><ColumnHead column={column} many={many} heads={heads} state={state} /></div>
+      <QuickAdd columnId={column.id} adds={adds} cards={cards} className="max-w-xl pb-2" />
       <Stack
         {...marks}
         id={column.id}

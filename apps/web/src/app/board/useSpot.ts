@@ -13,10 +13,10 @@ export function useSpot() {
   return { address, start };
 }
 
-/** `opened`: the hidden columns that are shown. */
-export function useKeptSpot(root: RefObject<HTMLElement | null>, { address, start }: ReturnType<typeof useSpot>, opened: string[]) {
-  const now = useRef({ address, opened });
-  now.current = { address, opened };
+/** `opened`: the hidden columns that are shown. `column`: the only one that shows, on a phone. */
+export function useKeptSpot(root: RefObject<HTMLElement | null>, { address, start }: ReturnType<typeof useSpot>, opened: string[], column?: string) {
+  const now = useRef({ address, opened, column });
+  now.current = { address, opened, column };
   useLayoutEffect(() => {
     const board = root.current!;
     const scrollerNow = () => board.querySelector("[data-scroller]")!; // Another layout has another one.
@@ -34,9 +34,10 @@ export function useKeptSpot(root: RefObject<HTMLElement | null>, { address, star
       const scroller = scrollerNow();
       const down = Math.round(scroller.scrollTop);
       const lists = Array.from(board.querySelectorAll<HTMLElement>("[data-list]"), (list) => [list.dataset.list!, Math.round(list.scrollTop), list.querySelectorAll("[data-card]").length] as const);
-      const columns: Spot["columns"] = Object.fromEntries(lists.filter(([, top, drawn]) => top || (down && drawn)).map(([id, top, drawn]) => [id, [top, drawn]]));
+      const columns: Spot["columns"] = Object.fromEntries(lists.filter(([, top, drawn]) => top || ((down || scrollY) && drawn)).map(([id, top, drawn]) => [id, [top, drawn]]));
       const rows = board.querySelectorAll("[data-band]").length;
-      keepSpot(now.current.address, { left: Math.round(scroller.scrollLeft), top: Math.round(scrollY), opened: now.current.opened, columns, ...(down && { down, rows }) });
+      const { address, opened, column } = now.current;
+      keepSpot(address, { left: Math.round(scroller.scrollLeft), top: Math.round(scrollY), opened, columns, ...(column && { column }), ...(down && { down, rows }) });
     };
     window.addEventListener("pagehide", keep);
     return () => {

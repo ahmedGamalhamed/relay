@@ -5,13 +5,15 @@ const MOST = 10;
 let isOver = false;
 
 export type Spot = {
-  /** Sideways, which on a phone is the column. */
+  /** Sideways. */
   left: number;
   /** How far a board that scrolls as a whole was, and how many of its rows were drawn. */
   down?: number;
   rows?: number;
   /** The page's own. */
   top: number;
+  /** The one column that showed, on a phone. */
+  column?: string;
   /** The hidden columns that were shown. */
   opened: string[];
   /** By column, or by cell with rows on: how far it was scrolled, and how many cards it had drawn by then. */

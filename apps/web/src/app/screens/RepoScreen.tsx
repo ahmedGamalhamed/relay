@@ -1,7 +1,7 @@
 import { ExternalLink } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { Navigate, useLocation, useParams, useSearchParams } from "react-router";
-import { Button, LinkButton, touch } from "../../components/ui/Button";
+import { Button, LinkButton } from "../../components/ui/Button";
 import { Field, Input, Select, Textarea } from "../../components/ui/controls";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { siteName } from "../../lib/site";
@@ -11,13 +11,14 @@ import { AskFirst } from "../board/AskFirst";
 import { DisplayMenu } from "../board/DisplayMenu";
 import { FilterBar } from "../board/FilterBar";
 import { fromFilter, fromIssuesTab, fromListTab } from "../board/filters";
+import { NewTicketButton, type Start } from "../board/NewTicketButton";
 import { prefsPage } from "../board/prefs";
 import { useBoard } from "../board/useBoard";
 import { useDisplay } from "../board/useDisplay";
 import { useFilter } from "../board/useFilter";
 import { useOpenTicket, type OpenTicket } from "../board/useOpenTicket";
 import FormDialog from "../FormDialog";
-import { agentName, ago, boardError, changedFields, count, isMissing, type BoardColumn } from "../logic";
+import { agentName, ago, boardError, changedFields, count, isMissing } from "../logic";
 import { CaptureDialog } from "../Overlays";
 import { Checks, Missing, PageHead, Panel, useKeptFocus, useKnownColumns } from "../parts";
 import type { GithubData, Repo, RepoAround, Untracked } from "../types";
@@ -115,7 +116,7 @@ function Tickets({ repo, isBoard, asList, onLayout, busy, onBusy, onSaving, besi
   const { me } = useWorkspace();
   const shared = board?.shared ?? false;
   const display = useDisplay({ page: prefsPage(me.user.id, { repo: repo.id }), shared, manyRepos: false, asList, onLayout });
-  const [adding, setAdding] = useState<BoardColumn | null>(null); // The column it goes to.
+  const [adding, setAdding] = useState<Start | null>(null);
   if (!board) return error ? <ErrorNote message={boardError(error)} retry={reload} /> : <Loading what="tickets" />;
   if (!isBoard) return <AskFirst question={question} />;
   return (
@@ -123,11 +124,11 @@ function Tickets({ repo, isBoard, asList, onLayout, busy, onBusy, onSaving, besi
       <ErrorNote message={error && boardError(error)} retry={reload} className="mb-6" />
       <FilterBar filter={filter} left={rest.left} again={again} onRepo>
         <DisplayMenu display={display} shared={shared} onRepo />
-        <Button className={`ml-auto ${touch}`} onClick={() => setAdding(board.columns.find(({ status }) => status === "backlog")!)}>Add work</Button>
+        <NewTicketButton columns={board.columns} onOpen={setAdding} />
       </FilterBar>
-      <Board {...rest} board={board} onClear={filter.clear} display={display} teamId={shared ? me.teams[0]?.id : undefined} isBusy={busy} onBusy={onBusy} onAdd={setAdding} beside={beside} />
+      <Board {...rest} board={board} reload={reload} filter={filter.shown} repoId={repo.id} onClear={filter.clear} display={display} teamId={shared ? me.teams[0]?.id : undefined} isBusy={busy} onBusy={onBusy} beside={beside} />
       <AskFirst question={question} />
-      {adding && <CaptureDialog adding repoId={repo.id} column={adding} given={fromFilter(filter.filter)} onClose={() => setAdding(null)} />}
+      {adding && <CaptureDialog adding repoId={repo.id} column={adding.column} given={fromFilter(filter.filter)} onClose={() => setAdding(null)} />}
     </>
   );
 }

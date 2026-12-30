@@ -2,6 +2,7 @@
 // is typed finds an item.
 import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import Dialog from "../../components/ui/Dialog";
 import { findTyped, isLetter } from "./keys";
 
 /** What the menu opens beside: its left edge there, or its right edge. */
@@ -36,11 +37,14 @@ type Props<Page extends string> = {
   hasHeading?: boolean;
   /** The first list, or one that opens by itself. */
   start: Page | "all";
-  at: Anchor;
+  /** Asked again when the window changes. */
+  at: Anchor | (() => Anchor);
+  /** From the bottom of the screen, for a phone. */
+  isSheet?: boolean;
   onClose: () => void;
 };
 
-export function Menu<Page extends string>({ label, lists, titles, hasHeading, start, at, onClose }: Props<Page>) {
+export function Menu<Page extends string>({ label, lists, titles, hasHeading, start, at, isSheet = false, onClose }: Props<Page>) {
   const [page, setPage] = useState(start);
   const box = useRef<HTMLDivElement>(null);
   const typed = useRef({ text: "", at: 0 });
@@ -66,9 +70,11 @@ export function Menu<Page extends string>({ label, lists, titles, hasHeading, st
   useLayoutEffect(() => {
     const menu = box.current!;
     const place = () => {
+      if (isSheet) return;
       const { offsetWidth: width, offsetHeight: height } = menu;
-      const left = "left" in at ? at.left : at.right - width;
-      const [above, below] = [at.top - height - GAP, at.bottom + GAP];
+      const by = typeof at === "function" ? at() : at;
+      const left = "left" in by ? by.left : by.right - width;
+      const [above, below] = [by.top - height - GAP, by.bottom + GAP];
       const top = below + height + 8 <= innerHeight || above < 8 ? below : above;
       menu.style.left = `${Math.max(Math.min(left, innerWidth - width - 8), 8)}px`;
       menu.style.top = `${Math.max(Math.min(top, innerHeight - height - 8), 8)}px`;
@@ -80,7 +86,7 @@ export function Menu<Page extends string>({ label, lists, titles, hasHeading, st
     row?.scrollIntoView({ block: "nearest" });
     window.addEventListener("resize", place);
     return () => window.removeEventListener("resize", place);
-  }, [page]);
+  }, [page, isSheet]);
 
   function onKeyDown(event: KeyboardEvent) {
     const { key, altKey, repeat, nativeEvent } = event;
@@ -99,6 +105,7 @@ export function Menu<Page extends string>({ label, lists, titles, hasHeading, st
     if (key === "End") return go(-1);
     if (key === "ArrowRight" && items[now]?.opens) return choose(items[now]);
     const isInside = page !== "all" && start === "all";
+    if (key === "Tab" && isSheet) return; // To the button that closes it.
     if (key === "Tab" || key === "Escape" || key === "ArrowLeft") {
       event.preventDefault();
       if (isInside && key !== "Tab") return goBack();
@@ -121,48 +128,53 @@ export function Menu<Page extends string>({ label, lists, titles, hasHeading, st
 
   const row = "flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm hover:bg-raised focus-visible:-outline-offset-2 max-md:min-h-11 any-pointer-coarse:min-h-11";
   const title = page === "all" ? null : titles[page as Page];
+  const list = (
+    <div
+      ref={box}
+      data-first="" // The sheet puts focus in here.
+      role="menu"
+      // A press between the items leaves the keys working.
+      tabIndex={-1}
+      aria-label={label(title)}
+      onKeyDown={onKeyDown}
+      onContextMenu={(event) => event.preventDefault()}
+      className={isSheet ? "-mx-2.5 outline-none" : "fixed z-50 outline-none max-h-[min(26rem,calc(100dvh-1rem))] w-60 overflow-y-auto overscroll-contain rounded-xl border border-line bg-surface p-1 shadow-lift [scrollbar-color:rgb(255_255_255/0.18)_transparent] [scrollbar-width:thin]"}
+    >
+      {(hasHeading || (title && start !== "all")) && <p aria-hidden className="px-2.5 pt-1.5 pb-1 text-[13px] wrap-anywhere text-faint">{hasHeading ? label(start === "all" ? null : title) : title}</p>}
+      {items.map((item) => item.isBack ? (
+        <button key={item.key} type="button" data-item="" role="menuitem" tabIndex={-1} aria-label={item.label} onClick={goBack} className={`${row} mb-1 text-muted`}><ChevronLeft aria-hidden className="size-4 shrink-0" />{title}</button>
+      ) : (
+        <button
+          key={item.key}
+          type="button"
+          data-item=""
+          role={item.isChosen === undefined ? "menuitem" : item.isOneOfMany ? "menuitemcheckbox" : "menuitemradio"}
+          aria-checked={item.isChosen}
+          aria-haspopup={item.opens && "menu"}
+          tabIndex={-1}
+          onClick={() => choose(item)}
+          className={`${row} ${item.startsGroup ? "relative mt-2 before:absolute before:inset-x-1.5 before:-top-1 before:border-t before:border-line" : ""}`}
+        >
+          {item.look ? <span className="min-w-0 flex-1">{item.look}</span> : (
+            <>
+              {item.icon && <span aria-hidden className="shrink-0 text-muted">{item.icon}</span>}
+              <span className={item.value === undefined ? "min-w-0 flex-1 wrap-anywhere" : "shrink-0"}>{item.label}</span>
+            </>
+          )}
+          {item.value !== undefined && <>{" "}<span className="ml-auto min-w-0 truncate text-[13px] text-muted">{item.value}</span></>}
+          {item.opens && <ChevronRight aria-hidden className="size-4 shrink-0 text-faint" />}
+          {item.isChosen && <Check aria-hidden className="size-4 shrink-0" />}
+        </button>
+      ))}
+    </div>
+  );
+  if (isSheet) return <Dialog sheet title={label(null)} onClose={onClose}>{list}</Dialog>;
   return (
     <>
       {/* Closes on the click and not the press, or on a touch screen the click would go to what is under it.
           The press leaves focus in the menu, so that it can go back to the card. */}
       <div aria-hidden className="fixed inset-0 z-40 touch-none" onMouseDown={(event) => event.preventDefault()} onClick={() => onClose()} onContextMenu={(event) => { event.preventDefault(); onClose(); }} />
-      <div
-        ref={box}
-        role="menu"
-        // A press between the items leaves the keys working.
-        tabIndex={-1}
-        aria-label={label(title)}
-        onKeyDown={onKeyDown}
-        onContextMenu={(event) => event.preventDefault()}
-        className="fixed z-50 outline-none max-h-[min(26rem,calc(100dvh-1rem))] w-60 overflow-y-auto overscroll-contain rounded-xl border border-line bg-surface p-1 shadow-lift [scrollbar-color:rgb(255_255_255/0.18)_transparent] [scrollbar-width:thin]"
-      >
-        {(hasHeading || (title && start !== "all")) && <p aria-hidden className="px-2.5 pt-1.5 pb-1 text-[13px] wrap-anywhere text-faint">{hasHeading ? label(start === "all" ? null : title) : title}</p>}
-        {items.map((item) => item.isBack ? (
-          <button key={item.key} type="button" data-item="" role="menuitem" tabIndex={-1} aria-label={item.label} onClick={goBack} className={`${row} mb-1 text-muted`}><ChevronLeft aria-hidden className="size-4 shrink-0" />{title}</button>
-        ) : (
-          <button
-            key={item.key}
-            type="button"
-            data-item=""
-            role={item.isChosen === undefined ? "menuitem" : item.isOneOfMany ? "menuitemcheckbox" : "menuitemradio"}
-            aria-checked={item.isChosen}
-            aria-haspopup={item.opens && "menu"}
-            tabIndex={-1}
-            onClick={() => choose(item)}
-            className={`${row} ${item.startsGroup ? "relative mt-2 before:absolute before:inset-x-1.5 before:-top-1 before:border-t before:border-line" : ""}`}
-          >
-            {item.look ? <span className="min-w-0 flex-1">{item.look}</span> : (
-              <>
-                {item.icon && <span aria-hidden className="shrink-0 text-muted">{item.icon}</span>}
-                <span className={item.value === undefined ? "min-w-0 flex-1 wrap-anywhere" : "shrink-0"}>{item.label}</span>
-              </>
-            )}
-            {item.value !== undefined && <>{" "}<span className="ml-auto min-w-0 truncate text-[13px] text-muted">{item.value}</span></>}
-            {item.opens && <ChevronRight aria-hidden className="size-4 shrink-0 text-faint" />}
-            {item.isChosen && <Check aria-hidden className="size-4 shrink-0" />}
-          </button>
-        ))}
-      </div>
+      {list}
     </>
   );
 }

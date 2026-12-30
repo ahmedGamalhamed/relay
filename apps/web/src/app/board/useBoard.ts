@@ -11,11 +11,12 @@ import type { BoardData, Card } from "../types";
 import { keepChanges, NO_CHANGES } from "./changes";
 import { countLeft, foundTotal, leftBy, movedSince, totalOf, withClosed, type ClosedCount } from "./closed";
 import { queryOf } from "./filters";
+import { boardCame } from "./new-tickets";
 import { withPending } from "./pending";
 import { isClosed, useClosed } from "./useClosed";
 
 /** Changes wait for each other, so one that never gets an answer can't be waited for. */
-const SAVE_LIMIT = 60_000;
+export const SAVE_LIMIT = 60_000;
 
 /** While `busy`, in the middle of a drag or with a menu open, nothing on the board changes by itself. */
 export function useBoard(page: Page, busy: boolean, filter: Filter) {
@@ -58,7 +59,11 @@ export function useBoard(page: Page, busy: boolean, filter: Filter) {
   }, [isSaving]);
 
   const paused = busy || isSaving;
-  const { data, error, reload } = useApi<BoardData>(`board?${address}`, { live: true, paused, onShown: changes.shown });
+  const onShown = useCallback((askedAt: number, board: BoardData) => {
+    changes.shown(askedAt, board);
+    boardCame(address, askedAt, board.cards);
+  }, [address]);
+  const { data, error, reload } = useApi<BoardData>(`board?${address}`, { live: true, paused, onShown });
   useEffect(() => {
     if (paused || reloaded.current === answered) return;
     reloaded.current = answered;
@@ -130,6 +135,8 @@ export function useBoard(page: Page, busy: boolean, filter: Filter) {
   };
 
   return {
+    /** As the server is asked for this board. */
+    address,
     /** The cards as they are with every change that is on its way. Null until it has loaded. */
     board,
     /** By the ids of the closed columns. */

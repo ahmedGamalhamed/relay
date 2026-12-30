@@ -16,6 +16,8 @@ export type Prefs = {
   show: Shown[];
   /** The rows that are closed, by `rowId`. */
   collapsed: string[];
+  /** The column that was looked at last where there is room for one, by its id. */
+  column?: string;
 };
 
 const KEY = "board-display";
@@ -49,7 +51,7 @@ function readAll(): [page: string, kept: Partial<Prefs>][] {
 export const keptPrefs = (page: string): Partial<Prefs> => readAll().find(([one]) => one === page)?.[1] ?? {};
 
 /** All settings of a page. One that was never chosen, or that this page can't have, is as in `defaults`. */
-export function fittingPrefs({ layout, order, rows, show, collapsed }: Partial<Prefs>, defaults: Prefs): Prefs {
+export function fittingPrefs({ layout, order, rows, show, collapsed, column }: Partial<Prefs>, defaults: Prefs): Prefs {
   const oneOf = <T>(value: T | undefined, known: readonly T[], first: T) => (value !== undefined && known.includes(value) ? value : first);
   return {
     layout: oneOf(layout, LAYOUTS, defaults.layout),
@@ -57,6 +59,7 @@ export function fittingPrefs({ layout, order, rows, show, collapsed }: Partial<P
     rows: oneOf(rows, ROWS, defaults.rows),
     show: Array.isArray(show) ? SHOWN.filter((one) => show.includes(one)) : defaults.show,
     collapsed: Array.isArray(collapsed) ? collapsed.filter((one) => typeof one === "string") : defaults.collapsed,
+    ...(typeof column === "string" && { column }),
   };
 }
 

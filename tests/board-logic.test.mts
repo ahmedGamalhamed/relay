@@ -15,6 +15,7 @@ import { actsOn, clickSelects, keepShown, MOST, NO_SELECTION, selectTo, toggle, 
 import { keepSpot, spotAt } from "../apps/web/src/app/board/spots.ts";
 import { draftOf, forgetDrafts, onDraft } from "../apps/web/src/app/drafts.ts";
 import { agoInWords, boardError, cardName, initials, opensCapture, repoWarning, stateWords } from "../apps/web/src/app/logic.ts";
+import { firstColumn, tabAt } from "../apps/web/src/app/board/tabs.ts";
 import { samsTeams } from "./support/teams.mts";
 
 const MINUTE = 60_000;
@@ -1167,4 +1168,43 @@ test("the question about several says how many lose what, also when they leave t
   assert.equal(ask([], ["A-1", "A-2"], true).text, "2 of these have proof or a merge from their repo, which won't count any more.");
   assert.equal(ask(["A-1"], ["A-2"], true).title, "Move 12 tickets?");
   assert.equal(askedAbout({ verified: ["A-1", "A-2"], repo: ["A-2", "A-3"] }), "A-1, A-2, A-3", "yes is said to what was shown, so each is named, once");
+});
+
+// One column at a time, on phones
+
+test("a phone starts on the column it remembers, else on Active, else on the first with tickets, else on the first", () => {
+  const columns = ["backlog", "next", "active", "built"].map((status) => ({ id: `col_${status}`, name: status, status, hidden: false })) as any[];
+  const cards = [card("a", { status: "next", columnId: "col_next" }), card("b", { status: "active", columnId: "col_active" })];
+  assert.equal(firstColumn(columns, cards, "col_built"), "col_built", "also when it is empty");
+  assert.equal(firstColumn(columns, cards, "col_gone"), "col_active");
+  assert.equal(firstColumn(columns, cards), "col_active");
+  assert.equal(firstColumn(columns, cards.slice(0, 1)), "col_next", "Active has none");
+  assert.equal(firstColumn(columns, []), "col_backlog");
+  assert.equal(firstColumn([], []), "");
+  const two = [...columns, { id: "col_review", name: "In review", status: "active", hidden: false }] as any[];
+  assert.equal(firstColumn(two, [card("c", { status: "active", columnId: "col_review" })]), "col_review", "the one of them that has some");
+});
+
+test("arrows go round the tabs, and Home and End to their ends", () => {
+  assert.deepEqual([tabAt("ArrowRight", 0, 3), tabAt("ArrowRight", 2, 3), tabAt("ArrowLeft", 0, 3)], [1, 0, 2]);
+  assert.deepEqual([tabAt("Home", 2, 3), tabAt("End", 0, 3), tabAt("ArrowDown", 0, 3), tabAt("a", 0, 3)], [0, 2, null, null]);
+});
+
+test("the column of a phone is kept for each account and page, and goes when that account signs out", async () => {
+  const kept = new Map<string, string>();
+  (globalThis as any).localStorage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) };
+  try {
+    const first = firstPrefs({ shared: true, manyRepos: false });
+    const [mine, theirs] = ["usr_1", "usr_2"].map((user) => prefsPage(user, { team: "team_1" }));
+    assert.equal(readPrefs(mine, first).column, undefined);
+    keepPrefs(mine, { column: "col_next" });
+    keepPrefs(theirs, { column: "col_built" });
+    assert.deepEqual([readPrefs(mine, first).column, readPrefs(theirs, first).column, readPrefs(prefsPage("usr_1", { repo: "r" }), first).column], ["col_next", "col_built", undefined]);
+    forgetPrefs("usr_1");
+    assert.deepEqual([readPrefs(mine, first).column, readPrefs(theirs, first).column], [undefined, "col_built"]);
+    kept.set("board-display", JSON.stringify([[mine, { column: 7 }]]));
+    assert.equal(readPrefs(mine, first).column, undefined);
+  } finally {
+    delete (globalThis as any).localStorage;
+  }
 });

@@ -10,8 +10,9 @@ import { PriorityMark, TypeIcon } from "./Card";
 import { atLeast, type countLeft } from "./closed";
 import { chips, choiceName, choiceTitles, queryOf, toggled, type Choice } from "./filters";
 import { boardAction, keysAreTaken } from "./keys";
-import { Menu, type Anchor, type Item } from "./Menu";
+import { Menu, type Item } from "./Menu";
 import type { BoardFilter } from "./useFilter";
+import { useWide } from "./useMedia";
 import { useNames } from "./useNames";
 
 /** The card that Tab goes to, or the board itself when it has none. */
@@ -34,7 +35,8 @@ type Props = {
 export function FilterBar({ filter: { filter, change, find, keep, clear }, left, again, onRepo = false, children }: Props) {
   const field = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
-  const [menu, setMenu] = useState<Anchor | null>(null);
+  const [menu, setMenu] = useState(false);
+  const isWide = useWide();
   const names = useNames();
   const on = chips(filter, names);
 
@@ -112,12 +114,9 @@ export function FilterBar({ filter: { filter, change, find, keep, clear }, left,
           kind="quiet"
           data-filter=""
           aria-haspopup="menu"
-          aria-expanded={menu !== null}
+          aria-expanded={menu}
           className={touch}
-          onClick={(event) => {
-            const { left, top, bottom } = event.currentTarget.getBoundingClientRect();
-            setMenu({ left, top, bottom });
-          }}
+          onClick={() => setMenu(true)}
         >
           <ListFilter aria-hidden className="size-4 text-muted" /><span className="max-sm:sr-only">Filter</span>
         </Button>
@@ -160,9 +159,10 @@ export function FilterBar({ filter: { filter, change, find, keep, clear }, left,
           lists={{ all, ...lists }}
           titles={choiceTitles}
           start="all"
-          at={menu}
+          at={() => document.querySelector("[data-filter]")!.getBoundingClientRect()}
+          isSheet={!isWide}
           onClose={() => {
-            setMenu(null);
+            setMenu(false);
             focusFilter();
           }}
         />

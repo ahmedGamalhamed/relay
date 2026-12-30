@@ -33,7 +33,7 @@ export function SelectionBar({ many, isFull, hasRepos, open, onList, onClear }: 
     };
   }, []);
   return (
-    <div ref={box} data-selection-bar="" role="group" aria-label="Selected tickets" className="sticky bottom-2 z-30 mx-auto flex max-w-full shrink-0 flex-wrap items-center gap-x-1 rounded-xl border border-line bg-raised p-1 shadow-lift max-sm:w-full">
+    <div ref={box} data-selection-bar="" role="group" aria-label="Selected tickets" className="sticky bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 mx-auto flex max-w-full shrink-0 flex-wrap items-center gap-x-1 rounded-xl border border-line bg-raised p-1 shadow-lift max-sm:w-full">
       <p className="px-2.5 py-1 text-sm tabular-nums max-sm:w-full">
         {many} selected
         {isFull && <span className="ml-2 text-[13px] text-muted">{MOST} is the most at once.</span>}

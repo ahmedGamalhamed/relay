@@ -3,10 +3,12 @@ import { useLayoutEffect, useRef, useSyncExternalStore, type KeyboardEvent, type
 import { Input } from "../../components/ui/controls";
 import type { BoardColumn } from "../logic";
 import { Status } from "../parts";
+import { takesNew } from "./adding";
 import { onRename, renameOf, type RenamePage } from "./renames";
 
 /** What the heads of all columns need. The same object until something in it changes. */
 export type Heads = {
+  /** Opens the box for new tickets at the column's top. */
   onAdd: (column: BoardColumn) => void;
   /** Opens the column's own menu. Only where the columns are one team's. */
   onMenu?: (column: BoardColumn, button: HTMLElement) => void;
@@ -21,12 +23,14 @@ type Props = {
   many: string;
   heads: Heads;
   state: HeadState;
+  /** On a phone its name and count are on its tab. */
+  hasTab?: boolean;
 };
 
 const tool = "flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-faint transition-colors hover:bg-raised hover:text-fg focus-visible:-outline-offset-2 md:size-8 any-pointer-coarse:size-11";
 
 /** A column's name, which stays while its cards scroll. */
-export function ColumnHead({ column, many, heads: { onAdd, onMenu, pageOf }, state }: Props) {
+export function ColumnHead({ column, many, heads: { onAdd, onMenu, pageOf }, state, hasTab }: Props) {
   const button = useRef<HTMLButtonElement>(null);
   const hadFocus = useRef(false); // The field had it when it went. Someone who went on to something else stays there.
   const isRenaming = state === "renaming";
@@ -35,9 +39,17 @@ export function ColumnHead({ column, many, heads: { onAdd, onMenu, pageOf }, sta
     hadFocus.current = false;
   }, [isRenaming]);
   if (isRenaming) return <Rename column={column} pageOf={pageOf} hadFocus={hadFocus} />;
+  const isOpen = takesNew(column);
+  if (hasTab && !isOpen && !onMenu) return null;
   return (
-    <div className="flex items-center py-1 pr-1 pl-3.5">
-      <h2 className="mr-auto flex min-w-0 items-baseline gap-2 font-medium"><Status status={column.status} label={column.name} /><span className="shrink-0 text-[13px] font-normal text-faint">{many}</span></h2>
+    <div className={`flex items-center ${hasTab ? "pb-1" : "py-1 pr-1 pl-3.5"}`}>
+      {!hasTab && <h2 className="mr-auto flex min-w-0 items-baseline gap-2 font-medium"><Status status={column.status} label={column.name} /><span className="shrink-0 text-[13px] font-normal text-faint">{many}</span></h2>}
+      {hasTab && isOpen && (
+        <button type="button" data-add="" onClick={() => onAdd(column)} className="flex min-h-11 flex-1 cursor-pointer items-center gap-2 rounded-lg px-3 text-left text-sm text-muted transition-colors hover:bg-raised hover:text-fg focus-visible:-outline-offset-2">
+          <Plus aria-hidden className="size-4" />Add a ticket
+        </button>
+      )}
+      {hasTab && !isOpen && !column.off && <p className="px-3 text-sm text-faint">Last updated first</p>}
       {onMenu && (
         <button
           ref={button}
@@ -47,13 +59,13 @@ export function ColumnHead({ column, many, heads: { onAdd, onMenu, pageOf }, sta
           aria-haspopup="menu"
           aria-expanded={state === "menu"}
           onClick={(event) => onMenu(column, event.currentTarget)}
-          className={`${tool} ${state === "menu" ? "bg-raised text-fg" : ""}`}
+          className={`${tool} ml-auto ${state === "menu" ? "bg-raised text-fg" : ""}`}
         >
           <Ellipsis aria-hidden className="size-4" />
         </button>
       )}
-      {!column.off && (
-        <button type="button" aria-label={`Add work to ${column.name}`} title={`Add work to ${column.name}`} onClick={() => onAdd(column)} className={tool}>
+      {!hasTab && isOpen && (
+        <button type="button" data-add="" aria-label={`Add a ticket to ${column.name}`} title={`Add a ticket to ${column.name}`} onClick={() => onAdd(column)} className={tool}>
           <Plus aria-hidden className="size-4" />
         </button>
       )}

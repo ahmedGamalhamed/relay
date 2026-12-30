@@ -8,7 +8,7 @@ import { ErrorNote } from "../components/ui/feedback";
 import { api, useApi, useWorkspace } from "./api";
 import type { Given } from "./board/filters";
 import FormDialog from "./FormDialog";
-import { boardColumns, capitalize, columnChange, newTicketColumn, newTicketTeam, workPath, type BoardColumn } from "./logic";
+import { boardColumns, capitalize, columnChange, newTicketColumn, newTicketRepo, newTicketTeam, workPath, type BoardColumn } from "./logic";
 import { WorkList } from "./parts";
 import type { Repo, WorkItem } from "./types";
 
@@ -42,12 +42,7 @@ const BACKLOG = { id: "backlog", status: "backlog" } as const;
 
 export function CaptureDialog({ repoId: onPage, teamId, adding, column: from = BACKLOG, given = {}, onClose }: CaptureProps) {
   const { me, refresh } = useWorkspace();
-  // With several repos nobody can tell which one is meant, and an agent can't correct a wrong one.
-  const [repoId, setRepoId] = useState(() => {
-    if (onPage) return onPage;
-    if (given.repoId === null || me.repos.some(({ id }) => id === given.repoId)) return given.repoId ?? "";
-    return me.repos.length === 1 ? me.repos[0].id : "";
-  });
+  const [repoId, setRepoId] = useState(() => newTicketRepo(me, { repoId: onPage, given: given.repoId }) ?? "");
   const [chosenTeam, setChosenTeam] = useState(() => newTicketTeam(me, { repoId: onPage, teamId })?.id);
   const team = newTicketTeam(me, { teamId: chosenTeam }); // It can be deleted while this is open.
   const [type, setType] = useState(given.type ?? (adding ? "task" : "idea"));
@@ -61,7 +56,7 @@ export function CaptureDialog({ repoId: onPage, teamId, adding, column: from = B
   const [title, setTitle] = useState("");
   const [saved, setSaved] = useState<WorkItem | null>(null);
   const savedId = useId();
-  const heading = adding ? "Add work" : "Capture work";
+  const heading = adding ? "New ticket" : "Capture work";
   if (saved) {
     return (
       <Dialog title={heading} onClose={onClose}>

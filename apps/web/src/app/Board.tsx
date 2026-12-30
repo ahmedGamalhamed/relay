@@ -1,15 +1,19 @@
 // The board of a team or a repo, as columns, in rows or as a list: its cards, moving them, and what is said about that.
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Filter } from "@relay/shared";
 import type { Change } from "../lib/change-request";
 import { BoardRows } from "./board/BoardRows";
 import { CardMenu, type List as Choice } from "./board/CardMenu";
 import { atLeast } from "./board/closed";
+import { columnAround, columnInUse } from "./board/column-in-use";
+import { ColumnTabs, PANEL, tabId } from "./board/ColumnTabs";
 import { Column, quietBar, type ColumnProps } from "./board/Column";
 import type { Target } from "./board/drop";
 import { NothingMatches } from "./board/FilterBar";
 import { KeyList } from "./board/KeyList";
 import { nextFocus, type Action } from "./board/keys";
 import { whereWords, type List } from "./board/moves";
+import { boxOf, dropShown } from "./board/new-tickets";
 import { newlyOpened } from "./board/open-ticket";
 import { sortCards } from "./board/order";
 import { withPending, type Refused } from "./board/pending";
@@ -17,8 +21,10 @@ import { dropChange, inRows, movedWords, rowChange, rowId, rowKey } from "./boar
 import { SelectionBar } from "./board/SelectionBar";
 import { actsOn, MOST } from "./board/selection";
 import { idText, marksIn, type Faces } from "./board/Stack";
+import { firstColumn } from "./board/tabs";
 import { TicketPanel } from "./board/TicketPanel";
 import { ListColumn } from "./board/TicketList";
+import { useAdding } from "./board/useAdding";
 import type { useBoard } from "./board/useBoard";
 import { useCardActions } from "./board/useCardActions";
 import { useCardFocus } from "./board/useCardFocus";
@@ -32,12 +38,15 @@ import { useOpenCard } from "./board/useOpenCard";
 import { useSelection } from "./board/useSelection";
 import type { OpenTicket } from "./board/useOpenTicket";
 import { useKeptSpot, useSpot } from "./board/useSpot";
-import { columnOn, count, inColumns, type BoardColumn } from "./logic";
+import { columnOn, count, inColumns } from "./logic";
 import { Status } from "./parts";
 import type { Card as Ticket } from "./types";
 
 /** Around a page with a board: as high as the screen, less the frame's own space, so that the board fills the rest of it. */
 export const fullScreen = "flex min-h-[calc(100dvh-7rem)] flex-col lg:min-h-[calc(100dvh-4rem)]";
+
+/** How high the bar above every page is on a phone. */
+const HEADER = 56;
 
 /** The time, as it was at most a minute ago. */
 function useMinute() {
@@ -49,17 +58,20 @@ function useMinute() {
   return now;
 }
 
-type BoardProps = Pick<ReturnType<typeof useBoard>, "closed" | "passes" | "left" | "change" | "showMore" | "isChanging"> & {
+type BoardProps = Pick<ReturnType<typeof useBoard>, "closed" | "passes" | "left" | "change" | "showMore" | "isChanging" | "address" | "reload"> & {
   board: NonNullable<ReturnType<typeof useBoard>["board"]>;
+  /** What it is narrowed to, as `passes` has it. */
+  filter: Filter;
   /** Takes all filters off. */
   onClear: () => void;
   display: Display;
   /** Whose columns these are, when they are one team's. */
   teamId?: string;
+  /** The repo, on a repo's page. */
+  repoId?: string;
   /** While a card is dragged or moved by key, or its menu is open. Then the board stays as it is. */
   isBusy: boolean;
   onBusy: (busy: boolean) => void;
-  onAdd: (column: BoardColumn) => void;
   /** The ticket beside it. */
   beside: OpenTicket;
 };
@@ -67,15 +79,19 @@ type BoardProps = Pick<ReturnType<typeof useBoard>, "closed" | "passes" | "left"
 /** A ticket's number, or how many tickets it is. */
 const nameOf = (cards: Ticket[]) => (cards.length === 1 ? (cards[0].number ?? cards[0].title) : count(cards.length, "ticket"));
 
-/** Fills what is left of the screen, with the open ticket beside it. Each column scrolls by itself, or rows and a list as a whole, and so does the ticket. */
-export const Board = memo(function Board({ board, closed, passes, left, onClear, display, teamId, change, showMore, isChanging, isBusy, onBusy, onAdd, beside }: BoardProps) {
+/**
+ * Fills what is left of the screen, with the open ticket beside it. Each column scrolls by itself, or rows and a list as a
+ * whole, and so does the ticket. A phone shows one column, and the page scrolls.
+ */
+export const Board = memo(function Board({ board, closed, passes, left, filter, onClear, display, teamId, repoId, address, reload, change, showMore, isChanging, isBusy, onBusy, beside }: BoardProps) {
   const root = useRef<HTMLDivElement>(null);
   const isWide = useWide();
   const now = useMinute();
   const names = useNames();
-  const { prefs: { layout, order, rows, show, collapsed }, change: changeDisplay } = display;
+  const { prefs: { layout, order, rows, show, collapsed, column: remembered }, change: changeDisplay } = display;
   const by = layout === "board" && isWide ? rows : "none";
   const hasRows = by !== "none";
+  const isAlone = layout === "board" && !isWide; // One column at a time.
   const spot = useSpot();
   const [opened, setOpened] = useState<string[]>(spot.start?.opened ?? []); // Hidden columns that are shown for now, the last one opened last.
   const { columns, shared } = board;
@@ -150,6 +166,29 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
     () => [...lists.filter(({ column }) => !column.hidden), ...opened.flatMap((id) => lists.find(({ column }) => column.hidden && column.id === id) ?? [])],
     [lists, opened],
   );
+
+  // The column that a phone shows. Which one it starts on is settled once it has something to show: with a filter on, finished
+  // tickets come later than the others.
+  const tabs = useMemo(() => (isAlone ? [...lists.filter(({ column }) => !column.hidden), ...hidden] : []), [lists, isAlone]);
+  const [tab, setTab] = useState<{ id: string; isSettled: boolean } | null>(null);
+  const showsIn = (id: string | null | undefined) => left === null || Boolean(tabs.find(({ column }) => column.id === id)?.cards.length);
+  function startTab() {
+    // An address with a filter starts on a column that shows something. What matches in a closed one can still be on its way.
+    const kept = tabs.find(({ column }) => column.id === spot.start?.column)?.column;
+    const isKept = kept && (showsIn(kept.id) || kept.status === "released" || kept.status === "dropped");
+    // From a wider window, where something can be typed, or from a ticket.
+    const back = tab ? undefined : (columnInUse() ?? columnAround(root.current?.querySelector("[data-adding]")) ?? (isKept ? kept.id : undefined));
+    if (back && tabs.some(({ column }) => column.id === back)) return { id: back, isSettled: true };
+    const id = firstColumn(tabs.map(({ column }) => column), tabs.flatMap(({ cards }) => cards), showsIn(remembered) ? remembered : undefined);
+    return { id, isSettled: showsIn(id) };
+  }
+  const isThere = tabs.some(({ column }) => column.id === tab?.id);
+  const nowTab = !isAlone ? null : tab && isThere && (tab.isSettled || showsIn(tab.id)) ? tab : startTab();
+  if (nowTab?.id !== tab?.id || nowTab?.isSettled !== tab?.isSettled) setTab(nowTab);
+  const alone = tabs.find(({ column }) => column.id === nowTab?.id);
+  /** The columns that are drawn. */
+  const drawn = isAlone ? (alone ? [alone] : []) : shown;
+
   const bands = useMemo(() => (by === "none" ? [] : inRows(shown, by, names)), [shown, by, names]);
   /** The cards at a target, or null when it went while a card was on its way there. */
   const listAt = ({ columnId, row }: Target): List | null =>
@@ -194,15 +233,15 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
   const isCollapsed = (key: string | null) => collapsed.includes(rowId(by, key));
   const cells = (some: List[]) => some.map((list) => list.cards.map(({ id }) => id));
   // By row, and the cards that are below each other: in a column, through all its rows, or in the whole list.
-  const grid = hasRows ? bands.filter(({ key }) => !isCollapsed(key)).map((row) => cells(row.lists)) : [cells(shown)];
-  const stacks = layout === "list" ? [grid[0].flat()] : shown.map((_, column) => grid.flatMap((cells) => cells[column]));
+  const grid = hasRows ? bands.filter(({ key }) => !isCollapsed(key)).map((row) => cells(row.lists)) : [cells(drawn)];
+  const stacks = layout === "list" ? [grid[0].flat()] : drawn.map((_, column) => grid.flatMap((cells) => cells[column]));
   const { stop, follow, goTo, onFocus } = useCardFocus({
     root,
     columns: stacks,
     standsFor: (id) => {
       const card = cards.find((one) => one.id === id);
       const its = card && columnOn(card, columns);
-      if (!its) return null;
+      if (!its || isAlone) return null; // On a phone the person stays in their column.
       const isShown = shown.some(({ column }) => column === its);
       return isShown ? `[data-row-name="${CSS.escape(rowId(by, rowKey(card, by)))}"]` : `button[data-drop="${CSS.escape(its.id)}"]`;
     },
@@ -210,10 +249,10 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
   });
 
   const { ticket, isNew, open, close } = beside;
-  const selection = useSelection({ root, stacks, isHeld: isBusy, open });
+  const selection = useSelection({ root, stacks: isAlone ? cells(tabs) : stacks, isHeld: isBusy, open });
   const many = selection.ids.length;
   const openCard = useOpenCard({ root, cards, ticket, stop, follow });
-  useKeptSpot(root, spot, opened);
+  useKeptSpot(root, spot, opened, alone?.column.id);
 
   const toggled = useRef<(id: string) => void>(null!);
   toggled.current = (id) => changeDisplay({ collapsed: collapsed.includes(id) ? collapsed.filter((one) => one !== id) : [...collapsed, id] });
@@ -223,7 +262,7 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
     root,
     columns,
     cards,
-    listsAround: (card) => bands.find(({ key }) => key === rowKey(card, by))?.lists ?? shown,
+    listsAround: (card) => bands.find(({ key }) => key === rowKey(card, by))?.lists ?? (alone && !shown.includes(alone) ? [...shown, alone] : shown),
     nextTo: (id: string, action: Action) => nextFocus(stacks, id, action, grid),
     whole: all,
     hasOrder,
@@ -237,7 +276,35 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
     goTo,
   });
   const inColumn = menu ? columns.find((column) => menu.cards.every((card) => columnOn(card, columns) === column)) : undefined;
-  const columnMenu = useColumnMenu({ root, columns, teamId, onAdd, onBusy, setOpened });
+  const adds = useAdding({ columns, teamId, repoId, filter, names, address, reload });
+  const columnMenu = useColumnMenu({ root, columns, teamId, onAdd: ({ id }) => adds.open(id, null), onBusy, setOpened });
+  useEffect(() => dropShown(new Set(board.cards.map(({ id }) => id))), [board]);
+  // A teammate can hide a column while something is typed in it.
+  useEffect(() => {
+    const typedIn = columns.filter(({ id, hidden }) => hidden && boxOf(adds.nameOf(id)).get()?.title.trim()).map(({ id }) => id);
+    if (typedIn.some((id) => !opened.includes(id))) setOpened([...new Set([...opened, ...typedIn])]);
+  }, [columns]);
+
+  // Each tab has its own place on the page. The tabs stay where they are when the column changes.
+  const places = useRef(new Map<string, { top: number; drawn: number }>());
+  const wasAlone = useRef<string | undefined>(undefined);
+  function chooseTab(id: string) {
+    if (alone) {
+      // As many cards as reach its place: a long column would take long to draw as a whole.
+      const reach = [...root.current!.querySelectorAll("[data-card]")].findIndex((card) => card.getBoundingClientRect().top > innerHeight);
+      places.current.set(alone.column.id, { top: scrollY, drawn: reach < 0 ? alone.cards.length : reach + 1 });
+    }
+    if (columns.find((column) => column.id === id)?.hidden && !opened.includes(id)) setOpened([...opened, id]); // So it shows in a wider window too.
+    setTab({ id, isSettled: true });
+    if (id !== remembered) changeDisplay({ column: id });
+  }
+  useLayoutEffect(() => {
+    const was = wasAlone.current;
+    wasAlone.current = alone?.column.id;
+    if (!was || !alone || was === alone.column.id) return;
+    const top = scrollY + root.current!.getBoundingClientRect().top - HEADER;
+    if (scrollY > top - 1) window.scrollTo({ top: Math.max(top, places.current.get(alone.column.id)?.top ?? 0), behavior: "instant" });
+  }, [alone?.column.id]);
 
   // Each step of a card that is moved by key.
   useEffect(() => {
@@ -252,7 +319,7 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
   useEffect(() => {
     const id = newlyOpened(openedBefore.current, opened);
     openedBefore.current = opened;
-    if (id) root.current?.querySelector(`[data-column="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (id && !isAlone) root.current?.querySelector(`[data-column="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [opened]);
 
   /** How many tickets a column has, in words, and with a filter how many of them it leaves. */
@@ -286,7 +353,7 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
   const marks = { lifted: lifted ? idText(actsOn(selection.ids, lifted)) : "", stop, menu: menu?.id ?? null, openId: openCard.id, selected: idText(selection.ids) };
   const ListOrColumn = layout === "list" ? ListColumn : Column;
   const isBeside = isWide && layout === "board"; // Where the hidden columns are. Otherwise they are below.
-  const strip = !!hidden.length && (
+  const strip = !isAlone && !!hidden.length && (
     <section aria-label="Hidden columns" className={`shrink-0 ${isBeside ? "sticky top-0 w-44" : ""}`}>
       <h2 className={`text-[13px] text-faint ${isBeside ? "p-2.5" : "py-2.5"}`}>Hidden:</h2>
       <div className={`gap-1 ${isBeside ? "grid" : "flex flex-wrap"}`}>
@@ -312,24 +379,26 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
   );
 
   return (
-    <div className="flex min-h-[75dvh] flex-[1_1_0] gap-4 md:min-h-[26rem]">
-      <div ref={root} data-selecting={many ? "" : undefined} onContextMenu={onContextMenu} onFocus={onFocus} onPointerDownCapture={selection.onPointerDown} className="group/board relative flex min-w-0 flex-1 flex-col gap-3">
+    // A phone's page is high enough for the tabs to stay at its top, however few cards a column has.
+    <div className={`flex gap-4 ${isAlone ? "min-h-[calc(100dvh-3.5rem)] flex-1" : "min-h-[75dvh] flex-[1_1_0] md:min-h-[26rem]"}`}>
+      <div ref={root} data-selecting={many ? "" : undefined} onContextMenu={onContextMenu} onFocus={onFocus} onPointerDownCapture={selection.onPointerDown} className={`group/board relative flex min-w-0 flex-1 flex-col ${isAlone ? "" : "gap-3"}`}>
         <p role="status" className="sr-only">{heard}</p>
         <p role="status" className="sr-only">{many > 0 && `${many} selected${selection.isFull ? `. ${MOST} is the most at once` : ""}.`}</p>
+        {alone && <ColumnTabs tabs={tabs.map(({ column, cards }) => ({ column, many: manyIn(column.id, cards.length) }))} current={alone.column.id} onChoose={chooseTab} />}
         <div
           key={layout + by} // Another view starts at the top.
           data-scroller=""
           data-scrolls={layout === "list" || hasRows ? "" : undefined}
-          role="region"
-          aria-label="Board"
+          {...(alone ? { id: PANEL, role: "tabpanel", "aria-labelledby": tabId(alone.column.id) } : { role: "region", "aria-label": "Board" })}
           tabIndex={stop ? -1 : 0}
-          className={`-ml-5 min-h-0 flex-[1_1_0] overscroll-x-contain pb-2 pl-5 ${quietBar} focus-visible:-outline-offset-2 lg:-ml-9 lg:pl-9 ${ticket === null ? "-mr-5 pr-5 lg:-mr-9 lg:pr-9" : ""} ${layout === "list" ? "flex scroll-pt-14 flex-col overflow-x-hidden overflow-y-auto" : hasRows ? "flex scroll-pt-14 items-start gap-3 overflow-auto" : "flex gap-3 overflow-x-auto"}`}
+          className={isAlone ? "flex-1 pb-2 focus-visible:-outline-offset-2" : `-ml-5 min-h-0 flex-[1_1_0] overscroll-x-contain pb-2 pl-5 ${quietBar} focus-visible:-outline-offset-2 lg:-ml-9 lg:pl-9 ${ticket === null ? "-mr-5 pr-5 lg:-mr-9 lg:pr-9" : ""} ${layout === "list" ? "flex scroll-pt-14 flex-col overflow-x-hidden overflow-y-auto" : hasRows ? "flex scroll-pt-14 items-start gap-3 overflow-auto" : "flex gap-3 overflow-x-auto"}`}
         >
-          {!shown.length && <p className="flex-1 self-start rounded-xl border border-dashed border-line px-4 py-5 text-sm text-faint">Every column is hidden</p>}
+          {!drawn.length && <p className="flex-1 self-start rounded-xl border border-dashed border-line px-4 py-5 text-sm text-faint">Every column is hidden</p>}
           {hasRows && !!shown.length && (
             <BoardRows
               lists={shown}
               rows={bands}
+              names={names}
               by={by}
               collapsed={collapsed}
               onToggle={toggleRow}
@@ -339,13 +408,14 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
               over={over}
               marks={marks}
               faces={faces}
+              adds={adds}
               heads={columnMenu.heads}
               stateOf={columnMenu.stateOf}
               showMore={askMore}
               start={spot.start}
             />
           )}
-          {!hasRows && shown.map(({ column, cards: list }) => (
+          {!hasRows && drawn.map(({ column, cards: list }) => (
             <ListOrColumn
               key={column.id}
               column={column}
@@ -356,8 +426,10 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
               isOrdered={hasOrder(column.id)}
               // The number is all that a column's line depends on, so that only two columns are drawn again when it moves.
               over={over?.columnId === column.id ? (over.index ?? "all") : null}
-              drawn={spot.start?.columns[column.id]?.[1]}
+              drawn={places.current.get(column.id)?.drawn ?? spot.start?.columns[column.id]?.[1]}
               faces={faces}
+              adds={adds}
+              isAlone={isAlone}
               heads={columnMenu.heads}
               state={columnMenu.stateOf(column.id)}
               showMore={askMore}
@@ -366,7 +438,7 @@ export const Board = memo(function Board({ board, closed, passes, left, onClear,
           ))}
           {isBeside && strip}
         </div>
-        {isNone && <div className="pointer-events-none absolute inset-x-0 top-24 flex justify-center px-4 *:pointer-events-auto"><NothingMatches onClear={onClear} /></div>}
+        {isNone && <div className="pointer-events-none absolute inset-x-0 top-28 flex justify-center px-4 *:pointer-events-auto"><NothingMatches onClear={onClear} /></div>}
         {!isBeside && strip}
         {menu && (
           <CardMenu

@@ -5,6 +5,8 @@ type Props = {
   title: string;
   onClose: () => void;
   side?: boolean;
+  /** On a phone: from the bottom of the screen, as wide as it is. */
+  sheet?: boolean;
   /** Clicking outside doesn't close it, because that would lose something. */
   keep?: boolean;
   /** Nothing closes it. */
@@ -13,7 +15,7 @@ type Props = {
 };
 
 /** The browser's own dialog, which holds focus and closes with Escape. */
-export default function Dialog({ title, onClose, side, keep, busy, children }: Props) {
+export default function Dialog({ title, onClose, side, sheet, keep, busy, children }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
   useEffect(() => {
@@ -48,10 +50,10 @@ export default function Dialog({ title, onClose, side, keep, busy, children }: P
       }}
       className={`border-line bg-surface text-fg shadow-lift backdrop:bg-black/60 ${side
         ? "m-0 h-dvh max-h-none w-[280px] max-w-[85vw] border-r"
-        : "mx-auto mt-[12vh] mb-auto max-h-[76vh] w-[560px] max-w-[calc(100vw-32px)] rounded-xl border"}`}
+        : sheet ? "mx-0 mt-auto mb-0 max-h-[85dvh] w-full max-w-none overscroll-contain rounded-t-2xl border-t" : "mx-auto mt-[12vh] mb-auto max-h-[76vh] w-[560px] max-w-[calc(100vw-32px)] rounded-xl border"}`}
     >
-      <div className="p-5">
-        <div className="mb-4 flex items-center justify-between gap-4">
+      <div className={sheet ? "px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]" : "p-5"}>
+        <div className={`flex items-center justify-between gap-4 ${sheet ? "sticky top-0 z-10 -mx-5 bg-surface px-5 pt-4 pb-3" : "mb-4"}`}>
           <h2 id={id} className="min-w-0 text-base font-medium break-words">{title}</h2>
           <button type="button" aria-label="Close" disabled={busy} onClick={onClose} className="-m-2.5 flex size-11 cursor-pointer md:-m-2 md:size-10 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg"><X aria-hidden className="size-4" /></button>
         </div>
