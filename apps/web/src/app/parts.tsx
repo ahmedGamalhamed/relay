@@ -1,7 +1,7 @@
 // Pieces several screens share.
 import { COLUMN_NAMES, type WorkStatus } from "@relay/shared";
 import { Check, Minus, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router";
 import { Empty, ErrorNote } from "../components/ui/feedback";
 import type { Facts } from "../lib/facts";
@@ -83,6 +83,13 @@ export function useGone(isGone: boolean, isShown = false): boolean {
     if (isGone) void refreshMe();
   }, [isGone]);
   return goesAway({ isGone, isShown, isUnsaved });
+}
+
+/** Whether another workspace is open than when this came on screen. Another tab can change it, for the whole browser. */
+export function useMoved(): boolean {
+  const { me } = useWorkspace();
+  const [openedIn] = useState(me.workspace.id);
+  return me.workspace.id !== openedIn;
 }
 
 /** A ticket's title after its number, if it has one. */

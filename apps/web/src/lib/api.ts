@@ -6,6 +6,7 @@ import {
   MEMBER_ROLES,
   OPEN_STATUSES,
   WORK_STATUSES,
+  WORKSPACE_CHANGED,
   type WorkStatus,
 } from "@relay/shared";
 import { getDb } from "../db";
@@ -1105,7 +1106,9 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "work" && method === "POST") {
-    const { id: givenId, ...body } = await readJson<Parameters<typeof createWorkItem>[3] & { id?: unknown }>(request);
+    // `workspaceId` is the one that the ticket is meant for.
+    const { id: givenId, workspaceId = user.workspaceId, ...body } = await readJson<Parameters<typeof createWorkItem>[3] & { id?: unknown; workspaceId?: unknown }>(request);
+    if (workspaceId !== user.workspaceId) return json({ error: WORKSPACE_CHANGED }, 409);
     return writeAs(async () => {
       const item = await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, { ...body, repoId: sentRepoId(body) }, null, givenId);
       return json(publicWork((await numbering(db, user.workspaceId))(item)), 201);

@@ -53,6 +53,12 @@ export function unsavedWords(): string {
 /** Whether a page goes once what it shows was deleted. It stays while something that was typed would go with it. */
 export const goesAway = ({ isGone, isShown, isUnsaved }: { isGone: boolean; isShown: boolean; isUnsaved: boolean }) => isGone && !(isShown && isUnsaved);
 
+/** Why a page that stays isn't found. `isElsewhere`: its workspace isn't the one that is open now. */
+export const goneWords = (what: "board" | "repo", isElsewhere: boolean): [why: string, stays: string] =>
+  isElsewhere
+    ? ["You changed the workspace in another tab.", `This ${what} stays open so that what you typed isn't lost.`]
+    : [`This ${what} doesn't exist any more.`, "It stays open so that what you typed isn't lost."];
+
 /** Has the browser ask before the tab goes, only while something would be lost with it. */
 export function warnOfUnsaved(tab: EventTarget) {
   const stay = (event: Event) => event.preventDefault();

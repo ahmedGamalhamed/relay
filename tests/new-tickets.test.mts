@@ -374,10 +374,10 @@ test("a new ticket takes the row over the filter, and nothing that can't be give
 
 test("a new ticket goes to the page's team and repo, and on a board of several teams to a status", () => {
   const teams = [{ id: "team_a" }, { id: "team_b" }] as any[];
-  const me = { teams, repos: [{ id: "prj_app", teamId: "team_b" }, { id: "prj_web", teamId: "team_a" }] } as any;
+  const me = { workspace: { id: "ws_a" }, teams, repos: [{ id: "prj_app", teamId: "team_b" }, { id: "prj_web", teamId: "team_a" }] } as any;
   const next = columns.find(({ status }) => status === "next");
-  assert.deepEqual(newTicket("one", next, { me, repoId: "prj_app", given: {} }), { type: "task", title: "one", team: "team_b", repoId: "prj_app", status: "next", columnId: "col_next" });
-  assert.deepEqual(newTicket("one", { ...next, id: "next" }, { me, repoId: "prj_app", given: { type: "issue" } }), { type: "issue", title: "one", team: "team_b", repoId: "prj_app", status: "next" }, "columns that are a status");
+  assert.deepEqual(newTicket("one", next, { me, repoId: "prj_app", given: {} }), { workspaceId: "ws_a", type: "task", title: "one", team: "team_b", repoId: "prj_app", status: "next", columnId: "col_next" });
+  assert.deepEqual(newTicket("one", { ...next, id: "next" }, { me, repoId: "prj_app", given: { type: "issue" } }), { workspaceId: "ws_a", type: "issue", title: "one", team: "team_b", repoId: "prj_app", status: "next" }, "columns that are a status");
   assert.equal(newTicket("one", next, { me, repoId: "prj_app", given: { repoId: "prj_web" } }).repoId, "prj_app", "the page's repo");
   assert.deepEqual([newTicket("one", next, { me, teamId: "team_a", given: {} }).repoId, newTicket("one", next, { me, teamId: "team_a", given: { repoId: "prj_web" } }).repoId], [null, "prj_web"]);
 });

@@ -19,7 +19,7 @@ import { useOpenTicket } from "../board/useOpenTicket";
 import { GoneNote } from "../Leave";
 import { boardColumns, boardError, boardPath, isMissing, SAME_PAGE, teamState, yourTeams } from "../logic";
 import { CaptureDialog } from "../Overlays";
-import { Missing, PageHead, useGone, useKeptFocus, WorkList } from "../parts";
+import { Missing, PageHead, useGone, useKeptFocus, useMoved, WorkList } from "../parts";
 import type { Column, TeamAround, TriageData } from "../types";
 import { followUpActions, TriageOff } from "./lists";
 
@@ -68,6 +68,7 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
   const retry = () => void Promise.all([around.reload(), reload()]);
   const isGone = isMissing(around.error) || isMissing(boardFailed);
   const goes = useGone(isGone, board !== null);
+  const isElsewhere = useMoved() && isGone;
   if (goes) return <Missing title="There's no board at this address"><p>It may be in another workspace.</p></Missing>;
   if (!around.data || !board) return error ? <ErrorNote message={boardError(error)} retry={retry} /> : <Loading what="board" />;
   const { team } = around.data;
@@ -78,14 +79,14 @@ function TeamBoard({ teamKey }: { teamKey: string }) {
       <PageHead title={me.teams.length > 1 ? team.name : "Board"}>
         <Link to={`/app/settings/teams/${team.key}`} className={`${buttonClass("quiet", "small")} ${touch}`}><Columns3Cog aria-hidden className="size-4 text-muted sm:hidden" /><span className="max-sm:sr-only">Edit columns</span></Link>
       </PageHead>
-      {isGone ? <GoneNote what="board" /> : <ErrorNote message={error && boardError(error)} retry={retry} className="mb-6" />}
+      {isGone ? <GoneNote what="board" isElsewhere={isElsewhere} /> : <ErrorNote message={error && boardError(error)} retry={retry} className="mb-6" />}
       <FilterBar filter={filter} left={rest.left} again={again}>
         <DisplayMenu display={display} shared />
         <NewTicketButton columns={board.columns} onOpen={setAdding} />
       </FilterBar>
       <Board {...rest} board={board} reload={reload} filter={filter.shown} onClear={filter.clear} display={display} teamId={team.id} isBusy={busy} onBusy={setBusy} beside={beside} />
       <AskFirst question={question} />
-      {adding && <CaptureDialog adding teamId={team.id} column={adding.column} given={fromFilter(filter.filter)} onClose={() => setAdding(null)} />}
+      {adding && <CaptureDialog adding teamId={team.id} column={adding.column} given={fromFilter(filter.filter)} isElsewhere={isElsewhere} onClose={() => setAdding(null)} />}
     </div>
   );
 }

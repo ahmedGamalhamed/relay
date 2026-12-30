@@ -6,7 +6,7 @@ import Dialog from "../components/ui/Dialog";
 import { forgetTyped } from "./forget";
 import { useMessage } from "./Message";
 import { withoutUnsaved } from "./messages";
-import { hasUnsaved, onUnsaved, unsavedWords } from "./unsaved";
+import { goneWords, hasUnsaved, onUnsaved, unsavedWords } from "./unsaved";
 
 type Leaving = { action: string; go: () => void };
 
@@ -50,13 +50,14 @@ export function LeavePlace({ children }: { children: ReactNode }) {
   );
 }
 
-/** Above a page that was deleted and stays for what was typed. */
-export function GoneNote({ what }: { what: "board" | "repo" }) {
+/** Above a page that isn't found any more and stays for what was typed. */
+export function GoneNote({ what, isElsewhere }: { what: "board" | "repo"; isElsewhere: boolean }) {
   const words = useSyncExternalStore(onUnsaved, unsavedWords);
   const discard = useDiscard();
+  const [why, stays] = goneWords(what, isElsewhere);
   return (
     <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-bad/40 px-3.5 py-2.5 text-sm">
-      <p className="min-w-0 break-words"><span className="text-bad">This {what} doesn't exist any more.</span> It stays open so that what you typed isn't lost. {words}</p>
+      <p className="min-w-0 break-words"><span className="text-bad">{why}</span> {stays} {words}</p>
       <Button kind="quiet" className={touch} onClick={discard}>Discard what you typed</Button>
     </div>
   );

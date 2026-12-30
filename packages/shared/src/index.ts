@@ -15,6 +15,9 @@ export type WorkStatus = (typeof WORK_STATUSES)[number];
 export const CLOSED_STATUSES: WorkStatus[] = ["released", "dropped"];
 export const OPEN_STATUSES = WORK_STATUSES.filter((status) => !CLOSED_STATUSES.includes(status));
 
+/** Why a new ticket wasn't saved. All tabs of a browser have one session, so its workspace can be another than the page's. */
+export const WORKSPACE_CHANGED = "You changed the workspace in another tab, so this wasn't saved.";
+
 /** What a new team calls its first column of each status. */
 export const COLUMN_NAMES: Record<WorkStatus, string> = {
   inbox: "Triage",

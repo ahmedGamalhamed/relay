@@ -11,7 +11,7 @@ import { CHANGED, editOf, forgetEdits, REACHED, showsSaved, whyNot } from "../ap
 import { dropFind, withoutFind } from "../apps/web/src/app/logic.ts";
 import { beside, inPlace, isSavedNow, notSaved, stillNotSaved, withoutUnsaved } from "../apps/web/src/app/messages.ts";
 import { watchPresses } from "../apps/web/src/app/presses.ts";
-import { goesAway, hasUnsaved, holdForm, onUnsaved, unsavedWords, warnOfUnsaved } from "../apps/web/src/app/unsaved.ts";
+import { goesAway, goneWords, hasUnsaved, holdForm, onUnsaved, unsavedWords, warnOfUnsaved } from "../apps/web/src/app/unsaved.ts";
 
 const OFFLINE = "Couldn't reach the server.";
 const soon = () => new Promise((done) => setTimeout(done));
@@ -655,6 +655,11 @@ test("a page whose board or repo is gone stays while something typed isn't saved
   assert.deepEqual([now(true, true, true), now(true, true, false)], [false, true]);
   assert.equal(now(true, false, true), true, "it had nothing on screen to keep");
   assert.deepEqual([now(false, true, true), now(false, false, false)], [false, false]);
+});
+
+test("a page that stays says why: it was deleted, or its workspace isn't the open one any more", () => {
+  assert.deepEqual(goneWords("board", false), ["This board doesn't exist any more.", "It stays open so that what you typed isn't lost."]);
+  assert.deepEqual(goneWords("repo", true), ["You changed the workspace in another tab.", "This repo stays open so that what you typed isn't lost."]);
 });
 
 test("details of a ticket that is gone hold no page once they are discarded, and nothing says any more that they aren't saved", async () => {
