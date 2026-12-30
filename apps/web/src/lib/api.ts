@@ -104,6 +104,7 @@ import { getNote, listNotes, removeNote, saveNote, TOPIC_FULL } from "./notes";
 import { writeContext, writeRule } from "./pages";
 import { listTopics, removeTopic, saveTopic, TOPIC_REMOVED, TOPICS_FULL, updateTopic } from "./topics";
 import { listRevisions, recentChanges, restoreRevision, type EntityType, type Who } from "./revisions";
+import { wipeWorkspace } from "./wipe";
 
 type WorkRow = typeof workItems.$inferSelect;
 
@@ -707,6 +708,15 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     } catch (error) {
       return json({ error: error instanceof Error ? error.message : "Could not open billing portal" }, 400);
     }
+  }
+
+  if (route === "workspace/wipe" && method === "POST") {
+    if (user.role !== "owner") return json({ error: "Only owners can wipe a workspace" }, 403);
+    const body = await readJson<{ name?: unknown } | null>(request).catch(() => null);
+    return writeAs(async () => {
+      await wipeWorkspace(db, user.workspaceId, body?.name);
+      return json({ ok: true });
+    });
   }
 
   if (route === "workspaces/switch" && method === "POST") {
