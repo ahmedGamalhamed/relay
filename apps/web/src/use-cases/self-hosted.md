@@ -28,7 +28,7 @@ Versolle itself costs nothing. If you go past Cloudflare's free limits, Cloudfla
 1. Fork the repository, and create a D1 database.
 2. Create a GitHub OAuth app that points at your address.
 3. Connect the fork in Cloudflare, and add your settings.
-4. Merge to `main`. Cloudflare runs the tests, builds and deploys. The tables are created on the first request.
+4. Merge to `main`. Cloudflare builds and deploys. The tables are created on the first request.
 5. Sign in, and connect your agents to `https://<your-host>/mcp`.
 
 The [deploy guide](https://github.com/ahmedGamalhamed/relay/blob/main/docs/DEPLOY.md) has each value to enter, and the [self-hosting guide](https://github.com/ahmedGamalhamed/relay/blob/main/docs/SELF_HOST.md) covers connecting agents and the git hook. To update later, pull the new version into your fork and merge it.

@@ -2,7 +2,7 @@
 
 Once Versolle is online, every computer and agent shares the same workspace. It runs as a Cloudflare Worker with a D1 database.
 
-Every merge to `main` deploys it, after the tests pass. Cloudflare's own build (Workers Builds) does the deploy, and GitHub only runs the tests on pull requests. You do the setup below once.
+Every merge to `main` deploys it. Cloudflare's own build (Workers Builds) does the deploy and runs no tests, so run `pnpm test` before you merge. You do the setup below once.
 
 ## 1. Create the database
 
@@ -32,13 +32,13 @@ In the Cloudflare dashboard, open **Workers & Pages**. If the `relay` Worker exi
 | Setting | Value |
 | --- | --- |
 | Root directory | `/` (the repository's root) |
-| Build command | `pnpm test && pnpm run build` |
+| Build command | `pnpm run build` |
 | Deploy command | `pnpm run deploy` |
 | Production branch (**Branch control**) | `main` |
 | **Enable Preview Builds** (**Branch control**) | Off, so only `main` builds |
 | API token | A user token made from the "Edit Cloudflare Workers" template, with **D1 > Edit** added. For your own domain, include its zone under **Zone Resources**. The token Cloudflare makes by itself has no D1 or domain access |
 
-The build installs with the pnpm version in `package.json`. Cloudflare deploys only when the build command succeeds, so failing tests stop a deploy.
+The build installs with the pnpm version in `package.json`. Cloudflare deploys only when the build command succeeds. The build runs no tests, to save build minutes: run `pnpm test` before you merge.
 
 ## 4. Add the settings
 
@@ -67,6 +67,14 @@ This prints a good `SESSION_SECRET`:
 node -p "crypto.randomBytes(32).toString('hex')"
 ```
 
+In the dashboard, save a secret with **Save version**, not **Deploy**. Once the Worker has been deployed, you can also add one from a terminal. It asks for the value:
+
+```bash
+pnpm dlx wrangler versions secret put SESSION_SECRET --name relay
+```
+
+This saves the secret without deploying it. Keep the word `versions`: `wrangler secret put` deploys at once. Leave out the `wrangler versions deploy` it may suggest, because the next merge to `main` puts the secret live.
+
 ## 5. Merge to main
 
 The merge deploys Versolle. If a build variable is missing, the deploy stops and the build log names it. Each build shows as a check on its commit in GitHub, with a link to the build log.
@@ -90,7 +98,7 @@ All of these are Worker secrets, added like the ones in step 4.
 | `GITHUB_TOKEN` | Fallback for syncing public or shared repos, and for seeing their merged pull requests. With `RELAY_HOSTED` or Paddle set up, merges are looked up only with members' own GitHub access, or without a token |
 | `EMAIL_FROM` | Invite and notification email, sent through Cloudflare Email Service, from this address (`support@example.com` or `Versolle <support@example.com>`). Its domain must be set up to send first: see below. Without it, Versolle still creates the invite link |
 | `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID` and `FIREBASE_APP_ID` | Sign-in with Google and with email and password, through Firebase Authentication. Set all four, from the web app's `firebaseConfig` in the Firebase console |
-| `RELAY_ADMIN_EMAIL` | The email of the one account that can open `/app/admin`: every account and workspace, how much they are used and, from `adminContentFrom` in `apps/web/src/lib/site.ts`, everything workspaces hold. It only reads. Everyone else is told once in the app. Without it, nobody can open it |
+| `RELAY_ADMIN_EMAIL` | The email of the one account that can open `/app/admin`: every account and workspace, how much they are used and, from `adminContentFrom` in `apps/web/src/lib/site.ts`, everything workspaces hold. It only reads. Without it, nobody can open it |
 | `RELAY_REQUESTS_WORKSPACE` | A requests board: people and agents on your copy ask for changes to Versolle and vote on them, and the owners of this workspace review them. Set it to that workspace's id, which is `workspace.id` in `https://<your-host>/api/me` while you're signed in to it. Without it there is no board |
 
 ### Email

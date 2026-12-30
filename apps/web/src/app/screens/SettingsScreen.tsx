@@ -32,7 +32,7 @@ export default function SettingsScreen() {
         <Button kind="quiet" disabled={busy} onClick={signOut}>Sign out</Button>
       </PageHead>
       <ErrorNote message={error} className="mb-6" />
-      <div className="grid gap-6"><Tokens /><People /><Teams /><Requests /><Billing /></div>
+      <div className="grid gap-6"><Tokens /><People /><Teams /><Requests /><Billing /><Wipe /></div>
     </div>
   );
 }
@@ -376,5 +376,51 @@ function Billing() {
       )}
       <ErrorNote message={error} className="mt-4" />
     </Panel>
+  );
+}
+
+/** Empties the workspace, for owners. */
+function Wipe() {
+  const { me } = useWorkspace();
+  const [asking, setAsking] = useState(false);
+  const [wiped, setWiped] = useState(false);
+  if (me.user.role !== "owner") return null;
+  return (
+    <Panel title="Wipe workspace">
+      <p className="text-sm leading-relaxed text-muted">Start over with an empty workspace. People, invites, agent tokens and your subscription stay.</p>
+      <Button kind="danger" className={`mt-4 ${touch}`} onClick={() => { setWiped(false); setAsking(true); }}>Wipe workspace</Button>
+      <p role="status" className="text-sm">{wiped && <span className="mt-4 block">The workspace is empty now.</span>}</p>
+      {asking && <WipeDialog onWiped={() => setWiped(true)} onClose={() => setAsking(false)} />}
+    </Panel>
+  );
+}
+
+function WipeDialog({ onWiped, onClose }: { onWiped: () => void; onClose: () => void }) {
+  const { me, refresh } = useWorkspace();
+  const [name, setName] = useState("");
+  return (
+    <FormDialog
+      title={`Wipe ${me.workspace.name}?`}
+      action="Wipe workspace"
+      onClose={onClose}
+      save={async () => {
+        await api("workspace/wipe", { method: "POST", body: { name } });
+        onWiped();
+        await refresh();
+      }}
+    >
+      <div className="grid gap-3 text-sm leading-relaxed text-muted">
+        <p>This deletes, for everyone in the workspace:</p>
+        <ul className="list-disc pl-5">
+          <li>all tickets, with their comments, history and handoffs</li>
+          <li>all notes, topics, rules and context pages, with their earlier versions</li>
+          <li>all repos, and what agents reported about their work</li>
+          <li>all teams and columns. You get one new team, and its ticket numbers go on from the last one</li>
+        </ul>
+        <p>Agents stay connected, so one that is still working can add things again. Stop them first.</p>
+        <p className="text-fg">This can't be undone.</p>
+      </div>
+      <Field label={`Type "${me.workspace.name}" to confirm`}><Input required autoComplete="off" value={name} onChange={(event) => setName(event.target.value)} /></Field>
+    </FormDialog>
   );
 }

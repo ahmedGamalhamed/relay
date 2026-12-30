@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { KEPT_NEXT, REFUSED_NEXT } from "./support/next-paths.mts";
 import { startRelay } from "./support/relay.mts";
 
 type Relay = ReturnType<typeof startRelay>;
@@ -118,4 +119,33 @@ test("the app knows whether Versolle keeps someone's GitHub access, and never se
   const linked = await me();
   assert.equal(JSON.parse(linked).user.githubLinked, true);
   assert.doesNotMatch(linked, /gho_|ghr_/);
+});
+
+test("GitHub sign-in only goes back to our own pages", async () => {
+  const relay = startRelay();
+  const to = async (next: string) => (await relay.signIn({ next })).headers.get("location");
+  for (const next of REFUSED_NEXT) assert.equal(await to(next), "/app", JSON.stringify(next.slice(0, 40)));
+  for (const next of KEPT_NEXT) assert.equal(await to(next), next, next.slice(0, 40));
+});
+
+test("the way back is checked again when it comes out of the cookie, and a broken one opens the workspace", async () => {
+  const relay = startRelay();
+  for (const nextCookie of ["%2F%09%2Fevil.com", "%2F%2Fevil.com", "https%3A%2F%2Fevil.com", "%", "%2Fapp%E0%A4%A", ""]) {
+    const res = await relay.signIn({ nextCookie });
+    assert.equal(res.status, 302, nextCookie);
+    assert.equal(res.headers.get("location"), "/app", nextCookie);
+  }
+});
+
+test("local sign-in only goes back to our own pages", async () => {
+  const relay = startRelay();
+  relay.env.RELAY_DEV_LOGIN = "true";
+  const to = async (next: unknown, query = "") => {
+    const res = await relay.api(`auth/dev${query}`, { method: "POST", body: { next } });
+    return ((await res.json()) as { next: string }).next;
+  };
+  for (const next of [...REFUSED_NEXT, 7, ["/app/work/1"], { path: "/app" }]) assert.equal(await to(next), "/app", JSON.stringify(next).slice(0, 40));
+  for (const next of KEPT_NEXT) assert.equal(await to(next), next, next.slice(0, 40));
+  assert.equal(await to(undefined, "?next=/%09/evil.com"), "/app");
+  assert.equal(await to(undefined, "?next=/app/work/1"), "/app/work/1");
 });

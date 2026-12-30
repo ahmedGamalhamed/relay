@@ -105,11 +105,7 @@ export function devLoginEnabled() {
   return env.RELAY_DEV_LOGIN === "true";
 }
 
-export function safeNextPath(value: string | null | undefined, fallback = "/app") {
-  if (!value) return fallback;
-  if (!value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return fallback;
-  return value;
-}
+export { safeNextPath } from "@relay/shared";
 
 export function cookieSecure(request: Request) {
   return new URL(request.url).protocol === "https:" ? "; Secure" : "";
@@ -122,4 +118,13 @@ export function readCookie(request: Request, name: string): string | null {
     if (part.startsWith(`${name}=`)) return part.slice(name.length + 1);
   }
   return null;
+}
+
+/** A cookie written with encodeURIComponent. Null when there is none or it's broken. */
+export function readEncodedCookie(request: Request, name: string): string | null {
+  try {
+    return decodeURIComponent(readCookie(request, name) ?? "") || null;
+  } catch {
+    return null;
+  }
 }

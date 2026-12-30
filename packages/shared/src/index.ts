@@ -43,6 +43,18 @@ export function parseNumber(text: string): { key: string; number: number } | nul
   return match && { key: match[1].toUpperCase(), number: Number(match[2]) };
 }
 
+/**
+ * Where to go after signing in: `next` as it is when it's a path on this site, and the workspace for anything else.
+ * Browsers read "\" as "/" and drop tabs and line breaks from an address, so a path with any of them can end up on
+ * another site.
+ */
+export function safeNextPath(next: unknown): string {
+  if (typeof next !== "string" || !next.startsWith("/") || next.startsWith("//") || /[\\\p{Cc}]/u.test(next)) return "/app";
+  // The browser's own rules have the last word. Any site will do here, as a path stays on the one it's opened from.
+  const site = "https://site.invalid";
+  return new URL(next, site).origin === site ? next : "/app";
+}
+
 export const PRIORITIES = ["urgent", "high", "medium", "low"] as const;
 export type Priority = (typeof PRIORITIES)[number];
 

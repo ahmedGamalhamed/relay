@@ -107,6 +107,8 @@ We keep your account and workspace while your account exists. That includes what
 
 You can withdraw a request while it waits for review and no other workspace has backed it, which deletes it and what your workspace sent with it. A ticket we already made from it stays. Taking back a vote deletes your workspace's examples and answers for that request, but not a request you sent.
 
+An owner can wipe a workspace in its Settings at any time. That deletes its repositories, tasks and their history, comments, handoffs, notes, topics, rules, context pages, teams, notifications and what agents, the git hook and the plugin reported, for everyone in it. The workspace itself, its members, invites, agent tokens and billing details stay, and so do the requests, votes and answers it sent to Versolle.
+
 ## Your choices and rights
 
 Write to us from your account's email address to get a copy of your data, correct it or delete your account. Deleting it removes your account and the workspaces where you are the only member, with everything in them, including what the Claude Code plugin reported. Only published requests to Versolle stay, as described below. In a workspace that other people still use, the work you and your agents recorded stays, with your name on it. That includes what the plugin reported, such as your computer's name, commits and file names. The requests, votes and answers you sent from there stay too. You can disconnect an agent in your workspace's Settings, and withdraw GitHub access in GitHub. Depending on where you live, for example in the EU, the UK or California, you may also have the right to object to some uses and to complain to your data protection authority.

@@ -37,12 +37,13 @@ import {
   firebasePublicConfig,
   githubConfigured,
   readCookie,
+  readEncodedCookie,
   safeNextPath,
   type SessionUser,
 } from "./auth";
 import { isReadOnly, READ_ONLY_REFUSAL } from "./access";
 import { recordActivity } from "./activity";
-import { handleAdmin, isAdmin, ownerReadsContent } from "./admin";
+import { handleAdmin, isAdmin } from "./admin";
 import { readBoard, readClosed, readFilter, readPage } from "./board";
 import { CLOSED_AT_ONCE } from "./board-columns";
 import { addColumn, columnsOf, deleteColumn, findColumn, updateColumn } from "./columns";
@@ -107,6 +108,7 @@ import { writeContext, writeRule } from "./pages";
 import { workOrder } from "./place";
 import { listTopics, removeTopic, saveTopic, TOPIC_REMOVED, TOPICS_FULL, updateTopic } from "./topics";
 import { listRevisions, recentChanges, restoreRevision, type EntityType, type Who } from "./revisions";
+import { wipeWorkspace } from "./wipe";
 
 type WorkRow = typeof workItems.$inferSelect;
 
@@ -484,7 +486,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
         .where(eq(users.id, user.id));
     }
     const workspaceId = await ensureWorkspaceForUser(db, user.id, user.name);
-    const next = safeNextPath(decodeURIComponent(readCookie(request, "relay_oauth_next") || "/app"));
+    const next = safeNextPath(readEncodedCookie(request, "relay_oauth_next"));
     const secure = cookieSecure(request);
     const headers = new Headers();
     headers.append("set-cookie", await createSessionCookie(user.id, workspaceId, request));
@@ -578,7 +580,6 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const { requestsOffAt, requestsNoticeClosedAt, ...shownWorkspace } = workspace ?? {};
     return json({
       user: { ...user, admin: isAdmin(user) },
-      ownerNotice: ownerReadsContent(),
       workspace: workspace && shownWorkspace,
       requests:
         access === "none"
@@ -713,6 +714,15 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     } catch (error) {
       return json({ error: error instanceof Error ? error.message : "Could not open billing portal" }, 400);
     }
+  }
+
+  if (route === "workspace/wipe" && method === "POST") {
+    if (user.role !== "owner") return json({ error: "Only owners can wipe a workspace" }, 403);
+    const body = await readJson<{ name?: unknown } | null>(request).catch(() => null);
+    return writeAs(async () => {
+      await wipeWorkspace(db, user.workspaceId, body?.name);
+      return json({ ok: true });
+    });
   }
 
   if (route === "workspaces/switch" && method === "POST") {

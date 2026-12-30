@@ -16,7 +16,6 @@ import { filterAt, fromFilter } from "./board/filters";
 import { isLetter, keysAreTaken } from "./board/keys";
 import { MergeNotice } from "./MergeNotice";
 import { MessagePlace } from "./Message";
-import { OwnerNotice } from "./OwnerNotice";
 import { CaptureDialog, SearchDialog } from "./Overlays";
 import { RequestsNotice } from "./RequestsNotice";
 import type { Me } from "./types";
@@ -208,7 +207,6 @@ export default function Shell() {
           </header>
           <main ref={main} tabIndex={-1} className="min-w-0 px-5 py-7 outline-none lg:px-9 lg:py-8">
             <MergeNotice user={me.user} onClose={() => main.current?.focus({ preventScroll: true })} />
-            {me.ownerNotice && !me.user.admin && <OwnerNotice userId={me.user.id} onClose={() => main.current?.focus({ preventScroll: true })} />}
             {me.requests?.notice && <RequestsNotice refresh={refresh} onClose={() => main.current?.focus({ preventScroll: true })} />}
             <Outlet />
           </main>

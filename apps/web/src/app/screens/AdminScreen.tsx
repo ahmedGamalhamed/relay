@@ -228,7 +228,7 @@ function WorkspaceView({ id }: { id: string }) {
         <Table label="Members" heads={["Email", "Name", "Role", "Joined"]} rows={members.map((row) => [row.id, [<Link to={`/app/admin/users/${row.id}`} className={link}>{row.email}</Link>, row.name, capitalize(row.role), when(row.joinedAt)]])} />
       </Panel>
       <Panel title="What it holds" className="mt-6">
-        {!data.contentOpen && <p className="mb-4 text-sm text-muted">You can read these from {longDay(data.contentFrom)}, the date people are told in the app and in the privacy policy. Until then, only the counts show.</p>}
+        {!data.contentOpen && <p className="mb-4 text-sm text-muted">You can read these from {longDay(data.contentFrom)}, the date in the privacy policy. Until then, only the counts show.</p>}
         <div role="group" aria-label="Kind" className="flex flex-wrap gap-2">
           {Object.entries(counts).map(([name, many]) => (
             <button key={name} type="button" disabled={!data.contentOpen} aria-pressed={data.contentOpen && kind === name} onClick={() => setKind(name)} className="min-h-9 cursor-pointer rounded-lg border border-line px-3 text-sm text-muted hover:text-fg disabled:cursor-default disabled:hover:text-muted aria-pressed:bg-raised aria-pressed:text-fg">

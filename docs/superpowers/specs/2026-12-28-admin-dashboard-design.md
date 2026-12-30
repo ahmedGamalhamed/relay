@@ -22,6 +22,8 @@ Anyone else gets the reply an unknown address gets. Agent tokens don't work here
 
 ## When content opens
 
+> Changed 2026-12-30: Ahmed had the notice in the app removed. The date now sets the other two only.
+
 The privacy policy promises word in the app before data people already gave is used in a new way. So one date in the
 code, `adminContentFrom` in `lib/site.ts`, sets three things: the policy's text, the notice every signed-in person sees,
 and the server's refusal to return content before it. It is 2027-01-15. If the release is later than 2027-01-01, move it.

@@ -294,9 +294,11 @@ export function startRelay(setup?: (sqlite: DatabaseSync) => void) {
     settled: async () => {
       while (background.length) await Promise.all(background.splice(0));
     },
-    signIn: async () => {
-      const start = await api("auth/github");
+    // `nextCookie` replaces what the first step stored about the way back.
+    signIn: async ({ next, nextCookie }: { next?: string; nextCookie?: string } = {}) => {
+      const start = await api(`auth/github${next === undefined ? "" : `?next=${encodeURIComponent(next)}`}`);
       keepCookies(start);
+      if (nextCookie !== undefined) cookie = cookie.replace(/(relay_oauth_next=)[^;]*/, `$1${nextCookie}`);
       const state = new URL(start.headers.get("location")!).searchParams.get("state");
       const done = await api(`auth/github/callback?code=abc&state=${state}`);
       keepCookies(done);
