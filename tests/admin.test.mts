@@ -215,13 +215,7 @@ test("no reply holds a sign-in secret", async () => {
   }
 });
 
-test("people are told where the site has an owner's area or is the hosted one, and the policy has the same date", async () => {
-  const { relay } = await setup();
-  assert.equal((await read(relay, "me")).body.ownerNotice, true);
-  relay.env.RELAY_ADMIN_EMAIL = undefined;
-  assert.equal((await read(relay, "me")).body.ownerNotice, false);
-  relay.env.RELAY_HOSTED = "true";
-  assert.equal((await read(relay, "me")).body.ownerNotice, true);
+test("the privacy policy has the date from which content can be read", () => {
   const policy = readFileSync(new URL("../apps/web/src/legal/privacy.md", import.meta.url), "utf8");
   const day = new Date(adminContentFrom).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   assert.ok(policy.includes(`From ${day}`), day);

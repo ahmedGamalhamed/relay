@@ -162,8 +162,6 @@ export type Token = { id: string; name: string; prefix: string; userId: string |
 
 export type Me = {
   user: { id: string; name: string; email: string; role: string; githubLinked: boolean; admin: boolean };
-  /** Whether people here are told that the site's owner can read workspaces. */
-  ownerNotice: boolean;
   workspace: { id: string; name: string; plan: string; subscriptionStatus: string };
   repos: Repo[];
   teams: Team[];
