@@ -67,6 +67,14 @@ This prints a good `SESSION_SECRET`:
 node -p "crypto.randomBytes(32).toString('hex')"
 ```
 
+In the dashboard, save a secret with **Save version**, not **Deploy**. Once the Worker has been deployed, you can also add one from a terminal. It asks for the value:
+
+```bash
+pnpm dlx wrangler versions secret put SESSION_SECRET --name relay
+```
+
+This saves the secret without deploying it. Keep the word `versions`: `wrangler secret put` deploys at once. Leave out the `wrangler versions deploy` it may suggest, because the next merge to `main` puts the secret live.
+
 ## 5. Merge to main
 
 The merge deploys Versolle. If a build variable is missing, the deploy stops and the build log names it. Each build shows as a check on its commit in GitHub, with a link to the build log.
