@@ -7,7 +7,7 @@ import type { Db } from "../db";
 import type { SessionUser } from "./auth";
 import { json } from "./http";
 import { now } from "./ids";
-import { hostedBillingEnabled, workspaceHasHostedPlan, workspacePaymentOverdue } from "./paddle";
+import { workspaceHasHostedPlan, workspacePaymentOverdue } from "./paddle";
 import { adminContentFrom } from "./site";
 
 const DAY = 86_400_000;
@@ -20,9 +20,6 @@ export function isAdmin(user: Pick<SessionUser, "email">): boolean {
   const owner = ownerEmail();
   return owner !== null && user.email.trim().toLowerCase() === owner;
 }
-
-/** Whether people here must be told that the site's owner can read their workspace. On the hosted site, always. */
-export const ownerReadsContent = () => ownerEmail() !== null || hostedBillingEnabled();
 
 const contentOpen = () => now() >= Date.parse(adminContentFrom);
 

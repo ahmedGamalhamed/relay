@@ -43,7 +43,7 @@ import {
 } from "./auth";
 import { isReadOnly, READ_ONLY_REFUSAL } from "./access";
 import { recordActivity } from "./activity";
-import { handleAdmin, isAdmin, ownerReadsContent } from "./admin";
+import { handleAdmin, isAdmin } from "./admin";
 import { addColumn, columnsOf, deleteColumn, findColumn, updateColumn } from "./columns";
 import { notifyUser } from "./notify";
 import { getWorkspaceBrief } from "./brief";
@@ -573,7 +573,6 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     const { requestsOffAt, requestsNoticeClosedAt, ...shownWorkspace } = workspace ?? {};
     return json({
       user: { ...user, admin: isAdmin(user) },
-      ownerNotice: ownerReadsContent(),
       workspace: workspace && shownWorkspace,
       requests:
         access === "none"
