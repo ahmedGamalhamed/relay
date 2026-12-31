@@ -57,7 +57,7 @@ export const publicPages = {
 } satisfies Record<string, PublicPage>;
 
 // When each legal page last changed. Shown on the page and given to the sitemap.
-export const legalUpdated = { privacy: "2026-12-30", terms: "2026-12-21" };
+export const legalUpdated = { privacy: "2026-12-31", terms: "2026-12-21" };
 
 // From this day the site's owner can read what workspaces hold (lib/admin.ts). The privacy policy names it.
 export const adminContentFrom = "2027-01-15";
