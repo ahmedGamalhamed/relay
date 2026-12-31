@@ -340,6 +340,14 @@ test("the pages say that the plugin adds no repo by itself, and how to add a rep
   }
 });
 
+test("the handoff guide installs a skill that this repo has, and links to its file", () => {
+  const guide = repo("apps/web/src/guides/claude-code-handoff.md");
+  const [, name] = guide.match(/skills add ahmedGamalhamed\/relay --skill ([a-z-]+) /)!;
+  assert.match(repo(`skills/${name}/SKILL.md`), new RegExp(`^---\\r?\\nname: ${name}\\r?\\ndescription: .{1,1024}\\r?\\n---`));
+  assert.ok(guide.includes(`https://github.com/ahmedGamalhamed/relay/blob/main/skills/${name}/SKILL.md`));
+  assert.ok(guide.includes("## Install the handoff skill") && guide.includes("(#install-the-handoff-skill)"));
+});
+
 test("every tool that the docs, the README and the skill name exists, and every button and column that the docs name is in the app", () => {
   const known = new Set(TOOL_DEFS.map((tool) => tool.name));
   const docs = repo("apps/web/src/components/site/DocsPage.tsx");

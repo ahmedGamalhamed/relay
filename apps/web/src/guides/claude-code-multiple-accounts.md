@@ -68,7 +68,7 @@ If your employer manages Claude Code, it can lock a computer to the company's or
 
 A new account means a new session with none of the old conversation, and with Option 2, none of the old auto memory either. Before you switch:
 
-1. Ask for a handoff: what's done, what's left, the next action. [How to write a Claude Code handoff](/guides/claude-code-handoff) has a prompt to paste.
+1. Ask for a handoff: what's done, what's left, the next action. [How to write a Claude Code handoff](/guides/claude-code-handoff) has a free skill for it and a prompt to paste.
 2. Commit what works.
 3. Start the other account's session with "Read the handoff and the last commits, then continue."
 
