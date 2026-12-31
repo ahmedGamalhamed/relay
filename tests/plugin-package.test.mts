@@ -73,6 +73,18 @@ test("the plugin connects the MCP server relay with the same two settings", () =
   });
 });
 
+// Claude's plugin directory takes the listing from this folder alone, and refuses one without a README.
+test("the plugin has what Claude's directory asks for", () => {
+  const manifest = json(".claude-plugin/plugin.json");
+  assert.equal(manifest.license, "AGPL-3.0-only");
+  for (const field of ["documentationUrl", "supportUrl", "privacyPolicyUrl", "termsOfServiceUrl"]) assert.match(manifest[field], /^https:\/\/versolle\.com\//, field);
+  const icon = readFileSync(join(plugin, manifest.icon));
+  assert.deepEqual([icon.readUInt32BE(16), icon.readUInt32BE(20)], [512, 512]);
+  const readme = readFileSync(join(plugin, "README.md"), "utf8");
+  // Its security scan refuses what the README doesn't tell.
+  for (const part of [/## What it sends/, /## What it runs/, /background/, /privacy#the-claude-code-plugin/, /read-only/i]) assert.match(readme, part);
+});
+
 test("this repo offers the plugin to Claude Code", () => {
   const market = JSON.parse(readFileSync(join(root, ".claude-plugin/marketplace.json"), "utf8"));
   assert.equal(market.name, "versolle");

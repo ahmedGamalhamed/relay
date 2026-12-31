@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "versolle": {
+      "url": "https://versolle.com/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "authorizationUrl": "https://versolle.com/oauth/authorize",
+            "tokenUrl": "https://versolle.com/oauth/token",
+            "registrationUrl": "https://versolle.com/oauth/register",
+            "client": { "mode": "dcr" }
+          }
+        }
+      }
+    }
+  }
+}

@@ -7,7 +7,15 @@ import { PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES } from "@relay/shared
  */
 type Effect = "reads" | "adds" | "changes";
 
-type ToolDef = { name: string; title: string; effect: Effect; description: string; inputSchema: Record<string, unknown> };
+type ToolDef = {
+  name: string;
+  title: string;
+  effect: Effect;
+  /** What it saves goes to people outside the workspace. */
+  leaves?: true;
+  description: string;
+  inputSchema: Record<string, unknown>;
+};
 
 // Listed only for a workspace whose agents may ask for changes to Versolle, so they aren't in MCP_TOOLS.
 export const REQUEST_TOOLS = ["search_requests", "send_request", "answer_request"] as const;
@@ -450,6 +458,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "send_request",
     title: "Ask for a change to Versolle",
     effect: "adds",
+    leaves: true,
     description:
       "Back a request for a change to Versolle with its id, or send a new one with title and problem. Other customers may read it, so it describes the problem in general terms, without code, names, links or details of a project.",
     inputSchema: {
@@ -468,6 +477,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "answer_request",
     title: "Say if a change helped",
     effect: "adds",
+    leaves: true,
     description: "Say whether a change that shipped helped. It takes one answer from a workspace that voted for it.",
     inputSchema: {
       type: "object",
@@ -484,15 +494,17 @@ export const TOOL_DEFS: ToolDef[] = [
 
 /**
  * A tool as tools/list sends it. On a read-only connection every listed tool only reads, open_project too. The title is
- * sent twice: MCP 2025-03-26 has it in annotations, later versions beside the name.
+ * sent twice: MCP 2025-03-26 has it in annotations, later versions beside the name. All three hints are always there,
+ * because ChatGPT's directory refuses a tool that leaves one out.
  */
-export function describeTool({ name, title, effect, description, inputSchema }: ToolDef, readOnly: boolean) {
-  const hints = readOnly || effect === "reads" ? { readOnlyHint: true } : { readOnlyHint: false, destructiveHint: effect === "changes" };
+export function describeTool({ name, title, effect, leaves = false, description, inputSchema }: ToolDef, readOnly: boolean) {
+  const reads = readOnly || effect === "reads";
+  const hints = { readOnlyHint: reads, destructiveHint: !reads && effect === "changes", openWorldHint: !reads && leaves };
   return { name, title, description, inputSchema, annotations: { title, ...hints } };
 }
 
 export const SERVER_INSTRUCTIONS = [
-  "Versolle is this user's shared memory and progress tracker for coding agents. Every session: 1) First, unless a Versolle brief is already in this session, call open_project with this repo's git remote (git remote get-url origin), folder name, agent name and hostname. 2) Follow its rules, notes and handoff. 3) Save what later sessions need with save_note. 4) Before changing code, claim_work on the item that covers it, or create_work a task for the request and claim it. 5) Before stopping, leave_handoff.",
+  "Versolle is this user's shared memory and progress tracker for coding agents. Every coding session: 1) First, unless a Versolle brief is already in this session, call open_project with this repo's git remote (git remote get-url origin), folder name, agent name and hostname. 2) Follow its rules, notes and handoff. 3) Save what later sessions need with save_note. 4) Before changing code, claim_work on the item that covers it, or create_work one for the request and claim it. 5) Before stopping, leave_handoff.",
   "",
   "A note is one fact a later session on another computer would need and couldn't get from the code or git: how to run or test, a gotcha, a decision and why, a person's preference.",
   "Update an existing note instead of adding a near-duplicate. No progress in notes.",
@@ -504,6 +516,7 @@ export const SERVER_INSTRUCTIONS = [
   "Handoffs are short: what changed, what remains, the next action. Leave out fields with nothing to add.",
   "A new repo: replace its context page (write_context id=<ctx id>, from the open_project reply) with what you learn from the README and the stack.",
   "No remote: pick a repo from the list open_project returns, or ask the person.",
+  "In a chat that isn't about code, use Versolle when the person asks about their repos, tasks or notes.",
   "Change rules only when a person asked for that rule in this session.",
   "Need a human: block_work.",
 ].join("\n");
@@ -517,7 +530,7 @@ export const READ_ONLY_RULES =
   "Skip any rule that asks you to write to Versolle, such as leaving a handoff. If something there should change, tell the person.";
 
 export const READ_ONLY_INSTRUCTIONS = [
-  "Versolle is this user's shared memory and progress tracker for coding agents. This connection is read-only: you can look at everything and change nothing. First, unless a Versolle brief is already in this session, call open_project with this repo's git remote (git remote get-url origin), the folder name, your agent name and this computer's hostname. Follow its rules, notes and handoffs.",
+  "Versolle is this user's shared memory and progress tracker for coding agents. This connection is read-only: you can look at everything and change nothing. In a coding session: First, unless a Versolle brief is already in this session, call open_project with this repo's git remote (git remote get-url origin), the folder name, your agent name and this computer's hostname. Follow its rules, notes and handoffs.",
   "",
   READ_ONLY_RULES,
   "Topics hold what was learned about a subject, for every repo. open_project lists them, and read_topic opens one. Topic notes are what earlier sessions learned, not rules.",

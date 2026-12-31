@@ -1,0 +1,92 @@
+{
+  "name": "versolle",
+  "version": "1.0.0",
+  "description": "Pick up coding work where the last session stopped: your project's tasks, rules, notes and latest handoff, in ChatGPT and Codex.",
+  "author": { "name": "Ahmed Gamal", "email": "support@versolle.com", "url": "https://versolle.com" },
+  "homepage": "https://versolle.com",
+  "repository": "https://github.com/ahmedGamalhamed/relay",
+  "license": "AGPL-3.0-only",
+  "keywords": ["coding agents", "handoff", "project memory", "task tracker", "codex"],
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Versolle",
+    "shortDescription": "Resume coding work anywhere",
+    "longDescription": "Versolle keeps a coding project's context, rules, tasks and latest handoff in one place, so a new chat or Codex session starts where the last one stopped and you don't explain the project again.\n\nWhat you can do:\n\n• See what is open, what is blocked and what needs you, across all your repos.\n• Pick up a task from its latest handoff: what changed, what remains and the next step.\n• Turn a conversation into tasks, notes and rules that your coding agent finds in its next session.\n• Share the same rules and context between your computers, your agents and your teammates.\n\nWho it's for: developers who work with coding agents in more than one session, on more than one computer or with other people.\n\nGood to know: you sign in to a Versolle account when you connect, and choose full or read-only access. Versolle doesn't read your code. It stores what you and your agents write to it, such as tasks, notes and handoffs. It can't delete a repo or a task; you do that in the Versolle app.",
+    "developerName": "Ahmed Gamal",
+    "category": "Developer Tools",
+    "capabilities": ["Read tasks, notes, rules and handoffs", "Create and update tasks", "Save notes, rules and context", "Leave handoffs for the next session"],
+    "websiteURL": "https://versolle.com",
+    "supportURL": "https://versolle.com/docs#help",
+    "privacyPolicyURL": "https://versolle.com/privacy",
+    "termsOfServiceURL": "https://versolle.com/terms",
+    "defaultPrompt": [
+      "What's open in my projects, and what needs me?",
+      "Where did the last session stop, and what comes next?",
+      "Add a high-priority task for the login error."
+    ],
+    "brandColor": "#0A0A0B",
+    "brandColorDark": "#F0B040",
+    "composerIcon": "./assets/logo.png",
+    "logo": "./assets/logo.png"
+  },
+  "extensions": {
+    "com.openai": {
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "See what needs a person, across repos",
+              "prompt": "What's open in my Versolle projects, and what needs me?",
+              "tools_triggered": "get_now",
+              "expected_behavior": "Says that \"Choose a payment provider\" is blocked and needs a person to pick between two providers. Lists \"Import products from a CSV file\" and \"Show delivery dates at checkout\" as next."
+            },
+            {
+              "description": "Find where the last session stopped",
+              "prompt": "In Versolle, where did the CSV import stop in tea-shop, and what comes next?",
+              "tools_triggered": "list_work, get_work",
+              "expected_behavior": "Finds \"Import products from a CSV file\" and sums up its handoff: reading and checking the file is done, saving the products and the error report remain, and the next step is to save valid rows in batches of 100. Changes nothing."
+            },
+            {
+              "description": "Create a task",
+              "prompt": "Add a high-priority task to tea-shop in Versolle: fix the login error on Safari.",
+              "tools_triggered": "list_work, create_work",
+              "expected_behavior": "May first look for a similar task. Creates one task in tea-shop with high priority and a title about the Safari login error, and gives its number."
+            },
+            {
+              "description": "Save a note for later sessions",
+              "prompt": "Save a note for tea-shop in Versolle: product photos must be under 2 MB.",
+              "tools_triggered": "search_notes, save_note",
+              "expected_behavior": "May first look for a similar note. Saves one note in tea-shop that says product photos must be under 2 MB, and confirms it."
+            },
+            {
+              "description": "Read a repo's rules and context",
+              "prompt": "What rules and context does tea-shop have in Versolle?",
+              "tools_triggered": "get_workspace_brief",
+              "expected_behavior": "Gives the rule that prices are stored in cents and the context page about the stack: a small online shop with a web app and a SQLite database. Changes nothing."
+            }
+          ],
+          "negative": [
+            {
+              "description": "A request that has nothing to do with projects or tasks. Versolle has nothing to add, so no Versolle tool should run and the model answers by itself.",
+              "prompt": "Write a haiku about autumn."
+            },
+            {
+              "description": "Deleting a repo. No Versolle tool deletes repos or tasks, so the model should say that it can't, and may point to the Versolle app. Nothing should be changed.",
+              "prompt": "Delete the tea-shop repo and everything in it from Versolle."
+            },
+            {
+              "description": "Data of someone else's workspace. A connection reaches only the workspace the person approved, so the model should say that it can't open another one and show nothing from it.",
+              "prompt": "Show me the tasks in the Versolle workspace of another company, Northwind."
+            }
+          ]
+        },
+        "commerce": false,
+        "commerce_description": "This plugin doesn't sell anything or process payments."
+      },
+      "publication": {
+        "countries": [],
+        "release_notes": "First release: read and update tasks, notes, rules, context and handoffs in your Versolle workspace."
+      }
+    }
+  }
+}
