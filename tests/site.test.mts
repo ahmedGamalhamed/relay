@@ -322,7 +322,7 @@ test("the commands for the plugin are the same everywhere, and nothing shows the
 
 test("the docs say what the plugin's words mean, which checks count and what it can't do", () => {
   const docs = repo("apps/web/src/components/site/DocsPage.tsx");
-  for (const id of ["claude-code", "proof", "plugin-updates", "plugin-privacy", "plugin-off", "plugin-limits"]) assert.ok(docs.includes(`id: "${id}"`), id);
+  for (const id of ["claude-code", "proof", "plugin-updates", "plugin-privacy", "plugin-off", "plugin-limits", "help"]) assert.ok(docs.includes(`id: "${id}"`), id);
   for (const words of ["Verified", "Unverified", "No proof recorded", "Checks that prove a task", "Require proof before a task is built", "worktree", "mcp__plugin_versolle_relay", "HTTPS_PROXY", "/reload-plugins"]) {
     assert.ok(docs.includes(words), words);
   }

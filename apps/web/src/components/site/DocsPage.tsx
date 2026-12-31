@@ -287,6 +287,11 @@ export default function DocsPage({ claude, removeOld, claudeOnly, updatePlugin, 
         </div>
       ),
     },
+    {
+      id: "help",
+      title: "Get help from a person",
+      text: <>Email <a className={link} href="mailto:support@versolle.com">support@versolle.com</a> when something doesn't work, or with a question about your account, your data or a payment. Say which agent you use, such as Claude Code, Codex or ChatGPT, and what it answered. Don't send your token. If you found a bug in the code, you can also <a className={link} href={`${repoUrl}/issues`}>open an issue</a>.</>,
+    },
     { id: "self-hosting", title: "Host it yourself", text: <>To keep everything in your own Cloudflare account, follow the <a className={link} href={selfHostUrl}>self-hosting guide</a>. <a className={link} href="/use-cases/self-hosted">What self-hosting includes</a> lists what you need first.</> },
     {
       id: "guides",

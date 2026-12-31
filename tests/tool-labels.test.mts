@@ -6,7 +6,7 @@ import { startRelay } from "./support/relay.mts";
 // them. So the tests check each label against what the tool does to the stored data.
 
 type Row = Record<string, unknown>;
-type Tool = { name: string; title?: string; annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean } };
+type Tool = { name: string; title?: string; annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean } };
 
 // Bookkeeping, not something a person wrote: when a connection was used, when an item was last touched, and how many
 // numbers a team has given out.
@@ -52,8 +52,10 @@ test("every listed tool has its own title and says whether it reads or can chang
   for (const { name, title, annotations } of listed) {
     assert.ok(title, `${name} has no title`);
     assert.equal(annotations?.title, title, name);
-    assert.equal(typeof annotations?.readOnlyHint, "boolean", name);
-    if (!annotations?.readOnlyHint) assert.equal(typeof annotations?.destructiveHint, "boolean", name);
+    // ChatGPT's directory refuses a tool that leaves one of these out.
+    for (const hint of ["readOnlyHint", "destructiveHint", "openWorldHint"] as const) assert.equal(typeof annotations?.[hint], "boolean", `${name} ${hint}`);
+    // Nothing here leaves the workspace. The request tools do, and request-tools.test.mts checks them.
+    assert.equal(annotations?.openWorldHint, false, name);
   }
   assert.equal(new Set(listed.map((tool) => tool.title)).size, listed.length);
 });
@@ -106,7 +108,7 @@ test("a read-only connection sees every tool labelled read-only, open_project to
   const { reader, tools } = await setup();
   for (const { name, annotations } of await tools(reader)) {
     assert.equal(annotations?.readOnlyHint, true, name);
-    assert.equal(annotations?.destructiveHint, undefined, name);
+    assert.equal(annotations?.destructiveHint, false, name);
   }
 });
 
