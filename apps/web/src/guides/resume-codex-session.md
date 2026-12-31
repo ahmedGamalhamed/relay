@@ -19,7 +19,7 @@ Inside the picker, `Cwd` lists chats from the current folder and `All` searches 
 
 If you resume from a different folder than the one the chat was saved in, Codex asks which of the two to work in. Check your answer: the wrong one points the agent at the wrong checkout.
 
-Sources: OpenAI's [CLI command reference](https://learn.chatgpt.com/docs/developer-commands?surface=cli) and [non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode), read December 22, 2026, and the [source of Codex 0.179.0](https://github.com/openai/codex/tree/rust-v0.179.0).
+Sources: OpenAI's [CLI command reference](https://learn.chatgpt.com/docs/developer-commands?surface=cli) and [non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode), read December 31, 2026, and the [source of Codex 0.180.0](https://github.com/openai/codex/tree/rust-v0.180.0).
 
 ## Why your session isn't in the list
 
@@ -31,13 +31,34 @@ Sources: OpenAI's [CLI command reference](https://learn.chatgpt.com/docs/develop
 
 ## Resume a Codex session on another PC
 
-`codex resume` can't do this. Codex doesn't sync local chats between computers, and two feature requests for it are still open ([#5609](https://github.com/openai/codex/issues/5609) and [#21803](https://github.com/openai/codex/issues/21803)). You have three ways round it:
+`codex resume` can't do this, because it only opens chats saved on the same computer. You have four other ways:
 
-1. **Control the first computer from the second.** If the first one can stay on, the ChatGPT desktop app can open its chats from another device ([remote connections](https://learn.chatgpt.com/docs/remote-connections)). You get the real chat, but the work still runs on the first computer.
-2. **Export the chat.** `/export session.md` saves the whole conversation as Markdown. Copy the file across and ask Codex to read it. Look through it first: it can hold anything that was printed in the session, including secrets, and a long chat fills much of the new one's context.
-3. **Hand the task over.** Push the branch with a short note saying where you stopped. This is the lightest option, and it works just as well for a teammate or another agent.
+1. **Move the chat with Handoff.** The ChatGPT desktop app can send a chat and its Git state to another connected computer that has the same repo saved as a project ([OpenAI's steps](https://learn.chatgpt.com/docs/remote-connections)).
+2. **Control the first computer from the second.** If the first one can stay on, the same app can open its chats from another device. You get the real chat, but the work still runs on the first computer.
+3. **Export the chat.** `/export session.md` saves the whole conversation as Markdown. Copy the file across and ask Codex to read it. Look through it first: it can hold anything that was printed in the session, including secrets, and a long chat fills much of the new one's context.
+4. **Hand the task over.** Push the branch with a short note saying where you stopped. This is the lightest option, and it works just as well for a teammate or another agent.
 
-[How to sync Codex between two computers](/guides/sync-codex-between-computers) covers moving your settings, skills and AGENTS.md as well.
+[How to sync Codex between two computers](/guides/sync-codex-between-computers) has the steps for the first two, and covers moving your settings, skills and AGENTS.md as well.
+
+## List, archive and delete Codex sessions
+
+`codex resume --all` lists chats from every folder, and typing filters them. `codex agents` opens a screen for browsing them, where `/` searches by name, first prompt or folder. The files are in `~/.codex/sessions/`, sorted into folders by date.
+
+| You want to | Run |
+|---|---|
+| Hide a session but keep it | `codex archive <SESSION>`, or `/archive` inside it |
+| Bring it back | `codex unarchive <SESSION>` |
+| Delete it for good | `codex delete <SESSION>`, or `/delete` inside it |
+
+`<SESSION>` is the session's ID or name. Archive when you're not sure: a deleted transcript can't be restored, and the sessions it started go with it.
+
+## Rewind a Codex session
+
+Press `Esc` twice with nothing typed. Codex highlights your last prompt; choose an earlier one with the left arrow, and press `Enter` to go back to just before it and edit it.
+
+OpenAI's docs say this forks the chat, but the source of Codex 0.180.0 takes the same chat back. To be sure of keeping the original, run `/fork` first and rewind the copy.
+
+Don't count on it to undo file changes: the docs only describe the conversation. For edits, look at `git diff` and restore the files you don't want.
 
 ## When a new session beats resuming
 
@@ -86,7 +107,7 @@ In `~/.codex/sessions/`, as `rollout-*.jsonl` files. If you've set `CODEX_HOME`,
 
 ### Is there a codex continue command?
 
-Not in Codex 0.179.0. `codex resume --last` does that job. In Claude Code the matching command is `claude --continue`.
+Not in Codex 0.180.0: `codex --continue` isn't an option either. `codex resume --last` does that job. In Claude Code the matching command is `claude --continue`.
 
 ### Does Codex resume by itself after a usage limit?
 
@@ -94,4 +115,4 @@ No. When the limit resets, reopen the chat with `codex resume --last` and tell i
 
 ### Can I resume a Codex session in Claude Code?
 
-Not the chat. Have Codex write a handoff, then start Claude Code from that note and the latest commits. See [how to use Claude Code and Codex together](/guides/claude-code-and-codex).
+Not directly. Have Codex write a handoff, then start Claude Code from that note and the latest commits. [Moving from Codex to Claude Code](/guides/claude-code-to-codex-migration) covers that, and an unofficial tool that translates the chat.
