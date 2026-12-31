@@ -1,6 +1,6 @@
 A new Claude Code session starts with your files, your CLAUDE.md and Claude's auto memory. It doesn't know the task you were halfway through. After `/clear`, a new terminal or a full context window, the plan, the decisions and the next step stay behind in the old conversation. A handoff is the short note that carries them over: what was done, what's left, and what to do next.
 
-This guide covers when to hand off instead of compacting, a handoff prompt you can paste, how to make the next session read the note on its own, and what to do when the work moves to another agent or computer.
+Claude Code has no built-in handoff command. This guide gives you one: a free skill that adds `/handoff` to Claude Code and `$handoff` to Codex. If you'd rather not install anything, there's a prompt to paste. It also covers when to hand off instead of compacting, and how to make the next session read the note on its own.
 
 ## Handoff or /compact?
 
@@ -24,9 +24,30 @@ There's early evidence that a handoff saves work. [One study](https://arxiv.org/
 
 Anthropic's own rule of thumb is a new session for a new task ([session management and 1M context](https://claude.com/resources/articles/using-claude-code-session-management-and-1m-context)). After `/clear`, the old conversation is still saved, and `/resume` brings it back if you need it.
 
+## Install the handoff skill
+
+One command installs it for both agents, in every project on this computer:
+
+```bash
+pnpm dlx skills add ahmedGamalhamed/relay --skill handoff --agent claude-code --agent codex --global
+```
+
+Without pnpm, start the command with `npx` instead of `pnpm dlx`. Leave out `--global` to add the skill to the current project only. The [skills installer](https://github.com/vercel-labs/skills) keeps one copy in `.agents/skills`, where Codex looks, and links Claude Code to it. To install by hand, copy the `handoff` folder to `~/.claude/skills/` for Claude Code or `~/.agents/skills/` for Codex. The whole skill is [one Markdown file](https://github.com/ahmedGamalhamed/relay/blob/main/skills/handoff/SKILL.md), so you can read it before you run it.
+
+| | Claude Code | Codex |
+|---|---|---|
+| Before you stop | `/handoff` | `$handoff` |
+| In the next session | `/handoff resume` | `$handoff resume` |
+
+Before you stop, it saves `HANDOFF.md` in your repo with the next action first, then what's done, what was decided, and what fails. It records the branch, the commit and any uncommitted files, and tells you when the work exists only on this computer.
+
+In the next session, it compares the note with the repo before doing anything. If commits have landed since, it says so and starts from what's still undone. When it stops, it updates the note, or deletes it if nothing is left.
+
+We tried it against plain requests on a small test repo. Asked to "write a handoff for the next session", Claude Code wrote a good one in all five runs, but only in the chat, where a new session can't see it. With the skill, it saved the file every time. Those runs were in Claude Code. In Codex, we've checked that the skill installs and that Codex picks it up, but not a full handoff yet.
+
 ## A handoff prompt to paste
 
-Ask before you clear, while the session still has everything in context:
+No skill needed. Ask before you clear, while the session still has everything in context:
 
 ```text
 Write a handoff for the next session to HANDOFF.md, under 40 lines:
@@ -44,7 +65,7 @@ Keep failing commands and their errors word for word. A paraphrased error sends 
 
 ## Make the next session read it
 
-A new session won't open HANDOFF.md unless something tells it to. Three ways, from manual to automatic:
+`/handoff resume` reads the note for you. Without the skill, a new session may not look for HANDOFF.md unless something tells it to. Three ways, from manual to automatic:
 
 1. **Say it.** Start with "Read HANDOFF.md and continue from Next." Simple, and easy to forget.
 2. **Import it from CLAUDE.md.** Add the line `@HANDOFF.md` to the project's CLAUDE.md, and Claude Code loads the file at the start of every session. Empty it when the task is done, or every later session reads a stale plan.
@@ -59,7 +80,7 @@ A file works for one person, one computer and one agent. It gets harder when:
 - **You switch computers.** An ignored file stays behind. A committed one turns every handoff into a commit and conflicts when two branches both change it. See [how to use Claude Code on more than one computer](/guides/claude-code-multiple-computers).
 - **Codex picks up the work.** Codex reads AGENTS.md, not CLAUDE.md, so an `@HANDOFF.md` import never reaches it. See [how to use Claude Code and Codex on one project](/guides/claude-code-and-codex).
 - **The session dies first.** A crash, a closed laptop or a hard limit means no handoff gets written. See [how to recover a lost Claude Code session](/guides/recover-lost-claude-code-session).
-- **Two sessions run at once.** Both write HANDOFF.md, and the second overwrites the first.
+- **Two sessions run at once.** Both write HANDOFF.md, and the second overwrites the first. The skill saves a second task under its branch name, but you still have to know which file to resume.
 - **You need last week's handoff.** One file keeps only the latest note, with nothing tying it to a task.
 
 ## Handoffs that stay with the task
@@ -74,6 +95,14 @@ A file works for one person, one computer and one agent. It gets harder when:
 The MCP server sends Claude Code and Codex this routine when they connect, so you don't repeat it in every prompt. The connect command for each agent is in the [docs](/docs). Using the hosted workspace on your own is free, and you can [host it yourself for free](/pricing).
 
 ## Questions
+
+### Is there a handoff command in Claude Code?
+
+Not a built-in one. The [handoff skill](#install-the-handoff-skill) adds `/handoff`. The Claude Code commands for the conversation itself are `/compact`, which summarizes it, `/clear`, which starts a new one, and `/resume`, which reopens an old one.
+
+### Can Codex pick up a Claude Code handoff?
+
+Yes. The note is a Markdown file in the repo, so either agent can write it and the other can continue. With the skill installed for both, type `$handoff resume` in Codex. The Handoff in the ChatGPT desktop app is something else: it [moves a Codex chat to another computer](/guides/sync-codex-between-computers).
 
 ### Does Claude Code remember context between sessions?
 
