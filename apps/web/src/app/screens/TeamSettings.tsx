@@ -59,10 +59,10 @@ export function NewTeamDialog({ onClose }: { onClose: () => void }) {
       title="New team"
       action="Create team"
       onClose={onClose}
-      save={async () => {
+      save={async (workspaceId) => {
         // Without a typed key the server picks it. It knows the keys that teams had before, which are taken too.
         const body = { name, shipsCode: shipsCode === "yes", ...(typed !== null && { key: typed }) };
-        const team = await api<Team>("teams", { method: "POST", body });
+        const team = await api<Team>("teams", { method: "POST", workspaceId, body });
         await refresh();
         navigate(settingsPath(team));
       }}

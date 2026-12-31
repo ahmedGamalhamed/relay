@@ -34,7 +34,7 @@ type DialogProps = {
   /** Removed topics, whose names are still taken. Adding offers to restore one instead. */
   removed?: Topic[];
   /** Gets every field for a new one, and only what changed for an edit. */
-  save: (change: Record<string, string>) => Promise<unknown>;
+  save: (change: Record<string, string>, workspaceId: string) => Promise<unknown>;
   restore?: (id: string) => Promise<unknown>;
   onClose: () => void;
 };
@@ -50,10 +50,10 @@ export function TopicDialog({ topic, removed, save, restore, onClose }: DialogPr
       title={topic ? "Edit topic" : "Add topic"}
       action={taken ? null : "Save"}
       onClose={onClose}
-      save={async () => {
+      save={async (workspaceId) => {
         if (taken) return restore?.(taken.id);
         const change = topic ? changedFields(before, now) : now;
-        if (change) await save(change);
+        if (change) await save(change, workspaceId);
       }}
     >
       <div>
@@ -151,8 +151,8 @@ export default function TopicsScreen() {
         <TopicDialog
           removed={removed.data ?? []}
           restore={restore}
-          save={async (body) => {
-            await api("topics", { method: "POST", body });
+          save={async (body, workspaceId) => {
+            await api("topics", { method: "POST", workspaceId, body });
             if (showRemoved) setShowRemoved(false); // A new topic wouldn't show among the removed ones.
             await reload();
           }}

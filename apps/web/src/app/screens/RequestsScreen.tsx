@@ -35,6 +35,7 @@ type ActionsProps = {
 /** A request's status, and voting on it or saying whether it helped. */
 function Actions({ request, answered, reload, children }: ActionsProps) {
   const { id, title, status, voted, reason } = request;
+  const { me } = useWorkspace();
   const [asking, setAsking] = useState<"vote" | "no" | null>(null);
   const [text, setText] = useState("");
   const [saved, setSaved] = useStatusAfter(asking !== null);
@@ -45,8 +46,8 @@ function Actions({ request, answered, reload, children }: ActionsProps) {
     setText("");
     setAsking(which);
   };
-  const answer = async (helped: boolean, note?: string) => {
-    await api(`requests/${id}/answer`, { method: "POST", body: { helped, note } });
+  const answer = async (helped: boolean, note?: string, workspaceId = me.workspace.id) => {
+    await api(`requests/${id}/answer`, { method: "POST", workspaceId, body: { helped, note } });
     await reload();
     focusAfterSave(row.current);
   };
@@ -79,8 +80,8 @@ function Actions({ request, answered, reload, children }: ActionsProps) {
           title={`Vote for ${title}`}
           action="Vote"
           onClose={() => setAsking(null)}
-          save={async () => {
-            const { counts } = await api<{ counts: boolean }>(`requests/${id}/vote`, { method: "POST", body: { example: text } });
+          save={async (workspaceId) => {
+            const { counts } = await api<{ counts: boolean }>(`requests/${id}/vote`, { method: "POST", workspaceId, body: { example: text } });
             setSaved(counts ? "" : WAITS);
             await reload();
             focusAfterSave(row.current);
@@ -92,7 +93,7 @@ function Actions({ request, answered, reload, children }: ActionsProps) {
         </FormDialog>
       )}
       {asking === "no" && (
-        <FormDialog title="It didn't help" action="Send" onClose={() => setAsking(null)} save={() => answer(false, text)}>
+        <FormDialog title="It didn't help" action="Send" onClose={() => setAsking(null)} save={(workspaceId) => answer(false, text, workspaceId)}>
           <Field label="What is still missing?">
             <Textarea required maxLength={REQUEST_LIMITS.note} value={text} onChange={(event) => setText(event.target.value)} />
           </Field>
@@ -213,10 +214,10 @@ function YourCard({ entry, reload }: { entry: YourRequest; reload: () => Promise
           title={confirms[asking].title}
           action={confirms[asking].action}
           onClose={() => setAsking(null)}
-          save={async () => {
+          save={async (workspaceId) => {
             // Taken before the card may go.
             const heading = card.current?.querySelector("h2");
-            await api(confirms[asking].path(entry.id), { method: "DELETE" });
+            await api(confirms[asking].path(entry.id), { method: "DELETE", workspaceId });
             await reload();
             // The menu counts what waits for review, and a withdrawn one no longer does.
             if (asking === "withdraw") await refresh();
@@ -238,8 +239,8 @@ function AskDialog({ onSent, onClose }: { onSent: (counts: boolean) => Promise<u
       title="Ask for something"
       action="Send"
       onClose={onClose}
-      save={async () => {
-        const { counts } = await api<{ counts: boolean }>("requests", { method: "POST", body: form });
+      save={async (workspaceId) => {
+        const { counts } = await api<{ counts: boolean }>("requests", { method: "POST", workspaceId, body: form });
         await onSent(counts);
       }}
     >

@@ -294,7 +294,7 @@ function StartWithClaude({ prompt, changedAt }: { prompt: string; changedAt: Ref
 }
 
 function AskAboutReleases({ slug, onAnswer }: { slug: string; onAnswer: (answer: Releases) => void }) {
-  const { refresh } = useWorkspace();
+  const { me, refresh } = useWorkspace();
   const { run, busy, error } = useAction();
   const buttons = useRef<HTMLDivElement>(null);
   const answered = useRef(false);
@@ -302,7 +302,7 @@ function AskAboutReleases({ slug, onAnswer }: { slug: string; onAnswer: (answer:
   const send = (mergeReleases: Releases) => {
     if (busy) return;
     void run(async () => {
-      await api(`repos/${slug}`, { method: "PATCH", body: { mergeReleases } });
+      await api(`repos/${slug}`, { method: "PATCH", workspaceId: me.workspace.id, body: { mergeReleases } });
       answered.current = true;
       onAnswer(mergeReleases);
       await refresh();

@@ -210,6 +210,24 @@ export function newTicketRepo({ repos }: Pick<Me, "repos">, { repoId, given }: {
   return repos.length === 1 ? repos[0].id : null;
 }
 
+type TicketPage = { repoId?: string; teamId?: string; given?: { repoId?: string | null; assigneeId?: string | null } };
+/** "" is no repo and nobody. Without `assigneeId` the form doesn't ask for one. */
+export type TicketChoice = { repoId: string; teamId: string | undefined; assigneeId: string | undefined };
+
+/** What the form for a new ticket starts with. Someone who left can't get one. */
+export function newTicketStart(me: Pick<Me, "repos" | "teams" | "members">, { repoId, teamId, given = {} }: TicketPage): TicketChoice {
+  const isHere = given.assigneeId === null || me.members.some(({ user }) => user && user.id === given.assigneeId);
+  return {
+    repoId: newTicketRepo(me, { repoId, given: given.repoId }) ?? "",
+    teamId: newTicketTeam(me, { repoId, teamId })?.id,
+    assigneeId: isHere ? (given.assigneeId ?? "") : undefined,
+  };
+}
+
+/** What is chosen in that form. `kept` is by workspace: another tab can change it while the form is open, and none has the repos of another. */
+export const chosenIn = (kept: Record<string, TicketChoice>, me: Pick<Me, "workspace" | "repos" | "teams" | "members">, page: TicketPage): TicketChoice =>
+  kept[me.workspace.id] ?? newTicketStart(me, page);
+
 /** The column a new ticket goes to: the one asked for, or in another team the first of its status. Backlog where Triage is off. */
 export function newTicketColumn(columns: BoardColumn[], { id, status }: Pick<BoardColumn, "id" | "status">): BoardColumn {
   const open = columns.filter((column) => !column.off);

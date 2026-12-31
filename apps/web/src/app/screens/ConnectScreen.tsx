@@ -64,7 +64,7 @@ export default function ConnectScreen({ gate = false, onSkip }: { gate?: boolean
     run(async () => {
       await dropUnusedToken();
       const day = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-      const made = await api<{ id: string; token: string }>("tokens", { method: "POST", body: { name: `Connect · ${day}` } });
+      const made = await api<{ id: string; token: string }>("tokens", { method: "POST", workspaceId: me.workspace.id, body: { name: `Connect · ${day}` } });
       sessionStorage.setItem(STORED_TOKEN, made.id);
       setToken({ id: made.id, value: made.token });
     });
