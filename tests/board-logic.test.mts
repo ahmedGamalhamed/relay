@@ -1401,23 +1401,18 @@ test("arrows go round the tabs, and Home and End to their ends", () => {
   assert.deepEqual([tabAt("Home", 2, 3), tabAt("End", 0, 3), tabAt("ArrowDown", 0, 3), tabAt("a", 0, 3)], [0, 2, null, null]);
 });
 
-test("the column of a phone is kept for each account and page, and goes when that account signs out", async () => {
-  const kept = new Map<string, string>();
-  (globalThis as any).localStorage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) };
-  try {
-    const first = firstPrefs({ shared: true, manyRepos: false });
-    const [mine, theirs] = ["usr_1", "usr_2"].map((user) => prefsPage(user, { team: "team_1" }));
-    assert.equal(readPrefs(mine, first).column, undefined);
-    keepPrefs(mine, { column: "col_next" });
-    keepPrefs(theirs, { column: "col_built" });
-    assert.deepEqual([readPrefs(mine, first).column, readPrefs(theirs, first).column, readPrefs(prefsPage("usr_1", { repo: "r" }), first).column], ["col_next", "col_built", undefined]);
-    forgetPrefs("usr_1");
-    assert.deepEqual([readPrefs(mine, first).column, readPrefs(theirs, first).column], [undefined, "col_built"]);
-    kept.set("board-display", JSON.stringify([[mine, { column: 7 }]]));
-    assert.equal(readPrefs(mine, first).column, undefined);
-  } finally {
-    delete (globalThis as any).localStorage;
-  }
+test("the column of a phone is kept for each account and page, and goes when that account signs out", () => {
+  const items = localItems();
+  const first = firstPrefs({ shared: true, manyRepos: false });
+  const [mine, theirs] = ["usr_1", "usr_2"].map((user) => prefsPage(user, { team: "team_1" }));
+  assert.equal(readPrefs(mine, first).column, undefined);
+  keepPrefs(mine, { column: "col_next" });
+  keepPrefs(theirs, { column: "col_built" });
+  assert.deepEqual([readPrefs(mine, first).column, readPrefs(theirs, first).column, readPrefs(prefsPage("usr_1", { repo: "r" }), first).column], ["col_next", "col_built", undefined]);
+  forgetPrefs("usr_1");
+  assert.deepEqual([readPrefs(mine, first).column, readPrefs(theirs, first).column], [undefined, "col_built"]);
+  items.set("board-display", JSON.stringify([[mine, { column: 7 }]]));
+  assert.equal(readPrefs(mine, first).column, undefined);
 });
 
 test("when many cards leave a list at once, few others are drawn in their place", () => {
