@@ -67,3 +67,11 @@ test("the review cases work on the sample workspace", async () => {
   await call("create_work", { type: "task", title: "Fix the login error on Safari", repo: "tea-shop", priority: "high" });
   await call("save_note", { scope: "repo", repo: "tea-shop", title: "Product photos", body: "Under 2 MB." });
 });
+
+test("the domain check answers with OpenAI's token and nothing else", async () => {
+  const { GET } = await import("../apps/web/src/pages/.well-known/openai-apps-challenge.ts");
+  const response = await (GET as unknown as () => Response)();
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /^text\/plain/);
+  assert.match(await response.text(), /^[\w-]{43}$/);
+});
