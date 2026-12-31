@@ -162,7 +162,7 @@ function EditRepo({ repo, onClose }: { repo: Repo; onClose: () => void }) {
       title={`Edit ${repo.name}`}
       action="Save repo"
       onClose={onClose}
-      save={async () => {
+      save={async (workspaceId) => {
         const change = changedFields(before, now);
         if (!change) return;
         const { mergeReleases, requiredChecks, requireProof } = change;
@@ -172,7 +172,7 @@ function EditRepo({ repo, onClose }: { repo: Repo; onClose: () => void }) {
           ...(requiredChecks !== undefined && { requiredChecks: requiredChecks.split("\n") }),
           ...(requireProof !== undefined && { requireProof: requireProof === "yes" }),
         };
-        await api(`repos/${repo.slug}`, { method: "PATCH", body });
+        await api(`repos/${repo.slug}`, { method: "PATCH", workspaceId, body });
         await refresh();
       }}
     >

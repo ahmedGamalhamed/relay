@@ -1,14 +1,15 @@
 import { Button, dimmed } from "../components/ui/Button";
 import { ErrorNote } from "../components/ui/feedback";
-import { api, useAction } from "./api";
+import { api, useAction, useWorkspace } from "./api";
 
 /** Tells owners what their agents can send, before the agents start. It stays until one of them closes it. */
 export function RequestsNotice({ refresh, onClose }: { refresh: () => Promise<unknown>; onClose: () => void }) {
+  const { me } = useWorkspace();
   const { run, busy, error } = useAction();
   const save = async (body: { closeNotice: true } | { agentsMaySend: false }) => {
     if (busy) return;
     const saved = await run(async () => {
-      await api("requests/settings", { method: "PATCH", body });
+      await api("requests/settings", { method: "PATCH", workspaceId: me.workspace.id, body });
       await refresh();
     });
     if (saved) onClose();

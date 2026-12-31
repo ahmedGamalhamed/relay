@@ -1,3 +1,4 @@
+import { WORKSPACE_HEADER } from "@relay/shared";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { keepLoaded, withData, type Loaded } from "./live";
 import { errorText, isMissing, signInPath } from "./logic";
@@ -5,21 +6,29 @@ import type { Me } from "./types";
 import { hasUnsaved } from "./unsaved";
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  readonly status: number;
+  constructor(message: string, status: number) {
     super(message);
+    this.status = status;
   }
 }
 
-type Options = { method?: "GET" | "POST" | "PATCH" | "DELETE"; body?: unknown; signal?: AbortSignal };
+type Options = {
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
+  body?: unknown;
+  signal?: AbortSignal;
+  /** The workspace that a save is for, where the address doesn't tell. It is refused once another tab has opened a different one. */
+  workspaceId?: string;
+};
 
 /** Calls the API. `ApiError` has a message people can read. */
-export async function request<T>(path: string, { method = "GET", body, signal }: Options = {}): Promise<T> {
+export async function request<T>(path: string, { method = "GET", body, signal, workspaceId }: Options = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/api/${path}`, {
       method,
       credentials: "include",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...(workspaceId !== undefined && { [WORKSPACE_HEADER]: workspaceId }) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     });

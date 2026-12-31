@@ -7,6 +7,7 @@ import {
   OPEN_STATUSES,
   WORK_STATUSES,
   WORKSPACE_CHANGED,
+  WORKSPACE_HEADER,
   type WorkStatus,
 } from "@relay/shared";
 import { getDb } from "../db";
@@ -552,6 +553,10 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   const auth = await requireUser(db, request);
   if ("error" in auth) return auth.error;
   const user = auth.user;
+
+  // Before anything is written. Tabs from before this was sent don't have it, and save where the session is.
+  const meantFor = request.headers.get(WORKSPACE_HEADER);
+  if (method !== "GET" && meantFor !== null && meantFor !== user.workspaceId) return json({ error: WORKSPACE_CHANGED }, 409);
 
   if (route.startsWith("admin/")) return handleAdmin(db, user, request, route);
 

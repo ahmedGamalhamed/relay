@@ -9,7 +9,7 @@ import { api, useApi, useWorkspace } from "./api";
 import { idsForSame } from "./board/adding";
 import type { Given } from "./board/filters";
 import FormDialog from "./FormDialog";
-import { boardColumns, capitalize, columnChange, newTicketColumn, newTicketRepo, newTicketTeam, workPath, type BoardColumn } from "./logic";
+import { boardColumns, capitalize, chosenIn, columnChange, newTicketColumn, newTicketStart, newTicketTeam, workPath, type BoardColumn, type TicketChoice } from "./logic";
 import { WorkList } from "./parts";
 import type { Repo, WorkItem } from "./types";
 
@@ -46,14 +46,16 @@ const BACKLOG = { id: "backlog", status: "backlog" } as const;
 export function CaptureDialog({ repoId: onPage, teamId, adding, column: from = BACKLOG, given = {}, workspaceId: ofPage, onClose }: CaptureProps) {
   const { me, refresh } = useWorkspace();
   const [workspaceId] = useState(ofPage ?? me.workspace.id);
-  const [repoId, setRepoId] = useState(() => newTicketRepo(me, { repoId: onPage, given: given.repoId }) ?? "");
-  const [chosenTeam, setChosenTeam] = useState(() => newTicketTeam(me, { repoId: onPage, teamId })?.id);
-  const team = newTicketTeam(me, { teamId: chosenTeam }); // It can be deleted while this is open.
+  const page = { repoId: onPage, teamId, given };
+  const [kept, setKept] = useState(() => ({ [me.workspace.id]: newTicketStart(me, page) }));
+  const chosen = chosenIn(kept, me, page);
+  const { repoId, assigneeId } = chosen;
+  const choose = (change: Partial<TicketChoice>) => setKept({ ...kept, [me.workspace.id]: { ...chosen, ...change } });
+  const team = newTicketTeam(me, { teamId: chosen.teamId }); // It can be deleted while this is open.
   const [type, setType] = useState(given.type ?? (adding ? "task" : "idea"));
-  // Only asked where the page's filters give one: a new ticket has nobody, and medium priority, to begin with. Someone who left can't get one.
-  const people = me.members.flatMap(({ user }) => user ?? []);
-  const [assigneeId, setAssigneeId] = useState(given.assigneeId === null || people.some(({ id }) => id === given.assigneeId) ? (given.assigneeId ?? "") : undefined);
+  // This and the assignee are only asked where the page's filters give one: a new ticket has medium priority, and nobody, to begin with.
   const [priority, setPriority] = useState(given.priority);
+  const people = me.members.flatMap(({ user }) => user ?? []);
   const [wanted, setWanted] = useState(from);
   const columns = boardColumns(team ? [team] : [], me.columns);
   const column = newTicketColumn(columns, wanted);
@@ -90,14 +92,14 @@ export function CaptureDialog({ repoId: onPage, teamId, adding, column: from = B
       <div className="grid gap-4 sm:grid-cols-2">
         {me.teams.length > 1 && (
           <Field label="Team">
-            <Select value={team?.id} onChange={(event) => setChosenTeam(event.target.value)}>
+            <Select value={team?.id} onChange={(event) => choose({ teamId: event.target.value })}>
               {me.teams.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
             </Select>
           </Field>
         )}
         {!(adding && onPage) && me.repos.length > 0 && (
           <Field label="Repo">
-            <Select value={repoId} onChange={(event) => setRepoId(event.target.value)}>
+            <Select value={repoId} onChange={(event) => choose({ repoId: event.target.value })}>
               <option value="">No repo</option>
               {me.repos.map((repo) => <option key={repo.id} value={repo.id}>{repo.name}</option>)}
             </Select>
@@ -117,7 +119,7 @@ export function CaptureDialog({ repoId: onPage, teamId, adding, column: from = B
         )}
         {assigneeId !== undefined && (
           <Field label="Assignee">
-            <Select value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)}>
+            <Select value={assigneeId} onChange={(event) => choose({ assigneeId: event.target.value })}>
               <option value="">Unassigned</option>
               {people.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
             </Select>
@@ -142,8 +144,8 @@ export function AddRepoDialog({ onClose }: { onClose: () => void }) {
       title="Add repo"
       action="Add repo"
       onClose={onClose}
-      save={async () => {
-        const repo = await api<Repo>("repos", { method: "POST", body: { name } });
+      save={async (workspaceId) => {
+        const repo = await api<Repo>("repos", { method: "POST", workspaceId, body: { name } });
         await refresh();
         navigate(`/app/repos/${repo.slug}`);
       }}

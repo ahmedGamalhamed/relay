@@ -70,8 +70,8 @@ function TokenDialog({ onCreated, onClose }: { onCreated: () => Promise<void>; o
       title="Create token"
       action="Create token"
       onClose={onClose}
-      save={async () => {
-        const { token } = await api<{ token: string }>("tokens", { method: "POST", body: { name: "Coding agent", access } });
+      save={async (workspaceId) => {
+        const { token } = await api<{ token: string }>("tokens", { method: "POST", workspaceId, body: { name: "Coding agent", access } });
         setCreated(token);
         await onCreated();
       }}
@@ -96,8 +96,8 @@ function InviteDialog({ onSent, onClose }: { onSent: () => Promise<void>; onClos
       title="Invite a teammate"
       action="Invite"
       onClose={onClose}
-      save={async () => {
-        setSent(await api<{ url: string; emailed: boolean }>("invites", { method: "POST", body: { email } }));
+      save={async (workspaceId) => {
+        setSent(await api<{ url: string; emailed: boolean }>("invites", { method: "POST", workspaceId, body: { email } }));
         await onSent();
       }}
     >
@@ -219,7 +219,7 @@ function Requests() {
   const owner = me.user.role === "owner";
   const set = (agentsMaySend: boolean) =>
     run(async () => {
-      await api("requests/settings", { method: "PATCH", body: { agentsMaySend } });
+      await api("requests/settings", { method: "PATCH", workspaceId: me.workspace.id, body: { agentsMaySend } });
       await refresh();
     });
   return (
@@ -407,8 +407,8 @@ function WipeDialog({ onWiped, onClose }: { onWiped: () => void; onClose: () => 
       title={`Wipe ${me.workspace.name}?`}
       action="Wipe workspace"
       onClose={onClose}
-      save={async () => {
-        await api("workspace/wipe", { method: "POST", body: { name } });
+      save={async (workspaceId) => {
+        await api("workspace/wipe", { method: "POST", workspaceId, body: { name } });
         forgetWiped();
         say(null); // It can offer to undo a change to a ticket that is gone.
         onWiped();

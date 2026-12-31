@@ -26,8 +26,8 @@ export function NotesPanel({ repoId, topicId, refresh, onChanged }: { repoId?: s
     if (!onChanged) await list.reload();
   };
   const [editing, setEditing] = useState<NoteRow | "new" | null>(null);
-  const save = async (change: Record<string, string>) => {
-    if (editing === "new") await api("notes", { method: "POST", body: topicId ? { ...change, topicId } : { ...change, ...repoFields(repoId) } });
+  const save = async (change: Record<string, string>, workspaceId: string) => {
+    if (editing === "new") await api("notes", { method: "POST", workspaceId, body: topicId ? { ...change, topicId } : { ...change, ...repoFields(repoId) } });
     else if (editing) await api(`notes/${editing.id}`, { method: "PATCH", body: change });
     setSearch(""); // The saved note may not match what was searched for, and hiding it would read as a failed save.
     if (showRemoved) setShowRemoved(false); // A new note wouldn't show among the removed ones. This loads the list too.

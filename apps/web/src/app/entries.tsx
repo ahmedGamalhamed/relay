@@ -28,7 +28,7 @@ type DialogProps = {
   /** The one being edited. Without it, this adds one. */
   entry?: Text;
   /** Gets both fields for a new one, and only what changed for an edit. */
-  save: (change: Record<string, string>) => Promise<unknown>;
+  save: (change: Record<string, string>, workspaceId: string) => Promise<unknown>;
   onClose: () => void;
 };
 
@@ -40,11 +40,11 @@ export function EntryDialog({ title, label, entry, save, onClose }: DialogProps)
     <FormDialog
       title={title}
       onClose={onClose}
-      save={async () => {
+      save={async (workspaceId) => {
         const now = { title: text.title.trim(), body: text.body };
         if (!now.title) throw new Error("Give it a title.");
         const change = entry ? changedFields(before, now) : now;
-        if (change) await save(change);
+        if (change) await save(change, workspaceId);
       }}
     >
       <Field label="Title"><Input required value={text.title} onChange={(event) => setText({ ...text, title: event.target.value })} /></Field>
