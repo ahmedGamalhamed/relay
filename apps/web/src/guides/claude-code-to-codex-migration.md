@@ -1,19 +1,46 @@
-Moving from Claude Code to Codex takes one command for the setup: type `/import` in Codex and choose Claude Code. It copies your instructions, settings, skills, MCP servers and recent chats, and leaves Claude Code as it was. Going back is just as short, because Claude Code now has an `/import` of its own.
+You can move between Claude Code and Codex in either direction with one command, `/import`, typed in the agent you're moving to:
 
-What neither command carries is the state of the work: what's half done, what was tried and dropped, and what comes next. This guide covers the import in both directions, what to check afterwards, and how to bring the task along too. Every fact comes from OpenAI's and Anthropic's own docs, read on December 23, 2026.
+| Moving | Run | Past chats come too? |
+|---|---|---|
+| Codex to Claude Code | `/import codex` in Claude Code | Not listed in the docs |
+| Claude Code to Codex | `/import` in Codex, then choose Claude Code | Yes, up to 50 from the last 30 days |
+
+Neither changes the agent you're leaving, so you can go back.
+
+What the import doesn't carry is the state of the work: what's half done, what was tried and dropped, and what comes next. This guide covers both directions, what to check afterwards, and how to bring the task along too. The facts come from OpenAI's and Anthropic's own docs, read on December 31, 2026.
 
 ## Before you import: write down where the work stands
 
-Do this in Claude Code while the session still knows the answers:
+Do this in the agent you're leaving, while the session still knows the answers:
 
 ```text
-I'm moving this project to Codex. Write HANDOFF.md, under 40 lines:
+I'm moving this project to another coding agent. Write HANDOFF.md, under 40 lines:
 what's done (files and commits), what's unfinished or failing with the exact
 error, what we tried that didn't work, decisions and why, and the single next
 action. Then commit the work that passes.
 ```
 
 If you've already hit the limit, the next agent can still read `git status`, `git diff` and `git log`. [What to do at the Claude Code usage limit](/guides/claude-code-usage-limit) covers that case.
+
+## Codex to Claude Code
+
+In Claude Code, preview the import, then run it:
+
+```text
+/import codex --dry-run
+/import codex
+```
+
+It brings over instruction files, MCP servers, commands, subagents and skills ([commands reference](https://code.claude.com/docs/en/commands)). It isn't available through Amazon Bedrock, Google Cloud's Agent Platform, Microsoft Foundry or Claude Platform on AWS.
+
+**Watch for one trap.** The import [adds a one-time copy](https://code.claude.com/docs/en/memory) of `AGENTS.md` to your CLAUDE.md. From then on there are two copies of your rules, and they drift apart. Current Claude Code reads `AGENTS.md` by itself when there's no CLAUDE.md, so if your project's rules are already in that file, you can leave them out of the import. [AGENTS.md vs CLAUDE.md](/guides/agents-md-vs-claude-md) has the setup that works for both.
+
+### Bring a Codex chat into Claude Code
+
+Anthropic's docs don't list past chats or memories in the import. You have two options:
+
+- **Hand over the task.** Have Codex write the note above, then start Claude Code with "Read HANDOFF.md and the last few commits. Tell me the next action before you change anything." It works between any two agents, and leaves the dead ends behind.
+- **Translate the chat.** [cct](https://github.com/ahmojo/codex-claude-transfer) is a free, unofficial tool that turns a Codex session into a Claude Code one, and the reverse. Its README says the conversation's text comes across, but tool calls and command output don't come across exactly. We haven't run it. Check the versions it was tested with against yours, because both agents change their session files.
 
 ## Claude Code to Codex
 
@@ -42,19 +69,6 @@ To move only the conversation you're in, use OpenAI's [plugin for Claude Code](h
 5. **Commands with arguments.** Prompts that relied on arguments, shell output or file paths may need rewriting.
 
 Then start with: "Read HANDOFF.md and the last few commits. Tell me the next action before you change anything." If the answer is wrong, fix the note, not the chat.
-
-## Codex to Claude Code
-
-In Claude Code, preview the import, then run it:
-
-```text
-/import codex --dry-run
-/import codex
-```
-
-It brings over instruction files, MCP servers, commands, subagents and skills ([commands reference](https://code.claude.com/docs/en/commands)). Past chats and memories aren't on that list, so the handoff note matters more in this direction. The command isn't available through Amazon Bedrock, Google Cloud's Agent Platform or Microsoft Foundry.
-
-**Watch for one trap.** The import [adds a one-time copy](https://code.claude.com/docs/en/memory) of `AGENTS.md` to your CLAUDE.md. From then on there are two copies of your rules, and they drift apart. Current Claude Code reads `AGENTS.md` by itself when there's no CLAUDE.md, so if your project's rules are already in that file, you can leave them out of the import. [AGENTS.md vs CLAUDE.md](/guides/agents-md-vs-claude-md) has the setup that works for both.
 
 ## Move once, or keep both?
 
@@ -99,3 +113,7 @@ The import creates the `AGENTS.md` for you. If you'll keep using both agents, mo
 ### Can Claude Code import from Codex?
 
 Yes, with `/import codex`. It covers instructions, MCP servers, commands, subagents and skills. The docs don't list chats or memories.
+
+### Can Claude Code open a Codex session?
+
+Not by itself. Ask Codex for a handoff note and start from that, or translate the session with an unofficial tool such as cct.

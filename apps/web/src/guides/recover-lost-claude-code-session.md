@@ -19,8 +19,8 @@ Run these from the folder you were working in. Sessions are filed by project fol
 If the picker doesn't show it, one of these is usually why:
 
 - **It's older than 30 days.** Claude Code deletes old transcripts after 30 days by default. The `cleanupPeriodDays` setting changes that, but only for sessions that still exist.
-- **It ran on another computer.** Transcripts are local files. Nothing syncs them, and the docs give no way to move a local session to another machine.
-- **It ran in the cloud.** A session started on the web or with `claude --cloud` comes into your terminal with `claude --teleport`. That works one way only: you can't push a terminal session up to the cloud.
+- **It ran on another computer.** Transcripts are local files, and Claude Code doesn't sync them. If you can reach that computer, you can [move the session to this one](/guides/claude-code-multiple-computers).
+- **It ran in the cloud.** A session started on the web or with `claude --cloud` comes into your terminal with `claude --teleport`. A terminal session can't go the other way; only the desktop app can send one to the cloud.
 - **The files were removed.** Deleting `~/.claude`, or a clean-up tool that does, takes the transcripts with it.
 
 ## Recover the work instead of the chat

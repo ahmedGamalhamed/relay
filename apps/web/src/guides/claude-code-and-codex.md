@@ -38,7 +38,7 @@ Both companies now ship ways to carry things across:
 
 - **Claude Code's import.** `/import codex` goes the other way, and brings instruction files, MCP servers, commands, subagents and skills into Claude Code. Its docs don't list past chats or memories ([commands reference](https://code.claude.com/docs/en/commands)).
 
-[Moving from Claude Code to Codex](/guides/claude-code-to-codex-migration) covers what each import copies and what to check afterwards.
+[Moving from Codex to Claude Code, or the other way](/guides/claude-code-to-codex-migration) covers what each import copies, how to bring a chat, and what to check afterwards.
 
 These are copies, and each goes one way. The ChatGPT desktop app can keep a Claude Code import up to date automatically, but nothing Codex learns goes back: a note Codex saves on Thursday, or a task it finishes, doesn't reach Claude Code.
 
