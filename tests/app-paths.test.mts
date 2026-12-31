@@ -21,7 +21,7 @@ test("sign-in goes back to a page of ours exactly as it was", () => {
 });
 
 test("only a plain C outside a text field opens Capture", () => {
-  const c = { key: "c", ctrlKey: false, metaKey: false, altKey: false };
+  const c = { key: "c", code: "KeyC", ctrlKey: false, metaKey: false, altKey: false };
   assert.equal(opensCapture(c, false), true);
   assert.equal(opensCapture(c, true), false);
   for (const held of ["ctrlKey", "metaKey", "altKey"]) assert.equal(opensCapture({ ...c, [held]: true }, false), false, held);

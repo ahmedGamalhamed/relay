@@ -68,6 +68,15 @@ test("a long work list keeps the most recently updated items and counts the rest
   assert.equal(reply.more, 5);
 });
 
+test("a work list in an order it is given is cut after that, and what was asked for by number stays first", () => {
+  const rows = Array.from({ length: 35 }, (_, i) => item({ id: `w${i}`, updatedAt: i, place: i }));
+  const order = (a: { place: number | null }, b: { place: number | null }) => a.place! - b.place!;
+  const reply = listReply(rows, projects, { order });
+  assert.deepEqual([reply.work[0].id, reply.work.at(-1)!.id, reply.more], ["w0", "w29", 5]);
+  assert.deepEqual(listReply(rows, projects, { order, offset: 30 }).work.map((row) => row.id), ["w30", "w31", "w32", "w33", "w34"]);
+  assert.deepEqual(listReply(rows, projects, { order }, rows[20]).work.slice(0, 3).map((row) => row.id), ["w20", "w0", "w1"]);
+});
+
 test("starting work returns the task, handoff, rules and context once each", () => {
   assert.deepEqual(startReply(item(), handoff, brief, "ses_1"), {
     work: { id: "wrk_1", number: "ENG-42", title: "Filter search", type: "task", body: "A long description" },

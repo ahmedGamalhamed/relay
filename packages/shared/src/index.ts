@@ -15,6 +15,9 @@ export type WorkStatus = (typeof WORK_STATUSES)[number];
 export const CLOSED_STATUSES: WorkStatus[] = ["released", "dropped"];
 export const OPEN_STATUSES = WORK_STATUSES.filter((status) => !CLOSED_STATUSES.includes(status));
 
+/** Why a new ticket wasn't saved. All tabs of a browser have one session, so its workspace can be another than the page's. */
+export const WORKSPACE_CHANGED = "You changed the workspace in another tab, so this wasn't saved.";
+
 /** What a new team calls its first column of each status. */
 export const COLUMN_NAMES: Record<WorkStatus, string> = {
   inbox: "Triage",
@@ -60,6 +63,28 @@ export type Priority = (typeof PRIORITIES)[number];
 
 export const SEVERITIES = ["critical", "high", "medium", "low"] as const;
 export type Severity = (typeof SEVERITIES)[number];
+
+/**
+ * What a board is narrowed to. Several choices in one filter mean any of them, and different filters must all match.
+ * People and repos are ids, and "none" stands for nobody and for no repo. In an address each choice is a parameter of its
+ * own, as in ?type=issue&type=task&person=none&agent=true. A repo's page has no repo filter.
+ */
+export type Filter = {
+  /** Words that are all in the title, or the ticket's number: "ENG-42", or "42" for that of any team. */
+  find?: string;
+  type?: string[];
+  priority?: string[];
+  person?: string[];
+  repo?: string[];
+  /** Only open tickets with an agent's claim, blocked ones too. */
+  agent?: boolean;
+};
+/** The filters with choices, by their name in an address. */
+export const FILTER_CHOICES = ["type", "priority", "person", "repo"] as const;
+export const FILTER_LIMITS = { choices: 100, words: 20, find: 200 } as const;
+
+/** The plugin sends its agent's short name. */
+export const agentName = (name: string) => (name === "claude-code" ? "Claude Code" : name);
 
 export const MEMBER_ROLES = ["owner", "member"] as const;
 export type MemberRole = (typeof MEMBER_ROLES)[number];

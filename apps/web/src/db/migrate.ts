@@ -134,7 +134,9 @@ CREATE TABLE IF NOT EXISTS work_items (
   team_id TEXT,
   number INTEGER,
   column_id TEXT,
-  repo_changed_at INTEGER
+  repo_changed_at INTEGER,
+  place REAL,
+  blocked_reason TEXT
 );
 CREATE TABLE IF NOT EXISTS comments (
   id TEXT PRIMARY KEY,
@@ -434,12 +436,18 @@ const ADDED_COLUMNS: Record<string, string[]> = {
   ],
   workspaces: ["requests_off_at INTEGER", "requests_notice_closed_at INTEGER"],
   projects: ["repo_key TEXT", "merge_releases TEXT", "merges_checked_at INTEGER", "merges_problem TEXT", "required_checks TEXT NOT NULL DEFAULT '[]'", "require_proof INTEGER NOT NULL DEFAULT 0", "team_id TEXT"],
-  work_items: ["follows_id TEXT", "merged_at INTEGER", "merged_pr INTEGER", "merged_url TEXT", "merge_acted TEXT", "merge_basis TEXT", "merge_checked_at INTEGER", "proof TEXT", "built_by TEXT", "team_id TEXT", "number INTEGER", "column_id TEXT", "repo_changed_at INTEGER"],
+  work_items: ["follows_id TEXT", "merged_at INTEGER", "merged_pr INTEGER", "merged_url TEXT", "merge_acted TEXT", "merge_basis TEXT", "merge_checked_at INTEGER", "proof TEXT", "built_by TEXT", "team_id TEXT", "number INTEGER", "column_id TEXT", "repo_changed_at INTEGER", "place REAL", "blocked_reason TEXT"],
   sessions: ["run_id TEXT"],
   handoffs: ["facts TEXT", "automatic INTEGER NOT NULL DEFAULT 0"],
   api_tokens: ["client_name TEXT", "machine TEXT", "oauth_client_id TEXT", "refresh_hash TEXT", "expires_at INTEGER", "refresh_expires_at INTEGER", "access TEXT"],
   oauth_clients: ["registered_from TEXT", "last_token_at INTEGER"],
   notes: ["topic_id TEXT"],
+};
+
+// What an added column starts with, where that comes from the row. It goes in one transaction with the ALTER: a request that
+// stops in between would leave the column empty, and the next one would find it there and not fill it.
+const FILL_ADDED: Record<string, string> = {
+  "work_items.place": "UPDATE work_items SET place = -updated_at", // the order the board showed before there were places
 };
 
 // Indexes on columns that an ALTER may add, so they run after the ALTER statements.
@@ -453,6 +461,7 @@ const AFTER_ALTER_SQL = [
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_work_number ON work_items(team_id, number)",
   "CREATE INDEX IF NOT EXISTS idx_work_team ON work_items(team_id, status, updated_at)",
   "CREATE INDEX IF NOT EXISTS idx_work_project_status ON work_items(project_id, status, updated_at)",
+  "CREATE INDEX IF NOT EXISTS idx_work_place ON work_items(column_id, place)",
   "CREATE INDEX IF NOT EXISTS idx_work_follows ON work_items(follows_id) WHERE follows_id IS NOT NULL",
 ];
 
@@ -535,9 +544,12 @@ export async function ensureSchema(db: D1Database) {
   const existing = new Map<string, Column>(reads.flatMap((read, i) => read.results.map((row) => [`${tables[i]}.${row.name}`, row] as const)));
   for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
     for (const column of columns) {
-      if (existing.has(`${table}.${column.split(" ")[0]}`)) continue;
+      const name = `${table}.${column.split(" ")[0]}`;
+      if (existing.has(name)) continue;
+      const add = `ALTER TABLE ${table} ADD COLUMN ${column}`;
       try {
-        await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column}`).run();
+        if (FILL_ADDED[name]) await run([add, FILL_ADDED[name]]);
+        else await db.prepare(add).run();
       } catch (error) {
         // Another request can add the column first.
         if (!String(error).includes("duplicate column")) throw error;

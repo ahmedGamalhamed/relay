@@ -1,3 +1,5 @@
+import { sql } from "drizzle-orm";
+
 export function id(prefix = ""): string {
   const value = crypto.randomUUID();
   return prefix ? `${prefix}_${value}` : value;
@@ -13,6 +15,9 @@ export function inBatches(ids: string[]) {
   for (let start = 0; start < ids.length; start += 90) batches.push(ids.slice(start, start + 90));
   return batches;
 }
+
+/** Any number of ids as one value, for `inArray`. */
+export const idList = (ids: string[]) => sql`(SELECT value FROM json_each(${JSON.stringify(ids)}))`;
 
 export function slugify(value: string): string {
   return value

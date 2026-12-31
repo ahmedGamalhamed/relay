@@ -7,14 +7,16 @@ export const REFRESH_LIMIT = 30_000;
 type Screen<T> = {
   /** Asks because the screen opened, or because a person did something. */
   load: () => Promise<T>;
-  /** Asks without anyone noticing, so a failure is ignored. Without it, the screen only loads. */
+  /** Asks without anyone noticing, so a failure is ignored, unless `isGone`. Without it, the screen only loads. */
   refresh?: (signal: AbortSignal) => Promise<T>;
   show: (data: T) => void;
   fail: (error: unknown) => void;
+  /** Whether a failure says that what the screen shows was deleted. It would stay on screen for good otherwise. */
+  isGone?: (error: unknown) => boolean;
   visible: () => boolean;
 };
 
-export function keepLoaded<T>({ load, refresh, show, fail, visible }: Screen<T>) {
+export function keepLoaded<T>({ load, refresh, show, fail, isGone, visible }: Screen<T>) {
   let turn = 0; // Goes up when an answer on its way is no longer wanted.
   let loading = false; // From a load's start until its answer is shown.
   let refreshing = false;
@@ -34,11 +36,11 @@ export function keepLoaded<T>({ load, refresh, show, fail, visible }: Screen<T>)
     refreshing = true;
     const limit = new AbortController();
     const late = setTimeout(() => limit.abort(), REFRESH_LIMIT);
-    const answer = await refresh(limit.signal).then((data) => ({ data }), () => null);
+    const showAnswer = await refresh(limit.signal).then((data) => () => show(data), (error) => (isGone?.(error) ? () => fail(error) : null));
     clearTimeout(late);
     refreshing = false;
     if (mine !== turn) return; // Whatever ended this turn has started the timer again.
-    if (answer) show(answer.data);
+    showAnswer?.();
     wait();
   }
 

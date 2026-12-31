@@ -63,13 +63,14 @@ test("a moved ticket lands in the new team's first column of its status, with pr
   await ok("leave_handoff", { id, summary: "Done" });
   await ok("mark_built", { id });
   all("UPDATE work_items SET merged_at = 5, merged_pr = 34, merged_url = 'u', merge_acted = 'built', merge_basis = 'b', merge_checked_at = 6 WHERE id = ?", id);
-  const { team_id, number, column_id, updated_at, ...before } = row(id);
+  const { team_id, number, column_id, place: from, updated_at, ...before } = row(id);
   assert.ok(before.proof);
   const sessions = all("SELECT * FROM sessions");
   await done(`work/${id}`, "PATCH", { team: "des" });
   assert.deepEqual(place(id), ["built", "In review"]);
-  const { team_id: _, number: __, column_id: ___, updated_at: ____, ...after } = row(id);
+  const { team_id: _, number: __, column_id: ___, place: to, updated_at: ____, ...after } = row(id);
   assert.deepEqual(after, before);
+  assert.ok(to < from, "at the top of the new column");
   assert.deepEqual([after.project_id, after.parent_id, row(follow.id).follows_id], [app, parent.id, id]);
   assert.deepEqual(all("SELECT * FROM sessions"), sessions);
 });

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { apply, beforePlugin, beforeTeams, columns, drizzle, FILES, live, objects, PLUGIN, REQUESTS, rows } from "./support/databases.mts";
+import { apply, beforePlugin, beforeRequests, beforeTeams, BOARD, columns, drizzle, FILES, live, objects, PLUGIN, REQUESTS, rows } from "./support/databases.mts";
 import { startRelay } from "./support/relay.mts";
+
+const { ensureSchema } = await import("../apps/web/src/db/migrate.ts");
 
 type Relay = ReturnType<typeof startRelay>;
 
@@ -161,7 +163,7 @@ test("a database from the previous version gains the new columns and tables", as
     { summary: "Old handoff", facts: null, automatic: 0 },
   ]);
   for (const table of ["agent_runs", "run_checks", ...TEAM_TABLES]) assert.ok(tables.includes(table), table);
-  for (const column of ["team_id", "number", "column_id", "repo_changed_at"]) assert.ok(columns(relay.sqlite, "work_items").includes(column), column);
+  for (const column of ["team_id", "number", "column_id", "repo_changed_at", "place", "blocked_reason"]) assert.ok(columns(relay.sqlite, "work_items").includes(column), column);
   assert.ok(columns(relay.sqlite, "projects").includes("team_id"));
   const run = relay.sqlite.prepare(
     `INSERT INTO agent_runs (id, workspace_id, agent, agent_session_id, script_version, started_at, last_seen_at)
@@ -206,7 +208,8 @@ test("every database ends with the same tables, whichever files it already had",
   };
   const before: Record<string, (sqlite: any) => void> = {
     "from before both": (sqlite) => drizzle(sqlite, "0009"),
-    "live, with all but 0015": live,
+    "versolle.com today": live,
+    "with all before 0017 but 0015": beforeRequests,
     "with all before 0016 but 0015": beforeTeams,
     "with all before 0016": (sqlite) => drizzle(sqlite, "0015"),
     "with all up to 0014 but 0010": beforePlugin,
@@ -221,23 +224,23 @@ test("every database ends with the same tables, whichever files it already had",
   // The same through the files alone. The CLI runs those a database lacks, so the live one got 0010 after 0014.
   isSame("all files in order", startRelay((sqlite) => apply(sqlite, FILES)));
   isSame("0010 last", startRelay((sqlite) => (beforePlugin(sqlite), apply(sqlite, [PLUGIN, ...FILES.filter((file) => file.slice(0, 4) > "0014")]))));
-  isSame("0015 last", startRelay((sqlite) => (live(sqlite), apply(sqlite, [REQUESTS]))));
+  isSame("0015 last", startRelay((sqlite) => (beforeRequests(sqlite), apply(sqlite, [REQUESTS, BOARD]))));
   const indexed = (table: string) => shape(fresh.sqlite, table).indexes.map((i: any) => `${i.unique ? "unique " : ""}${i.on.join(",")}`).sort();
   assert.deepEqual(indexed("agent_runs"), ["unique workspace_id,agent_session_id,agent_id", "work_item_id", "work_item_id,last_seen_at,id", "workspace_id,folder_hash,last_seen_at", "workspace_id,project_id,last_seen_at"]);
   assert.deepEqual(indexed("run_checks"), ["unique run_id,tool_use_id,check_id", "work_item_id,ran_at"]);
-  assert.deepEqual(indexed("work_items"), ["follows_id", "project_id", "project_id,status,updated_at", "team_id,status,updated_at", "unique team_id,number", "workspace_id,status"]);
+  assert.deepEqual(indexed("work_items"), ["column_id,place", "follows_id", "project_id", "project_id,status,updated_at", "team_id,status,updated_at", "unique team_id,number", "workspace_id,status"]);
 });
 
-test("the live database keeps its workspaces and what the plugin recorded when it gets the requests board", async () => {
+test("a database from before the requests board keeps its workspaces and what the plugin recorded", async () => {
   const relay = startRelay((sqlite) => {
-    live(sqlite);
+    beforeRequests(sqlite);
     sqlite.exec(`
       INSERT INTO workspaces (id, name, slug, created_at) VALUES ('w1', 'Acme', 'acme', 1);
       INSERT INTO handoffs (id, work_item_id, summary, facts, automatic, created_at) VALUES ('h1', 'i1', 'Stopped', '{}', 1, 1);
       INSERT INTO agent_runs (id, workspace_id, agent, agent_session_id, script_version, started_at, last_seen_at)
         VALUES ('r1', 'w1', 'claude-code', 's1', '1', 1, 1);
     `);
-    // As on versolle.com: the plugin's tables, and none of the board's.
+    // The plugin's tables, and none of the board's.
     const tables = objects(sqlite, "table");
     assert.ok(tables.includes("agent_runs"));
     for (const table of REQUEST_TABLES) assert.ok(!tables.includes(table), table);
@@ -298,6 +301,44 @@ test("a half finished upgrade is completed, even by two requests at once", async
   assert.deepEqual(replies.map((res) => res.status), [200, 200]);
   for (const column of ["required_checks", "require_proof"]) assert.ok(columns(relay.sqlite, "projects").includes(column), column);
   assert.ok(objects(relay.sqlite, "table").includes("agent_runs"));
+});
+
+const TWO_TICKETS = `INSERT INTO work_items (id, workspace_id, type, title, created_at, updated_at)
+  VALUES ('i1', 'w1', 'task', 'One', 1, 10), ('i2', 'w1', 'task', 'Two', 2, 20)`;
+/** versolle.com today with two tickets, where `act` runs just before the upgrade adds the place. */
+function beforePlaces(act: (db: D1Database, sqlite: Relay["sqlite"]) => Promise<void> | void) {
+  const { env, sqlite } = startRelay((sqlite) => (live(sqlite), sqlite.exec(TWO_TICKETS)));
+  const real = env.DB as any;
+  let sent = "";
+  const db = {
+    prepare: (sql: string) => ((sent = sql), real.prepare(sql)),
+    batch: async (statements: unknown[]) => {
+      if (sent.includes("SET place")) await act(real, sqlite);
+      return real.batch(statements);
+    },
+  };
+  return { db: db as unknown as D1Database, real: real as D1Database, sqlite, places: () => rows(sqlite, "SELECT id, place FROM work_items ORDER BY id") };
+}
+
+test("a second request that upgrades at the same moment leaves the places people gave since", async () => {
+  let acted = false;
+  const { db, places } = beforePlaces(async (real, sqlite) => {
+    acted = true;
+    await ensureSchema(real);
+    sqlite.exec("UPDATE work_items SET place = 5 WHERE id = 'i1'");
+  });
+  await ensureSchema(db);
+  assert.ok(acted);
+  assert.deepEqual(places(), [{ id: "i1", place: 5 }, { id: "i2", place: -20 }]);
+});
+
+test("an upgrade that fails halfway leaves no column of empty places", async () => {
+  const { db, real, sqlite, places } = beforePlaces((_, sqlite) => sqlite.exec("CREATE TRIGGER broken BEFORE UPDATE ON work_items BEGIN SELECT RAISE(ABORT, 'D1 is down'); END"));
+  await assert.rejects(ensureSchema(db), /D1 is down/);
+  assert.ok(!columns(sqlite, "work_items").includes("place"));
+  sqlite.exec("DROP TRIGGER broken");
+  await ensureSchema(real);
+  assert.deepEqual(places(), [{ id: "i1", place: -10 }, { id: "i2", place: -20 }]);
 });
 
 test("the test database runs a batch in one transaction, as D1 does", async () => {

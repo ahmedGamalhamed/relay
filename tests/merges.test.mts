@@ -564,11 +564,37 @@ test("two pages opened at the same moment ask GitHub once", async () => {
   assert.equal(tried().length, 1);
 });
 
-test("a project with nothing to ask makes no request and keeps its turn", async () => {
-  const { relay, github, token, run, project, make, handOff, ticket, open, turns } = await setup();
+test("a project whose open work has no branch yet uses its turn too, or every refresh would read the handoffs", async () => {
+  const { relay, github, row, project, make, handOff, merge, open, openLater, patch, turns } = await setup();
   const asked = github.requests.length;
-  await make("active");
+  const early = await make("active");
   await handOff(await make("built"));
+  /** How many times the check's reads of the handoffs are among what a page asks. */
+  const reads = async (page: () => Promise<unknown>) => {
+    const from = relay.sql().length;
+    await page();
+    return relay.sql().slice(from).filter((sql) => /from "handoffs" inner join "work_items"/.test(sql)).length;
+  };
+  assert.deepEqual([await reads(open), await reads(open), await reads(() => open("home"))], [1, 0, 0]);
+  assert.deepEqual([turns(), github.requests.length], [["app"], asked]);
+
+  // The branch comes within those 2 minutes, and is asked about when they are over.
+  await handOff(early, { branch: "feature" });
+  merge();
+  await open();
+  assert.deepEqual([row(early).status, github.requests.length], ["active", asked]);
+  assert.equal(await reads(openLater), 1);
+  assert.deepEqual([row(early).status, row(early).merged_pr], ["built", 34]);
+
+  // An answer goes for the merge on record, whoever has the turn.
+  const until = project().merges_checked_at;
+  await patch({ mergeReleases: "yes" });
+  assert.deepEqual([row(early).status, project().merges_checked_at], ["released", until]);
+});
+
+test("a project without open work makes no request and keeps its turn", async () => {
+  const { relay, github, token, run, project, ticket, open, turns } = await setup();
+  const asked = github.requests.length;
   for (const status of ["inbox", "next", "blocked", "released", "dropped"]) await ticket({ status });
   await open();
 

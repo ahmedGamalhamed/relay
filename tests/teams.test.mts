@@ -772,7 +772,7 @@ test("turning triage off moves its tickets to Backlog", async () => {
     assert.deepEqual(place(id), ["backlog", "Backlog"]);
     assert.deepEqual(history(id), ["Sam: Created task", "Sam: Moved to backlog"]);
   }
-  assert.deepEqual({ ...row(waiting[0]), status: before.status, column_id: before.column_id }, before);
+  assert.deepEqual({ ...row(waiting[0]), status: before.status, column_id: before.column_id, place: before.place }, before);
   assert.deepEqual([place(next), history(next).length, place(theirs)], [["next", "Next"], 1, ["inbox", "Triage"]]);
   // On again moves nothing back.
   await done("teams/SAM", "PATCH", { triage: true });

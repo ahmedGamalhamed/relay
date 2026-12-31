@@ -1,20 +1,21 @@
 // Pieces several screens share.
 import { COLUMN_NAMES, type WorkStatus } from "@relay/shared";
 import { Check, Minus, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router";
 import { Empty, ErrorNote } from "../components/ui/feedback";
-import { Input, Textarea } from "../components/ui/controls";
 import type { Facts } from "../lib/facts";
 import { checkWords, fewChecks, isClean, type Proof } from "../lib/proof";
 import { siteName } from "../lib/site";
-import { useAction, useWorkspace } from "./api";
-import { ago, capitalize, changedField, clock, count, mergeLabel, verdictWords, workPath } from "./logic";
+import { useWorkspace } from "./api";
+import { ago, capitalize, clock, count, mergeLabel, verdictWords, workPath } from "./logic";
 import type { Handoff, WorkItem } from "./types";
+import { goesAway, hasUnsaved, onUnsaved } from "./unsaved";
 
-export function usePageTitle(title: string) {
+/** Null leaves the page's title as it is. */
+export function usePageTitle(title: string | null) {
   useEffect(() => {
-    document.title = `${title} | ${siteName}`;
+    if (title !== null) document.title = `${title} | ${siteName}`;
   }, [title]);
 }
 
@@ -29,13 +30,16 @@ export function passFocusTo(heading: HTMLElement | null, first: HTMLElement[] = 
   });
 }
 
+/** The heading of what this is a part of: the ticket beside the board, or else the page. */
+export const headingOf = (element: Element | null) => element?.closest("[data-panel]")?.querySelector<HTMLElement>("h2") ?? document.querySelector("h1");
+
 /** When what holds focus leaves the page with this box, moves it to the heading, not to the top of the page. */
 export function useFocusLeaves(box: RefObject<HTMLElement | null>, done?: RefObject<boolean>) {
   // A layout effect's cleanup runs while they're still in the page.
   useLayoutEffect(() => {
     const element = box.current;
     return () => {
-      if (!done?.current && element?.contains(document.activeElement)) passFocusTo(document.querySelector("h1"));
+      if (!done?.current && element?.contains(document.activeElement)) passFocusTo(headingOf(element));
     };
   }, []);
 }
@@ -43,13 +47,14 @@ export function useFocusLeaves(box: RefObject<HTMLElement | null>, done?: RefObj
 /** Keeps focus on a ticket's link when new data moves it to another list or column, which makes it a new element. */
 export function useKeptFocus() {
   const focused = document.activeElement; // Read while rendering: afterwards the old link is gone.
+  const isInPanel = focused?.closest("[data-panel]"); // The board looks after that.
   const opened = useRef(false);
   useLayoutEffect(() => {
     // The first time, it's the link that opened this screen.
-    const gone = opened.current && focused instanceof HTMLAnchorElement && !focused.isConnected;
+    const gone = opened.current && !isInPanel && focused instanceof HTMLAnchorElement && !focused.isConnected;
     opened.current = true;
     if (!gone) return;
-    const links = Array.from(document.querySelectorAll<HTMLElement>("main a")).filter((link) => link.getAttribute("href") === focused.getAttribute("href"));
+    const links = Array.from(document.querySelectorAll<HTMLElement>("main a")).filter((link) => link.getAttribute("href") === focused.getAttribute("href") && !link.closest("[data-panel]"));
     // A Triage row that goes may have passed focus to its section's heading already, which is nearer.
     queueMicrotask(() => {
       if (links.length || document.activeElement === document.body) passFocusTo(document.querySelector("h1"), links);
@@ -58,13 +63,35 @@ export function useKeptFocus() {
 }
 
 /** The app has the columns from `me`, which doesn't refresh by itself. Loads it again when a ticket is in one it doesn't know. */
-export function useKnownColumns(items: WorkItem[] | undefined) {
-  const { me, refresh } = useWorkspace();
+export function useKnownColumns(items: { columnId?: string | null }[] | undefined) {
+  const { me, refreshMe } = useWorkspace();
   const unknown = items?.find(({ columnId }) => columnId && !me.columns.some((column) => column.id === columnId))?.columnId;
   // Once for each column, so it asks no more when `me` still doesn't have it.
   useEffect(() => {
-    if (unknown) void refresh();
+    if (unknown) void refreshMe();
   }, [unknown]);
+}
+
+/**
+ * What the page shows isn't found any more: someone deleted it, or another tab changed the workspace. The sidebar can still have
+ * it, as `me` doesn't refresh by itself. Nor does it when the page is found again. Gives whether the page goes. When it `isShown`
+ * and something typed would go with it, it stays until that is saved or discarded.
+ */
+export function useGone(isGone: boolean, isShown = false): boolean {
+  const { refreshMe } = useWorkspace();
+  const isUnsaved = useSyncExternalStore(onUnsaved, hasUnsaved);
+  const wasGone = useRef(false);
+  useEffect(() => {
+    if (isGone || wasGone.current) void refreshMe();
+    wasGone.current = isGone;
+  }, [isGone]);
+  return goesAway({ isGone, isShown, isUnsaved });
+}
+
+/** The workspace that was open when this came on screen, by id. Another tab can change it, for the whole browser. */
+export function useOpenedIn(): string {
+  const { me } = useWorkspace();
+  return useState(me.workspace.id)[0];
 }
 
 /** A ticket's title after its number, if it has one. */
@@ -72,12 +99,20 @@ export function Named({ item: { number, title } }: { item: { number?: string | n
   return <>{number && <span className="font-normal whitespace-nowrap text-muted">{number}</span>} {title}</>;
 }
 
-/** With `number`, the title is a ticket's. */
-export function PageHead({ title, number, note, children }: { title: string; number?: string | null; note?: ReactNode; children?: ReactNode }) {
-  usePageTitle(title);
+/** With `number`, the title is a ticket's. In the panel it heads the ticket and not the page, and the number is above it. */
+export function PageHead({ title, number, note, children, inPanel }: { title: string; number?: string | null; note?: ReactNode; children?: ReactNode; inPanel?: boolean }) {
+  usePageTitle(inPanel ? null : title);
+  if (inPanel) {
+    return (
+      <div className="mb-5">
+        <h2 className="text-lg leading-snug font-medium tracking-[-0.015em] break-words">{title}</h2>
+        {note && <div className="mt-1.5 text-sm text-muted">{note}</div>}
+      </div>
+    );
+  }
   return (
-    <div className="mb-7 flex flex-wrap items-start justify-between gap-4">
-      <div className="min-w-0">
+    <div className="mb-7 flex flex-wrap items-start justify-between gap-x-3 gap-y-4">
+      <div className="min-w-0 max-sm:grow max-sm:basis-52">
         <h1 className="text-2xl leading-tight font-medium tracking-[-0.025em] break-words"><Named item={{ number, title }} /></h1>
         {note && <div className="mt-1.5 text-sm text-muted">{note}</div>}
       </div>
@@ -87,8 +122,9 @@ export function PageHead({ title, number, note, children }: { title: string; num
 }
 
 /** For an address with nothing behind it. */
-export function Missing({ title, children }: { title: string; children?: ReactNode }) {
-  usePageTitle(title);
+export function Missing({ title, children, inPanel }: { title: string; children?: ReactNode; inPanel?: boolean }) {
+  usePageTitle(inPanel ? null : title);
+  if (inPanel) return <div role="alert"><Empty title={title}>{children}</Empty></div>;
   return (
     <Empty title={title}>
       {children}
@@ -211,7 +247,7 @@ function Rows({ rows, stacked }: { rows: Row[]; stacked?: boolean }) {
   return (
     <dl className="space-y-2.5 text-sm">
       {rows.map(([label, value]) => (
-        <div key={label} className={`grid gap-x-4 gap-y-0.5 ${stacked ? "" : "sm:grid-cols-[110px_1fr]"}`}>
+        <div key={label} className={`grid gap-x-4 gap-y-0.5 ${stacked ? "" : "page-sm:grid-cols-[110px_1fr]"}`}>
           <dt className="text-muted">{label}</dt>
           <dd className="min-w-0 wrap-anywhere">{value}</dd>
         </div>
@@ -300,10 +336,10 @@ export function HandoffCard({ handoff, latest }: { handoff: Handoff; latest?: bo
       {(!facts || automatic) && summary}
       {facts ? (
         <>
-          <div className={`mt-4 grid gap-6 ${split ? "sm:grid-cols-2" : ""}`}>
+          <div className={`mt-4 grid gap-6 ${split ? "page-sm:grid-cols-2" : ""}`}>
             <Recorded facts={facts} git={automatic && git} stacked={split} />
             {split && (
-              <section className={`min-w-0 border-t pt-5 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-6 ${line}`}>
+              <section className={`min-w-0 border-t pt-5 page-sm:border-t-0 page-sm:border-l page-sm:pt-0 page-sm:pl-6 ${line}`}>
                 <h3 className="mb-3 text-sm font-medium">{automatic ? <>From the handoff before <span className="font-normal text-muted">· may be out of date</span></> : says(handoff)}</h3>
                 {!automatic && <div className="mb-4">{summary}</div>}
                 <Rows rows={words} stacked />
@@ -317,62 +353,5 @@ export function HandoffCard({ handoff, latest }: { handoff: Handoff; latest?: bo
         <div className="mt-4"><Rows rows={words} />{nextRow(false)}</div>
       )}
     </article>
-  );
-}
-
-type SavedTextProps = {
-  name: string;
-  label: string;
-  value: string;
-  multiline?: boolean;
-  placeholder?: string;
-  save: (change: Record<string, string>) => Promise<unknown>;
-};
-
-/** Text that saves when you leave it. It sends only its own field, and keeps what you typed when saving fails. */
-export function SavedText({ name, label, value, multiline, placeholder, save }: SavedTextProps) {
-  const [text, setText] = useState(value);
-  const [done, setDone] = useState(false);
-  const saved = useRef(value);
-  const start = useRef(value); // What was in the box before typing.
-  const field = useRef<HTMLLabelElement>(null);
-  const { run, busy, error } = useAction();
-  const showSaved = () => {
-    start.current = saved.current;
-    setText(saved.current);
-  };
-  useEffect(() => {
-    saved.current = value;
-    // Someone else's edit arrives here. Don't put it over text that isn't saved yet, or under the cursor: leaving the
-    // box shows it.
-    if (text === start.current && !field.current?.contains(document.activeElement)) showSaved();
-  }, [value]);
-  async function store() {
-    const change = changedField(name, start.current, text);
-    // Nothing typed, or typed and undone. Sending it would put the old text over an edit that arrived meanwhile.
-    if (!change) return showSaved();
-    if (await run(() => save(change))) {
-      saved.current = text;
-      start.current = text;
-      setDone(true);
-    }
-  }
-  const box = {
-    value: text,
-    placeholder,
-    onBlur: store,
-    onChange: (event: { target: { value: string } }) => {
-      setText(event.target.value);
-      setDone(false);
-    },
-  };
-  return (
-    <div className="grid gap-1.5">
-      <label ref={field} className="grid gap-1.5 text-sm text-muted">
-        <span className="flex justify-between gap-3">{label}<span role="status" className="text-faint">{busy ? "Saving…" : done && !error ? "Saved" : ""}</span></span>
-        {multiline ? <Textarea {...box} /> : <Input {...box} />}
-      </label>
-      <ErrorNote message={error} retry={store} />
-    </div>
   );
 }

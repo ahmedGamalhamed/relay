@@ -8,11 +8,19 @@ import { LogoMark } from "../components/ui/Logo";
 import { trackScreen, trackSignIn } from "../lib/analytics";
 import { siteName } from "../lib/site";
 import { api, useAction, WorkspaceContext, type ApiError } from "./api";
+import { forgetAll } from "./forget";
 import { boardPath, onScreen, opensCapture, readMe, teamGroups, yourTeams } from "./logic";
+import { startIn } from "./board/adding";
+import { columnInUse } from "./board/column-in-use";
+import { filterAt, fromFilter } from "./board/filters";
+import { isLetter, keysAreTaken } from "./board/keys";
+import { LeavePlace, useLeaving } from "./Leave";
 import { MergeNotice } from "./MergeNotice";
+import { MessagePlace } from "./Message";
 import { CaptureDialog, SearchDialog } from "./Overlays";
 import { RequestsNotice } from "./RequestsNotice";
 import type { Me } from "./types";
+import { warnOfUnsaved } from "./unsaved";
 
 const screens = [
   { to: "/app", label: "Home", icon: House },
@@ -58,15 +66,17 @@ function Boards({ teams }: { teams: Me["teams"] }) {
 
 function Sidebar({ me, onSearch, onCapture }: { me: Me; onSearch: () => void; onCapture: () => void }) {
   const { run, error } = useAction();
+  const leave = useLeaving();
   const switchTo = (workspaceId: string) =>
     run(async () => {
       await api("workspaces/switch", { method: "POST", body: { workspaceId } });
+      forgetAll();
       location.assign("/app"); // A full load, so nothing from the old workspace stays on screen.
     });
   return (
     <div className="flex min-h-full flex-col gap-5">
       {me.workspaces.length > 1 ? (
-        <Select aria-label="Workspace" value={me.workspace.id} onChange={(event) => void switchTo(event.target.value)}>
+        <Select aria-label="Workspace" value={me.workspace.id} onChange={({ target: { value } }) => leave("switch", () => void switchTo(value))}>
           {me.workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
         </Select>
       ) : (
@@ -113,7 +123,12 @@ export default function Shell() {
   const [failed, setFailed] = useState<ApiError | null>(null);
   const [version, setVersion] = useState(0);
   const [open, setOpen] = useState<"search" | "capture" | "menu" | null>(null);
-  const { pathname, state } = useLocation();
+  const [from, setFrom] = useState<string | null>(null); // The column that was in use when Capture opened.
+  const capture = () => {
+    setFrom(columnInUse());
+    setOpen("capture");
+  };
+  const { pathname, search, state } = useLocation();
   // Its state stays with the address, so coming back to it later doesn't count.
   const samePage = useNavigationType() === "REPLACE" && state?.samePage === true;
   const main = useRef<HTMLElement>(null);
@@ -134,6 +149,7 @@ export default function Shell() {
   }, [load]);
 
   useEffect(() => void load(), [load]);
+  useEffect(() => warnOfUnsaved(window), []); // Here, as a text can still be on its way when its ticket is closed.
   const signedIn = Boolean(me);
   useEffect(() => {
     if (signedIn) trackSignIn();
@@ -153,14 +169,12 @@ export default function Shell() {
   }, [pathname]);
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      const target = event.target instanceof Element ? event.target : null;
-      const typing = Boolean(target?.closest("input, textarea, select, [contenteditable]"));
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      if ((event.ctrlKey || event.metaKey) && isLetter(event, "k")) {
         event.preventDefault();
         setOpen("search");
-      } else if (opensCapture(event, typing) && !document.querySelector("dialog[open]")) {
+      } else if (opensCapture(event, keysAreTaken(event.target))) {
         event.preventDefault();
-        setOpen("capture");
+        capture();
       }
     }
     window.addEventListener("keydown", onKey);
@@ -176,31 +190,35 @@ export default function Shell() {
   }
   // Only close what's still open: the menu closes itself after it has opened Search.
   const close = (which: typeof open) => () => setOpen((now) => (now === which ? null : now));
-  const sidebar = <Sidebar me={me} onSearch={() => setOpen("search")} onCapture={() => setOpen("capture")} />;
+  const sidebar = <Sidebar me={me} onSearch={() => setOpen("search")} onCapture={capture} />;
   const iconButton = "flex size-11 cursor-pointer items-center justify-center rounded-lg hover:bg-raised";
   return (
-    <WorkspaceContext.Provider value={{ me, version, refresh }}>
-      <div className="lg:grid lg:min-h-dvh lg:grid-cols-[232px_minmax(0,1fr)]">
-        <aside className="sticky top-0 hidden h-dvh flex-col gap-3 overflow-y-auto border-r border-line bg-surface px-3 pt-3 pb-4 lg:flex">
-          <div className="px-2.5"><Brand /></div>
-          <div className="flex-1">{sidebar}</div>
-        </aside>
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-line bg-bg/90 px-5 backdrop-blur-md lg:hidden">
-          <Brand />
-          <div className="-mr-2 flex">
-            <button type="button" aria-label="Search" onClick={() => setOpen("search")} className={iconButton}><Search aria-hidden className="size-5" /></button>
-            <button type="button" aria-label="Menu" onClick={() => setOpen("menu")} className={iconButton}><Menu aria-hidden className="size-5" /></button>
+    <WorkspaceContext.Provider value={{ me, version, refresh, refreshMe: load }}>
+      <MessagePlace>
+        <LeavePlace>
+          <div className="lg:grid lg:min-h-dvh lg:grid-cols-[232px_minmax(0,1fr)]">
+            <aside className="sticky top-0 hidden h-dvh flex-col gap-3 overflow-y-auto border-r border-line bg-surface px-3 pt-3 pb-4 lg:flex">
+              <div className="px-2.5"><Brand /></div>
+              <div className="flex-1">{sidebar}</div>
+            </aside>
+            <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-line bg-bg/90 px-5 backdrop-blur-md lg:hidden">
+              <Brand />
+              <div className="-mr-2 flex">
+                <button type="button" aria-label="Search" onClick={() => setOpen("search")} className={iconButton}><Search aria-hidden className="size-5" /></button>
+                <button type="button" aria-label="Menu" onClick={() => setOpen("menu")} className={iconButton}><Menu aria-hidden className="size-5" /></button>
+              </div>
+            </header>
+            <main ref={main} tabIndex={-1} className="min-w-0 px-5 py-7 outline-none lg:px-9 lg:py-8">
+              <MergeNotice user={me.user} onClose={() => main.current?.focus({ preventScroll: true })} />
+              {me.requests?.notice && <RequestsNotice refresh={refresh} onClose={() => main.current?.focus({ preventScroll: true })} />}
+              <Outlet />
+            </main>
           </div>
-        </header>
-        <main ref={main} tabIndex={-1} className="min-w-0 px-5 py-7 outline-none lg:px-9 lg:py-8">
-          <MergeNotice user={me.user} onClose={() => main.current?.focus({ preventScroll: true })} />
-          {me.requests?.notice && <RequestsNotice refresh={refresh} onClose={() => main.current?.focus({ preventScroll: true })} />}
-          <Outlet />
-        </main>
-      </div>
-      {open === "menu" && <Dialog side title={siteName} onClose={close("menu")}>{sidebar}</Dialog>}
-      {open === "search" && <SearchDialog onClose={close("search")} />}
-      {open === "capture" && <CaptureDialog {...onScreen(pathname, me)} onClose={close("capture")} />}
+          {open === "menu" && <Dialog side title={siteName} onClose={close("menu")}>{sidebar}</Dialog>}
+          {open === "search" && <SearchDialog onClose={close("search")} />}
+          {open === "capture" && <CaptureDialog {...onScreen(pathname, me)} column={startIn(from, me.columns)} given={fromFilter(filterAt(pathname, search))} onClose={close("capture")} />}
+        </LeavePlace>
+      </MessagePlace>
     </WorkspaceContext.Provider>
   );
 }

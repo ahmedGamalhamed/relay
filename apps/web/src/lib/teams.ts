@@ -7,6 +7,7 @@ import { activity, boardColumns, formerNumbers, members, repos, teamKeys, teamMe
 import { columnFor, firstColumn, landingIn } from "./columns";
 import { id, inBatches, now } from "./ids";
 import { insertIf } from "./insert-if";
+import { top, toTop } from "./place";
 import { isConflict } from "./repo-conflict";
 import { assertFlag, assertPlace, isLive, putAt, readName } from "./team-rows";
 
@@ -54,7 +55,8 @@ export function firstTeamWrites(db: Db, { id: workspaceId, name, slug, createdAt
 /** Leaves the keys that teams had before. The index for it needs a plain 1, not a bound value. */
 const isCurrent = sql`${teamKeys.current} = 1`;
 
-const readTeams = (db: Db, workspaceId: string): Promise<Team[]> =>
+/** As teamsOf, for a batch: it is only a read, so a workspace without teams gets none. */
+export const readTeams = (db: Db, workspaceId: string) =>
   db
     .select({ id: teams.id, name: teams.name, key: teamKeys.key, triage: teams.triage, shipsCode: teams.shipsCode, position: teams.position })
     .from(teams)
@@ -222,7 +224,7 @@ function keyWrites(db: Db, workspaceId: string, teamId: string, key: string, tak
 
 /**
  * Changes a team, all of it or nothing. What is left out stays. `position` is its place among the teams, from 0. Turning
- * Triage off moves what waits there to Backlog. Its tickets' updated_at stays, as nobody worked on them.
+ * Triage off moves what waits there to the top of Backlog. Its tickets' updated_at stays, as nobody worked on them.
  */
 export async function updateTeam(
   db: Db,
@@ -240,10 +242,11 @@ export async function updateTeam(
     if (change.key !== undefined) writes.push(...keyWrites(db, workspaceId, teamId, readKey(change.key, taken, teamId), taken));
     if (name !== undefined || change.triage !== undefined) writes.push(db.update(teams).set({ name, triage: change.triage }).where(eq(teams.id, teamId)));
     if (change.triage === false) {
-      const waiting = and(eq(workItems.teamId, teamId), eq(workItems.status, "inbox"));
+      const waiting = and(eq(workItems.teamId, teamId), eq(workItems.status, "inbox"))!;
+      const toBacklog = { status: "backlog", columnId: firstColumn(teamId, "backlog"), place: sql`moving.place` };
       writes.push(
         activityFor(db, by, "status", sql`${TO_BACKLOG}`, sql`FROM work_items WHERE team_id = ${teamId} AND status = 'inbox'`),
-        db.update(workItems).set({ status: "backlog", columnId: firstColumn(teamId, "backlog") }).where(waiting),
+        db.update(workItems).set(toBacklog).from(toTop(waiting)).where(eq(workItems.id, sql`moving.id`)),
       );
     }
     if (change.position !== undefined) {
@@ -254,17 +257,17 @@ export async function updateTeam(
   return findTeam(db, workspaceId, teamId);
 }
 
-type NewTicket = Omit<typeof workItems.$inferInsert, "number"> & { teamId: string; status: string };
+type NewTicket = Omit<typeof workItems.$inferInsert, "number" | "place"> & { teamId: string; status: string };
 
 /**
- * Saves a ticket with its team's next number, in `columnId` or else in the team's first column of its status. In one batch,
- * so that two tickets at once can't get the same number. A ticket for Triage goes to Backlog if the team has turned it off
- * by then. Null when the team has been deleted since it was read, and then nothing is saved.
+ * Saves a ticket with its team's next number, at the top of `columnId` or else of the team's first column of its status. In
+ * one batch, so that two tickets at once can't get the same number. A ticket for Triage goes to Backlog if the team has
+ * turned it off by then. Null when the team has been deleted since it was read, and then nothing is saved.
  */
 export async function insertNumbered(db: Db, item: NewTicket): Promise<number | null> {
   const team = and(eq(teams.id, item.teamId), isLive)!;
   const status = item.status === "inbox" ? landingIn(teams.triage, "inbox") : item.status;
-  const row = { ...item, number: sql`${teams.lastNumber}`, status, columnId: columnFor(item.columnId, item.teamId, status) };
+  const row = { ...item, number: sql`${teams.lastNumber}`, status, columnId: columnFor(item.columnId, item.teamId, status), place: top() };
   const [, [made]] = await db.batch([
     db.update(teams).set({ lastNumber: sql`${teams.lastNumber} + 1` }).where(team),
     insertIf(db, workItems, row, team, teams).returning({ number: workItems.number }),
@@ -276,17 +279,27 @@ export async function insertNumbered(db: Db, item: NewTicket): Promise<number | 
  * The id of the ticket with this number, or null if the workspace has none. It can be a number the ticket had before, as
  * a key and a number never go to another one. Anything that isn't a number is taken for an id and comes back as it is.
  */
-export async function ticketId(db: Db, workspaceId: string, idOrNumber: string): Promise<string | null> {
-  const asked = parseNumber(idOrNumber);
-  if (!asked) return idOrNumber;
-  const found = await db
-    .select({ now: workItems.id, before: formerNumbers.workItemId })
-    .from(teamKeys)
-    .leftJoin(workItems, and(eq(workItems.teamId, teamKeys.teamId), eq(workItems.number, asked.number)))
-    .leftJoin(formerNumbers, and(eq(formerNumbers.teamId, teamKeys.teamId), eq(formerNumbers.number, asked.number)))
-    .where(and(eq(teamKeys.workspaceId, workspaceId), eq(teamKeys.key, asked.key)))
-    .get();
-  return found?.now ?? found?.before ?? null;
+export const ticketId = async (db: Db, workspaceId: string, idOrNumber: string): Promise<string | null> => (await ticketIds(db, workspaceId, [idOrNumber]))[0];
+
+/** The same for several, in their order. */
+export async function ticketIds(db: Db, workspaceId: string, idsOrNumbers: string[]): Promise<Array<string | null>> {
+  const lookUps = idsOrNumbers.map((given) => {
+    const asked = parseNumber(given);
+    if (!asked) return null;
+    return db
+      .select({ now: workItems.id, before: formerNumbers.workItemId })
+      .from(teamKeys)
+      .leftJoin(workItems, and(eq(workItems.teamId, teamKeys.teamId), eq(workItems.number, asked.number)))
+      .leftJoin(formerNumbers, and(eq(formerNumbers.teamId, teamKeys.teamId), eq(formerNumbers.number, asked.number)))
+      .where(and(eq(teamKeys.workspaceId, workspaceId), eq(teamKeys.key, asked.key)));
+  });
+  const [first, ...rest] = lookUps.filter((lookUp) => lookUp !== null);
+  const found = first ? await db.batch([first, ...rest]) : [];
+  return idsOrNumbers.map((given, i) => {
+    if (!lookUps[i]) return given;
+    const [ticket] = found.shift()!;
+    return ticket?.now ?? ticket?.before ?? null;
+  });
 }
 
 /** What a link to a ticket or a repo in the app leads to: the page, and the id, number or slug in it. */

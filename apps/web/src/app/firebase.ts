@@ -1,7 +1,9 @@
 // Google and email sign-in through Firebase Authentication. Firebase proves who the person is, then the server
-// checks Firebase's token and starts its own session. Firebase keeps nothing in the browser afterwards.
+// checks Firebase's token and starts its own session. Firebase doesn't keep the person signed in, but it leaves the date
+// and sometimes its version in IndexedDB, which the privacy policy says.
 import type { Auth, User } from "firebase/auth";
 import { ApiError, request } from "./api";
+import { dropFind } from "./logic";
 
 export type FirebaseSettings = { apiKey: string; authDomain: string; projectId: string; appId: string };
 
@@ -9,6 +11,7 @@ let started: Promise<{ auth: Auth; sdk: typeof import("firebase/auth") }> | null
 
 /** Loads Firebase only when someone signs in this way, so other pages don't download it. */
 function firebase(settings: FirebaseSettings) {
+  dropFind(window);
   started ??= (async () => {
     const [{ initializeApp }, sdk] = await Promise.all([import("firebase/app"), import("firebase/auth")]);
     const auth = sdk.getAuth(initializeApp(settings));

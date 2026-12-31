@@ -187,3 +187,17 @@ test("open_project says how many tickets are in Backlog, and lists none", async 
   assert.equal(opened.backlog, 2);
   assert.deepEqual(opened.work, []);
 });
+
+test("a long list of open work is cut below the top of Next, and active work stays above it", async () => {
+  const { relay, token, open } = await setup();
+  await open({ repoUrl: "https://github.com/acme/shop" });
+  const add = async (title: string, status: string) => (await relay.call(token, "create_work", { project: "shop", type: "task", title, status })).data.id as string;
+  const place = relay.sqlite.prepare("UPDATE work_items SET place = ?, updated_at = ? WHERE id = ?");
+  // Changed longest ago, all of them.
+  place.run(5, 1, await add("Active", "active"));
+  place.run(-Date.now() * 2, 2, await add("Top", "next"));
+  for (let i = 0; i < 40; i++) await add(`Task ${i}`, "next");
+  const opened = await open({ project: "shop" });
+  assert.deepEqual(opened.work.slice(0, 2).map((item: any) => item.title), ["Active", "Top"]);
+  assert.deepEqual([opened.work.length, opened.more], [30, 12]);
+});

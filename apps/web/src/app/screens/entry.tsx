@@ -7,6 +7,8 @@ import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { Logo } from "../../components/ui/Logo";
 import { ApiError, request, useAction, useApi } from "../api";
 import { createAccount, NeedsVerification, resendVerification, resetPassword, signInWithGoogle, signInWithPassword, type FirebaseSettings } from "../firebase";
+import { forgetAll } from "../forget";
+import { LeavePlace, useLeaving } from "../Leave";
 import { afterSignIn } from "../logic";
 import { usePageTitle } from "../parts";
 
@@ -27,7 +29,7 @@ type AuthConfig = { github: boolean; firebase: FirebaseSettings | null; devLogin
 export function SignInScreen() {
   usePageTitle("Sign in");
   const { data: config, error, reload } = useApi<AuthConfig>("auth/config");
-  const next = afterSignIn(location.search);
+  const [next] = useState(() => afterSignIn(location.search)); // The address loses what was typed in Find once Firebase is used.
   const local = useAction();
   const google = useAction();
   const firebase = config?.firebase ?? null;
@@ -192,13 +194,16 @@ const noneWhen = (status: number) => (error: unknown) => {
   throw error;
 };
 
-export function InviteScreen() {
+export const InviteScreen = () => <LeavePlace><Invite /></LeavePlace>;
+
+function Invite() {
   usePageTitle("Join a workspace");
   const { token = "" } = useParams();
   const [state, setState] = useState<{ invite: Found | null; email: string | null } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const accept = useAction();
+  const leave = useLeaving();
   useEffect(() => {
     let current = true;
     async function load() {
@@ -224,6 +229,7 @@ export function InviteScreen() {
   const join = () =>
     accept.run(async () => {
       await request(`invites/${token}/accept`, { method: "POST" });
+      forgetAll(); // The tab may have had another workspace open before.
       location.assign("/app");
     });
   return (
@@ -234,7 +240,7 @@ export function InviteScreen() {
         <>
           <p className="leading-relaxed break-words text-muted">You'll join as {invite.email} and share its repos, rules and handoffs.</p>
           {email
-            ? <Button size="large" disabled={accept.busy} onClick={join}>Accept invite</Button>
+            ? <Button size="large" disabled={accept.busy} onClick={() => leave("join", join)}>Accept invite</Button>
             : <LinkButton href={`/login?next=${encodeURIComponent(`/invite/${token}`)}`}>Sign in to accept</LinkButton>}
           <ErrorNote message={accept.error} />
         </>

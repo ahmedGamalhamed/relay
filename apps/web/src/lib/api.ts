@@ -6,6 +6,7 @@ import {
   MEMBER_ROLES,
   OPEN_STATUSES,
   WORK_STATUSES,
+  WORKSPACE_CHANGED,
   type WorkStatus,
 } from "@relay/shared";
 import { getDb } from "../db";
@@ -44,6 +45,8 @@ import {
 import { isReadOnly, READ_ONLY_REFUSAL } from "./access";
 import { recordActivity } from "./activity";
 import { handleAdmin, isAdmin } from "./admin";
+import { readBoard, readClosed, readFilter, readPage } from "./board";
+import { CLOSED_AT_ONCE } from "./board-columns";
 import { addColumn, columnsOf, deleteColumn, findColumn, updateColumn } from "./columns";
 import { notifyUser } from "./notify";
 import { getWorkspaceBrief } from "./brief";
@@ -80,6 +83,7 @@ import {
   withdrawRequest,
 } from "./requests";
 import { matchesWords } from "./text-match";
+import { changeWork, undoWork } from "./change-work";
 import { asAdded, countWork, createWorkItem, publicWork, readWork, searchedNumber, total, totalBy, updateWorkItem } from "./work";
 import { checksSoFar, DONE, leaveHandoff, type By } from "./work-status";
 import { sessionBrief } from "./brief-text";
@@ -102,6 +106,7 @@ import { deleteTeam } from "./team-moves";
 import { createTeam, findTeam, firstTeamWrites, joinTeam, keyOfTicket, leaveTeam, numbering, teamsFor, teamsOf, ticketFrom, ticketId, updateTeam, written } from "./teams";
 import { getNote, listNotes, removeNote, saveNote, TOPIC_FULL } from "./notes";
 import { writeContext, writeRule } from "./pages";
+import { workOrder } from "./place";
 import { listTopics, removeTopic, saveTopic, TOPIC_REMOVED, TOPICS_FULL, updateTopic } from "./topics";
 import { listRevisions, recentChanges, restoreRevision, type EntityType, type Who } from "./revisions";
 import { wipeWorkspace } from "./wipe";
@@ -133,12 +138,16 @@ async function withFollows(db: Awaited<ReturnType<typeof getDb>>, workspaceId: s
   return items.map((item) => ({ ...publicWork(numbered(item)), follows: origins.get(item.followsId || "") || null }));
 }
 
-// Of each finished status, the tickets that a repo's or a team's page gets. Their number only grows.
-const CLOSED_SHOWN = 50;
+/**
+ * Whether a page asked for its team or repo without the tickets, which it gets from /api/board. A tab from before this
+ * release asks for all in one and goes blank without them, so that form stays until such tabs are gone: this, `?items=0` and
+ * `pageItems` can go once the board has been live for a release (written on 2026-12-30, before it was).
+ */
+const withoutItems = (url: URL) => url.searchParams.get("items") === "0";
 
 /** The tickets for the page of a repo or a team: the open ones, the latest finished ones, and how many of those there are. */
 async function pageItems(db: Awaited<ReturnType<typeof getDb>>, workspaceId: string, where: { repoId: string } | { teamId: string }) {
-  const latest = (status: WorkStatus) => readWork(db, workspaceId, [status], where).orderBy(desc(workItems.updatedAt)).limit(CLOSED_SHOWN);
+  const latest = (status: WorkStatus) => readWork(db, workspaceId, [status], where).orderBy(desc(workItems.updatedAt)).limit(CLOSED_AT_ONCE);
   const [open, released, dropped, closed] = await db.batch([
     readWork(db, workspaceId, OPEN_STATUSES, where).orderBy(asAdded),
     latest("released"),
@@ -764,7 +773,7 @@ export async function handleApi(request: Request, path: string): Promise<Respons
       backlogByProject: backlogByRepo,
       needsYou: items.filter((item) => item.status === "blocked" || item.status === "built"),
       inFlight: await openSessions(db, user.workspaceId),
-      next: items.filter((item) => item.status === "next"),
+      next: items.filter((item) => item.status === "next").sort(workOrder(await teamsOf(db, user.workspaceId), await columnsOf(db, user.workspaceId))),
       inbox: items.filter((item) => item.status === "inbox"),
       active: items.filter((item) => item.status === "active"),
       backlog: total(backlog),
@@ -798,17 +807,11 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     if (!repo) return json({ error: "Repo not found" }, 404);
 
     if (!rest && method === "GET") {
-      const { items, closed, closedByColumn } = await pageItems(db, user.workspaceId, { repoId: repo.id });
+      const tickets = withoutItems(url) ? null : await pageItems(db, user.workspaceId, { repoId: repo.id });
       const brief = await getWorkspaceBrief(db, user.workspaceId, repo.id);
       const untracked = await untrackedRuns(db, user.workspaceId, repo.id, now() - FORGET_AFTER);
-      const reply = await jsonWithTag(request, {
-        repo: publicRepo(repo),
-        items,
-        closed,
-        closedByColumn,
-        untracked,
-        brief,
-      });
+      const reply = await jsonWithTag(request, { repo: publicRepo(repo), ...tickets, untracked, brief });
+      if (!tickets) return reply; // The board checks its merges.
       waitUntil(checkMerges(db, user.workspaceId, user.id, [repo.id]));
       return reply;
     }
@@ -839,6 +842,24 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     }
   }
 
+  if (route === "board" && method === "GET") {
+    return writeAs(async () => {
+      const board = await readBoard(db, user.workspaceId, readPage(url.searchParams));
+      const reply = await jsonWithTag(request, board);
+      // As on Home, for the repos of the tickets that a merge can still move.
+      const waiting = board.cards.filter((card) => !CLOSED_STATUSES.includes(card.status));
+      waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(waiting.flatMap((card) => card.repoId ?? []))]));
+      return reply;
+    });
+  }
+
+  if (route === "board/closed" && method === "GET") {
+    const { searchParams } = url;
+    const list = { column: searchParams.get("column"), status: searchParams.get("status") };
+    const skip = Number(searchParams.get("skip"));
+    return writeAs(async () => json(await readClosed(db, user.workspaceId, readPage(searchParams), list, readFilter(searchParams), skip)));
+  }
+
   if (route === "teams" && method === "GET") {
     return json(await teamsFor(db, user.workspaceId, user.id));
   }
@@ -855,8 +876,10 @@ export async function handleApi(request: Request, path: string): Promise<Respons
     return writeAs(async () => {
       const team = await findTeam(db, user.workspaceId, teamMatch[1]);
       if (!rest && method === "GET") {
+        const columns = await columnsOf(db, user.workspaceId, team.id);
+        if (withoutItems(url)) return jsonWithTag(request, { team, columns });
         const { items, closed, closedByColumn } = await pageItems(db, user.workspaceId, { teamId: team.id });
-        const reply = await jsonWithTag(request, { team, columns: await columnsOf(db, user.workspaceId, team.id), items, closed, closedByColumn });
+        const reply = await jsonWithTag(request, { team, columns, items, closed, closedByColumn });
         // As on Home, for the repos of the tickets that a merge can still move.
         const waiting = items.filter((item) => !CLOSED_STATUSES.includes(item.status as WorkStatus));
         waitUntil(checkMerges(db, user.workspaceId, user.id, [...new Set(waiting.flatMap((item) => item.repoId ?? []))]));
@@ -1083,11 +1106,24 @@ export async function handleApi(request: Request, path: string): Promise<Respons
   }
 
   if (route === "work" && method === "POST") {
-    const body = await readJson<Parameters<typeof createWorkItem>[3]>(request);
+    // `workspaceId` is the one that the ticket is meant for.
+    const { id: givenId, workspaceId = user.workspaceId, ...body } = await readJson<Parameters<typeof createWorkItem>[3] & { id?: unknown; workspaceId?: unknown }>(request);
+    if (workspaceId !== user.workspaceId) return json({ error: WORKSPACE_CHANGED }, 409);
     return writeAs(async () => {
-      const item = await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, { ...body, repoId: sentRepoId(body) });
+      const item = await createWorkItem(db, user.workspaceId, { ...person(user), userId: user.id }, { ...body, repoId: sentRepoId(body) }, null, givenId);
       return json(publicWork((await numbering(db, user.workspaceId))(item)), 201);
     });
+  }
+
+  // Before the routes of one ticket, which would take these words for its id.
+  if (route === "work/change" && method === "POST") {
+    const body = await readJson<Parameters<typeof changeWork>[3]>(request);
+    return writeAs(async () => json(await changeWork(db, user.workspaceId, { ...person(user), userId: user.id }, body)));
+  }
+
+  if (route === "work/undo" && method === "POST") {
+    const body = await readJson<{ undo: Parameters<typeof undoWork>[3] } | null>(request);
+    return writeAs(async () => json(await undoWork(db, user.workspaceId, { ...person(user), userId: user.id }, body?.undo ?? [])));
   }
 
   const workMatch = route.match(/^work\/([^/]+)(?:\/(.*))?$/);

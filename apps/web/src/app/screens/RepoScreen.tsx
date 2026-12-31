@@ -1,60 +1,85 @@
-import { CLOSED_STATUSES, COLUMN_NAMES, type WorkStatus } from "@relay/shared";
 import { ExternalLink } from "lucide-react";
-import { useId, useState } from "react";
-import { useLocation, useParams, useSearchParams } from "react-router";
+import { useEffect, useId, useState } from "react";
+import { Navigate, useLocation, useParams, useSearchParams } from "react-router";
 import { Button, LinkButton } from "../../components/ui/Button";
 import { Field, Input, Select, Textarea } from "../../components/ui/controls";
 import { Empty, ErrorNote, Loading } from "../../components/ui/feedback";
 import { siteName } from "../../lib/site";
 import { api, useApi, useWorkspace } from "../api";
-import { Board, Filters, NO_FILTER, passes, useBoard } from "../Board";
+import { Board, fullScreen } from "../Board";
+import { AskFirst } from "../board/AskFirst";
+import { DisplayMenu } from "../board/DisplayMenu";
+import { FilterBar } from "../board/FilterBar";
+import { fromFilter, fromIssuesTab, fromListTab } from "../board/filters";
+import { NewTicketButton, type Start } from "../board/NewTicketButton";
+import { prefsPage } from "../board/prefs";
+import { useBoard } from "../board/useBoard";
+import { useDisplay } from "../board/useDisplay";
+import { useFilter } from "../board/useFilter";
+import { useOpenTicket, type OpenTicket } from "../board/useOpenTicket";
 import FormDialog from "../FormDialog";
-import { agentName, ago, boardColumns, changedFields, closedOf, count, isMissing, latestOf, type BoardColumn } from "../logic";
+import { GoneNote } from "../Leave";
+import { agentName, ago, boardError, changedFields, count, isMissing } from "../logic";
 import { CaptureDialog } from "../Overlays";
-import { Checks, Missing, PageHead, Panel, useKeptFocus, useKnownColumns, WorkList } from "../parts";
-import type { GithubData, Repo, RepoData, Untracked } from "../types";
+import { Checks, Missing, PageHead, Panel, useGone, useKeptFocus, useKnownColumns, useOpenedIn } from "../parts";
+import type { GithubData, Repo, RepoAround, Untracked } from "../types";
 import { ContextAndRules } from "./ContextScreen";
 import { NotesPanel } from "./NotesPanel";
 import { RecentChanges } from "./RecentChanges";
 
-const tabs = ["board", "list", "issues", "github", "context", "notes"] as const;
-const tabNames = { board: "Board", list: "List", issues: "Issues", github: "GitHub", context: "Context", notes: "Notes" };
+const tabs = ["board", "github", "context", "notes"] as const;
+const tabNames = { board: "Board", github: "GitHub", context: "Context", notes: "Notes" };
 
 export default function RepoScreen() {
   const { slug = "" } = useParams();
-  return <RepoView key={slug} slug={slug} />;
+  const { pathname, search, hash, state } = useLocation();
+  const [listOf, setListOf] = useState<string | null>(null); // The repo whose old List tab was asked for.
+  const issues = fromIssuesTab(search);
+  if (issues) return <Navigate replace state={state} to={pathname + issues + hash} />;
+  const list = fromListTab(search);
+  if (list !== null && listOf !== slug) setListOf(slug);
+  if (list === null && listOf !== null && listOf !== slug) setListOf(null); // Coming back to that repo later doesn't ask for it again.
+  if (list !== null) return <Navigate replace state={state} to={pathname + list + hash} />;
+  return <RepoView key={slug} slug={slug} asList={listOf === slug} onLayout={() => setListOf(null)} />;
 }
 
-function RepoView({ slug }: { slug: string }) {
-  const { me } = useWorkspace();
-  const { data, error, reload, moveError, ...board } = useBoard<RepoData>(`repos/${slug}`);
-  useKnownColumns(data?.items);
-  useKeptFocus();
+/** `asList`: until the person chooses a layout, or goes to another page. */
+type RepoProps = { slug: string; asList: boolean; onLayout: () => void };
+
+function RepoView({ slug, asList, onLayout }: RepoProps) {
+  const [busy, setBusy] = useState(false); // In the middle of a drag, nothing may move the board.
+  const [isSaving, setIsSaving] = useState(false);
+  const { data, error, reload } = useApi<RepoAround>(`repos/${slug}?items=0`, { live: true, paused: busy });
+  const beside = useOpenTicket();
   const [params, setParams] = useSearchParams();
   const tab = tabs.find((name) => name === params.get("tab")) || "board";
   const [editing, setEditing] = useState(false);
-  const [adding, setAdding] = useState<BoardColumn | null>(null); // The column it goes to.
-  const [filter, setFilter] = useState(NO_FILTER);
   const [tick, setTick] = useState(0);
   const changed = () => setTick((n) => n + 1);
-  if (isMissing(error)) return <Missing title="This repo doesn't exist"><p>It may be in another workspace.</p></Missing>;
+  const isGone = isMissing(error);
+  const goes = useGone(isGone, data !== null);
+  const openedIn = useOpenedIn();
+  if (goes) return <Missing title="This repo doesn't exist"><p>It may be in another workspace.</p></Missing>;
   if (!data) return error ? <ErrorNote message={error.message} retry={reload} /> : <Loading what="repo" />;
 
   const { repo } = data;
-  const issuesOnly = tab === "issues";
-  const items = data.items.filter((item) => passes(item, issuesOnly ? { ...filter, type: "issue" } : filter));
-  // Tickets of every team, so only with one team are its own columns the right ones.
-  const columns = boardColumns(me.teams, me.columns);
-  const closed = closedOf(data, boardColumns([], [])); // By status, for the list.
-  const latest = (status: WorkStatus) => closed[status] && latestOf({ shown: items.filter((item) => item.status === status).length, ...closed[status] });
-
+  // The ticket is only beside the board.
+  const goTo = (name: (typeof tabs)[number]) =>
+    setParams(() => {
+      const next = new URLSearchParams(location.search); // The router can be a moment behind it, when a filter has just changed.
+      next.delete("ticket");
+      if (name === "board") next.delete("tab");
+      else next.set("tab", name);
+      return next;
+    });
+  const isBoard = tab === "board";
   return (
-    <>
+    <div className={isBoard ? fullScreen : ""}>
       <PageHead title={repo.name} note={repo.description}>
         {repo.repoUrl && <a href={repo.repoUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center gap-1.5 px-2 text-sm text-muted hover:text-fg">Open repo<ExternalLink aria-hidden className="size-3.5" /></a>}
         <Button kind="quiet" onClick={() => setEditing(true)}>Edit</Button>
       </PageHead>
-      <ErrorNote message={error?.message} retry={reload} className="mb-6" />
+      {isGone ? <GoneNote what="repo" openedIn={openedIn} /> : <ErrorNote message={error?.message} retry={reload} className="mb-6" />}
       {repo.repoUrl && repo.mergesProblem === "no_access" && (
         <Panel className="mb-6">
           <p className="text-sm leading-relaxed text-muted"><span className="text-fg">{siteName} can't see this repo's merges.</span> Sign in with GitHub using an account that can open the repo, and it checks again within a few minutes.</p>
@@ -63,25 +88,12 @@ function RepoView({ slug }: { slug: string }) {
       )}
       <nav aria-label="Repo" className="-mx-5 mb-6 flex overflow-x-auto border-b border-line px-5 lg:-mx-9 lg:px-9">
         {tabs.map((name) => (
-          <button key={name} type="button" aria-current={tab === name ? "page" : undefined} onClick={() => setParams(name === "board" ? {} : { tab: name })}
+          <button key={name} type="button" aria-current={tab === name ? "page" : undefined} onClick={() => goTo(name)}
             className={`min-h-11 shrink-0 cursor-pointer border-b px-3 text-sm transition-colors focus-visible:-outline-offset-2 ${tab === name ? "border-fg text-fg" : "border-transparent text-muted hover:text-fg"}`}>{tabNames[name]}</button>
         ))}
       </nav>
-      {(tab === "board" || tab === "list" || issuesOnly) && (
-        <>
-          <Filters filter={filter} onChange={setFilter} issuesOnly={issuesOnly}>
-            <Button className="ml-auto" onClick={() => setAdding(columns.find(({ status }) => status === "backlog")!)}>{issuesOnly ? "Add issue" : "Add work"}</Button>
-          </Filters>
-          <ErrorNote message={moveError} className="mb-5" />
-          {tab === "board" ? <Board {...board} columns={columns} items={items} all={data.items} closed={closedOf(data, columns)} onAdd={setAdding} /> : (
-            <>
-              <WorkList items={items} empty={data.items.length ? "Nothing matches" : "Nothing here yet"} />
-              {CLOSED_STATUSES.map((status) => latest(status) && <p key={status} className="mt-3 text-[13px] text-muted">{COLUMN_NAMES[status]}: {latest(status)}</p>)}
-            </>
-          )}
-          {tab === "board" && !!data.untracked.length && <UntrackedSessions sessions={data.untracked} />}
-        </>
-      )}
+      {(isBoard || isSaving) && <Tickets repo={repo} isBoard={isBoard} asList={asList} onLayout={onLayout} busy={busy} onBusy={setBusy} onSaving={setIsSaving} beside={beside} />}
+      {isBoard && !!data.untracked.length && <UntrackedSessions sessions={data.untracked} />}
       {tab === "github" && (repo.repoUrl ? <Github slug={slug} /> : (
         <Empty title="Connect a GitHub repo">
           <p>Add the repo's address to see its branches, pull requests and issues here.</p>
@@ -90,8 +102,38 @@ function RepoView({ slug }: { slug: string }) {
       ))}
       {tab === "context" && <><ContextAndRules repoId={repo.id} refresh={tick} onChanged={changed} /><RecentChanges repoId={repo.id} refresh={tick} onChanged={changed} /></>}
       {tab === "notes" && <><NotesPanel repoId={repo.id} refresh={tick} onChanged={changed} /><RecentChanges repoId={repo.id} refresh={tick} onChanged={changed} /></>}
-      {adding && <CaptureDialog adding={issuesOnly ? "issue" : "work"} repoId={repo.id} column={adding} onClose={() => setAdding(null)} />}
       {editing && <EditRepo repo={repo} onClose={() => setEditing(false)} />}
+    </div>
+  );
+}
+
+type TicketsProps = Pick<RepoProps, "asList" | "onLayout"> & { repo: Repo; isBoard: boolean; busy: boolean; onBusy: (busy: boolean) => void; onSaving: (isSaving: boolean) => void; beside: OpenTicket };
+
+/** The repo's tickets. The other tabs don't ask for them, and only have this until every change is saved: it can have a question. */
+function Tickets({ repo, isBoard, asList, onLayout, busy, onBusy, onSaving, beside }: TicketsProps) {
+  const filter = useFilter(true);
+  const { board, error, reload, ahead: _, isSaving, question, again, ...rest } = useBoard({ repo: repo.slug }, busy, filter.shown);
+  useEffect(() => onSaving(isSaving), [isSaving]);
+  // The columns of a board for several teams are statuses.
+  useKnownColumns(board?.shared ? board.columns.map(({ id }) => ({ columnId: id })) : undefined);
+  useKeptFocus();
+  const { me } = useWorkspace();
+  const shared = board?.shared ?? false;
+  const display = useDisplay({ page: prefsPage(me.user.id, { repo: repo.id }), shared, manyRepos: false, asList, onLayout });
+  const [adding, setAdding] = useState<Start | null>(null);
+  if (!board) return error ? <ErrorNote message={boardError(error)} retry={reload} /> : <Loading what="tickets" />;
+  if (!isBoard) return <AskFirst question={question} />;
+  return (
+    <>
+      {/* The page says it when the repo is gone. */}
+      <ErrorNote message={error && !isMissing(error) ? boardError(error) : null} retry={reload} className="mb-6" />
+      <FilterBar filter={filter} left={rest.left} again={again} onRepo>
+        <DisplayMenu display={display} shared={shared} onRepo />
+        <NewTicketButton columns={board.columns} onOpen={setAdding} />
+      </FilterBar>
+      <Board {...rest} board={board} reload={reload} filter={filter.shown} repoId={repo.id} onClear={filter.clear} display={display} teamId={shared ? me.teams[0]?.id : undefined} isBusy={busy} onBusy={onBusy} beside={beside} />
+      <AskFirst question={question} />
+      {adding && <CaptureDialog adding repoId={repo.id} column={adding.column} given={fromFilter(filter.filter)} workspaceId={board.workspaceId} onClose={() => setAdding(null)} />}
     </>
   );
 }

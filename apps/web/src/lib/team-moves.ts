@@ -7,6 +7,7 @@ import { activity, formerNumbers, repos, teamKeys, teamMembers, teams, workItems
 import { firstColumn, landingIn } from "./columns";
 import { activityRow } from "./handoff";
 import { insertIf } from "./insert-if";
+import { topInOrder } from "./place";
 import { DELETED, isLive } from "./team-rows";
 import { activityFor, findTeam, settleRepos, TO_BACKLOG, teamsOf, written, type Team } from "./teams";
 import type { WorkRow } from "./work";
@@ -64,9 +65,9 @@ export async function deleteTeam(db: Db, workspaceId: string, teamId: string, mo
   const both = sql`(SELECT count(*) FROM teams WHERE id IN (${teamId}, ${target.id}) AND ${isLive}) = 2`;
   const triage = sql`(SELECT triage FROM teams WHERE id = ${target.id})`;
   const status = landingIn(triage, sql`work_items.status`);
-  // The team's tickets with the number each one gets.
+  // The team's tickets with the number and the place each one gets.
   const moving = sql`(
-    SELECT id, workspace_id, number AS old, (SELECT last_number FROM teams WHERE id = ${target.id}) + ROW_NUMBER() OVER (ORDER BY number, rowid) AS number
+    SELECT id, workspace_id, number AS old, ${topInOrder(status)} AS place, (SELECT last_number FROM teams WHERE id = ${target.id}) + ROW_NUMBER() OVER (ORDER BY number, rowid) AS number
     FROM work_items WHERE team_id = ${teamId}
   ) AS moving`;
   const line = sql`'Moved ' || CASE WHEN old IS NULL THEN '' ELSE ${`from ${team.key}-`} || old || ' ' END || ${`to ${target.name} as ${target.key}-`} || number`;
@@ -77,7 +78,7 @@ export async function deleteTeam(db: Db, workspaceId: string, teamId: string, mo
       activityFor(db, by, "status", sql`${TO_BACKLOG}`, sql`FROM work_items WHERE team_id = ${teamId} AND status = 'inbox' AND NOT ${triage} AND ${both}`),
       db
         .update(workItems)
-        .set({ teamId: target.id, number: sql`moving.number`, status, columnId: firstColumn(target.id, status) })
+        .set({ teamId: target.id, number: sql`moving.number`, status, columnId: firstColumn(target.id, status), place: sql`moving.place` })
         .from(moving)
         .where(and(eq(workItems.id, sql`moving.id`), both)),
       db

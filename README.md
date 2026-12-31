@@ -85,6 +85,8 @@ Give a repo its GitHub address and a merged pull request moves its finished task
 
 Every ticket has a number, such as ENG-42, that you can type to an agent, search for or use in a link. A workspace starts with one team and one board. Add a team in Settings when some of the work, such as design, needs its own board, columns and numbers. You can rename, hide and add columns, and agents go by what each one counts as. A ticket doesn't need a repo. [The docs](https://versolle.com/docs#teams) explain all of this.
 
+The board is where you say what comes first. Drag tickets into order and everyone sees them that way, and agents get Next in the same order. You can read a ticket beside the board, change up to 100 at once, and sort the board by mouse, by keyboard or on a phone. [How the board works](https://versolle.com/docs#board) has the details and the keyboard shortcuts.
+
 Optionally, install the [git hook](docs/SELF_HOST.md#save-commits-automatically) in a cloned repo to record commits against the open session without using tokens, so a session that dies can be taken over. The Claude Code plugin already does this, so the hook is for other agents.
 
 ## Hosted workspace

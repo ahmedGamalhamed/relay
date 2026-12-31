@@ -125,6 +125,16 @@ test("tool and field descriptions say what they do, without giving orders", asyn
   assert.deepEqual(found.filter(([, text]: [string, string]) => ORDERS.test(text)), []);
 });
 
+test("the tools that give Next say that it is in the order set on the board", async () => {
+  const { relay, full } = await setup();
+  const listed = (await relay.mcp(full, "tools/list")).body.result.tools as Array<{ name: string; description: string }>;
+  const says = (name: string) => listed.find((tool) => tool.name === name)!.description;
+  assert.match(says("open_project"), /In open work, Next is in the order set on the board\./);
+  assert.match(says("get_now"), /Next is in the order set on the board\./);
+  // Without a status its list is newest first, Next too.
+  assert.match(says("list_work"), /newest first.*With status next, it is in the order set on the board\./);
+});
+
 test("every field for a ticket says that it takes an id, a number or a link", async () => {
   const { relay, full } = await setup();
   const listed = (await relay.mcp(full, "tools/list")).body.result.tools as Array<{ name: string; inputSchema: { properties: Record<string, { description?: string }> } }>;

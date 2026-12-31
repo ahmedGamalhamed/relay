@@ -312,7 +312,7 @@ test("the last column of a status can't be deleted, and a deleted one's tickets 
   const before = row(ids[1]);
   await done(`columns/${review}`, "DELETE");
   assert.deepEqual(ids.map((id) => place(id)[1]), ["Built", "In QA", "In QA"]);
-  assert.deepEqual({ ...row(ids[1]), column_id: review }, before, "nothing else about it changed");
+  assert.deepEqual({ ...row(ids[1]), column_id: review, place: before.place }, before, "nothing else about it changed");
   // After the last one comes the one before it.
   await done(`columns/${qa}`, "DELETE");
   assert.deepEqual(ids.map((id) => place(id)[1]), ["Built", "Built", "Built"]);
@@ -340,12 +340,13 @@ test("moving between two built columns keeps the verdict and the merge", async (
   await ok("mark_built", { id });
   all("UPDATE work_items SET merged_at = 5, merged_pr = 34, merged_url = 'u', merge_acted = 'built', merge_basis = 'b' WHERE id = ?", id);
   all("UPDATE agent_runs SET status_check_at = 5");
-  const { column_id, updated_at, ...before } = row(id);
+  const { column_id, place: from, updated_at, ...before } = row(id);
   await done(`work/${id}`, "PATCH", { columnId: qa });
   assert.deepEqual(place(id), ["built", "In QA"]);
   await done(`work/${id}`, "PATCH", { columnId: qa });
-  const { column_id: _, updated_at: __, ...after } = row(id);
+  const { column_id: _, place: to, updated_at: __, ...after } = row(id);
   assert.deepEqual(after, before);
+  assert.ok(to < from, "at the top of the new column");
   assert.deepEqual(history(id).slice(-1), ["Sam: Moved to In QA"]);
   assert.equal(history(id).filter((line) => line.includes("In QA")).length, 1, "the second time it was there already");
   await done(`work/${id}`, "PATCH", { columnId: `col_${first}_built` });

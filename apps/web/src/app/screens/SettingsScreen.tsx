@@ -8,8 +8,12 @@ import { ErrorNote, Loading } from "../../components/ui/feedback";
 import { track } from "../../lib/analytics";
 import { teamPrice } from "../../lib/site";
 import { api, useAction, useApi, useWorkspace } from "../api";
+import { forgetPrefs } from "../board/prefs";
+import { forgetAll, forgetWiped } from "../forget";
 import FormDialog from "../FormDialog";
+import { useLeaving } from "../Leave";
 import { capitalize } from "../logic";
+import { useMessage } from "../Message";
 import { PageHead, Panel } from "../parts";
 import type { Invite, Me, Token } from "../types";
 import { Movers, NewTeamDialog } from "./TeamSettings";
@@ -17,15 +21,18 @@ import { Movers, NewTeamDialog } from "./TeamSettings";
 export default function SettingsScreen() {
   const { me } = useWorkspace();
   const { run, busy, error } = useAction();
+  const leave = useLeaving();
   const signOut = () =>
     run(async () => {
       await api("auth/logout", { method: "POST" });
+      forgetAll();
+      forgetPrefs(me.user.id);
       location.assign("/");
     });
   return (
     <div className="max-w-[760px]">
       <PageHead title="Settings" note={<span className="break-words">{me.user.email}</span>}>
-        <Button kind="quiet" disabled={busy} onClick={signOut}>Sign out</Button>
+        <Button kind="quiet" disabled={busy} onClick={() => leave("sign out", signOut)}>Sign out</Button>
       </PageHead>
       <ErrorNote message={error} className="mb-6" />
       <div className="grid gap-6"><Tokens /><People /><Teams /><Requests /><Billing /><Wipe /></div>
@@ -393,6 +400,7 @@ function Wipe() {
 
 function WipeDialog({ onWiped, onClose }: { onWiped: () => void; onClose: () => void }) {
   const { me, refresh } = useWorkspace();
+  const say = useMessage();
   const [name, setName] = useState("");
   return (
     <FormDialog
@@ -401,6 +409,8 @@ function WipeDialog({ onWiped, onClose }: { onWiped: () => void; onClose: () => 
       onClose={onClose}
       save={async () => {
         await api("workspace/wipe", { method: "POST", body: { name } });
+        forgetWiped();
+        say(null); // It can offer to undo a change to a ticket that is gone.
         onWiped();
         await refresh();
       }}

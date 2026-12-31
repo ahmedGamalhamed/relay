@@ -6,7 +6,7 @@ This policy covers the hosted Versolle at versolle.com, run by Ahmed Gamal, an i
 
 **Your GitHub access.** Signing in with GitHub gives us an access token for your account, which we keep so the workspace can show a linked repository's details, branches, open pull requests and issues. We also use it to see whether pull requests were merged and whether commits are on the repository's default branch, so tasks can show what was merged and move on by themselves. This check runs while someone in a workspace you belong to is using it, for example with Home, a board or a repository open. When that's another member, Versolle tries their access first, and can use yours if they haven't signed in with GitHub or GitHub refuses their access. We store the result on the task: which pull request merged, when, and its link. For a commit made directly on the default branch, we store the commit's date and link. Everyone in the workspace can see this, including members who can't open the repository on GitHub. GitHub's `repo` permission also allows changes, but Versolle only reads. You can withdraw it at any time in GitHub under Settings, Applications.
 
-**Your workspace.** Everything you and your agents write: the repositories you add, by name, address, description and settings, and context pages, rules, notes, topics, tasks, comments, checkpoints and handoffs, with the name of the agent and the computer that made each change. We also store your teams, their columns and who is in each team. An invite stores the email address it was sent to.
+**Your workspace.** Everything you and your agents write: the repositories you add, by name, address, description and settings, and context pages, rules, notes, topics, tasks, comments, checkpoints and handoffs, with the name of the agent and the computer that made each change. We also store your teams, their columns, who is in each team, each task's place in its column and the reason given for a blocked task. An invite stores the email address it was sent to.
 
 **Agent connections.** For each connected agent we keep its name, the computer name it reports, when it last connected and whether it may change your workspace or only read it. Its token is stored only as a hash, so we can check it but can't read it back. If you install the git hook, it sends each commit's id, message, branch and file names, the repository's address and the computer's name. To limit abuse, we count agent registrations from each network address for an hour.
 
@@ -14,7 +14,7 @@ This policy covers the hosted Versolle at versolle.com, run by Ahmed Gamal, an i
 
 **Payments.** Paddle sells the hosted plan as merchant of record, so your card details go to Paddle, never to us. We keep your Paddle customer id, subscription id and subscription status, and the notices Paddle sends us about changes to your subscription.
 
-**How the site is used.** Google Analytics records the pages you visit, how you arrived, your browser and device type and your approximate location. It also records these actions: signing up or signing in (and with which method), connecting an agent (and which one), starting a ticket in Claude or copying its message (without the ticket's title or address), starting a checkout and paying (with the plan, price and Paddle's transaction id). In your workspace it learns only which kind of screen you opened, such as a ticket, a board, a repository or Settings, and never what it's called, its address or the links you press there. Invite pages don't load Google Analytics, and invite links are removed from every address sent to it. Cloudflare Web Analytics counts page views without cookies. Cloudflare also logs requests, including your IP address, to run and protect the service.
+**How the site is used.** Google Analytics records the pages you visit, how you arrived, your browser and device type and your approximate location. It also records these actions: signing up or signing in (and with which method), connecting an agent (and which one), starting a ticket in Claude or copying its message (without the ticket's title or address), starting a checkout and paying (with the plan, price and Paddle's transaction id). In your workspace it learns only which kind of screen you opened, such as a ticket, a board, a repository or Settings, and never what it's called, its address or the links you press there. Invite pages don't load Google Analytics, and invite links are removed from every address sent to it. Cloudflare Web Analytics counts page views without cookies. Cloudflare also logs requests, including your IP address, to run and protect the service. What you type in Find or Search is sent to Versolle in a request's address, to look for tickets.
 
 ## The Claude Code plugin
 
@@ -55,12 +55,23 @@ Uninstalling the plugin removes its folder, unless it's still installed for anot
 ## Cookies
 
 - `relay_session` keeps you signed in. Pages can't read it.
-- `relay_oauth_state` and `relay_oauth_next` last 10 minutes while you sign in with GitHub.
+- `relay_oauth_state` and `relay_oauth_next` last 10 minutes while you sign in with GitHub. `relay_oauth_next` holds the address of the page to return to, which can include what you typed in Find.
 - `relay_signed_in` lasts 5 minutes after you sign in, so the page can record the sign-up or sign-in once.
 - Google Analytics sets `_ga` and `_ga_` cookies to recognize your browser across visits.
-- Paddle and Firebase may set their own cookies during checkout and sign-in.
+- Paddle and Firebase may set their own cookies, or use your browser's storage. Paddle's code loads when an owner opens Settings, where checkout is, and Firebase's when you use Google or email sign-in.
 
 The site doesn't ask before setting these cookies. To keep Google Analytics from recording your visits, block it in your browser or install [Google's opt-out add-on](https://tools.google.com/dlpage/gaoptout).
+
+## What the app keeps in your browser
+
+Besides cookies, the app uses your browser's own storage.
+
+- **How you like your boards.** When you change how a board looks, or choose a column on a phone, the app keeps what you chose for that board: its layout, order and rows, what cards show, the rows you closed and the column you last looked at. It keeps them under ids: your account's, the team's or repository's, the column's, and for a closed row the person's or repository's. They stay after you close the browser. Signing out in Settings removes your account's. Changing, joining or wiping a workspace, or a session that expires, doesn't.
+- **Where you were on a board.** So that Back returns you to the same spot, the app keeps how far you had scrolled, which hidden columns you had opened, the column you were on and the board's address, which can hold your filters and what you typed in Find. Each tab keeps its own, until you sign out in Settings, or change, join or wipe a workspace, in that tab. Closing the tab removes it too, but your browser can bring it back if you reopen the tab.
+- **Small reminders.** The app keeps that you closed a notice or skipped connecting an agent, under your account's id. This stays after you sign out. While the tab is open, the Connect page can also keep the id of the token it made for you, but not the token, so that it can delete one you didn't use. Your browser can bring that id back if you reopen the tab.
+- **Firebase's sign-in.** When you use Google or email sign-in, also to create an account or reset a password, Firebase keeps the date in your browser, and sometimes its own version number. Signing out doesn't remove them.
+
+**Text you haven't sent.** Comments you haven't sent are held only in the open page, not in your browser's storage. So are a ticket's details, a new ticket's title, a column's name and what you type in a form, until they are saved. They are gone when you close or reload the page, or when you sign out in Settings, or change, join or wipe a workspace, in that tab. If changing the workspace or signing out in Settings would lose any of it, the app asks first.
 
 ## How we use it
 

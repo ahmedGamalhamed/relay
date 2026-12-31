@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { signInPath } from "../apps/web/src/app/logic.ts";
 import { cleanAddress, redactInvites, startAnalytics, track, trackScreen } from "../apps/web/src/lib/analytics.ts";
 
 const site = "https://versolle.com";
@@ -114,6 +115,39 @@ test("an address never sends a repo's or a team's name to analytics", () => {
     ["/app/team/_/triage", "Triage"], ["/app/settings/teams/_", "Team settings"], ["/app/repos/_", "Repo"],
   ]);
   assert.doesNotMatch(page.sent(), /secret/i);
+});
+
+test("an open ticket's number never reaches analytics", () => {
+  // Longer than any time in what is sent, or a millisecond could look like it.
+  const address = "/app/team/ENG?ticket=ENG-42424242424242";
+  const page = open(address, { referrer: `${site}${address}` });
+  assert.deepEqual(page.commands()[0], ["set", { page_location: `${site}/app/team/_`, page_title: "Board", page_referrer: `${site}/app/team/_` }]);
+  for (const to of ["/app/repos/secret-plan?ticket=ENG-42424242424242&tab=board", address, "/app/work/ENG-42424242424242"]) {
+    page.go(to);
+    trackScreen();
+    track("start_from_ticket", { how: "claude" });
+  }
+  page.automatic({ event: "gtm.historyChange-v2", "gtm.newUrl": `${site}${address}` });
+  assert.doesNotMatch(page.sent(), /ENG|42424242424242|secret/);
+  // The way back after signing in again.
+  const signIn = open(signInPath(new URL(address, site)), { referrer: `${site}${address}` });
+  signIn.automatic({ event: "gtm.formSubmit", "gtm.elementUrl": `${site}${address}` });
+  assert.doesNotMatch(signIn.sent(), /ENG|42424242424242/);
+});
+
+test("what a board is filtered by never reaches analytics", () => {
+  const filtered = "/app/team/ENG?find=secret+launch&type=issue&person=usr_secret&repo=prj_secret&agent=true";
+  const page = open(filtered, { referrer: `${site}${filtered}` });
+  assert.deepEqual(page.commands()[0], ["set", { page_location: `${site}/app/team/_`, page_title: "Board", page_referrer: `${site}/app/team/_` }]);
+  for (const to of ["/app/repos/secret-plan?type=issue&find=secret", filtered]) {
+    page.go(to);
+    trackScreen();
+  }
+  page.automatic({ event: "gtm.historyChange-v2", "gtm.newUrl": `${site}${filtered}` });
+  assert.doesNotMatch(page.sent(), /secret|find|issue|person/);
+  const signIn = open(signInPath(new URL(filtered, site)), { referrer: `${site}${filtered}` });
+  signIn.automatic({ event: "gtm.formSubmit", "gtm.elementUrl": `${site}${filtered}` });
+  assert.doesNotMatch(signIn.sent(), /secret|find|issue|person/);
 });
 
 test("moving between screens sends a page view for each, with the last screen as its referrer", () => {

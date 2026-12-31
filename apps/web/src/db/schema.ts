@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const users = sqliteTable("users", {
   id: text("id").primaryKey(),
@@ -162,6 +162,9 @@ export const workItems = sqliteTable("work_items", {
   columnId: text("column_id"),
   // When it last left a repo, for another or for none. Work from before then can be about another repo.
   repoChangedAt: integer("repo_changed_at"),
+  // Where it is in its column, smaller is higher. Null on a ticket that a Worker from before places added. See place.ts.
+  place: real("place"),
+  blockedReason: text("blocked_reason"), // why it is blocked, if anyone said. Null with any other status
 });
 
 export const comments = sqliteTable("comments", {

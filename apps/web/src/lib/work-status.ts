@@ -3,12 +3,12 @@ import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db";
 import { agentRuns, repos, runChecks, sessions, workItems } from "../db/schema";
-import { asRead, KEEPS_CHANGING, TRIES } from "./as-read";
+import { asRead, decidedFrom, KEEPS_CHANGING, TRIES } from "./as-read";
 import { landing } from "./columns";
 import { claimsOf, contentRead, firstClaim, knownCheck, knownContent, offsets, type Facts, type StoredState } from "./facts";
 import { givenStatus } from "./given-status";
 import { handoffWrites, type WrittenHandoff } from "./handoff";
-import { now } from "./ids";
+import { idList, now } from "./ids";
 import { ownChecks, type RepoRow } from "./repos";
 import { cut, decideLast, decideProof, fewChecks, isFailure, isNotHere, NO_PROOF, NOT_ARRIVED, placeOf, UNSURE, type Proof } from "./proof";
 import { ownKey, teamChange, teamToGoTo } from "./team-moves";
@@ -23,6 +23,9 @@ import type { WorkRow } from "./work";
  */
 export type By = { type: "agent" | "human"; name: string; byNumber?: boolean } | { type: "merge"; name: string; pr: number | null; head?: string };
 export type Change = Partial<Omit<typeof workItems.$inferInsert, "id" | "status" | "proof" | "builtBy">>;
+
+/** What a write left on a ticket, by which someone can tell whether it changed since. */
+export type Left = Pick<WorkRow, "updatedAt" | "place">;
 
 /** The item is no longer as the caller read it, so nothing was written. */
 export class WorkChanged extends Error {}
@@ -52,53 +55,74 @@ const sendsForNumbers = sql<number>`(agent_runs.stopped IS 'ended' OR agent_runs
       AND (main.stopped IS 'ended' OR main.script_version <> ${BEFORE_NUMBERS}))`.as("sends_for_numbers");
 
 /**
- * What is known about a task: who has claimed it, newest first, and the runs and checks that count in the repo it has now.
- * `to` is the repo it gets with this change, and then it is the task as it will be there. `team` is the team it goes to.
+ * What is known about these tasks, by their ids: who has claimed each, newest first, and the runs and checks that count in
+ * the repo it has now. `to` is the repo they get with this change, and then each is the task as it will be there. `team` is
+ * the team they go to.
  */
-async function readTask(db: Db, { id }: WorkRow, by?: By, to?: RepoRow | null, team?: Pick<Team, "id">) {
-  const repoId = to === undefined ? sql`(SELECT project_id FROM work_items WHERE id = ${id})` : sql`${to?.id ?? null}`;
-  const [[current], [repo], [target], allRuns, allChecks, sessionRows] = await db.batch([
-    db.select({ item: workItems, was: asRead(id).as("as_read"), triage, key: ownKey, needsProof: needsProof(repoId) }).from(workItems).where(eq(workItems.id, id)),
-    db.select().from(repos).where(eq(repos.id, repoId)),
+export async function readTasks(db: Db, ids: string[], by?: By, to?: RepoRow | null, team?: Pick<Team, "id">) {
+  const these = idList(ids);
+  const theirRepos = to === undefined ? sql`(SELECT project_id FROM work_items WHERE id IN ${these})` : sql`(${to?.id ?? null})`;
+  const [found, repoRows, [target], runRows, checkRows, claimRows] = await db.batch([
+    db
+      .select({ item: workItems, was: decidedFrom.as("as_read"), triage, key: ownKey, needsProof: needsProof(to === undefined ? sql`work_items.project_id` : sql`${to?.id ?? null}`) })
+      .from(workItems)
+      .where(inArray(workItems.id, these)),
+    db.select().from(repos).where(inArray(repos.id, theirRepos)),
     teamToGoTo(db, team?.id),
     db
       .select({ run: agentRuns, firstClaim, sendsForNumbers })
       .from(agentRuns)
-      .where(inArray(agentRuns.id, db.select({ id: sessions.runId }).from(sessions).where(eq(sessions.workItemId, id)))),
-    db.select().from(runChecks).where(eq(runChecks.workItemId, id)),
-    db.select().from(sessions).where(eq(sessions.workItemId, id)).orderBy(desc(sessions.startedAt), sql`rowid DESC`),
+      .where(inArray(agentRuns.id, db.select({ id: sessions.runId }).from(sessions).where(inArray(sessions.workItemId, these)))),
+    db.select().from(runChecks).where(inArray(runChecks.workItemId, these)),
+    db.select().from(sessions).where(inArray(sessions.workItemId, these)).orderBy(desc(sessions.startedAt), sql`rowid DESC`),
   ]);
-  if (!current) throw new Error("Work item not found");
   if (team && !target) throw new Error("Team not found");
-  const notAllowed = to === undefined || !by ? undefined : repoRefusal(current.item, to, by);
-  const change = to === undefined || !by || notAllowed ? null : repoChange(db, current.item, to, by);
-  const item: WorkRow = { ...current.item, ...change?.fields };
-  // As sessionsFollow writes it.
-  const claims = change && current.item.repoId === null ? sessionRows.map((row) => ({ ...row, repoId: row.repoId ?? item.repoId })) : sessionRows;
-  const elsewhere = claims.length > 0 && claims[0].repoId !== item.repoId;
-  const counts = (session: (typeof claims)[number] | undefined, at: number) => repoOfWork(item, session, at, elsewhere) === item.repoId;
-  const everyRun = allRuns.map(readRun);
-  return {
-    item,
-    was: current.was,
-    triage: target?.triage ?? (current.triage === null || Boolean(current.triage)), // of the team it will be in
-    target,
-    move: target && by ? teamChange(db, current.item, current.key, target, by) : null,
-    change,
-    notAllowed, // why they can't give it that repo
-    needsProof: Boolean(current.needsProof),
-    required: repo ? ownChecks(repo) : [], // the repo's own checks
-    claims,
-    everyRun,
-    runs: everyRun.filter((run) => claims.some((session) => session.runId === run.id && counts(session, session.startedAt))),
-    // A run can have claimed the task in one repo and then in another.
-    checks: allChecks.filter((check) => {
-      const claim = claimAt(everyRun.find((run) => run.id === check.runId), check.ranAt);
-      return counts(claims.find((session) => session.id === claim?.session), check.ranAt);
-    }),
-    /** Whether the last claim was in the repo the task has now. */
-    claimedHere: claims.length > 0 && !elsewhere,
-  };
+  const tasks = found.map((current) => {
+    const { id } = current.item;
+    const sessionRows = claimRows.filter((session) => session.workItemId === id);
+    const allRuns = runRows.filter(({ run }) => sessionRows.some((session) => session.runId === run.id));
+    const allChecks = checkRows.filter((check) => check.workItemId === id);
+    const repo = repoRows.find((row) => row.id === (to === undefined ? current.item.repoId : to?.id));
+    const notAllowed = to === undefined || !by ? undefined : repoRefusal(current.item, to, by);
+    const change = to === undefined || !by || notAllowed ? null : repoChange(db, current.item, to, by);
+    const item: WorkRow = { ...current.item, ...change?.fields };
+    // As sessionsFollow writes it.
+    const claims = change && current.item.repoId === null ? sessionRows.map((row) => ({ ...row, repoId: row.repoId ?? item.repoId })) : sessionRows;
+    const elsewhere = claims.length > 0 && claims[0].repoId !== item.repoId;
+    const counts = (session: (typeof claims)[number] | undefined, at: number) => repoOfWork(item, session, at, elsewhere) === item.repoId;
+    const everyRun = allRuns.map(readRun);
+    const task = {
+      item,
+      was: current.was,
+      triage: target?.triage ?? (current.triage === null || Boolean(current.triage)), // of the team it will be in
+      target,
+      move: target && by ? teamChange(db, current.item, current.key, target, by) : null,
+      change,
+      notAllowed, // why they can't give it that repo
+      needsProof: Boolean(current.needsProof),
+      required: repo ? ownChecks(repo) : [], // the repo's own checks
+      claims,
+      everyRun,
+      runs: everyRun.filter((run) => claims.some((session) => session.runId === run.id && counts(session, session.startedAt))),
+      // A run can have claimed the task in one repo and then in another.
+      checks: allChecks.filter((check) => {
+        const claim = claimAt(everyRun.find((run) => run.id === check.runId), check.ranAt);
+        return counts(claims.find((session) => session.id === claim?.session), check.ranAt);
+      }),
+      /** Whether the last claim was in the repo the task has now. */
+      claimedHere: claims.length > 0 && !elsewhere,
+    };
+    return [id, task] as const;
+  });
+  return new Map(tasks);
+}
+export type Task = Awaited<ReturnType<typeof readTasks>> extends Map<string, infer One> ? One : never;
+
+/** The same of one task. */
+async function readTask(db: Db, { id }: Pick<WorkRow, "id">, by?: By, to?: RepoRow | null, team?: Pick<Team, "id">): Promise<Task> {
+  const task = (await readTasks(db, [id], by, to, team)).get(id);
+  if (!task) throw new Error("Work item not found");
+  return task;
 }
 
 /** A run with its computer's times made comparable with ours. */
@@ -115,7 +139,6 @@ function readRun({ run, firstClaim, sendsForNumbers }: { run: typeof agentRuns.$
     earliest: (at: number) => at + earliest,
   };
 }
-type Task = Awaited<ReturnType<typeof readTask>>;
 type TaskRun = ReturnType<typeof readRun>;
 
 const claimIn = (run: TaskRun, session: { id: string }) => run.claims.find((claim) => claim.session === session.id);
@@ -272,6 +295,9 @@ function says(status: string, proof: Proof, how: string, kept: boolean): string 
 /** Only a person's name is kept with a verdict. */
 const marker = (by: By) => (by.type === "human" ? by.name : null);
 
+/** Whether a verdict outlasts this change of status, as when a built ticket is released. Else it is judged again, or cleared. */
+export const keepsVerdict = (from: string, to: string) => (to === "built" ? from === "built" : to === "released" && DONE.includes(from));
+
 /**
  * What a status change does to the verdict, and what to tell an agent about it. `keep` leaves the stored one as it is.
  * `refused` is for an agent that needs proof it doesn't have.
@@ -281,7 +307,7 @@ function decide(task: Task, status: string, by: By, instead: string): { proof: P
   const { item, needsProof } = task;
   const before: Proof = item.proof ? JSON.parse(item.proof) : NO_PROOF;
   // An agent may have proven a built task since, but Verified stays.
-  const kept = status === "built" ? item.status === "built" && (by.type !== "agent" || before.verdict === "verified") : DONE.includes(item.status);
+  const kept = keepsVerdict(item.status, status) && (status === "released" || by.type !== "agent" || before.verdict === "verified");
   if (by.type === "merge") return { proof: { ...(kept ? before : small(judge(task, by))), merge: { pr: by.pr, to: status } }, keep: kept };
   if (kept && by.type === "human") return { proof: before, keep: true };
 
@@ -345,13 +371,16 @@ type Writes = { adds: BatchItem<"sqlite">[]; ends?: BatchItem<"sqlite">[] };
 type Options = {
   fields?: Change; // other columns to change with it
   column?: string; // the column it goes to, if that is one of its team's for the status
+  place?: number; // its place in that column, from placeFor. Without one, see givenStatus
+  blockedReason?: string; // why, for a change to blocked
   team?: Pick<Team, "id">; // the team it goes to with it
   repo?: RepoRow | null; // the repo it gets with it, or null to take it out of its repo
   onlyIf?: SQL; // one more condition on the item for writing it. When it doesn't hold, this throws WorkChanged.
   stays?: string; // an item that has this status by then keeps it, and nothing is written
-  // What to save with it, prepared again on every try. `status` is the one it really gets.
-  also?: (still: SQL, item: WorkRow, status: string) => Writes | Promise<Writes>;
+  // What to save with it, prepared again on every try. `status` is the one it really gets, and `at` its new updated_at.
+  also?: (still: SQL, item: WorkRow, status: string, at: number) => Writes | Promise<Writes>;
   instead?: string; // for a refusal: what the agent can still do
+  read?: Task; // what readTasks just gave for it, by the same person and with the same repo and team, to go by at first
 };
 
 /**
@@ -361,17 +390,17 @@ type Options = {
  * Another call can change the task between the reading and the writing. So everything is written at once, and only if
  * the task is still as it was read. If it isn't, it is read and judged again. `says` tells an agent about the verdict,
  * `was` is the status it had, and `status` the one it has now, which isn't always the one asked for. `number` is the one it
- * has in `team`, if that is given.
+ * has in `team`, if that is given. `left` is there when it was written.
  */
 export async function setStatus(
   db: Db,
   item: WorkRow,
   asked: string,
   by: By,
-  { fields, column, team, repo, onlyIf, stays, also, instead = "" }: Options = {},
-): Promise<{ status: string; proof: Proof | null; says?: string; was: string; number?: string }> {
+  { fields, column, place, blockedReason, team, repo, onlyIf, stays, also, instead = "", read }: Options = {},
+): Promise<{ status: string; proof: Proof | null; says?: string; was: string; number?: string; left?: Left }> {
   for (let tries = 0; tries < TRIES; tries++) {
-    const task = await readTask(db, item, by, repo, team);
+    const task = (tries === 0 && read) || (await readTask(db, item, by, repo, team));
     const status = landing(task, asked);
     const { change, move, target, notAllowed } = task;
     if (notAllowed) {
@@ -389,10 +418,10 @@ export async function setStatus(
     }
     const unchanged = and(sql`${asRead(item.id)} IS ${task.was}`, move?.holds)!;
     const still = onlyIf ? sql`(${unchanged} AND EXISTS (SELECT 1 FROM work_items WHERE id = ${item.id} AND ${onlyIf}))` : unchanged;
-    const more: Writes = (await also?.(still, task.item, status)) ?? { adds: [] };
+    const updatedAt = now();
+    const more: Writes = (await also?.(still, task.item, status, updatedAt)) ?? { adds: [] };
     const adds = [...(move?.adds(still) ?? []), ...(change?.adds(still) ?? []), ...more.adds];
     const ends = [...(change?.ends ?? []), ...(more.ends ?? [])];
-    const updatedAt = now();
     // A merge that releases a built task leaves its verdict and only adds itself.
     const verdict = {
       ...((!keep || by.type === "merge") && { proof: proof && JSON.stringify(proof) }),
@@ -400,9 +429,9 @@ export async function setStatus(
     };
     const update = db
       .update(workItems)
-      .set({ ...givenStatus(status, { column, teamId: team?.id }), ...fields, ...change?.set, ...move?.set, ...verdict, updatedAt })
+      .set({ ...givenStatus(status, { column, teamId: team?.id, place, blockedReason }), ...fields, ...change?.set, ...move?.set, ...verdict, updatedAt })
       .where(and(eq(workItems.id, item.id), still))
-      .returning({ number: workItems.number });
+      .returning({ number: workItems.number, updatedAt: workItems.updatedAt, place: workItems.place });
     // A status check is good for one call. After the update, which no longer finds the task as it was read.
     const useCheck = db
       .update(agentRuns)
@@ -414,8 +443,8 @@ export async function setStatus(
         ),
       );
     const writes = [...adds, update, useCheck, ...ends] as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]];
-    const [saved] = ((await db.batch(writes)) as unknown as Array<Array<{ number: number | null }>>)[adds.length];
-    if (saved) return { status, proof, says, was: task.item.status, ...(target && { number: writtenNumber(target.key, saved.number)! }) };
+    const [saved] = ((await db.batch(writes)) as unknown as Array<Array<Left & { number: number | null }>>)[adds.length];
+    if (saved) return { status, proof, says, was: task.item.status, left: { updatedAt: saved.updatedAt, place: saved.place }, ...(target && { number: writtenNumber(target.key, saved.number)! }) };
     if (onlyIf) throw new WorkChanged("Work item changed");
   }
   throw new Error(KEEPS_CHANGING);
@@ -441,7 +470,11 @@ export async function leaveHandoff(
     const [[task]] = await db.batch([touch, ...adds, ...ends]);
     return { handoffId, status: task.status };
   }
-  const set = await setStatus(db, item, status, by, { also: prepare, instead: "To save the handoff now, leave out the status." });
+  const set = await setStatus(db, item, status, by, {
+    blockedReason: written.blockers?.[0],
+    also: prepare,
+    instead: "To save the handoff now, leave out the status.",
+  });
   return { handoffId, ...set };
 }
 

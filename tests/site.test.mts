@@ -7,6 +7,11 @@ import { guideImage, guidePath, guides, guidesHub, relatedGuides } from "../apps
 import { httpsRedirect } from "../apps/web/src/lib/https.ts";
 import { pricingOnSale, publicPages, shareImage, siteUrl, teamPrice } from "../apps/web/src/lib/site.ts";
 import { SERVER_INSTRUCTIONS, TOOL_DEFS } from "../apps/web/src/lib/mcp-tools.ts";
+import { boardAction } from "../apps/web/src/app/board/keys.ts";
+import { firstPrefs } from "../apps/web/src/app/board/prefs.ts";
+import { hasRoom } from "../apps/web/src/app/board/open-ticket.ts";
+import { MOST } from "../apps/web/src/app/board/selection.ts";
+import { boardKeys } from "../apps/web/src/lib/board-keys.ts";
 import { SENT } from "./support/sent-fields.mts";
 import { useCaseImage, useCasePath, useCases, useCasesHub } from "../apps/web/src/lib/use-cases.ts";
 
@@ -191,19 +196,19 @@ test("the always-allow rules cover the plugin and the server the connect command
 
 test("the ticket page's setup link points at a section the docs have", () => {
   const read = (path: string) => readFileSync(join(web, path), "utf8");
-  const section = read("src/app/screens/WorkScreen.tsx").match(/href="\/docs#([\w-]+)"/)?.[1];
+  const section = read("src/app/TicketView.tsx").match(/href="\/docs#([\w-]+)"/)?.[1];
   assert.equal(section, "start-from-phone");
   assert.ok(read("src/components/site/DocsPage.tsx").includes(`id: "${section}"`));
 });
 
 test("Google's outside-link tracking never sees the Start link, which holds the ticket's title", () => {
-  const link = readFileSync(join(web, "src/app/screens/WorkScreen.tsx"), "utf8").match(/<a href=\{claudeLink\(prompt\)\}[^\n]*/)?.[0] || "";
+  const link = readFileSync(join(web, "src/app/TicketView.tsx"), "utf8").match(/<a href=\{claudeLink\(prompt\)\}[^\n]*/)?.[0] || "";
   assert.match(link, /onClick=\{\(event\) => \{ event\.stopPropagation\(\);/);
   assert.match(link, /onAuxClick=\{\(event\) => event\.stopPropagation\(\)\}/);
 });
 
 test("Start and Claim ignore a click that comes right after a refresh moved them", () => {
-  const page = readFileSync(join(web, "src/app/screens/WorkScreen.tsx"), "utf8");
+  const page = readFileSync(join(web, "src/app/TicketView.tsx"), "utf8");
   assert.match(page.match(/<a href=\{claudeLink\(prompt\)\}[^\n]*/)?.[0] || "", /if \(tooSoonAfterChange\(event, changedAt\.current\)\) event\.preventDefault\(\); else track\(/);
   assert.match(page.match(/<Button[^\n]*"Take over"[^\n]*/)?.[0] || "", /if \(!tooSoonAfterChange\(event, changedAt\.current\)\) held \? setTakingOver\(held\) : void claim\(\)/);
 });
@@ -347,6 +352,100 @@ test("every tool that the docs, the README and the skill name exists, and every 
   for (const name of named) assert.ok(known.has(name), name);
   const app = ["SettingsScreen", "TeamSettings", "TeamScreen", "RepoScreen"].map((file) => repo(`apps/web/src/app/screens/${file}.tsx`)).join("");
   for (const label of ["Edit columns", "New team", "Team for new tickets"]) assert.ok(docs.includes(label) && app.includes(label), label);
+});
+
+test("the docs show the app's own list of the board's keys, and it has every key that works there and no other", () => {
+  assert.ok(repo("apps/web/src/components/site/DocsPage.tsx").includes("<BoardKeys />"));
+  assert.ok(repo("apps/web/src/app/board/KeyList.tsx").includes("<BoardKeys />"));
+  for (const file of ["components/site/DocsPage.tsx", "app/board/KeyList.tsx"]) assert.ok(repo(`apps/web/src/${file}`).includes("{keysOnSelected}"), file);
+  const signs: Record<string, string> = { "↑": "ArrowUp", "↓": "ArrowDown", "←": "ArrowLeft", "→": "ArrowRight" };
+  const does = (together: string[]) => {
+    const key = together.at(-1)!;
+    return boardAction({ key: signs[key] ?? key, code: "", altKey: together.includes("Alt"), shiftKey: together.includes("Shift"), ctrlKey: together.includes("Ctrl"), metaKey: false });
+  };
+  const others: string[] = [];
+  const actions = new Set<string>();
+  for (const together of boardKeys.flatMap(([keys]) => keys)) {
+    const action = does(together);
+    if (action) actions.add(action);
+    else others.push(together.join("+"));
+  }
+  // The message with Undo and the app's frame listen for these two.
+  assert.deepEqual(others, ["Ctrl+Z", "C"]);
+  const type = repo("apps/web/src/app/board/keys.ts").split("export type Action =")[1].split(";")[0];
+  assert.deepEqual([...actions].sort(), [...type.matchAll(/"(\w+)"/g)].map(([, name]) => name).sort());
+});
+
+test("the docs and the README say that agents get Next in the board's order, and that every plan has the board", () => {
+  const docs = repo("apps/web/src/components/site/DocsPage.tsx");
+  assert.match(docs, /id: "board"/);
+  assert.match(docs, /every plan, free included/);
+  assert.ok(docs.includes(`up to ${MOST} tickets at once`) && repo("README.md").includes(`change up to ${MOST} at once`));
+  const stays = Number(repo("apps/web/src/app/Message.tsx").match(/^const STAYS = ([\d_]+);$/m)![1].replaceAll("_", ""));
+  assert.ok(docs.includes(`press Undo for ${stays / 1000} seconds`));
+  const wide = Number(docs.match(/opens beside the board, if the window is at least ([\d,]+) pixels wide/)![1].replace(",", ""));
+  assert.deepEqual([hasRoom(wide - 1), hasRoom(wide)], [false, true]);
+  for (const text of [docs, repo("README.md")]) assert.match(text, /agents get Next in (that|the same) order/);
+  assert.match(repo("README.md"), /versolle\.com\/docs#board/);
+  // Both would be new promises.
+  for (const text of [docs, repo("README.md")]) assert.doesNotMatch(text, /Linear|Jira/);
+});
+
+test("the privacy page says what the app keeps in the browser, and what takes it away", () => {
+  const privacy = repo("apps/web/src/legal/privacy.md");
+  const kept = section(privacy, "What the app keeps in your browser");
+  const display = saying(kept, /How you like your boards/);
+  // Every setting that is kept for a board, in the page's words.
+  const words: Record<string, RegExp> = { layout: /layout/, order: /order/, rows: /\brows\b/, show: /what cards show/, collapsed: /rows you closed/, column: /the column you last looked at/ };
+  assert.deepEqual([...Object.keys(firstPrefs({ shared: true, manyRepos: false })), "column"].sort(), Object.keys(words).sort());
+  for (const [name, said] of Object.entries(words)) assert.match(display, said, name);
+  assert.match(display, /Signing out in Settings removes/);
+  assert.match(display, /Changing, joining or wiping a workspace, or a session that expires, doesn't/);
+  assert.match(saying(kept, /Where you were on a board/), /typed in Find.*Each tab keeps its own, until you sign out in Settings, or change, join or wipe a workspace, in that tab.*can bring it back/);
+  assert.match(saying(kept, /Text you haven't sent/), /only in the open page.*what you type in a form.*close or reload the page, or when you sign out in Settings, or change, join or wipe a workspace, in that tab.*the app asks first/);
+  assert.match(saying(kept, /Small reminders/), /not the token.*can bring that id back/);
+  // Blocking also writes the reason in a comment, which stays, so it isn't only there while the task is blocked.
+  assert.match(saying(privacy, /^\*\*Your workspace\.\*\*/), /place in its column and the reason given for a blocked task\./);
+  assert.match(saying(privacy, /^\*\*How the site is used\.\*\*/), /type in Find or Search is sent to Versolle in a request's address/);
+  // What a library keeps can't be found by reading our code. Firebase uses IndexedDB (seen in a browser with 13.5.1).
+  assert.match(section(privacy, "Cookies"), /Paddle and Firebase may set their own cookies, or use your browser's storage\..*when an owner opens Settings/s);
+  assert.match(section(privacy, "Cookies"), /`relay_oauth_next` holds the address of the page to return to, which can include what you typed in Find/);
+  assert.match(saying(kept, /Firebase's sign-in/), /create an account or reset a password.*Signing out doesn't remove/);
+  // Anything else that starts to use the browser's storage has to be told here as well.
+  const app = join(web, "src/app");
+  const using = readdirSync(app, { recursive: true, encoding: "utf8" }).filter((file) => /\.tsx?$/.test(file) && /\b(local|session)Storage\./.test(readFileSync(join(app, file), "utf8")));
+  // RequestReview is only for whoever runs Versolle. The notices are the ones that people close.
+  const told = ["board/prefs.ts", "board/spots.ts", "MergeNotice.tsx", "screens/ConnectScreen.tsx", "screens/lists.tsx", "screens/RequestReview.tsx"];
+  for (const file of told) assert.ok(using.some((one) => one.replaceAll("\\", "/") === file), `${file} keeps nothing any more`);
+  for (const file of using) assert.ok(told.includes(file.replaceAll("\\", "/")), `${file} keeps something in the browser that the policy may not name`);
+});
+
+test("the app's pages keep their address out of the Referer header, which the server's logs have", () => {
+  // The address can have what was typed in Find, or an invite's secret. Astro's pages can't run here, so this reads the line that sets the header.
+  for (const page of ["app/[...slug]", "login", "invite/[token]"]) {
+    const [, top] = repo(`apps/web/src/pages/${page}.astro`).split(/^---$/m);
+    assert.match(top, /^Astro\.response\.headers\.set\("referrer-policy", "strict-origin"\);$/m, page);
+  }
+});
+
+test("everything that signs out or changes the workspace lets go of what the tab kept", () => {
+  // Every route that writes the session's cookie, so that a new one has to be added here.
+  const routes = repo("apps/web/src/lib/api.ts").split(/\n  if \((?=route)/).filter((route) => /(?:create|clear)SessionCookie\(/.test(route));
+  const names = routes.map((route) => [...route.split("\n")[0].matchAll(/"([a-z/-]+)"/g)].map(([, name]) => name).join(" "));
+  // Signing in keeps it: after a session that ended, the same person comes back to the same place.
+  assert.deepEqual(names, ["auth/dev", "auth/firebase", "auth/github/callback", "auth/logout", "invites/ /accept", "workspaces/switch"]);
+  const calls: [file: string, call: string, forget: string][] = [
+    ["screens/SettingsScreen.tsx", 'api("auth/logout"', "forgetAll();"],
+    ["Shell.tsx", 'api("workspaces/switch"', "forgetAll();"],
+    ["screens/entry.tsx", "request(`invites/${token}/accept`", "forgetAll();"],
+    // The page and the session stay after this one, but not what was typed for the old tickets.
+    ["screens/SettingsScreen.tsx", 'api("workspace/wipe"', "forgetWiped();"],
+  ];
+  for (const [file, call, forget] of calls) {
+    const after = repo(`apps/web/src/app/${file}`).split(call);
+    assert.equal(after.length, 2, `${call} is in ${file} once`);
+    assert.ok(after[1].split("\n")[1].trim().startsWith(forget), `${call} is followed by ${forget}`);
+  }
 });
 
 test("no text says that a verdict is about the code as it is now", () => {

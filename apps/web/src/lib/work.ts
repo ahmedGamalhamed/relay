@@ -2,18 +2,19 @@ import { and, count, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { COLUMN_NAMES, parseNumber, PRIORITIES, SEVERITIES, WORK_STATUSES, WORK_TYPES, type WorkStatus } from "@relay/shared";
 import type { Db } from "../db";
 import { activity, members, users, workItems } from "../db/schema";
-import { recordActivity } from "./activity";
 import { KEEPS_CHANGING, TRIES } from "./as-read";
 import { findColumn, landing, type Column } from "./columns";
 import { activityRow } from "./handoff";
 import { id, now } from "./ids";
 import { insertIf } from "./insert-if";
 import { notifyUser } from "./notify";
+import { isConflict } from "./repo-conflict";
 import { placeTicket } from "./placement";
-import { findTeam, insertNumbered, ticketFrom, ticketId } from "./teams";
+import { findTeam, insertNumbered, ticketFrom, ticketId, type Team } from "./teams";
 import { changeTicket } from "./ticket-change";
 import { repoOf } from "./ticket-repo";
-import { firstVerdict, setStatus, type By } from "./work-status";
+import type { RepoRow } from "./repos";
+import { firstVerdict, setStatus, type By, type Change as Columns, type Left, type Task } from "./work-status";
 
 export type WorkRow = typeof workItems.$inferSelect;
 type MergeFields = Pick<WorkRow, "mergedAt" | "mergedPr" | "mergedUrl" | "mergeActed" | "mergeBasis" | "mergeCheckedAt">;
@@ -63,8 +64,9 @@ export const alsoInWorkspace = (workspaceId: string) => sql`+${workItems.workspa
 /** For a query on one team's tickets. With the plus, SQLite can't look up every ticket without a repo, of all customers. */
 export const noRepo = sql`+${workItems.repoId} IS NULL`;
 
-type Where = { repoId?: string | null; teamId?: string; type?: string }; // null for tickets without a repo, which needs a team
-const having = (workspaceId: string, statuses: readonly string[], { repoId, teamId, type }: Where) =>
+export type Where = { repoId?: string | null; teamId?: string; type?: string }; // null for tickets without a repo, which needs a team
+/** The condition for the tickets with one of these statuses. SQLite finds them by an index on the repo or the team, and the status. */
+export const having = (workspaceId: string, statuses: readonly string[], { repoId, teamId, type }: Where) =>
   and(
     repoId === undefined && teamId === undefined ? eq(workItems.workspaceId, workspaceId) : alsoInWorkspace(workspaceId),
     repoId === undefined ? undefined : repoId === null ? noRepo : eq(workItems.repoId, repoId),
@@ -105,14 +107,17 @@ export const total = (counts: Array<{ status: string; many: number }>, status?: 
 export const totalBy = (counts: Array<{ repoId: string | null; teamId: string | null; many: number }>, by: "repoId" | "teamId") =>
   counts.reduce<Record<string, number>>((sums, { [by]: id, many }) => (id ? { ...sums, [id]: (sums[id] ?? 0) + many } : sums), {});
 
-async function assertAssignee(db: Db, workspaceId: string, userId: string | null | undefined) {
-  if (!userId) return;
+/** The member of the workspace that a ticket is given to. Null for nobody. */
+export async function findAssignee(db: Db, workspaceId: string, userId: string | null | undefined): Promise<{ name: string } | null> {
+  if (!userId) return null;
   const member = await db
-    .select({ userId: members.userId })
+    .select({ name: users.name })
     .from(members)
+    .innerJoin(users, eq(users.id, members.userId))
     .where(and(eq(members.workspaceId, workspaceId), eq(members.userId, userId)))
     .get();
   if (!member) throw new Error("Assignee not found");
+  return member;
 }
 
 function validate(input: Fields) {
@@ -143,6 +148,18 @@ export function assertStatusOf(column: Column, status: string) {
   if (column.status !== status) throw new Error(`Invalid column: ${column.name} isn't a column for ${status}`);
 }
 
+/**
+ * The ticket that this person already made with this id in this workspace, when a request comes again as its answer got
+ * lost. Null for an id that is new. A ticket that isn't theirs is refused in the same words as an id that is none.
+ */
+async function madeWith(db: Db, workspaceId: string, userId: Actor["userId"], given: unknown): Promise<WorkRow | null> {
+  const invalid = () => new Error("Invalid id: a new ticket needs a new one");
+  if (typeof given !== "string" || !/^wrk_[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(given)) throw invalid();
+  const there = await db.select().from(workItems).where(eq(workItems.id, given)).get();
+  if (there && (there.workspaceId !== workspaceId || !userId || there.createdBy !== userId)) throw invalid();
+  return there ?? null;
+}
+
 export async function createWorkItem(
   db: Db,
   workspaceId: string,
@@ -150,20 +167,24 @@ export async function createWorkItem(
   input: New,
   // The ticket it follows. Apart from input, which the app's request body fills: only fileFollowUp sets this.
   followsId: string | null = null,
+  // The id that the app made for it, also apart from input. Without one it gets one here.
+  givenId?: unknown,
 ): Promise<WorkRow> {
+  const before = givenId === undefined ? null : await madeWith(db, workspaceId, actor.userId, givenId);
+  if (before) return before;
   if (!input.type) throw new Error(`Invalid type: ${input.type || "(none)"}. Use one of ${WORK_TYPES.join(", ")}`);
   validate(input);
   const title = String(input.title || "").trim();
   if (!title) throw new Error("Title is required");
   const parentId = await parentOf(db, workspaceId, input.parentId);
-  await assertAssignee(db, workspaceId, input.assigneeId);
+  await findAssignee(db, workspaceId, input.assigneeId);
   const column = input.columnId ? await findColumn(db, workspaceId, String(input.columnId)) : undefined;
   if (column && input.status) assertStatusOf(column, input.status);
   const created = now();
   // Triage holds what no person has looked at.
   const status = input.status || column?.status || (actor.type === "human" ? "backlog" : "inbox");
   const item = {
-    id: id("wrk"),
+    id: givenId === undefined ? id("wrk") : (givenId as string),
     workspaceId,
     parentId: parentId || null,
     type: input.type,
@@ -197,7 +218,14 @@ export async function createWorkItem(
     const { team, repo } = await placeTicket(db, workspaceId, place);
     if (column) assertTeamOf(column, team.id);
     const verdict = await firstVerdict(db, workspaceId, repo, status, actor);
-    number = await insertNumbered(db, { ...item, ...verdict, repoId: repo?.id ?? null, status: landing(team, status), teamId: team.id });
+    try {
+      number = await insertNumbered(db, { ...item, ...verdict, repoId: repo?.id ?? null, status: landing(team, status), teamId: team.id });
+    } catch (error) {
+      // The same request was quicker the other time. This one saved nothing, and used no number.
+      const made = isConflict(error, "work_items.id") && (await madeWith(db, workspaceId, actor.userId, item.id));
+      if (made) return made;
+      throw error;
+    }
   }
   // Read again for the number, the status and the column it got.
   const [, [saved]] = await db.batch([
@@ -205,6 +233,56 @@ export async function createWorkItem(
     db.select().from(workItems).where(eq(workItems.id, item.id)),
   ]);
   return saved;
+}
+
+/** What the history says of a change of status. */
+export const movedTo = (status: string) => `Moved to ${COLUMN_NAMES[status as WorkStatus].toLowerCase()}`;
+
+type Saving = {
+  status?: string; // left out, the ticket keeps its own, unless `column` has another one
+  team?: Pick<Team, "id">;
+  repo?: RepoRow | null; // null takes it out of its repo
+  column?: Column;
+  place?: number; // its place in that column, from placeFor
+  fields: Columns;
+  assignee?: { name: string } | null; // who `fields.assigneeId` is, for the history
+  blockedReason?: string;
+  onlyIf?: SQL; // one more condition on the ticket for writing it. When it doesn't hold, this throws WorkChanged
+  read?: Task; // as setStatus takes it
+};
+
+/** Saves a change to a ticket and its lines in the history, at once or not at all. What it names is looked up already, and nobody is told. */
+export async function saveChange(
+  db: Db,
+  item: WorkRow,
+  { status, team, repo, column, place, fields, assignee, blockedReason, onlyIf, read }: Saving,
+  by: By,
+): Promise<{ status: string; says?: string; was?: string; number?: string; left?: Left }> {
+  const assigned = (still: SQL) => {
+    if (fields.assigneeId === undefined || fields.assigneeId === item.assigneeId) return [];
+    return [insertIf(db, activity, activityRow(item, by.name, "assign", assignee ? `Assigned to ${assignee.name}` : "Unassigned"), still)];
+  };
+  if (!status) {
+    const edited = await changeTicket(db, item, { team, repo, column, place, fields, onlyIf, also: assigned }, by);
+    if (edited) return edited;
+  }
+  // A column of the status it has is only another place for it. With any other it gets that column's status.
+  return setStatus(db, item, status ?? column!.status, by, {
+    fields,
+    column: column?.id,
+    place,
+    blockedReason,
+    team,
+    repo,
+    onlyIf,
+    read,
+    also: (still, { status: from }, status, at) => ({
+      adds: [
+        ...(status === from ? [] : [insertIf(db, activity, { ...activityRow(item, by.name, "status", movedTo(status)), createdAt: at }, still)]),
+        ...assigned(still),
+      ],
+    }),
+  });
 }
 
 /** Changes a ticket. All that the call asks for is saved at once, or nothing is: an agent can be refused a status or a repo. */
@@ -229,7 +307,7 @@ export async function updateWorkItem(
   }
   const parentId = await parentOf(db, workspaceId, change.parentId);
   if (parentId === item.id) throw new Error("Parent not found");
-  await assertAssignee(db, workspaceId, change.assigneeId);
+  const assignee = await findAssignee(db, workspaceId, change.assigneeId);
   const repo = change.repoId === undefined ? undefined : await repoOf(db, workspaceId, change.repoId);
   const team = change.team ? await findTeam(db, workspaceId, String(change.team)) : undefined;
   const column = change.columnId ? await findColumn(db, workspaceId, String(change.columnId)) : undefined;
@@ -246,34 +324,8 @@ export async function updateWorkItem(
     type: change.type || undefined,
     ...merge?.fields,
   };
-  let status = change.status;
-  let edited: { status: string; says?: string; was?: string; number?: string } | null = null;
-  if (!status) {
-    edited = await changeTicket(db, item, { team, repo, column, fields }, actor);
-    // A column of the status it has is only another place for it. With any other it gets that column's status.
-    if (!edited) status = column!.status;
-  }
-  edited ??= await setStatus(db, item, status!, actor, {
-    fields,
-    column: column?.id,
-    team,
-    repo,
-    onlyIf: merge?.onlyIf,
-    also: (still, { status: from }, status) => ({
-      adds: status === from ? [] : [insertIf(db, activity, activityRow(item, actor.name, "status", `Moved to ${COLUMN_NAMES[status as WorkStatus].toLowerCase()}`), still)],
-    }),
-  });
+  const edited = await saveChange(db, item, { status: change.status, team, repo, column, fields, assignee, onlyIf: merge?.onlyIf }, actor);
   if (change.assigneeId !== undefined && change.assigneeId !== item.assigneeId) {
-    const assignee = change.assigneeId
-      ? await db.select().from(users).where(eq(users.id, change.assigneeId)).get()
-      : null;
-    await recordActivity(db, {
-      workspaceId,
-      workItemId: item.id,
-      actorName: actor.name,
-      kind: "assign",
-      body: assignee ? `Assigned to ${assignee.name}` : "Unassigned",
-    });
     await notifyUser(db, {
       workspaceId,
       userId: change.assigneeId,
@@ -282,7 +334,7 @@ export async function updateWorkItem(
       href: `/app/work/${item.id}`,
     });
   }
-  if (status === "blocked" && edited.was !== "blocked") {
+  if (edited.was !== undefined && edited.status === "blocked" && edited.was !== "blocked") {
     await notifyUser(db, {
       workspaceId,
       userId: item.assigneeId || actor.userId,

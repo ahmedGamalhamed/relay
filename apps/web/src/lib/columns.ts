@@ -6,6 +6,7 @@ import type { Db } from "../db";
 import { boardColumns, teams, workItems } from "../db/schema";
 import { id } from "./ids";
 import { insertIf } from "./insert-if";
+import { toTop } from "./place";
 import { isConflict } from "./repo-conflict";
 import { assertFlag, assertPlace, isLive, putAt, readName } from "./team-rows";
 import type { Team } from "./teams";
@@ -14,15 +15,20 @@ export type Column = { id: string; teamId: string; name: string; status: WorkSta
 
 const { workspaceId: _, ...fields } = getTableColumns(boardColumns);
 
-/** The columns of a workspace's teams, or of one team, by status and then by the team's own order. */
-export async function columnsOf(db: Db, workspaceId: string, teamId?: string): Promise<Column[]> {
+/** The columns of a workspace's teams, or of one team, for a batch. Those of one status are in the team's own order. */
+export function readColumns(db: Db, workspaceId: string, teamId?: string) {
   // By team, as the table has no index on the workspace.
   const itsTeams = db.select({ id: teams.id }).from(teams).where(and(eq(teams.workspaceId, workspaceId), isLive));
-  const found = (await db
+  return db
     .select(fields)
     .from(boardColumns)
     .where(teamId === undefined ? inArray(boardColumns.teamId, itsTeams) : and(eq(boardColumns.teamId, teamId), eq(boardColumns.workspaceId, workspaceId)))
-    .orderBy(asc(boardColumns.position), asc(boardColumns.id))) as Column[];
+    .orderBy(asc(boardColumns.position), asc(boardColumns.id));
+}
+
+/** The same, by status and then by the team's own order. */
+export async function columnsOf(db: Db, workspaceId: string, teamId?: string): Promise<Column[]> {
+  const found = (await readColumns(db, workspaceId, teamId)) as Column[];
   return found.sort((a, b) => WORK_STATUSES.indexOf(a.status) - WORK_STATUSES.indexOf(b.status));
 }
 
@@ -42,6 +48,9 @@ export const firstColumn = (teamId: SQLWrapper | string, status: SQLWrapper | st
 /** The same, or `chosen` when that is a column of the team with this status by then. */
 export const columnFor = (chosen: SQLWrapper | string | null | undefined, teamId: SQLWrapper | string, status: SQLWrapper | string) =>
   sql<string | null>`coalesce((SELECT id FROM board_columns WHERE id = ${chosen ?? null} AND team_id = ${teamId} AND status = ${status}), ${firstColumn(teamId, status)})`;
+
+/** The id of the column that a ticket shows in, as columnOf finds it, for a query on tickets. */
+export const shownColumn = columnFor(workItems.columnId, workItems.teamId, workItems.status);
 
 /** What a reply to an agent says of a ticket's column: its name, when that isn't what its status is called anyway. */
 export function columnInReply(item: Parameters<typeof columnOf>[0], columns: Column[]): { column?: string } {
@@ -132,8 +141,8 @@ export async function updateColumn(db: Db, columnId: string, change: { name?: st
 }
 
 /**
- * Deletes a column. Its tickets go to the next one of its status, or to the one before it when it was the last. The only
- * one of a status stays. That is checked in the write too, as another one can be deleted at the same moment.
+ * Deletes a column. Its tickets go to the top of the next one of its status, or of the one before it when it was the last.
+ * The only one of a status stays. That is checked in the write too, as another one can be deleted at the same moment.
  */
 export async function deleteColumn(db: Db, columnId: string): Promise<void> {
   const it = sql`(SELECT position, id FROM board_columns WHERE id = ${columnId})`;
@@ -143,11 +152,9 @@ export async function deleteColumn(db: Db, columnId: string): Promise<void> {
   const next = sql<string>`coalesce(
     (${others} AND (position, id) > ${it} ORDER BY position, id LIMIT 1),
     (${others} ORDER BY position DESC, id DESC LIMIT 1))`;
+  const its = and(eq(workItems.teamId, column.teamId), eq(workItems.status, column.status), eq(workItems.columnId, columnId), sql`EXISTS (${others})`)!;
   const [, [gone]] = await db.batch([
-    db
-      .update(workItems)
-      .set({ columnId: next })
-      .where(and(eq(workItems.teamId, column.teamId), eq(workItems.status, column.status), eq(workItems.columnId, columnId), sql`EXISTS (${others})`)),
+    db.update(workItems).set({ columnId: next, place: sql`moving.place` }).from(toTop(its)).where(eq(workItems.id, sql`moving.id`)),
     db.delete(boardColumns).where(and(eq(boardColumns.id, columnId), sql`EXISTS (${others})`)).returning({ id: boardColumns.id }),
   ]);
   if (gone) return;

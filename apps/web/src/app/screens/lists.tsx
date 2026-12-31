@@ -51,16 +51,16 @@ function passFocusOn(box: HTMLElement, decided: boolean) {
 
 /** Asks for `me` once for each change in Triage that the sidebar doesn't have, or when a team is new. */
 function useKnownTriage(waiting: WorkItem[] | undefined, backlogByTeam?: Record<string, number>) {
-  const { me, refresh } = useWorkspace();
+  const { me, refreshMe } = useWorkspace();
   const { shown, known } = triageState(waiting ?? [], me.teams, backlogByTeam);
   useEffect(() => {
-    if (waiting && shown !== known) void refresh();
+    if (waiting && shown !== known) void refreshMe();
   }, [waiting && shown]);
 }
 
 /** Home's data, for the screens that show it. */
 function useHome() {
-  const { me, refresh } = useWorkspace();
+  const { me, refreshMe } = useWorkspace();
   const reply = useApi<Record<string, unknown>>("home", { live: true });
   const home = { ...reply, data: useMemo(() => reply.data && readHome(reply.data), [reply.data]) };
   useKeptFocus();
@@ -68,7 +68,7 @@ function useHome() {
   // change, so it asks once even if `me` still differs afterwards.
   const repos = home.data && reposKey(home.data.repos);
   useEffect(() => {
-    if (repos && repos !== reposKey(me.repos)) void refresh();
+    if (repos && repos !== reposKey(me.repos)) void refreshMe();
   }, [repos]);
   useKnownTriage(home.data?.inbox, home.data?.backlogByTeam);
   return home;
@@ -251,11 +251,11 @@ export function InFlightScreen() {
 }
 
 export function NotificationsScreen() {
-  const { refresh } = useWorkspace();
+  const { refreshMe } = useWorkspace();
   const { data, error, reload } = useApi<Notification[]>("notifications");
   // Opening the link matters more than marking it read, so a failure here stays quiet.
   const markRead = (note: Notification) => {
-    if (!note.readAt) api(`notifications/${note.id}`, { method: "POST" }).then(refresh, () => undefined);
+    if (!note.readAt) api(`notifications/${note.id}`, { method: "POST" }).then(() => Promise.all([refreshMe(), reload()]), () => undefined);
   };
   return (
     <>

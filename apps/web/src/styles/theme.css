@@ -2,12 +2,25 @@
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
 
+/* sm and lg for what a ticket shows on its page. Beside the board it keeps its narrow shape, however wide the screen is. */
+@custom-variant page-sm {
+  @media (width >= 40rem) {
+    &:not(:where([data-panel] *)) { @slot; }
+  }
+}
+@custom-variant page-lg {
+  @media (width >= 64rem) {
+    &:not(:where([data-panel] *)) { @slot; }
+  }
+}
+
 @theme inline {
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, monospace;
   --color-bg: var(--bg);
   --color-surface: var(--surface);
   --color-raised: var(--raised);
+  --color-chosen: var(--chosen);
   --color-line: var(--line);
   --color-fg: var(--fg);
   --color-muted: var(--muted);
@@ -31,6 +44,7 @@
   --bg: #0a0a0b;
   --surface: #111113;
   --raised: #19191c;
+  --chosen: #202024;
   --line: rgb(255 255 255 / 0.09);
   --fg: #f4f4f5;
   --muted: #a0a0a9;

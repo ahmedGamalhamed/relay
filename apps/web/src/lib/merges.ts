@@ -72,8 +72,9 @@ export async function checkMerges(db: Db, workspaceId: string, userId: string, r
     for (const repo of due) {
       const inRepo = tickets.filter((ticket) => ticket.row.repoId === repo.id);
       if (!inRepo.length) continue;
-      if (budget.left < ONE_TICKET || isSpent(budget)) return;
-      await checkRepo(db, repo, inRepo, userId, budget).catch((error) => logFailure(repo.id, error));
+      const withWork = inRepo.filter((ticket) => ticket.branch || ticket.commit);
+      if (withWork.length && (budget.left < ONE_TICKET || isSpent(budget))) return;
+      await checkRepo(db, repo, withWork, userId, budget).catch((error) => logFailure(repo.id, error));
     }
   } catch (error) {
     logFailure(workspaceId, error);
@@ -87,7 +88,7 @@ function logFailure(where: string, error: unknown) {
 }
 
 /**
- * The repos' active and built tickets that have a branch or commit, the longest unchecked first. Only work done in the repo
+ * The repos' active and built tickets with their branch or commit, if any, the longest unchecked first. Only work done in the repo
  * a ticket has now counts, or a branch of the same name could move a ticket that came from another repo.
  */
 async function readTickets(db: Db, workspaceId: string, repoIds: string[]): Promise<Ticket[]> {
@@ -184,7 +185,6 @@ async function readTickets(db: Db, workspaceId: string, repoIds: string[]): Prom
         checkpoint: checkpoint ?? null,
       };
     })
-    .filter((ticket) => ticket.branch || ticket.commit)
     .sort((a, b) => (a.row.mergeCheckedAt ?? 0) - (b.row.mergeCheckedAt ?? 0));
 }
 

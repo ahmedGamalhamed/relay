@@ -221,6 +221,20 @@ test("a repo of another workspace is no repo for this one", async () => {
   assert.equal(row(id).project_id, null);
 });
 
+test("a ticket meant for another workspace than the open one isn't saved, and one that names none is", async () => {
+  const { relay, api, all, workspaceId } = await setup();
+  const titles = () => all("SELECT title, workspace_id FROM work_items ORDER BY rowid").map(({ title, workspace_id }) => [title, workspace_id]);
+  assert.equal((await api("work", "POST", { workspaceId, type: "task", title: "Here" })).status, 201);
+  relay.sqlite.exec("INSERT INTO workspaces (id, name, slug, created_at) VALUES ('ws_other', 'Other', 'other', 1)");
+  await relay.joinWorkspace("ws_other"); // As in another tab: both have the one session.
+  const refused = await api("work", "POST", { workspaceId, type: "task", title: "Secret" });
+  assert.deepEqual([refused.status, refused.data], [409, { error: "You changed the workspace in another tab, so this wasn't saved." }]);
+  assert.deepEqual(titles(), [["Here", workspaceId]]);
+  assert.equal(all("SELECT 1 FROM activity WHERE workspace_id = 'ws_other'").length, 0);
+  assert.equal((await api("work", "POST", { type: "task", title: "Older tab" })).status, 201);
+  assert.deepEqual(titles().at(-1), ["Older tab", "ws_other"]);
+});
+
 test("a repo and a status given together are both saved or neither, and judged by the new repo", async () => {
   const { db, make, row, all, verdict, agent, human, app, old, workspaceId, settings, worked, send } = await setup();
   await settings("app", { requireProof: true });
@@ -685,7 +699,7 @@ test("only a change of status without a repo looks for a repo that requires proo
   assert.equal(asked.length, 1);
   const plan = all(`EXPLAIN QUERY PLAN ${asked[0]}`, ...Array.from(asked[0].matchAll(/\?/g), () => "x")).map((step) => step.detail as string);
   assert.ok(plan.some((step) => /^SEARCH projects USING INDEX idx_projects_workspace \(workspace_id=\?\)/.test(step)), plan.join("\n"));
-  assert.deepEqual(plan.filter((step) => /^SCAN (?!CONSTANT)/.test(step)), []);
+  assert.deepEqual(plan.filter((step) => /^SCAN (?!CONSTANT|json_each)/.test(step)), []);
   // SQLite only runs the branch of a CASE that it takes.
   assert.match(asked[0], /CASE WHEN .* IS NULL\s+THEN EXISTS/s);
 });

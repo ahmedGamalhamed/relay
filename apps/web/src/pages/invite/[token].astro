@@ -3,6 +3,9 @@
 import App from "../../app/App";
 import Base from "../../layouts/Base.astro";
 import "../../styles/theme.css";
+
+// The address has the invite's secret, and the logs of the API keep the Referer header.
+Astro.response.headers.set("referrer-policy", "strict-origin");
 ---
 <Base analytics={false} title="Join a workspace | Versolle" description="Accept your invite to share project context, rules, tasks and agent handoffs with your team in Versolle.">
   <App client:only="react" />
